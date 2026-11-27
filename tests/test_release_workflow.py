@@ -102,7 +102,9 @@ def test_release_workflow_uploads_assets_with_the_release_token() -> None:
 
 def test_release_workflow_manual_backfill_reuses_core_release_assets() -> None:
     build_wheels = _release_jobs()["build-wheels"]
-    assert build_wheels["with"]["release-tag-name"] == "${{ inputs.release_tag || needs.release-please.outputs.tag_name }}"
+    assert (
+        build_wheels["with"]["release-tag-name"] == "${{ inputs.release_tag || needs.release-please.outputs.tag_name }}"
+    )
     assert build_wheels["with"]["reuse-release-assets"] == REUSE_RELEASE_ASSETS_EXPRESSION
     # Windows signing secrets are forwarded to the reusable build so public
     # release wheels are signed and verified fail-closed. Keep this as a dict
