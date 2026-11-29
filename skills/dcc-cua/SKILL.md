@@ -147,6 +147,12 @@ For a terminal edit, read back mesh dimensions, bone parenting or animation keys
 7. Wait for a typed state transition and verify the real final state.
 8. Stop the session on success, failure, interruption, or abandonment.
 
+For repeatable backpack modeling in Blender, Maya, or 3ds Max, follow the
+[batch workflow bundled in the public dcc-mcp skill](https://github.com/dcc-mcp/dcc-mcp-agent-plugins/blob/main/plugins/dcc-mcp/skills/dcc-mcp/references/BACKPACK_MODELING.md).
+The standalone DCC-CUA plugin exposes the same recipe as `dcc-backpack-modeling`.
+For a recorded UI run, use the exact-window contract in
+[cua-cli](https://github.com/dcc-mcp/dcc-cua/tree/main/skills/cua-cli).
+
 An `input sent` acknowledgement is not completion evidence.
 For native application menu bars, prefer the negotiated `native_menu_path`
 route through `ui_control__act(action="invoke_menu", menu_path=[...])` when a
