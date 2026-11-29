@@ -177,6 +177,7 @@ fn service_with(
         .with_features(features)
         .build();
     let context = Arc::new(RegistryContext {
+        skill_provider: None,
         resource_provider: provider
             .clone()
             .map(|value| value as Arc<dyn ResourceProvider>),

@@ -27,14 +27,14 @@ coexist for a defined window — how routing and the staged timeline work today.
 
 | Area | State in current releases |
 |------|---------------------------|
-| Stateless request path | Enabled in native Core Python wheels. Custom builds require the `mcp-2026-07-28` Cargo feature. |
+| Stateless request path | Enabled by default for the gateway, standalone server, native Python wheels, and `dcc-mcp-http`. |
 | Legacy session path | Shipped, unchanged, **still the default** for requests without an explicit modern claim |
 | `server/discover`, `tools/list`, `tools/call` | Shipped on the modern route |
 | Resources / prompts providers | Shipped on the modern route, gated by feature flags and registered providers |
 | [Skills over MCP](../api/skills-extension.md) | Available when the selected per-DCC endpoint advertises `io.modelcontextprotocol/skills`. |
 | Schema-driven `Mcp-Param-*` headers | Shipped on the modern route |
 | Multi-round-trip input (replaces SSE push) | **Not implemented** — see [SSE streaming is replaced by multi-round-trip input](#sse-streaming-is-replaced-by-multi-round-trip-input) |
-| Tasks wire surface | **Not implemented and not advertised** — see [Tasks are unavailable on the modern route](#tasks-are-unavailable-on-the-modern-route) |
+| Tasks extension | Advertised on per-DCC endpoints. See [Tasks for deferred tool calls](#tasks-for-deferred-tool-calls). |
 | OAuth 2.1 / OIDC authorization | **Not implemented** — see [Authorization hardening is deferred to Phase 2](#authorization-hardening-is-deferred-to-phase-2) |
 | Legacy sessions and SSE | Available in current releases. See the [historical phase targets](#phase-timeline). |
 
@@ -108,35 +108,35 @@ yet.** Practically:
 
 - The legacy SSE subscribers remain, and they remain legacy-only. Do not expect
   server push on a modern request.
-- Long-running DCC operations must be modelled as an ordinary request/response
-  call, or driven through the existing job tooling, until multi-round-trip
-  execution ships.
+- Long-running DCC operations can use Tasks polling when the endpoint and
+  client negotiate the extension. Jobs that require user input still use
+  their application-specific workflow.
 - Capability advertising is honest about this: no subscription, notification,
   or list-change stream is declared.
 
-### Tasks are unavailable on the modern route
+### Tasks for deferred tool calls
 
-The final MCP `2026-07-28` revision publishes Tasks as the optional
-`io.modelcontextprotocol/tasks` extension. It defines `tasks/get`, `tasks/update`,
-and `tasks/cancel`, with task creation through a task-augmented `tools/call`
-response. `tasks/list` and `tasks/create` are not extension methods. See the
-[versioned Tasks specification](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks).
+A modern per-DCC endpoint advertises the optional
+`io.modelcontextprotocol/tasks` extension. A client declares the same
+extension in `params._meta["io.modelcontextprotocol/clientCapabilities"].extensions`
+on each relevant request. The server can return `resultType: "task"` for
+`execution: async` tools whose work is managed by Core. Adapter-owned isolated
+jobs continue through the adapter's polling contract.
 
-The delivered Core stateless service does not implement or advertise that
-extension:
+- Call `tasks/get` with `params.taskId` and a matching `Mcp-Name` header. A
+  completed task includes the tool result, including tool-level errors.
+- Call `tasks/cancel` to request cooperative cancellation. Poll for the
+  terminal state.
+- `tasks/update` accepts input responses. The current DCC job runner does not
+  issue MCP input requests, so entries have no matching request and are ignored.
+- Task IDs are bearer handles and should be kept private. When SQLite job
+  storage is configured, handles and completed results survive server
+  restart. An interrupted job is reported as a failed task after recovery.
 
-- Discovery does not declare `capabilities.extensions["io.modelcontextprotocol/tasks"]`.
-- `tasks/get` and `tasks/cancel` return `METHOD_NOT_FOUND` (HTTP 404 /
-  `-32601`).
-- `tasks/update` is not implemented either. The absence of `tasks/create` is not
-  an implementation gap, because the extension defines no such method.
-
-[ADR-010's reconciliation](../adr/010-mcp-2026-07-28-dual-protocol-migration.md#reconciliation-2026-10-20)
-distinguishes the published extension from this Core implementation gap. Treat
-Tasks as unavailable on this route. Host-registered `workflows_*` tools provide
-Core-specific orchestration, not Tasks protocol interoperability. A
-`TasksCapability` value in Rust unit-test fixtures is test data, not server
-behaviour.
+The gateway supports stateless discovery and its own tools, resources, and
+prompts. For Skills and Tasks, use the owning DCC's `mcp_url` or the gateway's
+instance-specific `/mcp/{instance_id}` proxy. Poll a task on the same instance.
+See the [versioned Tasks specification](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks).
 
 ### `roots`, `sampling`, and `logging` are deprecated
 
@@ -204,18 +204,12 @@ execution failures stay HTTP 200 `tools/call` results with `isError`.
 
 ### Feature flag state
 
-The `mcp-2026-07-28` Cargo feature is **off by default** in
-`crates/dcc-mcp-jsonrpc/Cargo.toml`. Without it, `SUPPORTED_PROTOCOL_VERSIONS`
-contains only the legacy versions and every request routes to the session
-handler.
-
-Published Python wheels (abi3 and native CPython 3.7) enable the feature, so
-`pip install dcc-mcp-core` gives you an endpoint that answers modern requests.
-The py37-lite wheel is pure Python and delegates HTTP serving to the separately
-distributed `dcc-mcp-server` binary — validate it independently. The standalone
-`dcc-mcp-server` binary is built with default Cargo features, which do **not**
-forward `mcp-2026-07-28`, so a binary built with plain
-`cargo build -p dcc-mcp-server` serves the legacy route only.
+The gateway serves the modern revision on its `/mcp` endpoint. Native Python
+wheels, including native CPython 3.7, and the default standalone server
+build enable `mcp-2026-07-28` on their per-DCC endpoint. The pure-Python
+py37-lite wheel delegates the protocol to the installed standalone server.
+Custom embedders that disable default features can enable `mcp-2026-07-28`
+explicitly.
 
 ### Phase timeline
 
@@ -279,9 +273,9 @@ arrays, and JSON-encoded strings are rejected before any handler runs.
 
 ## Upgrading a server or embedded deployment
 
-1. **Ship an artifact built with the feature.** Wheels already include it; a
-   custom Rust build needs `--features mcp-2026-07-28` on `dcc-mcp-core` (or
-   `dcc-mcp-http` / `dcc-mcp-http-py`).
+1. **Ship an artifact built with the feature.** Native wheels and the default
+   standalone server include it. For custom builds without default features,
+   enable `mcp-2026-07-28` explicitly.
 2. **Mount `/mcp` through the shared router** so modern and legacy requests are
    classified once and consistently; do not write a second route that decides
    by header alone.
@@ -290,7 +284,7 @@ arrays, and JSON-encoded strings are rejected before any handler runs.
    for resources and prompts is reused, not duplicated.
 4. **Do not advertise capabilities you do not serve.** Discovery derives
    resources and prompts from enabled features plus registered providers, and
-   it declares no tasks, subscriptions, or change notifications.
+   the per-DCC endpoint declares Tasks. Subscriptions remain unavailable.
 5. **Size your ingress.** The configured body limit now covers `/mcp` and
    returns 413 above it.
 6. **Plan for request-scoped authorization** and keep an authenticating proxy in
@@ -314,7 +308,7 @@ change; the work is transport, packaging, and verification.
 
 - [ ] Pin `dcc-mcp-core` to a release whose wheels enable `mcp-2026-07-28`.
 - [ ] Confirm the artifact that serves `/mcp` in your adapter was built with the
-      feature enabled (wheels: yes; plain `cargo build -p dcc-mcp-server`: no).
+      feature enabled.
 - [ ] Validate py37-lite and any `dcc-mcp-server`-delegated path separately.
 - [ ] Record the verified core pin in the
       [adapter compatibility matrix](adapter-compatibility-matrix.md).
@@ -324,11 +318,11 @@ change; the work is transport, packaging, and verification.
 - [ ] Remove any dependence on `initialize`, `initialized`, and
       `Mcp-Session-Id` in adapter-side clients and smoke scripts.
 - [ ] Send `MCP-Protocol-Version` and `Mcp-Method` on every request, plus
-      `Mcp-Name` for `tools/call` / `prompts/get` / `resources/read`.
+      `Mcp-Name` for `tools/call`, `prompts/get`, `resources/read`, and `tasks/*`.
 - [ ] Populate the required `_meta` keys on every request.
 - [ ] Use `server/discover` and read `supportedVersions`.
-- [ ] Do not call `tasks/*`, `subscriptions/listen`, or expect SSE push on the
-      modern route.
+- [ ] Check per-DCC discovery for Tasks before sending `tasks/*` requests.
+- [ ] Poll or re-list to observe changes on the modern route.
 - [ ] Re-list to observe catalog changes; do not cache cursors indefinitely.
 - [ ] Handle 400 / `-32020` and `-32022` explicitly; treat 404 / `-32601` as
       "method not on this route".
@@ -372,8 +366,6 @@ are separate work.
 
 ## Known gaps
 
-- **Tasks extension** — the published optional extension is not implemented or
-  advertised by Core; see the [ADR-010 reconciliation](../adr/010-mcp-2026-07-28-dual-protocol-migration.md#reconciliation-2026-10-20).
 - **Multi-round-trip input** — not implemented; no replacement for SSE push yet.
 - **Subscriptions and notifications** — not implemented; re-list instead.
 - **OAuth 2.1 / OIDC** — deferred to Phase 2.

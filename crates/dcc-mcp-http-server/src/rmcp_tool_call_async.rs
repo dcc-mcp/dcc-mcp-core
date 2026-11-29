@@ -44,6 +44,8 @@ struct AsyncExecutionRequest {
     thread_affinity: ThreadAffinity,
     enforce_thread_affinity: bool,
     timeout_hint_secs: Option<u32>,
+    #[cfg(feature = "mcp-2026-07-28")]
+    task_action: Option<ToolMeta>,
 }
 
 fn dispatch_job_context(job_id: &str, cancel_token: &CancellationToken) -> DispatchJobContext {
@@ -138,6 +140,7 @@ async fn run_async_execution_lane(
         thread_affinity,
         enforce_thread_affinity,
         timeout_hint_secs,
+        ..
     } = request;
     let timeout = resolve_dispatch_timeout(timeout_hint_secs, state.request_timeout_ms);
     let call_meta = attach_job_id_to_meta(call_meta, &job_id);
@@ -279,6 +282,8 @@ fn spawn_async_registry_dispatch(state: &ServerState, request: AsyncExecutionReq
     let spawn_job_id = request.job_id.clone();
 
     tokio::spawn(async move {
+        #[cfg(feature = "mcp-2026-07-28")]
+        let mut request = request;
         if request.cancel_token.is_cancelled() {
             tracing::debug!(job_id = %spawn_job_id, "job cancelled before execution");
             let _ = jobs.acknowledge_cancel(&spawn_job_id);
@@ -289,7 +294,37 @@ fn spawn_async_registry_dispatch(state: &ServerState, request: AsyncExecutionReq
             return;
         }
 
+        #[cfg(feature = "mcp-2026-07-28")]
+        let task = request
+            .task_action
+            .take()
+            .map(|action| (request.resolved_name.clone(), action));
+        #[cfg(feature = "mcp-2026-07-28")]
+        let task_cancel = task.as_ref().map(|_| request.cancel_token.clone());
         let exec_result = run_async_execution_lane(&server, request).await;
+
+        #[cfg(feature = "mcp-2026-07-28")]
+        if let Some((name, action)) = task {
+            if !matches!(&exec_result, Err(message) if message == "CANCELLED")
+                || !task_cancel.is_some_and(|token| token.is_cancelled())
+            {
+                let result = super::rmcp_tool_call_dispatch::project_mcp_task_result(
+                    &server,
+                    &name,
+                    &action,
+                    exec_result,
+                );
+                match result {
+                    Ok(result) => {
+                        jobs.complete(&spawn_job_id, result);
+                    }
+                    Err(error) => {
+                        jobs.fail(&spawn_job_id, error);
+                    }
+                }
+                return;
+            }
+        }
 
         match exec_result {
             Ok(output) => {
@@ -362,10 +397,57 @@ pub(super) async fn dispatch_async_registry_tool(
             thread_affinity: cfg.thread_affinity,
             enforce_thread_affinity: cfg.enforce_thread_affinity,
             timeout_hint_secs: cfg.timeout_hint_secs,
+            #[cfg(feature = "mcp-2026-07-28")]
+            task_action: None,
         },
     );
 
     build_pending_envelope(&job_id, cfg.parent_job_id)
+}
+
+#[cfg(feature = "mcp-2026-07-28")]
+pub(super) async fn dispatch_mcp_task(
+    state: &ServerState,
+    resolved_name: String,
+    call_params: Value,
+    call_meta: Option<Value>,
+    action: ToolMeta,
+) -> Result<rmcp::model::CreateTaskResult, String> {
+    let state = state.clone();
+    // Keep admission and scheduling together if the initiating transport
+    // drops while the persistence worker is writing the initial job.
+    tokio::spawn(async move {
+        let jobs = state.jobs.clone();
+        let name = resolved_name.clone();
+        let output = output_target_from_arguments(&call_params);
+        let (task_id, job) =
+            tokio::task::spawn_blocking(move || jobs.create_mcp_task(name, output))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| {
+                    tracing::warn!(%error, "could not persist MCP task");
+                    "Could not create MCP task".to_string()
+                })?;
+        let task =
+            crate::stateless::tasks::project_task(task_id, &job, rmcp::model::TaskStatus::Working);
+        spawn_async_registry_dispatch(
+            &state,
+            AsyncExecutionRequest {
+                job_id: job.id,
+                cancel_token: job.cancel_token,
+                resolved_name,
+                call_params,
+                call_meta,
+                thread_affinity: action.thread_affinity,
+                enforce_thread_affinity: action.enforce_thread_affinity,
+                timeout_hint_secs: action.timeout_hint_secs,
+                task_action: Some(action),
+            },
+        );
+        Ok(rmcp::model::CreateTaskResult::new(task))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -433,6 +515,8 @@ mod timeout_cancellation_tests {
                 thread_affinity: dcc_mcp_models::ThreadAffinity::Any,
                 enforce_thread_affinity: false,
                 timeout_hint_secs: None,
+                #[cfg(feature = "mcp-2026-07-28")]
+                task_action: None,
             },
         )
         .await;

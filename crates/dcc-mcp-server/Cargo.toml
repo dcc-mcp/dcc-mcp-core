@@ -71,10 +71,10 @@ sentry = { version = "0.39", default-features = false, features = [
 default = ["server", "gateway-auto", "gateway-daemon", "admin", "sentry"]
 
 # Per-DCC MCP HTTP server (mandatory for the default `dcc-mcp-server`
-# entry point). Currently a marker feature; opting it out leaves only
+# entry point), including the stateless MCP 2026-07-28 protocol. Opting out leaves only
 # the gateway daemon subcommand available, which is useful for the
 # slim `dcc-mcp-server gateway` deployment topology.
-server = []
+server = ["dcc-mcp-http/mcp-2026-07-28"]
 
 # Embedded auto-gateway: first-wins election on the well-known gateway
 # port, admin UI on the elected gateway, sidecar gateway failover,

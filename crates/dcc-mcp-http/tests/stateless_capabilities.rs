@@ -62,7 +62,7 @@ async fn http_capabilities_match_provider_support_without_changing_legacy() {
             #[cfg(feature = "mcp-2026-07-28")]
             {
                 let discovery = request(&client, &url, "server/discover", json!({}), true).await;
-                let mut expected = json!({"tools": {"listChanged": false}});
+                let mut expected = json!({"tools": {"listChanged": false}, "extensions": {"io.modelcontextprotocol/tasks": {}}});
                 if enable_resources {
                     expected["resources"] = json!({"subscribe": false, "listChanged": false});
                     // The skills extension is served over the Resources
@@ -70,8 +70,8 @@ async fn http_capabilities_match_provider_support_without_changing_legacy() {
                     // advertises the extension. It is implemented, so this
                     // "advertises only implemented capabilities" contract
                     // must list it.
-                    expected["extensions"] =
-                        json!({"io.modelcontextprotocol/skills": {"directoryRead": true}});
+                    expected["extensions"]["io.modelcontextprotocol/skills"] =
+                        json!({"directoryRead": true});
                 }
                 if enable_prompts {
                     expected["prompts"] = json!({"listChanged": false});

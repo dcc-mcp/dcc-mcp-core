@@ -22,13 +22,13 @@ use tracing::debug;
 use dcc_mcp_jsonrpc::{
     DiscoverResult, JsonRpcRequest, JsonRpcResponse, PromptsCapability, ResourcesCapability,
     SUPPORTED_MODERN_PROTOCOL_VERSIONS, ServerExtensionsCapability, ServerInfo,
-    SkillsExtensionCapability, StatelessServerCapabilities, ToolsCapability,
+    SkillsExtensionCapability, StatelessServerCapabilities, TasksCapability, ToolsCapability,
     complete_modern_result, error_codes,
 };
 
 use crate::mcp_tool_list_builder::{assemble_modern_tool_list_arc, slice_tools_slice};
 use crate::rmcp_registry_context::RegistryContext;
-use crate::rmcp_tool_call_dispatch::dispatch_rmcp_tool_call;
+use crate::rmcp_tool_call_dispatch::{ToolCallReply, dispatch_tool_call};
 use crate::server_state::ServerState;
 
 use super::meta::RequestMeta;
@@ -134,11 +134,15 @@ impl StatelessMcpService {
         }
         let req = &business_request;
 
+        let tasks_negotiated = super::tasks::negotiated(&metadata);
         let mut response = match req.method.as_str() {
             "server/discover" => self.handle_discover(id),
             "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
             "tools/list" => self.handle_tools_list(id, req).await,
-            "tools/call" => self.handle_tools_call(id, req).await,
+            "tools/call" => self.handle_tools_call(id, req, tasks_negotiated).await,
+            "tasks/get" | "tasks/update" | "tasks/cancel" => {
+                super::tasks::handle_request(&self.state, req, id, tasks_negotiated)
+            }
             "skills/list" | "skills/get" | "resources/directory/read" => {
                 if !super::skills::extension_enabled(&self.state) {
                     return StatelessDispatchOutcome::MethodNotFound(
@@ -255,6 +259,16 @@ impl StatelessMcpService {
                 name: self.state.server_name.clone(),
                 version: self.state.server_version.clone(),
             };
+            // Only the typed Tasks reply from tools/call can emit this discriminator.
+            if req.method == "tools/call" && result.get("resultType") == Some(&json!("task")) {
+                result.insert(
+                    "_meta".into(),
+                    json!({
+                        dcc_mcp_jsonrpc::SERVER_INFO_META_KEY: server_info,
+                    }),
+                );
+                return StatelessDispatchOutcome::Response(response);
+            }
             if let Err(message) = complete_modern_result(&req.method, result, &server_info) {
                 return StatelessDispatchOutcome::Response(
                     serde_json::to_value(JsonRpcResponse::internal_error(req.id.clone(), message))
@@ -299,7 +313,6 @@ impl StatelessMcpService {
             && (self.registry_context.resource_provider.is_some() || skills_extension);
         StatelessServerCapabilities {
             // Stateless requests do not provide a subscription stream.
-            // The Tasks extension is not implemented by this service.
             tools: Some(ToolsCapability {
                 list_changed: false,
             }),
@@ -320,8 +333,9 @@ impl StatelessMcpService {
             } else {
                 None
             },
-            extensions: skills_extension.then_some(ServerExtensionsCapability {
-                skills: Some(SkillsExtensionCapability {
+            extensions: Some(ServerExtensionsCapability {
+                tasks: Some(TasksCapability::default()),
+                skills: skills_extension.then_some(SkillsExtensionCapability {
                     // `resources/directory/read` is implemented for every
                     // directory inside a served skill, so it is declared.
                     directory_read: true,
@@ -355,7 +369,12 @@ impl StatelessMcpService {
     }
 
     /// `tools/call` — routes to the existing dispatch pipeline (zero registry changes).
-    async fn handle_tools_call(&self, id: Value, req: &JsonRpcRequest) -> Value {
+    async fn handle_tools_call(
+        &self,
+        id: Value,
+        req: &JsonRpcRequest,
+        tasks_negotiated: bool,
+    ) -> Value {
         let params = match req.params.as_ref() {
             Some(p) => p,
             None => {
@@ -399,18 +418,26 @@ impl StatelessMcpService {
         debug!(tool = %tool_name, "stateless: tools/call");
 
         // Stateless path: no session_id.
-        let dispatch_result = dispatch_rmcp_tool_call(
+        let dispatch_result = dispatch_tool_call(
             &self.state,
             &self.registry_context,
             None,
             &tool_name,
             arguments,
             call_meta.as_ref(),
+            tasks_negotiated,
         )
         .await;
 
         match dispatch_result {
-            Ok(result) => {
+            Ok(ToolCallReply::Task(Ok(task))) => {
+                json!({"jsonrpc": "2.0", "id": id, "result": task})
+            }
+            Ok(ToolCallReply::Task(Err(message))) => {
+                serde_json::to_value(JsonRpcResponse::internal_error(Some(id), message))
+                    .expect("task admission error is serializable")
+            }
+            Ok(ToolCallReply::Complete(result)) => {
                 let result_value = serde_json::to_value(&result)
                     .unwrap_or_else(|_| json!({"isError": true, "content": []}));
                 json!({"jsonrpc": "2.0", "id": id, "result": result_value})
@@ -428,6 +455,7 @@ impl StatelessMcpService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rmcp_tool_call_dispatch::dispatch_rmcp_tool_call;
 
     use std::sync::Arc;
 
@@ -446,6 +474,7 @@ mod tests {
         ));
         let state = ServerState::builder(registry, dispatcher, catalog).build();
         let registry_context = Arc::new(RegistryContext {
+            skill_provider: None,
             resource_provider: None,
             prompt_provider: None,
             readiness: Arc::new(StaticReadiness::fully_ready()),
@@ -529,7 +558,7 @@ mod tests {
 
                 assert_eq!(
                     resp["result"]["capabilities"],
-                    json!({"tools": {"listChanged": false}}),
+                    json!({"tools": {"listChanged": false}, "extensions": {"io.modelcontextprotocol/tasks": {}}}),
                     "resources={enable_resources}, prompts={enable_prompts}"
                 );
             }
@@ -559,7 +588,12 @@ mod tests {
         let resp = svc.handle_request(&req).await.expect("has id");
         let capabilities = &resp["result"]["capabilities"];
 
-        assert!(capabilities.get("extensions").is_none(), "{capabilities}");
+        assert!(
+            capabilities["extensions"]
+                .get("io.modelcontextprotocol/skills")
+                .is_none(),
+            "{capabilities}"
+        );
         assert!(capabilities.get("resources").is_none(), "{capabilities}");
     }
 
@@ -576,8 +610,6 @@ mod tests {
             "skills/get",
             "prompts/get",
             "subscriptions/listen",
-            "tasks/get",
-            "tasks/cancel",
         ] {
             let req = make_request(method, json!(method), Some(json!({})));
             let resp = svc.handle_request(&req).await.expect("has id");
