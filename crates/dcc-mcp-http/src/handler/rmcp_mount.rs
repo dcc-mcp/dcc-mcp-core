@@ -204,10 +204,7 @@ async fn dispatch_request(
             ) {
                 Ok(InboundRoute::Modern(request)) => {
                     if request.id.is_none() {
-                        return Ok(Response::builder()
-                            .status(StatusCode::ACCEPTED)
-                            .body(Body::empty())
-                            .expect("valid notification acknowledgement"));
+                        return Ok(empty_response(StatusCode::ACCEPTED));
                     }
                     if request.method == "initialize" {
                         return Ok(json_response(
@@ -245,6 +242,15 @@ async fn dispatch_request(
                         .or_insert(HeaderValue::from_static("2026-07-28"));
                     return Ok(response);
                 }
+                Ok(InboundRoute::Legacy)
+                    if parsed.is_array()
+                        && version.as_deref().is_some_and(|rev| rev >= "2026-07-28") =>
+                {
+                    return Ok(json_response(
+                        JsonRpcResponse::invalid_request(),
+                        StatusCode::BAD_REQUEST,
+                    ));
+                }
                 Ok(InboundRoute::Legacy) => {}
                 Err(error) => return Ok(json_response(*error, StatusCode::BAD_REQUEST)),
             }
@@ -256,6 +262,19 @@ async fn dispatch_request(
                 JsonRpcResponse::parse_error(),
                 StatusCode::BAD_REQUEST,
             ));
+        }
+    }
+
+    if let Some(message) = &parsed {
+        // The previous RMCP mount acknowledged legacy client replies without
+        // dispatch and rejected legacy batches with HTTP 415.
+        if message.get("method").is_none()
+            && (message.get("result").is_some() || message.get("error").is_some())
+        {
+            return Ok(empty_response(StatusCode::ACCEPTED));
+        }
+        if message.is_array() {
+            return Ok(empty_response(StatusCode::UNSUPPORTED_MEDIA_TYPE));
         }
     }
 
@@ -279,6 +298,13 @@ async fn dispatch_request(
         );
     }
     Ok(response)
+}
+
+fn empty_response(status: StatusCode) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .body(Body::empty())
+        .expect("valid empty MCP HTTP response")
 }
 
 async fn normalize_legacy_initialize_response(

@@ -91,6 +91,7 @@ impl DccMcpHandler {
     /// Validate DCC parameters that SDK decoding can otherwise drop or treat
     /// as an unknown method. Unavailable providers still use SDK dispatch.
     #[cfg(feature = "mcp-2026-07-28")]
+    #[must_use]
     pub fn modern_parameter_error(
         &self,
         request: &dcc_mcp_jsonrpc::JsonRpcRequest,
