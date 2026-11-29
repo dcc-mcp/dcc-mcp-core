@@ -109,7 +109,7 @@ Standard headers on modern `POST` requests:
 |--------|----------|------|
 | `MCP-Protocol-Version` | Yes | Must match the `_meta` version claim |
 | `Mcp-Method` | Yes | Must match the JSON-RPC `method` |
-| `Mcp-Name` | Conditional | Required for `tools/call` and `prompts/get` (mirrors `params.name`) and `resources/read` (mirrors `params.uri`); must match the body field |
+| `Mcp-Name` | Conditional | Mirrors `params.name` for `tools/call` and `prompts/get`, `params.uri` for `resources/read`, and `params.taskId` for `tasks/get`, `tasks/update`, and `tasks/cancel` |
 | `Mcp-Param-*` | Conditional | Schema-driven parameter mirroring and validation, per [ADR-035](../adr/035-schema-driven-parameter-headers.md) |
 
 A header-only opt-in is not enough: the ingress classifier is body-primary and
@@ -399,4 +399,4 @@ are separate work.
 - [Capabilities](capabilities.md)
 - [Protocols](protocols.md) and [transport layer](transport.md)
 - [Adapter compatibility matrix](adapter-compatibility-matrix.md)
-- [MCP 2026-07-28 release candidate](https://blog.modelcontextprotocol.io/posts/2026-07-28-release-candidate/)
+- [MCP 2026-07-28 specification release](https://blog.modelcontextprotocol.io/posts/2026-07-28/)

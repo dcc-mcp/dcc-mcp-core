@@ -120,6 +120,53 @@ impl DccMcpHandler {
         })
     }
 
+    /// Validate DCC parameters that SDK decoding can otherwise drop or treat
+    /// as an unknown method. Unavailable providers still use SDK dispatch.
+    #[cfg(feature = "mcp-2026-07-28")]
+    pub fn modern_parameter_error(
+        &self,
+        request: &dcc_mcp_jsonrpc::JsonRpcRequest,
+    ) -> Option<dcc_mcp_jsonrpc::JsonRpcResponse> {
+        let id = request.id.as_ref()?;
+        if let Some(error) = dcc_mcp_jsonrpc::modern_tool_call_parameter_error(request) {
+            return Some(error);
+        }
+        let resources = self.resources_provider().is_some() || self.skills_provider().is_some();
+        let prompts = self.prompts_provider().is_some();
+        let skills = self.skills_provider().is_some();
+        let params = request.params.as_ref();
+        let field = |name| params.and_then(|params| params.get(name));
+        let empty = |name| {
+            field(name)
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+        };
+        let invalid = match request.method.as_str() {
+            "resources/read" if resources => empty("uri"),
+            "skills/get" if skills => empty("uri"),
+            "prompts/get" if prompts => {
+                empty("name")
+                    || field("arguments").is_some_and(|args| {
+                        args.as_object()
+                            .is_none_or(|args| args.values().any(|v| !v.is_string()))
+                    })
+            }
+            "resources/list" if resources => invalid_pagination_shape(params),
+            "prompts/list" if prompts => invalid_pagination_shape(params),
+            "skills/list" if skills => invalid_pagination_shape(params),
+            "resources/directory/read" if skills => {
+                empty("uri") || invalid_pagination_shape(params)
+            }
+            _ => false,
+        };
+        invalid.then(|| {
+            dcc_mcp_jsonrpc::JsonRpcResponse::invalid_params(
+                Some(id.clone()),
+                "Invalid or missing provider parameters",
+            )
+        })
+    }
+
     fn server_info(&self, meta: &mut Option<MetaObject>, context: &RequestContext<RoleServer>) {
         if is_modern(context) {
             meta.get_or_insert_default().entry(dcc_mcp_jsonrpc::SERVER_INFO_META_KEY)
@@ -587,6 +634,13 @@ impl ServerHandler for DccMcpHandler {
                             None,
                         )
                     })?
+                    .map_err(|error| match error {
+                        ProviderError::NotFound(_) => McpError::invalid_params(
+                            "Skill file not found; use resources/directory/read for directories",
+                            None,
+                        ),
+                        error => provider_error_to_mcp(&error, modern),
+                    })
             } else if let Some(provider) = self.resources_provider_arc() {
                 if modern && uri.trim().is_empty() {
                     return Err(McpError::invalid_params("Resource URI is empty", None));
@@ -602,14 +656,13 @@ impl ServerHandler for DccMcpHandler {
                     })?
                     .map_err(|e| {
                         warn!(uri = %uri_for_log, error = %e, "rmcp: resource read failed");
-                        e
+                        provider_error_to_mcp(&e, modern)
                     })
             } else if self.skills_provider().is_some() {
                 return Err(McpError::invalid_params("Resource not found", None));
             } else {
                 return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
-            }
-            .map_err(|error| provider_error_to_mcp(&error, modern))?;
+            }?;
             let mut result = rmcp_adapter::read_result_to_rmcp(&result);
             self.server_info(&mut result.meta, &context);
             Ok(result.into())
@@ -941,6 +994,16 @@ fn logging_level_to_session(level: LoggingLevel) -> SessionLogLevel {
     }
 }
 
+#[cfg(feature = "mcp-2026-07-28")]
+fn invalid_pagination_shape(params: Option<&Value>) -> bool {
+    params.is_some_and(|params| {
+        !params.is_object()
+            || params
+                .get("cursor")
+                .is_some_and(|cursor| !cursor.is_string())
+    })
+}
+
 /// Convert a [`ProviderError`] to an rmcp [`McpError`].
 fn provider_error_to_mcp(e: &ProviderError, modern: bool) -> McpError {
     if modern {
@@ -948,11 +1011,9 @@ fn provider_error_to_mcp(e: &ProviderError, modern: bool) -> McpError {
             ProviderError::NotFound(_) => {
                 McpError::invalid_params("Resource, skill or prompt not found", None)
             }
-            ProviderError::NotEnabled(_) => McpError::new(
-                ErrorCode(RESOURCE_NOT_ENABLED_ERROR as i32),
-                "Requested provider resource is not enabled",
-                None,
-            ),
+            ProviderError::NotEnabled(_) => {
+                McpError::invalid_params("Requested provider resource is not enabled", None)
+            }
             ProviderError::MissingArg(_) => {
                 McpError::invalid_params("Invalid or missing provider parameters", None)
             }

@@ -39,7 +39,7 @@ pub fn encode_mcp_header_value(value: &str) -> String {
 }
 
 /// The standard name table is shared by validation and opt-in producers.
-/// Task rows describe header syntax, not support for those removed methods.
+/// Task methods mirror the task identifier when the extension is available.
 pub fn mcp_name_source<'a>(
     method: &str,
     params: Option<&'a Value>,

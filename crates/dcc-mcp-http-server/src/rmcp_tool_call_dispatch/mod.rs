@@ -29,7 +29,6 @@ use crate::rmcp_registry_context::RegistryContext;
 use crate::rmcp_tool_call_async::{async_dispatch_config, dispatch_async_registry_tool};
 use crate::server_state::ServerState;
 
-use adapter_jobs::attach_direct_adapter_job_contract;
 use handlers::{
     handle_activate_tool_group, handle_deactivate_tool_group, handle_deregister_tool_dynamic,
     handle_describe_action, handle_get_skill_info, handle_jobs_cleanup, handle_jobs_get_status,
@@ -37,9 +36,11 @@ use handlers::{
     handle_list_roots, handle_list_skills, handle_load_skill, handle_register_tool_dynamic,
     handle_search_skills, handle_search_tools, handle_unload_skill, route_dynamic_execution,
 };
+#[cfg(feature = "mcp-2026-07-28")]
+pub(crate) use helpers::project_mcp_task_result;
 use helpers::{
-    attach_next_tools_meta, capability_gate_result, dispatch_err_result, dispatch_json_result,
-    handle_stub_tool, readiness_gate_result, resolve_action_name,
+    capability_gate_result, handle_stub_tool, project_registry_result, readiness_gate_result,
+    resolve_action_name,
 };
 use thread_route::execute_threaded_dispatch;
 
@@ -310,45 +311,9 @@ async fn dispatch_registry_tool(
     )))
 }
 
-fn project_registry_result(
-    state: &ServerState,
-    name: &str,
-    action: &dcc_mcp_actions::registry::ToolMeta,
-    output: Result<Value, String>,
-) -> CallToolResult {
-    let mut result = match output {
-        Ok(mut output) => {
-            attach_direct_adapter_job_contract(state, action, &mut output);
-            dispatch_json_result(output)
-        }
-        Err(error) => dispatch_err_result(name, error),
-    };
-    attach_next_tools_meta(&mut result, &action.next_tools);
-    result
-}
-
-#[cfg(feature = "mcp-2026-07-28")]
-pub(crate) fn project_mcp_task_result(
-    state: &ServerState,
-    name: &str,
-    action: &dcc_mcp_actions::registry::ToolMeta,
-    output: Result<Value, String>,
-) -> Result<Value, String> {
-    let result = project_registry_result(state, name, action, output);
-    let mut value = serde_json::to_value(result).map_err(|error| error.to_string())?;
-    let server_info = dcc_mcp_jsonrpc::ServerInfo {
-        name: state.server_name.clone(),
-        version: state.server_version.clone(),
-    };
-    let payload = value
-        .as_object_mut()
-        .ok_or("Unexpected tool result shape")?;
-    dcc_mcp_jsonrpc::complete_modern_result("tools/call", payload, &server_info)?;
-    Ok(value)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::helpers::{dispatch_err_result, dispatch_json_result};
     use super::*;
 
     use std::sync::Arc;
