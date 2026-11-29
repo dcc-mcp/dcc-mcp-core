@@ -205,8 +205,9 @@ pub(crate) struct JsonRpcRequest {
 }
 
 /// `POST /mcp` — gateway's own MCP endpoint (facade over every live DCC).
-pub async fn handle_gateway_mcp(
+pub(crate) async fn handle_gateway_mcp(
     State(gs): State<GatewayState>,
+    axum::Extension(service): axum::Extension<super::modern_mcp::GatewayMcpService>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -234,7 +235,9 @@ pub async fn handle_gateway_mcp(
         }
     };
 
-    if let Some(response) = super::modern_mcp::dispatch(&gs, &headers, &body_value).await {
+    if let Some(response) =
+        super::modern_mcp::dispatch(service, &headers, &body_value, body.clone()).await
+    {
         log_gateway_mcp_slow_dispatch(dispatch_started, "stateless");
         return response;
     }

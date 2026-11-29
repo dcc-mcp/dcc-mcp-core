@@ -43,6 +43,22 @@ The default legacy protocol version is `2025-11-25` and
 `2025-06-18` and `2025-03-26`. The CLI MCP client keeps its legacy default,
 and regular `dccmcp` commands continue to use the gateway REST API.
 
+## Client entry points
+
+| Entry point | Contract |
+| --- | --- |
+| Agent Skill and `dccmcp` | The CLI uses gateway REST for discovery and execution. Existing Skill files, tool slugs, and `next_step` flows use the same catalog and dispatcher. |
+| MCP clients | The gateway and per-DCC server use RMCP for version `2026-07-28`. Legacy MCP clients can still initialize and call tools. The gateway routes Skills and Tasks through a selected instance. |
+| HTTP and OpenAPI clients | `/v1/openapi.json` documents the gateway REST contract, including `/v1/search`, `/v1/describe`, and `/v1/call`. |
+
+The SDK owns modern MCP transport negotiation and result framing. The gateway
+and per-DCC service enforce project tool-schema and ingress constraints before
+dispatch. Stateless MCP removes the initialization round trip for modern MCP
+clients. CLI and OpenAPI calls already use request-scoped REST. Search ranking,
+index freshness, tool execution, and host latency remain properties of the
+shared services. Protocol migration alone provides no measured improvement in
+those areas.
+
 ## Breaking changes
 
 ### `initialize` / `initialized` handshake is removed

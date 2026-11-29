@@ -1078,6 +1078,7 @@ async fn modern_gateway_endpoint_discovers_and_calls_without_a_session() {
             "response_format": "toon",
         });
         let mut request = Request::post("/mcp")
+            .header("Host", "127.0.0.1")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
             .header("Mcp-Protocol-Version", "2026-07-28")

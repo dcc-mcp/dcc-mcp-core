@@ -53,6 +53,10 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 rmcp = { workspace = true }
 
 [dev-dependencies]
+bytes = "1"
+http.workspace = true
+http-body-util = "0.1"
+tower = { workspace = true, features = ["util"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 

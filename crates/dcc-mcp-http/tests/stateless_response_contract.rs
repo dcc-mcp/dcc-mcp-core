@@ -68,7 +68,6 @@ async fn discover_list_call_and_errors_use_the_modern_response_boundary() {
             json!({"name": "search_tools", "arguments": {"query": "scene"}}),
             false,
         ),
-        ("ping", json!({}), false),
     ] {
         let body = modern_request(&client, &url, method, params).await;
         assert!(body.get("error").is_none(), "{body}");

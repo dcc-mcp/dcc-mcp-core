@@ -25,6 +25,7 @@ dcc-mcp-gateway-ensure = { workspace = true }
 dcc-mcp-paths = { workspace = true }
 dcc-mcp-jsonrpc = { workspace = true }
 dcc-mcp-client = { workspace = true }
+rmcp.workspace = true
 dcc-mcp-naming = { workspace = true }
 dcc-mcp-transport = { workspace = true }
 dcc-mcp-telemetry = { workspace = true, optional = true }
