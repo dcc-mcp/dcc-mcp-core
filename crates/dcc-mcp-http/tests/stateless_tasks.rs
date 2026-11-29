@@ -47,9 +47,16 @@ async fn send(
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let expected = if method.starts_with("tasks/") && !tasks {
+        reqwest::StatusCode::BAD_REQUEST
+    } else {
+        reqwest::StatusCode::OK
+    };
+    let status = response.status();
     assert!(response.headers().get("Mcp-Session-Id").is_none());
-    response.json().await.unwrap()
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, expected, "{method}: {body}");
+    body
 }
 
 #[cfg(feature = "job-persist-sqlite")]

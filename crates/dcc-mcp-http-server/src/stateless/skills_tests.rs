@@ -14,9 +14,9 @@ use dcc_mcp_skill_rest::StaticReadiness;
 use dcc_mcp_skills::{SkillCatalog, skill_content as content};
 use serde_json::{Value, json};
 
+use super::service::StatelessMcpService;
 use crate::rmcp_registry_context::RegistryContext;
 use crate::server_state::ServerState;
-use crate::stateless::StatelessMcpService;
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
 

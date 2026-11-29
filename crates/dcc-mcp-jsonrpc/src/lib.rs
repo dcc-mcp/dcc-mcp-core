@@ -377,3 +377,5 @@ mod tests {
         );
     }
 }
+
+pub use inbound::modern_tool_call_parameter_error;

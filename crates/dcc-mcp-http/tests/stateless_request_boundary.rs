@@ -68,6 +68,7 @@ async fn configured_request_body_limit_covers_mcp_and_honors_larger_values() {
                 let modern = modern::request("tools/list", json!({"padding":""}));
                 let response = client
                     .post(&url)
+                    .header("Accept", "application/json, text/event-stream")
                     .header("Content-Type", "application/json")
                     .header("MCP-Protocol-Version", "2026-07-28")
                     .header("Mcp-Method", "tools/list")
@@ -233,6 +234,7 @@ mod modern {
         // JSON-RPC method. It stays HTTP 200 with isError=true.
         let response = client
             .post(&url)
+            .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2026-07-28")
             .header("Mcp-Method", "tools/call")
             .header("Mcp-Name", "missing-fixture-tool")

@@ -1,21 +1,11 @@
 //! MCP Tasks transport backed by the existing DCC job lifecycle.
 
 use dcc_mcp_job::job::{Job, JobStatus};
-use dcc_mcp_jsonrpc::{JsonRpcRequest, JsonRpcResponse, error_codes};
-use rmcp::model::{
-    CancelTaskParams, DetailedTask, GetTaskParams, GetTaskResult, Task, TaskAckResult, TaskPayload,
-    TaskStatus, UpdateTaskParams,
-};
+use dcc_mcp_jsonrpc::error_codes;
+use rmcp::model::{DetailedTask, GetTaskResult, Task, TaskPayload, TaskStatus};
 use serde_json::{Map, Value, json};
 
 use crate::server_state::ServerState;
-
-pub(super) fn negotiated(meta: &super::meta::RequestMeta) -> bool {
-    meta.client_capabilities
-        .get("extensions")
-        .and_then(|extensions| extensions.get(rmcp::model::TASKS_EXTENSION_ID))
-        .is_some_and(Value::is_object)
-}
 
 pub(crate) fn project_task(task_id: String, job: &Job, status: TaskStatus) -> Task {
     let task = Task::new(
@@ -59,57 +49,33 @@ fn task_failure(message: &str) -> TaskPayload {
     TaskPayload::Failed { error }
 }
 
-pub(super) fn handle_request(
-    state: &ServerState,
-    req: &JsonRpcRequest,
-    id: Value,
-    negotiated: bool,
-) -> Value {
-    if !negotiated {
-        return serde_json::to_value(JsonRpcResponse::missing_required_client_capability(
-            Some(id),
-            json!({"extensions": {rmcp::model::TASKS_EXTENSION_ID: {}}}),
-        ))
-        .expect("missing task capability error is serializable");
-    }
-
-    let params = req.params.clone().unwrap_or(Value::Null);
-    let task_id = match req.method.as_str() {
-        "tasks/get" => serde_json::from_value::<GetTaskParams>(params).map(|args| args.task_id),
-        "tasks/cancel" => {
-            serde_json::from_value::<CancelTaskParams>(params).map(|args| args.task_id)
-        }
-        "tasks/update" => {
-            serde_json::from_value::<UpdateTaskParams>(params).map(|args| args.task_id)
-        }
-        _ => unreachable!("only Tasks methods are routed to this handler"),
-    };
-    let Ok(task_id) = task_id else {
-        return invalid_params(id, "Invalid task parameters");
-    };
-    let Some(job) = state.jobs.get_mcp_task(&task_id) else {
-        return invalid_params(id, "Task not found");
-    };
-
-    let result = match req.method.as_str() {
-        "tasks/get" => {
-            serde_json::to_value(GetTaskResult::new(task_snapshot(task_id, &job.read())))
-        }
-        "tasks/cancel" => {
-            let job_id = job.read().id.clone();
-            state.jobs.cancel(&job_id);
-            serde_json::to_value(TaskAckResult::new())
-        }
-        // DCC jobs have no outstanding protocol input requests. The
-        // extension ignores responses for unknown or already-satisfied IDs.
-        _ => serde_json::to_value(TaskAckResult::new()),
-    }
-    .expect("task responses are serializable");
-
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+pub(crate) fn get(state: &ServerState, task_id: String) -> Result<GetTaskResult, rmcp::ErrorData> {
+    let job = state
+        .jobs
+        .get_mcp_task(&task_id)
+        .ok_or_else(task_not_found)?;
+    Ok(GetTaskResult::new(task_snapshot(task_id, &job.read())))
 }
 
-fn invalid_params(id: Value, message: &str) -> Value {
-    serde_json::to_value(JsonRpcResponse::invalid_params(Some(id), message))
-        .expect("invalid params error is serializable")
+pub(crate) fn cancel(state: &ServerState, task_id: &str) -> Result<(), rmcp::ErrorData> {
+    let job = state
+        .jobs
+        .get_mcp_task(task_id)
+        .ok_or_else(task_not_found)?;
+    let job_id = job.read().id.clone();
+    state.jobs.cancel(&job_id);
+    Ok(())
+}
+
+pub(crate) fn update(state: &ServerState, task_id: &str) -> Result<(), rmcp::ErrorData> {
+    // The DCC executor does not currently emit outstanding MCP input requests.
+    state
+        .jobs
+        .get_mcp_task(task_id)
+        .map(|_| ())
+        .ok_or_else(task_not_found)
+}
+
+fn task_not_found() -> rmcp::ErrorData {
+    rmcp::ErrorData::invalid_params("Task not found", None)
 }
