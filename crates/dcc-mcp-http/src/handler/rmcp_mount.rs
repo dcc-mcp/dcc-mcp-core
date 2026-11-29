@@ -26,8 +26,8 @@ use tower::ServiceExt;
 use tracing::info;
 
 use super::rmcp_providers_impl::{PromptRegistryProvider, ResourceRegistryProvider};
-use super::skill_provider::SkillCatalogProvider;
 use crate::handler::AppState;
+use dcc_mcp_http_server::skill_catalog_provider::SkillCatalogProvider;
 
 /// Attach the rmcp endpoint at `/mcp`.
 ///

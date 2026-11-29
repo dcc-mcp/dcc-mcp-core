@@ -41,6 +41,7 @@ pub mod rmcp_providers;
 pub mod rmcp_registry_context;
 pub mod rmcp_tool_call_async;
 pub mod rmcp_tool_call_dispatch;
+pub mod skill_catalog_provider;
 pub mod thread_routed_invoker;
 
 /// Stateless MCP service path for protocol version 2026-07-28 (ADR-010 Phase 1).

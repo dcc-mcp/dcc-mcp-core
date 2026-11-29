@@ -17,8 +17,8 @@ before reading `SKILL.md` and supporting files. [Official Skills extension](http
 If you start from the gateway, read `gateway://instances` and use the
 `mcp_url` of the session that owns the scene or document. Extension availability
 depends on the endpoint, build, and configuration. Native `dcc-mcp-core` Python
-wheels enable MCP `2026-07-28`. Custom builds need the corresponding Cargo
-feature. [MCP migration guide](mcp-2026-07-28-migration.md)
+wheels and default standalone server builds enable MCP `2026-07-28`.
+Custom builds without default features can enable it explicitly. [MCP migration guide](mcp-2026-07-28-migration.md)
 
 ## Discover and read a Skill
 

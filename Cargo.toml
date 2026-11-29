@@ -178,7 +178,7 @@ jsonwebtoken = { version = "10.3", default-features = false, features = ["rust_c
 
 # Official Rust MCP SDK (issue #985). Provides MCP Streamable HTTP transport
 # via modelcontextprotocol/rust-sdk.
-rmcp = { version = "3.4.1", features = ["transport-streamable-http-server"] }
+rmcp = { version = "3.12.0", features = ["transport-streamable-http-server"] }
 
 # Type-stub generation (opt-in via `stub-gen` feature). Used only by the
 # `stub_gen` binary target — never pulled into wheels or library consumers.

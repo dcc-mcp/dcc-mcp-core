@@ -78,6 +78,7 @@ python scripts/vrs_replay.py --base-url http://127.0.0.1:1 --dry-run --trace tes
 
 | File | Needs live DCC? | Purpose |
 |------|-----------------|--------|
+| `traces/gateway-mcp-2026.jsonl` | No | Stateless gateway discovery, tool listing, and workflow resource retrieval. |
 | `traces/gateway-smoke.jsonl` | No | `GET /v1/healthz` + browse `POST /v1/search`. |
 | `traces/core-1360-gateway-daemon-mode.jsonl` | No | `dcc-mcp-server gateway` daemon exposes gateway REST without a live DCC backend. |
 | `traces/core-1483-gateway-runtime-supervisor.jsonl` | No | Gateway daemon exposes `/v1/readyz` lifecycle and recovery-count fields while `/v1/instances` remains empty without a registered backend (PIP-483). |
