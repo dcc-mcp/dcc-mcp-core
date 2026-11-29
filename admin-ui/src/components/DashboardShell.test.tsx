@@ -8,7 +8,10 @@ import { NAVIGATION } from '../navigation';
 import { DashboardShell } from './DashboardShell';
 import { PanelSearchBar } from './PanelSearchBar';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 const props = {
   activePanel: 'discover' as const,
@@ -27,10 +30,16 @@ describe('DashboardShell', () => {
   it('keeps every deep link in four named groups and locates the current page', () => {
     render(<DashboardShell {...props}><h1>Skill library</h1></DashboardShell>);
     const navigation = screen.getByRole('navigation');
-    expect(within(navigation).getAllByRole('link')).toHaveLength(NAVIGATION.length);
-    expect(within(navigation).getAllByRole('heading')).toHaveLength(4);
+    expect(navigation).toHaveAccessibleName('Extensions');
     expect(within(navigation).getByRole('link', { name: 'Skills' })).toHaveAttribute('aria-current', 'page');
     expect(within(navigation).getByRole('link', { name: 'Marketplace' })).toHaveAttribute('href', '/admin?panel=discover&discoverTab=marketplace');
+    const links = ['Runtime', 'Extensions', 'Execution', 'Observability'].flatMap((group) => {
+      fireEvent.click(screen.getByRole('button', { name: group }));
+      expect(navigation).toHaveAccessibleName(group);
+      return within(navigation).getAllByRole('link');
+    });
+    expect(links).toHaveLength(NAVIGATION.length);
+    expect(new Set(links.map((link) => link.getAttribute('href'))).size).toBe(NAVIGATION.length);
     expect(within(navigation).getByRole('link', { name: 'Calls' })).toHaveAttribute('href', '/admin?panel=traces&tracesTab=calls');
     expect(screen.getByLabelText('Current page')).toHaveTextContent('ExtensionsSkills');
     expect(screen.getByRole('combobox', { name: 'Go to page' })).toHaveTextContent('Skills');
@@ -41,6 +50,7 @@ describe('DashboardShell', () => {
   it('preserves modified-link clicks while routing ordinary clicks inside the app', () => {
     const onNavigate = vi.fn();
     render(<DashboardShell {...props} onNavigate={onNavigate}>Content</DashboardShell>);
+    fireEvent.click(screen.getByRole('button', { name: 'Observability' }));
     const link = screen.getByRole('link', { name: 'Calls' });
     link.setAttribute('href', '#calls');
     fireEvent.click(link, { ctrlKey: true });
@@ -48,6 +58,23 @@ describe('DashboardShell', () => {
     expect(onNavigate).not.toHaveBeenCalled();
     fireEvent.click(link);
     expect(onNavigate).toHaveBeenCalledWith('traces', expect.objectContaining({ tracesTab: 'calls' }));
+  });
+
+  it('persists the collapsed navigation and expands the requested group from the rail', () => {
+    const { unmount } = render(<DashboardShell {...props}>Content</DashboardShell>);
+    const toggle = screen.getByRole('button', { name: 'Collapse sidebar' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    unmount();
+    render(<DashboardShell {...props}>Content</DashboardShell>);
+    expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Observability' }));
+    expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('navigation', { name: 'Observability' })).toBeVisible();
+    expect(screen.getByLabelText('Current page')).toHaveTextContent('ExtensionsSkills');
   });
 
   it('shows the nested workspace without losing its parent navigation state', () => {

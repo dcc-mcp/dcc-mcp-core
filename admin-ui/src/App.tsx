@@ -1346,6 +1346,24 @@ function App() {
       ].filter(Boolean).join(' ')
     : '';
 
+  const panelSearchBar = (
+    <PanelSearchBar
+      panel={activePanel}
+      discoverTab={discoverTab}
+      placeholder={listSearchPlaceholder}
+      value={listSearch}
+      ariaLabel={t('search.input.ariaLabel')}
+      meta={listSearchMeta}
+      showLatencyFilter={hasLatencyFilter}
+      slowOnly={slowOnly}
+      slowLabel={t('common.filter.slowOnly')}
+      allLabel={t('common.filter.allLatency')}
+      latencyTitle={latencyThresholdDetail}
+      onChange={setListSearch}
+      onToggleLatency={() => setSlowOnly((value) => !value)}
+    />
+  );
+
   return (
     <DashboardShell
       activePanel={activePanel}
@@ -1362,23 +1380,7 @@ function App() {
         <ThemeSelector mode={themeMode} onChange={changeTheme} t={t} />
       </>}
     >
-        {!['setup', 'health', 'debug', 'sessions', 'experiments', 'reliability', 'analytics', 'discover'].includes(activePanel) && (
-          <PanelSearchBar
-            panel={activePanel}
-            discoverTab={discoverTab}
-            placeholder={listSearchPlaceholder}
-            value={listSearch}
-            ariaLabel={t('search.input.ariaLabel')}
-            meta={listSearchMeta}
-            showLatencyFilter={hasLatencyFilter}
-            slowOnly={slowOnly}
-            slowLabel={t('common.filter.slowOnly')}
-            allLabel={t('common.filter.allLatency')}
-            latencyTitle={latencyThresholdDetail}
-            onChange={setListSearch}
-            onToggleLatency={() => setSlowOnly((value) => !value)}
-          />
-        )}
+        {!['setup', 'health', 'debug', 'sessions', 'experiments', 'reliability', 'analytics', 'discover', 'overview'].includes(activePanel) && panelSearchBar}
         {activePanel === 'setup' && (
           <section className="panel active setup-panel">
             <PanelHeader
@@ -1664,6 +1666,7 @@ function App() {
         {activePanel === 'overview' && (
           <OverviewPanel
             active={activePanel === 'overview'}
+            searchBar={panelSearchBar}
             overviewTab={overviewTab}
             onTabChange={(tab) => goToPanel('overview', { overviewTab: tab, replace: true })}
             stats={stats}

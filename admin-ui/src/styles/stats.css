@@ -176,3 +176,249 @@
   text-align: center;
   width: 100%;
 }
+
+.overview-panel {
+  container-type: inline-size;
+}
+
+.overview-toolbar {
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.overview-toolbar .overview-tabs {
+  border-bottom: 0;
+  margin-bottom: -1px;
+}
+
+.overview-toolbar .discover-tab {
+  min-height: 42px;
+  padding-inline: 12px;
+}
+
+.overview-toolbar .discover-tab.active {
+  font-weight: 620;
+}
+
+.overview-panel .status-bar {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.overview-panel .status-bar[role='alert'] {
+  color: var(--err);
+}
+
+.overview-panel .stats-hero {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  gap: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 20px;
+  overflow: hidden;
+}
+
+.overview-panel .hero-metric {
+  align-content: start;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  gap: 6px;
+  min-width: 0;
+  padding: 18px 20px;
+  transform: none;
+}
+
+.overview-panel .hero-metric + .hero-metric {
+  border-inline-start: 1px solid var(--border);
+}
+
+.overview-panel .hero-metric::before {
+  content: none;
+}
+
+.overview-panel .hero-label {
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.overview-panel .hero-metric .hero-value {
+  font-size: clamp(1.75rem, 3vw, 2.25rem);
+  font-weight: 650;
+  letter-spacing: -0.045em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.overview-panel .hero-detail {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.overview-activity {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 24px;
+}
+
+.overview-activity:has(> .chart-card) {
+  grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr);
+}
+
+.overview-activity > .chart-card {
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px;
+}
+
+.overview-panel .chart-title,
+.overview-issues-header h3 {
+  color: var(--foreground);
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+  text-transform: none;
+}
+
+.overview-activity .hourly-chart {
+  background: repeating-linear-gradient(
+    to top,
+    var(--border) 0 1px,
+    transparent 1px 25%
+  ) no-repeat left top / 100% calc(100% - 22px);
+  gap: clamp(3px, 0.55vw, 8px);
+  height: 168px;
+  margin-block: auto;
+  padding-top: 0;
+}
+
+.overview-activity .hour-bar {
+  background: var(--chart-4);
+  border-radius: 4px 4px 0 0;
+  min-height: 0;
+}
+
+.overview-activity .hour-col {
+  align-self: flex-start;
+  height: calc(100% - 22px);
+  position: relative;
+}
+
+.overview-activity .hour-tick {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  inset-block-start: 100%;
+  margin-top: 6px;
+  min-height: 16px;
+  position: absolute;
+}
+
+.overview-issues {
+  background: var(--card);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.overview-issues-header {
+  padding: 18px 20px 12px;
+}
+
+.overview-issue-list {
+  padding: 0 20px 4px;
+}
+
+.overview-issue {
+  align-items: center;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 6px 12px;
+  justify-content: space-between;
+  padding-block: 12px;
+}
+
+.overview-issue-main {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.overview-issue-main .badge {
+  flex: none;
+}
+
+.overview-issue h4 {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.overview-issue p {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.overview-issue > button {
+  color: var(--link);
+  flex-shrink: 0;
+}
+
+.overview-panel .metric-tile {
+  background: var(--card);
+}
+
+.overview-panel .stats-charts {
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+}
+
+.overview-panel .hbar-fill {
+  background: var(--chart-4);
+}
+
+@container (width < 720px) {
+  .overview-activity:has(> .chart-card) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (width < 580px) {
+  .overview-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 12px;
+  }
+
+  .overview-panel .stats-hero {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .overview-panel .hero-metric {
+    padding: 14px 16px;
+  }
+
+  .overview-panel .hero-metric:nth-child(odd) {
+    border-inline-start: 0;
+  }
+
+  .overview-panel .hero-metric:nth-child(n + 3) {
+    border-top: 1px solid var(--border);
+  }
+
+  .overview-issue {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

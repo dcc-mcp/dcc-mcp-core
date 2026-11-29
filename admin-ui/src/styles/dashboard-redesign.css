@@ -1,184 +1,11 @@
-/* Quiet control-plane styling. This file is loaded last so feature panels keep
-   their structure while sharing one visual language. */
-
-:root {
-  --background: #f2f5f2;
-  --foreground: #18231e;
-  --card: #fbfdfb;
-  --card-foreground: #18231e;
-  --popover: #ffffff;
-  --popover-foreground: #18231e;
-  --brand: #218861;
-  --brand-dark: #176b4c;
-  --brand-light: #4cad82;
-  --primary: #176b4c;
-  --primary-foreground: #ffffff;
-  --secondary: #e8efea;
-  --secondary-foreground: #203128;
-  --muted: #e8efea;
-  --muted-foreground: #66756d;
-  --text-secondary: #42544b;
-  --accent: #218861;
-  --accent-foreground: #ffffff;
-  --border: rgba(24, 35, 30, 0.11);
-  --input: rgba(24, 35, 30, 0.18);
-  --input-background: #eef3ef;
-  --ring: #45aa7c;
-  --sidebar: #e8eee9;
-  --sidebar-foreground: #18231e;
-  --sidebar-accent: #dce7df;
-  --sidebar-border: rgba(24, 35, 30, 0.1);
-  --sidebar-ring: #45aa7c;
-  --accent-soft: rgba(33, 136, 97, 0.1);
-  --accent-line: rgba(33, 136, 97, 0.34);
-  --shadow-sm: 0 1px 2px rgba(24, 35, 30, 0.04);
-  --shadow: 0 8px 24px rgba(24, 35, 30, 0.06);
-  --shadow-md: 0 14px 36px rgba(24, 35, 30, 0.09);
-  --nav-width: 232px;
-}
-
-:root.dark {
-  --background: #111815;
-  --foreground: #e7eee9;
-  --card: #17211c;
-  --card-foreground: #e7eee9;
-  --popover: #1c2921;
-  --popover-foreground: #e7eee9;
-  --brand: #45ba88;
-  --brand-dark: #5dcc98;
-  --brand-light: #7dd8ad;
-  --primary: #55c995;
-  --primary-foreground: #0c1711;
-  --secondary: #202d25;
-  --secondary-foreground: #e7eee9;
-  --muted: #1d2a22;
-  --muted-foreground: #9aaba1;
-  --text-secondary: #c5d2c9;
-  --accent: #55c995;
-  --accent-foreground: #0c1711;
-  --border: rgba(231, 238, 233, 0.1);
-  --input: rgba(231, 238, 233, 0.2);
-  --input-background: #1b271f;
-  --ring: #71d9aa;
-  --sidebar: #0e1512;
-  --sidebar-foreground: #e7eee9;
-  --sidebar-accent: #19271f;
-  --sidebar-border: rgba(231, 238, 233, 0.1);
-  --sidebar-ring: #71d9aa;
-  --accent-soft: rgba(85, 201, 149, 0.13);
-  --accent-line: rgba(85, 201, 149, 0.42);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
-  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.3);
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  letter-spacing: -0.006em;
-}
-
-.app-shell {
-  background: var(--background);
-}
-
-.side-rail {
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--sidebar) 86%, var(--brand) 14%), var(--sidebar) 18rem),
-    var(--sidebar);
-  flex-basis: var(--nav-width);
-}
-
-.brand-lockup {
-  gap: 8px;
-  padding: 20px 18px 18px;
-}
-
-.brand-logo {
-  width: 132px;
-}
-
-.brand-tag {
-  font-size: 11px;
-  letter-spacing: 0.075em;
-  text-transform: uppercase;
-}
-
-.brand-context {
-  align-items: center;
-  color: var(--muted-foreground);
-  display: inline-flex;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  gap: 7px;
-  letter-spacing: 0.055em;
-  margin-top: 4px;
-  text-transform: uppercase;
-}
-
-.brand-status-dot {
-  background: var(--brand-light);
-  border-radius: 50%;
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-light) 18%, transparent);
-  display: inline-block;
-  height: 6px;
-  width: 6px;
-}
-
-.nav-links {
-  gap: 16px;
-  padding: 20px 10px;
-}
-
-.nav-group {
-  gap: 3px;
-}
-
-.nav-section-title {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.11em;
-  margin-bottom: 7px;
-  padding-inline: 10px;
-  text-transform: uppercase;
-}
-
-.nav-link {
-  border-radius: 9px;
-  font-size: 13px;
-  gap: 10px;
-  min-height: 36px;
-  padding: 7px 10px;
-  position: relative;
-}
+/* Shared workspace styling, loaded after the feature styles. */
 
 .nav-link .nav-icon {
   color: var(--muted-foreground);
-  height: 15px;
-  width: 15px;
-}
-
-.nav-link:hover {
-  background: color-mix(in srgb, var(--sidebar-accent) 82%, var(--card) 18%);
-}
-
-.nav-link.active {
-  background: var(--card);
-  box-shadow: var(--shadow-sm), inset 3px 0 var(--primary);
-  color: var(--foreground);
 }
 
 .nav-link.active .nav-icon {
-  color: var(--primary);
-}
-
-.rail-footer {
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  padding: 14px 18px 16px;
-  text-transform: uppercase;
+  color: inherit;
 }
 
 .workspace {
@@ -186,34 +13,14 @@ body {
 }
 
 .workspace-bar {
-  background: color-mix(in srgb, var(--background) 88%, transparent);
-  backdrop-filter: blur(18px);
-  min-height: 64px;
-  padding: 12px 28px;
+  background: var(--background);
+  padding-inline: 28px;
   position: relative;
   z-index: 2;
 }
 
 .workspace-location {
-  gap: 9px;
-}
-
-.workspace-group {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.workspace-page {
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.workspace-location > span:last-child {
-  color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .workspace-preferences {
@@ -227,36 +34,27 @@ body {
 }
 
 .main-stage {
-  background:
-    radial-gradient(circle at 88% 0%, color-mix(in srgb, var(--accent-soft) 70%, transparent), transparent 28rem),
-    var(--background);
-  padding: 30px clamp(20px, 3vw, 48px) 52px;
+  padding: 32px clamp(24px, 3.2vw, 48px) 48px;
 }
 
 .panel {
-  animation: panel-enter 180ms ease-out both;
   margin: 0 auto;
-  max-width: 1680px;
-}
-
-@keyframes panel-enter {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  max-width: 1440px;
 }
 
 h2 {
-  font-size: clamp(1.5rem, 1.8vw, 1.8rem);
+  font-size: clamp(1.625rem, 2.4vw, 2rem);
   font-weight: 650;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.035em;
 }
 
 .panel-header {
   align-items: center;
-  margin-bottom: 20px;
+  margin-bottom: 24px;
 }
 
 .panel-meta {
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.55;
   max-width: 58rem;
 }
@@ -266,13 +64,11 @@ h2 {
 }
 
 .status-bar {
-  background: color-mix(in srgb, var(--muted) 76%, var(--card) 24%);
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent-line);
-  border-radius: 10px;
+  background: var(--muted);
+  border-radius: var(--radius);
   font-size: 12px;
-  margin-bottom: 18px;
-  padding: 9px 12px;
+  margin-bottom: 16px;
+  padding: 8px 12px;
 }
 
 .list-search-wrap {
@@ -324,7 +120,7 @@ h2 {
 .ide-card,
 .command-center,
 .command-center-aside {
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
 }
 
@@ -348,37 +144,21 @@ h2 {
   position: relative;
 }
 
-.metric-tile::before {
-  background: var(--border);
-  border-radius: 4px;
-  content: '';
-  height: 24px;
-  left: 0;
-  position: absolute;
-  top: 16px;
-  width: 3px;
-}
-
-.metric-tile.ok::before { background: var(--ok); }
-.metric-tile.warn::before { background: var(--warn); }
-.metric-tile.err::before { background: var(--err); }
-
-.metric-label,
-.hero-label {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+.metric-label {
+  font-size: 13px;
 }
 
 .metric-value {
-  font-size: 23px;
-  font-weight: 650;
-  letter-spacing: -0.035em;
+  font-size: 22px;
+  font-weight: 620;
+  letter-spacing: -0.025em;
 }
 
+.metric-tile.warn .metric-value { color: var(--warn); }
+.metric-tile.err .metric-value { color: var(--err); }
+
 .metric-detail {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -388,7 +168,7 @@ h2 {
 }
 
 .hero-metric {
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
   padding: 20px;
 }
@@ -405,11 +185,9 @@ table {
 
 th {
   background: color-mix(in srgb, var(--muted) 80%, var(--card) 20%);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  padding: 9px 10px;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 10px;
 }
 
 td {
@@ -426,7 +204,7 @@ tbody tr:hover td {
 
 .trace-list,
 .trace-detail-panel {
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
 }
 
 .trace-group {
@@ -625,11 +403,5 @@ tbody tr:hover td {
 
   .trace-item-route span {
     max-width: 9rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .panel {
-    animation: none;
   }
 }

@@ -4,5 +4,7 @@
   "app.mode": "Control plane",
   "navigate": "Go to page",
   "skipToContent": "Skip to content",
-  "currentPage": "Current page"
+  "currentPage": "Current page",
+  "collapseSidebar": "Collapse sidebar",
+  "expandSidebar": "Expand sidebar"
 }
