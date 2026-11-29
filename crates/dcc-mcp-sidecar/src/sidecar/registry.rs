@@ -305,6 +305,12 @@ pub(crate) fn build_service_entry(args: &SidecarArgs, registry_dir: &Path) -> Se
     if let Some(ref name) = args.display_name {
         entry.display_name = Some(name.clone());
     }
+    entry.version = args
+        .app_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(str::to_owned);
     if let Some(ref ver) = args.adapter_version {
         entry.adapter_version = Some(ver.clone());
         entry.adapter_dcc = Some(args.dcc.clone());

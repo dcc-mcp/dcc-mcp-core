@@ -55,6 +55,10 @@ pub struct SidecarArgs {
     #[arg(long, value_name = "TEXT")]
     pub display_name: Option<String>,
 
+    /// Host application version, separate from the adapter package version.
+    #[arg(long, env = "DCC_MCP_APP_VERSION", value_name = "VERSION")]
+    pub app_version: Option<String>,
+
     /// Adapter package version stamped onto the registry row
     /// (e.g. `dcc_mcp_maya = "0.3.0"`).
     #[arg(long, value_name = "SEMVER")]

@@ -27,6 +27,7 @@ fn guardian_test_args() -> SidecarArgs {
         registry_dir: None,
         instance_id: Some(Uuid::nil()),
         display_name: Some("Maya-Test".to_string()),
+        app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
         connect_timeout_secs: 2,
@@ -77,6 +78,48 @@ fn default_registry_dir_honours_env_var_override() {
 }
 
 #[test]
+fn sidecar_projects_the_host_version_from_the_cli_or_environment() {
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: SidecarArgs,
+    }
+
+    let _guard = EnvVarGuard::set("DCC_MCP_APP_VERSION", Some(" 2024 "));
+    let registry_dir = PathBuf::from("test-registry");
+    let base = [
+        "sidecar",
+        "--dcc",
+        "3dsmax",
+        "--host-rpc",
+        "qtserver://127.0.0.1:18765",
+        "--watch-pid",
+        "123",
+        "--adapter-version",
+        "0.2.19",
+    ];
+    for (flag, expected) in [
+        (None, Some("2024")),
+        (Some("2025"), Some("2025")),
+        (Some(" "), None),
+    ] {
+        let args = Cli::try_parse_from(
+            base.into_iter().chain(
+                flag.into_iter()
+                    .flat_map(|version| ["--app-version", version]),
+            ),
+        )
+        .unwrap()
+        .args;
+        let entry = build_service_entry(&args, &registry_dir);
+        assert_eq!(entry.version.as_deref(), expected);
+        assert_eq!(entry.adapter_version.as_deref(), Some("0.2.19"));
+    }
+}
+
+#[test]
 fn sidecar_service_entry_preserves_discovery_endpoint_metadata() {
     let registry_dir = PathBuf::from("/tmp/dcc-mcp-registry-test");
     let args = SidecarArgs {
@@ -86,6 +129,7 @@ fn sidecar_service_entry_preserves_discovery_endpoint_metadata() {
         registry_dir: None,
         instance_id: Some(Uuid::nil()),
         display_name: Some("Maya-Test".to_string()),
+        app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: Some("http://127.0.0.1:8765/mcp".to_string()),
         connect_timeout_secs: 2,
@@ -720,6 +764,7 @@ async fn ppid_watch_exits_on_parent_death() {
         registry_dir: Some(registry_dir.path().to_path_buf()),
         instance_id: Some(Uuid::new_v4()),
         display_name: Some("test-sidecar".to_string()),
+        app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
         connect_timeout_secs: 2,
@@ -805,6 +850,7 @@ async fn stub_host_rpc_is_unavailable_without_test_opt_in() {
         registry_dir: Some(registry_dir.path().to_path_buf()),
         instance_id: Some(pinned_uuid),
         display_name: Some("stub-sidecar".to_string()),
+        app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
         connect_timeout_secs: 1,
@@ -975,6 +1021,7 @@ async fn commandport_connects_to_fake_server() {
         registry_dir: Some(registry_dir.path().to_path_buf()),
         instance_id: Some(pinned_uuid),
         display_name: Some("test-maya".to_string()),
+        app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
         connect_timeout_secs: 2,
@@ -1114,6 +1161,7 @@ async fn commandport_sidecar_dispatches_tools_call_to_fake_server() {
         registry_dir: Some(registry_dir.path().to_path_buf()),
         instance_id: Some(pinned_uuid),
         display_name: Some("dispatch-maya".to_string()),
+        app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
         connect_timeout_secs: 2,
@@ -1245,6 +1293,7 @@ async fn sidecar_survives_failed_initial_connect() {
         registry_dir: Some(registry_dir.path().to_path_buf()),
         instance_id: Some(pinned_uuid),
         display_name: None,
+        app_version: None,
         adapter_version: None,
         discovery_mcp_url: None,
         // 300ms is plenty for ECONNREFUSED on Windows; bumps any
@@ -1390,6 +1439,7 @@ async fn sidecar_reconnects_when_host_rpc_appears_after_startup() {
         registry_dir: Some(registry_dir.path().to_path_buf()),
         instance_id: Some(pinned_uuid),
         display_name: Some("delayed-maya".to_string()),
+        app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
         connect_timeout_secs: 1,
