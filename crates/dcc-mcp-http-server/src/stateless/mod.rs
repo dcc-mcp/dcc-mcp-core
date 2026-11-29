@@ -34,5 +34,6 @@ mod param_headers;
 mod providers;
 mod service;
 mod skills;
+pub(crate) mod tasks;
 
 pub use service::{StatelessDispatchOutcome, StatelessMcpService};

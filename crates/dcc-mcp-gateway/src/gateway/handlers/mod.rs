@@ -30,6 +30,7 @@ mod lifecycle_impl;
 mod marketplace_ws;
 pub(crate) mod marketplace_ws_protocol;
 mod mcp_impl;
+mod modern_mcp;
 mod notification_impl;
 #[cfg(feature = "admin")]
 mod observability_openapi;
