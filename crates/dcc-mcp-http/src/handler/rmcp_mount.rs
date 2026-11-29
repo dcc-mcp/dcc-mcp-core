@@ -199,7 +199,6 @@ async fn dispatch_request(
                 SUPPORTED_MODERN_PROTOCOL_VERSIONS,
             ) {
                 Ok(InboundRoute::Modern(request)) => {
-                    parts.headers.remove(dcc_mcp_jsonrpc::MCP_SESSION_HEADER);
                     if request.method == "initialize" && request.id.is_some() {
                         return Ok(json_response(
                             JsonRpcResponse::method_not_found(request.id, "initialize"),
@@ -225,6 +224,7 @@ async fn dispatch_request(
                             },
                         ));
                     }
+                    parts.headers.remove(dcc_mcp_jsonrpc::MCP_SESSION_HEADER);
                     let mut response = service
                         .oneshot(Request::from_parts(parts, Body::from(body)))
                         .await?
