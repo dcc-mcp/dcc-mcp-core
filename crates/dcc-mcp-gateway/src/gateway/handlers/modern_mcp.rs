@@ -86,6 +86,9 @@ impl GatewayMcpHandler {
             json!({"name": self.0.server_name, "version": self.0.server_version}),
         );
         result["_meta"] = Value::Object(meta);
+        // Gateway business handlers also serve the legacy wire. Mark their
+        // successful reply before decoding it into the SDK's modern type.
+        result["resultType"] = json!("complete");
         serde_json::from_value(result).map_err(conversion_error)
     }
 }
