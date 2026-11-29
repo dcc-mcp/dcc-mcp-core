@@ -358,10 +358,10 @@ class DccServerOptions:
         server_name: Name reported in the MCP ``initialize`` response.
         server_version: Version reported in the MCP ``initialize`` response.
             ``None`` defaults to the installed ``dcc_mcp_core`` version.
-        instance_type: Runtime lifetime shape reported to discovery. Use
-            ``"gui"`` for a DCC-bound adapter and ``"standalone"`` for a
-            headless service whose own process is the complete lifetime. This
-            is independent from the tool execution/threading mode.
+        instance_type: Runtime type reported to discovery. Use ``"gui"`` for
+            a GUI host, ``"standalone"`` for a self-contained service, or
+            ``"headless-worker"`` for a registered background DCC worker.
+            This is independent from execution/threading and gateway startup.
         gateway: :class:`GatewayOptions` instance.
         observability: :class:`ObservabilityOptions` instance.
         diagnostics: :class:`DiagnosticsOptions` instance.
@@ -397,8 +397,8 @@ class DccServerOptions:
         if self.instance_type is None:
             return
         normalized = self.instance_type.strip().lower()
-        if normalized not in {"gui", "standalone"}:
-            raise ValueError("instance_type must be 'gui' or 'standalone'")
+        if normalized not in {"gui", "standalone", "headless-worker"}:
+            raise ValueError("instance_type must be 'gui', 'standalone', or 'headless-worker'")
         object.__setattr__(self, "instance_type", normalized)
 
     @classmethod

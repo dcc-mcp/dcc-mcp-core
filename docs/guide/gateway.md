@@ -422,7 +422,7 @@ cmd, env = build_gateway_daemon_command(
 ├─── Per-DCC Backend Registration ──────────────────────────────────────────────┤
 │  Maya @ :18812      Blender @ :18813      Houdini @ :18814                    │
 │  dcc_type: maya     dcc_type: blender    dcc_type: houdini                    │
-│  dcc_mcp_instance_type: gui / standalone                                     │
+│  dcc_mcp_instance_type: gui / standalone / headless-worker                   │
 │  dcc_mcp_server_version: core server binary version                           │
 │  gateway_runtime_mode: daemon-backed                                          │
 │  gateway_guardian_enabled: true                                               │
@@ -436,9 +436,10 @@ cmd, env = build_gateway_daemon_command(
 **Key invariants:**
 
 - Guardians from multiple DCC types share one `gateway-launch.lock` — at most one daemon spawn.
-- `ServiceEntry.version` remains the DCC application version. Core registration
-  paths publish `dcc_mcp_server_version` separately and classify the runtime as
-  `dcc_mcp_instance_type=gui|standalone` for Admin diagnostics.
+- `ServiceEntry.version` holds the DCC application version and
+  `dcc_mcp_server_version` holds the Core server version. Admin and the instance
+  API read the producer's `dcc_mcp_instance_type` tag. Missing or blank tags
+  display as `unknown` in Admin and remain `null` in the instance API.
 - `ServiceEntry.schema_version` owns the file-row contract. Missing versions
   are legacy schema 0, current writers emit schema 1, and a higher schema stops
   loading or mutation without quarantining or rewriting `services.json`.
@@ -818,7 +819,7 @@ ready yet — wait and re-probe, don't route calls to it.
 | `pid` / `service_pid` | `int \| null` | OS process ID of the registered service owner; for a sidecar this is the sidecar process |
 | `host_pid` / `dcc_pid` | `int \| null` | Explicitly bound DCC host PID; `null` for standalone services and embedded adapters whose owner sentinel already follows the DCC |
 | `host_bound` | `bool` | Whether the row has a separate required DCC host lifetime |
-| `instance_type` | `string \| null` | Adapter-declared `gui` or `standalone` runtime shape |
+| `instance_type` | `string \| null` | Producer-declared `gui`, `standalone`, or `headless-worker`. Future tags are preserved |
 | `session` | `string \| null` | DCC session identifier (e.g. `"untitled"`) |
 | `sidecar_pid` | `int \| null` | OS process ID of the sidecar process |
 | `supports_safe_stop` | `bool` | Whether the instance advertises a safe-stop endpoint |

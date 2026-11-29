@@ -29,9 +29,7 @@ use serde_json::Value;
 use crate::gateway::http_registration::{MCP_URL_METADATA_KEY, entry_mcp_url};
 use crate::gateway::instance_context::InstanceContext;
 use crate::gateway::state::GatewayState;
-use dcc_mcp_transport::discovery::types::{
-    INSTANCE_TYPE_METADATA_KEY, ServiceEntry, ServiceStatus,
-};
+use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceStatus};
 
 const DISPATCH_STATUS_METADATA_KEY: &str = "dispatch_status";
 const DISPATCH_READY_AT_UNIX_METADATA_KEY: &str = "dispatch_ready_at_unix";
@@ -46,8 +44,6 @@ const GATEWAY_RECOVERY_DRIVER_DAEMON_GUARDIAN: &str = "daemon_guardian";
 const GATEWAY_RECOVERY_DRIVER_EMBEDDED_ELECTION: &str = "embedded_election";
 const GATEWAY_RECOVERY_DRIVER_NONE: &str = "none";
 const REGISTRATION_REFRESH_MODE_FILE_REGISTRY_HEARTBEAT: &str = "file_registry_heartbeat";
-const ROLE_METADATA_KEY: &str = "dcc_mcp_role";
-const ROLE_PER_DCC_SIDECAR: &str = "per-dcc-sidecar";
 
 fn metadata_text(e: &ServiceEntry, key: &str) -> Option<String> {
     e.metadata
@@ -64,20 +60,6 @@ fn metadata_bool(e: &ServiceEntry, key: &str) -> bool {
         .map(String::as_str)
         .map(str::trim)
         .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
-}
-
-fn instance_type(e: &ServiceEntry) -> String {
-    metadata_text(e, INSTANCE_TYPE_METADATA_KEY).unwrap_or_else(|| {
-        if metadata_text(e, ROLE_METADATA_KEY).as_deref() == Some(ROLE_PER_DCC_SIDECAR)
-            || e.adapter_version.is_some()
-        {
-            "gui".to_string()
-        } else if instance_server_binary_version(e).is_some() {
-            "standalone".to_string()
-        } else {
-            "unknown".to_string()
-        }
-    })
 }
 
 fn gateway_recovery_driver(
@@ -161,7 +143,7 @@ fn entry_to_worker(
         version: e.version.clone(),
         server_version,
         adapter_version: e.adapter_version.clone(),
-        instance_type: instance_type(e),
+        instance_type: e.instance_type().unwrap_or("unknown").to_owned(),
         adapter_dcc: e.adapter_dcc.clone(),
         scene: context.scene.clone(),
         documents: context.documents.clone(),
@@ -224,21 +206,12 @@ pub async fn build_workers_payload(gs: &GatewayState) -> Value {
     workers_payload(workers)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "admin"))]
 mod tests {
     use super::*;
-    use dcc_mcp_transport::discovery::types::SERVER_BINARY_VERSION_METADATA_KEY;
-
-    #[test]
-    fn instance_type_prefers_explicit_metadata() {
-        let mut entry = ServiceEntry::new("houdini", "127.0.0.1", 18812);
-        entry.metadata.insert(
-            INSTANCE_TYPE_METADATA_KEY.to_string(),
-            "standalone".to_string(),
-        );
-
-        assert_eq!(instance_type(&entry), "standalone");
-    }
+    use dcc_mcp_transport::discovery::types::{
+        INSTANCE_TYPE_METADATA_KEY, SERVER_BINARY_VERSION_METADATA_KEY,
+    };
 
     /// Process metrics reach the worker projection through
     /// [`InstanceContext`], which is the injection point for tests: the
@@ -246,7 +219,6 @@ mod tests {
     /// while a unit test can fill it with fixed values. Pinning the contract
     /// here keeps every PID-dependent test above independent of the host's
     /// process table.
-    #[cfg(feature = "admin")]
     #[test]
     fn entry_to_worker_projects_stubbed_process_metrics() {
         use crate::gateway::instance_context::ProcessMetrics;
@@ -285,19 +257,44 @@ mod tests {
     }
 
     #[test]
-    fn instance_type_recovers_legacy_gui_and_standalone_rows() {
-        let mut gui = ServiceEntry::new("maya", "127.0.0.1", 18813);
-        gui.metadata.insert(
-            ROLE_METADATA_KEY.to_string(),
-            ROLE_PER_DCC_SIDECAR.to_string(),
-        );
-        let mut standalone = ServiceEntry::new("houdini", "127.0.0.1", 18814);
-        standalone.metadata.insert(
-            SERVER_BINARY_VERSION_METADATA_KEY.to_string(),
-            "0.19.56".to_string(),
-        );
+    fn instance_type_projections_use_the_discovery_tag() {
+        use crate::gateway::admin::tests::admin_tests::make_gateway_state;
+        use crate::gateway::state::entry_to_json;
+        use std::time::Duration;
 
-        assert_eq!(instance_type(&gui), "gui");
-        assert_eq!(instance_type(&standalone), "standalone");
+        let gs = make_gateway_state();
+        let mut entry =
+            ServiceEntry::new("blender", "127.0.0.1", 18812).with_adapter_version("0.4.0");
+        entry
+            .metadata
+            .insert(SERVER_BINARY_VERSION_METADATA_KEY.into(), "0.20.0".into());
+        entry
+            .metadata
+            .insert("dcc_mcp_role".into(), "per-dcc-sidecar".into());
+
+        for (tag, expected) in [
+            (None, None),
+            (Some(" "), None),
+            (Some("gui"), Some("gui")),
+            (Some("standalone"), Some("standalone")),
+            (Some(" headless-worker "), Some("headless-worker")),
+            (Some("Future-Mode"), Some("Future-Mode")),
+        ] {
+            let mut entry = entry.clone();
+            if let Some(tag) = tag {
+                entry
+                    .metadata
+                    .insert(INSTANCE_TYPE_METADATA_KEY.into(), tag.into());
+            }
+
+            let instance = entry_to_json(&entry, Duration::from_secs(30), None);
+            let worker = entry_to_worker(&entry, &gs, &InstanceContext::default());
+            let workers = workers_payload(vec![(worker, WorkerHealth::Live)]);
+            assert_eq!(instance["lifecycle"]["instance_type"].as_str(), expected);
+            assert_eq!(
+                workers["workers"][0]["instance_type"],
+                expected.unwrap_or("unknown")
+            );
+        }
     }
 }

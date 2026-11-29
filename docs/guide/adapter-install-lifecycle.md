@@ -266,11 +266,11 @@ During rolling upgrades, readers also recognise older `per-dcc-sidecar` rows
 whose watched DCC PID predates the explicit `host_pid` field.
 Out-of-process `DccServerBase` adapters that do not use the standard sidecar
 must pass `dcc_pid=current_dcc_pid` to `DccServerOptions.from_env(...)` for the
-same host-bound contract. Standalone/headless services must leave `dcc_pid`
-unset and pass `instance_type="standalone"`; their own sentinel, endpoint, and
-heartbeat are the complete lifetime. `instance_type` describes the process
-lifetime and is independent from `standalone_main_thread`, which only selects
-the execution/threading contract. It can also be supplied with
+same host-bound contract. A self-contained service leaves `dcc_pid` unset and
+declares `instance_type="standalone"`. A registered background DCC worker whose
+own process serves requests uses `instance_type="headless-worker"` and also
+leaves `dcc_pid` unset. Instance type is independent of gateway startup policy
+and `standalone_main_thread`. It can also be supplied with
 `DCC_MCP_<DCC>_INSTANCE_TYPE` (or the process-wide `DCC_MCP_INSTANCE_TYPE`).
 The Python API keeps `liveness_check_secs=0.0` by default for DCC UI startup
 hooks, but the module CLI defaults `launch-sidecar` to a 1-second process check

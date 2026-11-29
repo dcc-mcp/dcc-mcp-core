@@ -232,7 +232,7 @@ class TestResolvedServerConfig:
 
     @pytest.mark.parametrize(
         ("instance_type", "standalone_main_thread"),
-        [("standalone", False), ("gui", True)],
+        [("standalone", False), ("gui", True), ("headless-worker", False), ("headless-worker", True)],
     )
     def test_build_mcp_http_config_keeps_lifetime_independent_from_execution(
         self,
@@ -505,12 +505,13 @@ class TestDccServerOptions:
         opts = DccServerOptions.from_env("maya", tmp_path, standalone_main_thread=True)
         assert opts.execution.mode is StandaloneMainThreadExecution
 
-    def test_from_env_reads_dcc_instance_type(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("DCC_MCP_RENDERDOC_INSTANCE_TYPE", " STANDALONE ")
+    @pytest.mark.parametrize("instance_type", ["standalone", "headless-worker"])
+    def test_from_env_reads_dcc_instance_type(self, tmp_path, monkeypatch, instance_type):
+        monkeypatch.setenv("DCC_MCP_RENDERDOC_INSTANCE_TYPE", f" {instance_type.upper()} ")
 
         opts = DccServerOptions.from_env("renderdoc", tmp_path)
 
-        assert opts.instance_type == "standalone"
+        assert opts.instance_type == instance_type
 
     def test_from_env_explicit_instance_type_wins(self, tmp_path, monkeypatch):
         monkeypatch.setenv("DCC_MCP_RENDERDOC_INSTANCE_TYPE", "standalone")
