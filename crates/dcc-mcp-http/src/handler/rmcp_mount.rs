@@ -43,13 +43,14 @@ pub fn attach_rmcp_endpoint(
     max_request_body_bytes: usize,
 ) -> Router {
     let registry_context = build_registry_context(app_state);
-    let service = build_service(app_state, registry_context, max_request_body_bytes);
+    let service = build_service(app_state, registry_context.clone(), max_request_body_bytes);
     let server_state = Arc::new(app_state.server.clone());
     let mount = tower::service_fn(move |request| {
         dispatch_request(
             request,
             service.clone(),
             server_state.clone(),
+            registry_context.clone(),
             max_request_body_bytes,
         )
     });
@@ -154,6 +155,9 @@ async fn dispatch_request(
     #[cfg_attr(not(feature = "mcp-2026-07-28"), allow(unused_variables))] server_state: Arc<
         dcc_mcp_http_server::ServerState,
     >,
+    #[cfg_attr(not(feature = "mcp-2026-07-28"), allow(unused_variables))] registry_context: Arc<
+        RegistryContext,
+    >,
     max_request_body_bytes: usize,
 ) -> Result<Response<Body>, std::convert::Infallible> {
     if request.method() != http::Method::POST {
@@ -201,14 +205,20 @@ async fn dispatch_request(
                 SUPPORTED_MODERN_PROTOCOL_VERSIONS,
             ) {
                 Ok(InboundRoute::Modern(request)) => {
-                    if request.method == "initialize" && request.id.is_some() {
+                    if request.id.is_none() {
+                        return Ok(Response::builder()
+                            .status(StatusCode::ACCEPTED)
+                            .body(Body::empty())
+                            .expect("valid notification acknowledgement"));
+                    }
+                    if request.method == "initialize" {
                         return Ok(json_response(
                             JsonRpcResponse::method_not_found(request.id, "initialize"),
                             StatusCode::NOT_FOUND,
                         ));
                     }
-                    if let Some(error) = dcc_mcp_jsonrpc::modern_tool_call_parameter_error(&request)
-                    {
+                    let handler = DccMcpHandler::new((*server_state).clone(), registry_context);
+                    if let Some(error) = handler.modern_parameter_error(&request) {
                         return Ok(json_response(error, StatusCode::OK));
                     }
                     let preflight = dcc_mcp_http_server::stateless::parameter_header_error(

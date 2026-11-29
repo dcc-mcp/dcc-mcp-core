@@ -57,8 +57,8 @@ impl StatelessMcpService {
         &self,
         request: &JsonRpcRequest,
     ) -> StatelessDispatchOutcome {
-        if let Some(error) = dcc_mcp_jsonrpc::modern_tool_call_parameter_error(request) {
-            return StatelessDispatchOutcome::Response(serde_json::to_value(error).unwrap());
+        if request.id.is_none() {
+            return StatelessDispatchOutcome::Notification;
         }
         let state = self.state.clone();
         let mut context = (*self.registry_context).clone();
@@ -68,6 +68,10 @@ impl StatelessMcpService {
                 .get_or_insert_with(|| Arc::new(SkillCatalogProvider));
         }
         let context = Arc::new(context);
+        let handler = DccMcpHandler::new(state.clone(), context.clone());
+        if let Some(error) = handler.modern_parameter_error(request) {
+            return StatelessDispatchOutcome::Response(serde_json::to_value(error).unwrap());
+        }
         let service = StreamableHttpService::new(
             move || Ok(DccMcpHandler::new(state.clone(), context.clone())),
             Arc::new(LocalSessionManager::default()),
