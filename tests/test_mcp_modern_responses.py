@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 
 import pytest
@@ -55,7 +56,6 @@ def _request(url, method, params):
         ("tools/list", {}, True),
         ("tools/call", {"name": "search_tools", "arguments": {"query": "blender scene"}}, False),
         ("tools/call", {"name": "search_tools", "arguments": {"query": "maya scene"}}, False),
-        ("ping", {}, False),
     ],
 )
 def test_modern_success_response_fields(modern_response_server, method, params, cacheable):
@@ -86,3 +86,10 @@ def test_json_rpc_errors_are_not_stamped_as_success(modern_response_server):
     assert body["error"]["code"] == -32602
     assert "result" not in body
     assert "resultType" not in body
+
+
+def test_modern_ping_is_not_a_protocol_method(modern_response_server):
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _request(modern_response_server, "ping", {})
+    assert error.value.code == 404
+    assert json.loads(error.value.read())["error"]["code"] == -32601

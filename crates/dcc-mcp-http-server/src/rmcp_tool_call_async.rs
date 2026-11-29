@@ -304,26 +304,25 @@ fn spawn_async_registry_dispatch(state: &ServerState, request: AsyncExecutionReq
         let exec_result = run_async_execution_lane(&server, request).await;
 
         #[cfg(feature = "mcp-2026-07-28")]
-        if let Some((name, action)) = task {
-            if !matches!(&exec_result, Err(message) if message == "CANCELLED")
-                || !task_cancel.is_some_and(|token| token.is_cancelled())
-            {
-                let result = super::rmcp_tool_call_dispatch::project_mcp_task_result(
-                    &server,
-                    &name,
-                    &action,
-                    exec_result,
-                );
-                match result {
-                    Ok(result) => {
-                        jobs.complete(&spawn_job_id, result);
-                    }
-                    Err(error) => {
-                        jobs.fail(&spawn_job_id, error);
-                    }
+        if let Some((name, action)) = task
+            && (!matches!(&exec_result, Err(message) if message == "CANCELLED")
+                || !task_cancel.is_some_and(|token| token.is_cancelled()))
+        {
+            let result = super::rmcp_tool_call_dispatch::project_mcp_task_result(
+                &server,
+                &name,
+                &action,
+                exec_result,
+            );
+            match result {
+                Ok(result) => {
+                    jobs.complete(&spawn_job_id, result);
                 }
-                return;
+                Err(error) => {
+                    jobs.fail(&spawn_job_id, error);
+                }
             }
+            return;
         }
 
         match exec_result {
