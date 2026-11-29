@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { analyticsSeriesFixture, analyticsTotals, chooseSidebarSelectOption, openIntegrationEditor, disableTestMotion, mockAdminApi } from './admin.fixtures';
+import { adminSidebarLink, analyticsSeriesFixture, analyticsTotals, chooseSidebarSelectOption, openIntegrationEditor, disableTestMotion, mockAdminApi } from './admin.fixtures';
 
 test.beforeEach(async ({ page }) => {
   await disableTestMotion(page);
@@ -78,8 +78,16 @@ test.describe('Admin Page', () => {
     await expect(page.locator('.brand-tag')).toContainText('DCC-MCP Gateway');
     await expect(page.locator('.workspace-page')).toHaveText('Command Center');
     await expect(page.getByRole('navigation').getByRole('link', { name: 'Command Center' })).toHaveClass(/active/);
-    for (const label of ['Command Center', 'Debug', 'Activity', 'Health', 'Instances', 'Tools', 'Workflows', 'Agent Experiments', 'Tasks', 'Sessions', 'Calls', 'Traces', 'Overview', 'Analytics', 'Reliability', 'OpenAPI Inspector', 'Skills', 'Marketplace', 'Integrations', 'Logs']) {
-      await expect(page.getByRole('navigation').getByRole('link', { name: label })).toBeVisible();
+    const groups = {
+      Runtime: ['Command Center', 'Debug', 'Health', 'Instances'],
+      Extensions: ['Tools', 'OpenAPI Inspector', 'Skills', 'Marketplace', 'Integrations'],
+      Execution: ['Activity', 'Workflows', 'Agent Experiments', 'Tasks', 'Sessions'],
+      Observability: ['Calls', 'Traces', 'Overview', 'Analytics', 'Reliability', 'Logs'],
+    };
+    for (const [group, labels] of Object.entries(groups)) {
+      await page.locator('.sidebar-rail').getByRole('button', { name: group, exact: true }).click();
+      const navigation = page.getByRole('navigation', { name: group, exact: true });
+      for (const name of labels) await expect(navigation.getByRole('link', { name, exact: true })).toBeVisible();
     }
     await expect(page.getByRole('link', { name: 'Open project docs on GitHub' })).toHaveAttribute('href', 'https://github.com/dcc-mcp/dcc-mcp-core/tree/main/docs');
     await expect(page.locator('.setup-panel')).toContainText('Claude Desktop');
@@ -150,7 +158,7 @@ test.describe('Admin Page', () => {
     await page.getByRole('button', { name: 'Direct' }).click();
     await expect(page.locator('.setup-panel')).toContainText('Maya Layout');
     await expect(page.locator('.setup-panel .ide-config-preview').first()).toContainText('http://127.0.0.1:8765/mcp');
-    await page.getByRole('navigation').getByRole('link', { name: 'Debug' }).click();
+    await (await adminSidebarLink(page, 'Runtime', 'Debug')).click();
     await expect(page.locator('.debug-panel')).toContainText('Debug Workbench');
     await expect(page.locator('.debug-panel')).toContainText('Agent Triage');
     await expect(page.locator('.debug-panel')).toContainText('Failed execution');
@@ -158,7 +166,7 @@ test.describe('Admin Page', () => {
     await expect(page.locator('.debug-panel')).toContainText('Traffic Shape');
     await expect(page.locator('.debug-panel')).toContainText('Token Pressure');
     await expect(page.locator('.debug-panel')).toContainText('250 payload tokens');
-    await page.getByRole('navigation').getByRole('link', { name: 'Health' }).click();
+    await (await adminSidebarLink(page, 'Runtime', 'Health')).click();
     await expect(page.locator('.health-panel')).toContainText('0.17.7');
     await expect(page.locator('.health-panel')).toContainText('toon / dcc-mcp-byte4-v1');
   });
@@ -307,7 +315,7 @@ test.describe('Admin Page', () => {
 
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     await expect(page.locator('html')).toHaveAttribute('data-admin-locale-source', 'override');
-    await expect(page.getByRole('navigation').getByRole('link', { name: '日志' })).toBeVisible();
+    await expect(await adminSidebarLink(page, '观测与诊断', '日志')).toBeVisible();
     await expect(page.locator('#admin-locale-select .preference-select-visible-value')).toHaveText('ZH');
     const localeTriggerMetrics = await page.locator('#admin-locale-select').evaluate((node) => {
       const trigger = node as HTMLElement;
@@ -399,7 +407,7 @@ test.describe('Admin Page', () => {
 
   test('switches to instances, renders DCC rows, and filters rows', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('navigation').getByRole('link', { name: 'Instances' }).click();
+    await (await adminSidebarLink(page, 'Runtime', 'Instances')).click();
     await expect(page.locator('.instances-panel')).toBeVisible();
     await expect(page.locator('.dcc-icon')).toHaveCount(2);
     await expect(page.locator('.instances-list')).toHaveCount(2);
@@ -587,7 +595,7 @@ test.describe('Admin Page', () => {
 
   test('opens trace detail from the calls panel and keeps the URL shareable', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('navigation').getByRole('link', { name: 'Calls' }).click();
+    await (await adminSidebarLink(page, 'Observability', 'Calls')).click();
     const callsPanel = page.locator('.traces-panel');
     await expect(callsPanel).toContainText('toon');
     await expect(callsPanel).toContainText('40');
@@ -640,7 +648,7 @@ test.describe('Admin Page', () => {
 
   test('highlights slow calls, traces, and spans independently from failures', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('navigation').getByRole('link', { name: 'Calls' }).click();
+    await (await adminSidebarLink(page, 'Observability', 'Calls')).click();
     const callsPanel = page.locator('.traces-panel');
 
     await expect(callsPanel.locator('tr.latency-critical', { hasText: 'req-slow' })).toContainText('TAIL');
@@ -654,7 +662,7 @@ test.describe('Admin Page', () => {
     await expect(callsPanel).toContainText('req-failed-s');
     await expect(callsPanel).not.toContainText('req-failed-f');
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Traces' }).click();
+    await (await adminSidebarLink(page, 'Observability', 'Traces')).click();
     const tracesPanel = page.locator('.traces-panel');
     await expect(page.locator('.list-search-meta')).toContainText('2 / 5');
     await expect(tracesPanel.locator('.trace-item.latency-critical', { hasText: 'req-slow' })).toContainText('TAIL');
@@ -1255,7 +1263,7 @@ test.describe('Admin Page', () => {
 
   test('shows logs and panel search metadata', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('navigation').getByRole('link', { name: 'Logs' }).click();
+    await (await adminSidebarLink(page, 'Observability', 'Logs')).click();
     await expect(page.locator('.logs-panel')).toContainText('Request req-123');
     await expect(page.locator('.logs-panel')).toContainText('Gateway server version: 0.19.56');
     await expect(page.locator('.logs-panel')).toContainText('Step 1: maya-1234__create_sphere');
@@ -1626,7 +1634,7 @@ test.describe('Admin Page', () => {
 test.describe('Sessions and Reliability panels', () => {
   test('sessions panel renders a summary, session list, and status', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('navigation').getByRole('link', { name: 'Sessions' }).click();
+    await (await adminSidebarLink(page, 'Execution', 'Sessions')).click();
 
     const panel = page.locator('section.sessions-panel');
     await expect(panel).toBeVisible();
@@ -1671,7 +1679,7 @@ test.describe('Sessions and Reliability panels', () => {
 
   test('sessions panel filters by search text', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('navigation').getByRole('link', { name: 'Sessions' }).click();
+    await (await adminSidebarLink(page, 'Execution', 'Sessions')).click();
 
     const panel = page.locator('section.sessions-panel');
     await expect(panel).toBeVisible();
@@ -1686,7 +1694,7 @@ test.describe('Sessions and Reliability panels', () => {
 
   test('reliability panel renders health, circuits, funnel, and stability sections', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('navigation').getByRole('link', { name: 'Reliability' }).click();
+    await (await adminSidebarLink(page, 'Observability', 'Reliability')).click();
 
     const panel = page.locator('section.reliability-panel');
     await expect(panel).toBeVisible();
@@ -1712,16 +1720,16 @@ test.describe('Sessions and Reliability panels', () => {
     await page.goto('/admin/');
     await expect(page.locator('.setup-panel')).toBeVisible();
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Sessions' }).click();
+    await (await adminSidebarLink(page, 'Execution', 'Sessions')).click();
     await expect(page.locator('section.sessions-panel')).toBeVisible();
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Reliability' }).click();
+    await (await adminSidebarLink(page, 'Observability', 'Reliability')).click();
     await expect(page.locator('section.reliability-panel')).toBeVisible();
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Command Center' }).click();
+    await (await adminSidebarLink(page, 'Runtime', 'Command Center')).click();
     await expect(page.locator('.setup-panel')).toBeVisible();
 
-    await page.getByRole('navigation').getByRole('link', { name: 'Sessions' }).click();
+    await (await adminSidebarLink(page, 'Execution', 'Sessions')).click();
     await expect(page.locator('section.sessions-panel')).toBeVisible();
 
     expect(consoleErrors).toEqual([]);

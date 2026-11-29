@@ -1,5 +1,10 @@
 import { type Page, expect } from '@playwright/test';
 
+export async function adminSidebarLink(page: Page, group: string, name: string) {
+  await page.locator('.sidebar-rail').getByRole('button', { name: group, exact: true }).click();
+  return page.getByRole('navigation', { name: group, exact: true }).getByRole('link', { name, exact: true });
+}
+
 export const analyticsSeriesFixture = [
   { date: '2025-06-02', calls: 1, failures: 0, tokens_input: 120, tokens_output: 90, avg_duration_ms: '36' },
   { date: '2025-07-08', calls: 2, failures: 0, tokens_input: 210, tokens_output: 140, avg_duration_ms: '48' },

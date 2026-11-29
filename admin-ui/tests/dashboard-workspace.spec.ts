@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
-import { disableTestMotion, mockAdminApi, now } from './admin.fixtures';
+import { adminSidebarLink, disableTestMotion, mockAdminApi, now } from './admin.fixtures';
 
 // Browser-level UI acceptance with deterministic API fixtures. These tests do
 // not exercise a live gateway or DCC backend.
@@ -8,8 +8,7 @@ async function navigate(page: Page, name: string, group: string) {
     await page.locator('.mobile-navigation-trigger').click();
     await page.getByRole('option', { name, exact: true }).click();
   } else {
-    await page.locator('.sidebar-rail').getByRole('button', { name: group, exact: true }).click();
-    await page.getByRole('navigation', { name: group, exact: true }).getByRole('link', { name, exact: true }).click();
+    await (await adminSidebarLink(page, group, name)).click();
   }
 }
 

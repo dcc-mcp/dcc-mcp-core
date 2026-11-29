@@ -1,3 +1,4 @@
+import { adminSidebarLink } from './admin.fixtures';
 import { test, expect, type Page } from '@playwright/test';
 
 type MockState = {
@@ -499,7 +500,7 @@ test.describe('Marketplace Panel', () => {
     // (client-side nav keeps TanStack Query cache alive; page.goto would reload).
     await page.goto('/admin/?panel=health', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('.health-panel')).toContainText('0.17.7');
-    await page.getByRole('navigation').getByRole('link', { name: 'Marketplace' }).click();
+    await (await adminSidebarLink(page, 'Extensions', 'Marketplace')).click();
     await expect(page.locator('.marketplace-panel')).toBeVisible();
 
     // Open detail modal
