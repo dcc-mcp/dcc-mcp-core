@@ -788,10 +788,10 @@ test.describe('Admin Page', () => {
     const hero = overviewPanel.locator('.stats-hero');
     await expect(hero).toBeVisible();
     await expect(hero.locator('.hero-label')).toContainText([
+      'Total calls',
       'Total tokens',
       'Input tokens',
       'Tokens saved',
-      'Total calls',
     ]);
     await expect(hero).toContainText('success rate');
     await expect(overviewPanel).toContainText('p99 latency');
