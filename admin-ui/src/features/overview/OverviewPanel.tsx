@@ -1,5 +1,5 @@
-import { useMemo, useCallback } from 'react';
-import { RiDownloadCloudLine, RiRefreshLine, RiFileCopyLine } from '@remixicon/react';
+import { useMemo, useCallback, type ReactNode } from 'react';
+import { RiArrowRightSLine, RiDownloadCloudLine, RiRefreshLine, RiFileCopyLine } from '@remixicon/react';
 import { Button } from '../../components/ui/button';
 import {
   Select,
@@ -11,6 +11,7 @@ import {
 } from '../../components/ui/select';
 import {
   PanelHeader,
+  PanelTabs,
   StatusLine,
   HeroMetric,
   MetricTile,
@@ -48,6 +49,7 @@ import {
   traceLatency,
 } from '../../admin-ui-core';
 import { API_BASE } from '../../platform';
+import type { MessageKey } from '../../i18n';
 import type {
   StatsPayload,
   TrafficPayload,
@@ -77,6 +79,7 @@ export type OverviewPanelProps = {
   calls: CallRow[];
   traffic: TrafficPayload | null;
   search: string;
+  searchBar: ReactNode;
   trafficDetail: string;
   onSetTrafficDetail: (detail: string) => void;
   onGoToPanel: (panel: Panel, opts?: NavigateOptions) => void;
@@ -88,7 +91,7 @@ export type OverviewPanelProps = {
   t: Translator;
 };
 
-const TABS: { id: OverviewTab; labelKey: string }[] = [
+const TABS: { id: OverviewTab; labelKey: MessageKey }[] = [
   { id: 'stats', labelKey: 'navigation.overviewTab.stats' },
   { id: 'traffic', labelKey: 'navigation.overviewTab.traffic' },
 ];
@@ -117,6 +120,7 @@ export function OverviewPanel({
   calls,
   traffic,
   search,
+  searchBar,
   trafficDetail,
   onSetTrafficDetail,
   onGoToPanel,
@@ -501,73 +505,64 @@ export function OverviewPanel({
       <PanelHeader
         title={t('navigation.panel.overview')}
         meta={t('navigation.overviewTab.meta')}
-        action={
-          <div className="table-actions">
-            <nav className="overview-tabs" role="tablist" aria-label={t('navigation.overviewTab.meta')}>
-              {TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  className={overviewTab === tab.id ? 'discover-tab active' : 'discover-tab'}
-                  role="tab"
-                  aria-selected={overviewTab === tab.id}
-                  type="button"
-                  onClick={() => onTabChange(tab.id)}
-                >
-                  {t(tab.labelKey as any)}
-                </button>
-              ))}
-            </nav>
-            {overviewTab === 'stats' ? (
-              <div className="stats-actions">
-                <div className="range-control">
-                  <span className="range-label" id="overview-stats-range-label">
-                    {t('stats.label.range')}
-                  </span>
-                  <Select value={statsRange} onValueChange={onStatsRangeChange}>
-                    <SelectTrigger
-                      className="admin-select-trigger range-select-trigger"
-                      id="overview-stats-range-select"
-                      size="sm"
-                      aria-labelledby="overview-stats-range-label"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="admin-select-content" position="popper" align="start">
-                      <SelectGroup>
-                        <SelectItem value="1h">1h</SelectItem>
-                        <SelectItem value="24h">24h</SelectItem>
-                        <SelectItem value="7d">7d</SelectItem>
-                        <SelectItem value="all">{t('stats.range.all')}</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <Button type="button" size="sm" onClick={onStatsRefresh}>
-                  <RiRefreshLine data-icon="inline-start" aria-hidden="true" />
-                  {t('action.refresh')}
-                </Button>
-              </div>
-            ) : (
-              <div className="table-actions">
-                <Button asChild variant="outline" size="sm">
-                  <a
-                    href={traffic?.links?.traffic_export_jsonl_url ?? `${API_BASE}/traffic/export?limit=1000`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <RiDownloadCloudLine data-icon="inline-start" aria-hidden="true" />
-                    {t('action.exportJsonl')}
-                  </a>
-                </Button>
-                <Button type="button" size="sm" onClick={onTrafficRefresh}>
-                  <RiRefreshLine data-icon="inline-start" aria-hidden="true" />
-                  {t('action.refresh')}
-                </Button>
-              </div>
-            )}
-          </div>
-        }
       />
+      <div className="overview-toolbar">
+        <PanelTabs
+          value={overviewTab}
+          tabs={TABS.map(({ id, labelKey }) => ({ id, label: t(labelKey) }))}
+          ariaLabel={t('navigation.panel.overview')}
+          onValueChange={onTabChange}
+        />
+        {overviewTab === 'stats' ? (
+          <div className="stats-actions">
+            <div className="range-control">
+              <span className="range-label" id="overview-stats-range-label">
+                {t('stats.label.range')}
+              </span>
+              <Select value={statsRange} onValueChange={onStatsRangeChange}>
+                <SelectTrigger
+                  className="admin-select-trigger range-select-trigger"
+                  id="overview-stats-range-select"
+                  size="sm"
+                  aria-labelledby="overview-stats-range-label"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="admin-select-content" position="popper" align="start">
+                  <SelectGroup>
+                    <SelectItem value="1h">1h</SelectItem>
+                    <SelectItem value="24h">24h</SelectItem>
+                    <SelectItem value="7d">7d</SelectItem>
+                    <SelectItem value="all">{t('stats.range.all')}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+            <Button type="button" variant="outline" size="sm" onClick={onStatsRefresh}>
+              <RiRefreshLine data-icon="inline-start" aria-hidden="true" />
+              {t('action.refresh')}
+            </Button>
+          </div>
+        ) : (
+          <div className="table-actions">
+            <Button asChild variant="outline" size="sm">
+              <a
+                href={traffic?.links?.traffic_export_jsonl_url ?? `${API_BASE}/traffic/export?limit=1000`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <RiDownloadCloudLine data-icon="inline-start" aria-hidden="true" />
+                {t('action.exportJsonl')}
+              </a>
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={onTrafficRefresh}>
+              <RiRefreshLine data-icon="inline-start" aria-hidden="true" />
+              {t('action.refresh')}
+            </Button>
+          </div>
+        )}
+      </div>
+      {searchBar}
 
       {overviewTab === 'stats' ? (
         <>
@@ -575,7 +570,11 @@ export function OverviewPanel({
           {stats?.error ? <p className="empty">{stats.error}</p> : null}
           <div className="stats-hero">
             <HeroMetric
-              accent
+              label={t('stats.hero.totalCalls')}
+              value={(stats?.total_calls ?? 0).toLocaleString()}
+              detail={t('stats.hero.successRate', { value: stats ? `${stats.success_rate.toFixed(1)}%` : '0.0%' })}
+            />
+            <HeroMetric
               label={t('stats.hero.totalTokens')}
               value={formatTokenCount(heroTokens.total)}
               detail={
@@ -596,11 +595,36 @@ export function OverviewPanel({
               value={formatTokenCount(heroTokens.saved)}
               detail={<strong>{t('stats.hero.savings', { value: formatSavingsPct(heroTokens.savedPct) })}</strong>}
             />
-            <HeroMetric
-              label={t('stats.hero.totalCalls')}
-              value={(stats?.total_calls ?? 0).toLocaleString()}
-              detail={t('stats.hero.successRate', { value: stats ? `${stats.success_rate.toFixed(1)}%` : '0.0%' })}
-            />
+          </div>
+          <div className="overview-activity">
+            {stats?.hourly_distribution?.length ? <HourlyChart buckets={stats.hourly_distribution} t={t} /> : null}
+            <section className="overview-issues" aria-label={t('stats.issue.title')}>
+              <div className="overview-issues-header">
+                <h3>{t('stats.issue.title')}</h3>
+              </div>
+              <div className="overview-issue-list">
+                {topIssues.map((issue) => (
+                  <article className={`overview-issue ${issue.tone}`} key={issue.key}>
+                    <div className="overview-issue-main">
+                      <StatusBadge value={issue.status} />
+                      <div>
+                        <h4>{issue.title}</h4>
+                        <p>{issue.detail}</p>
+                      </div>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      onClick={() => onGoToPanel(issue.panel, issue.opts)}
+                    >
+                      {issue.action}
+                      <RiArrowRightSLine data-icon="inline-end" aria-hidden="true" />
+                    </Button>
+                  </article>
+                ))}
+              </div>
+            </section>
           </div>
           <div className="metric-grid">
             <MetricTile label={t('stats.metric.calls')} value={stats?.total_calls ?? 0} detail={t('stats.detail.window', { range: statsRange })} />
@@ -640,33 +664,6 @@ export function OverviewPanel({
               detail={stats?.payload_token_usage?.token_estimator ?? stats?.payload_token_estimator ?? health?.response_format?.token_estimator ?? t('stats.detail.tokenEstimatorUnavailable')}
             />
           </div>
-          <section className="overview-issues" aria-label={t('stats.issue.title')}>
-            <div className="trace-card-head">
-              <h3>{t('stats.issue.title')}</h3>
-              <span>{t('stats.issue.meta')}</span>
-            </div>
-            <div className="overview-issue-grid">
-              {topIssues.map((issue) => (
-                <article className={`overview-issue ${issue.tone}`} key={issue.key}>
-                  <div className="overview-issue-main">
-                    <StatusBadge value={issue.status} />
-                    <div>
-                      <h4>{issue.title}</h4>
-                      <p>{issue.detail}</p>
-                    </div>
-                  </div>
-                  <Button
-                    variant={issue.tone === 'ok' ? 'outline' : 'secondary'}
-                    size="sm"
-                    type="button"
-                    onClick={() => onGoToPanel(issue.panel, issue.opts)}
-                  >
-                    {issue.action}
-                  </Button>
-                </article>
-              ))}
-            </div>
-          </section>
           <div className="stats-charts">
             <StatBarList title={t('stats.chart.topAppTypes')} items={filteredTopAppTypes} t={t} />
             <StatBarList title={t('stats.chart.topTools')} items={filteredTopTools} t={t} />
@@ -675,7 +672,6 @@ export function OverviewPanel({
             <AttributionFacetList title={t('stats.chart.topActors')} items={filteredTopActors} t={t} />
             <AttributionFacetList title={t('stats.chart.topClientPlatforms')} items={filteredTopClientPlatforms} t={t} />
             <AttributionFacetList title={t('stats.chart.topSourceIps')} items={filteredTopSourceIps} t={t} />
-            {stats?.hourly_distribution?.length ? <HourlyChart buckets={stats.hourly_distribution} t={t} /> : null}
             <TokenBreakdownList title={t('stats.chart.savingsByTool')} items={filteredTokenByTool} t={t} />
             <TokenBreakdownList title={t('stats.chart.savingsByInstance')} items={filteredTokenByInstance} t={t} />
             <TokenBreakdownList title={t('stats.chart.savingsByAgent')} items={filteredTokenByAgent} t={t} />

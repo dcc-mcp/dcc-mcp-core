@@ -3,12 +3,13 @@ import { disableTestMotion, mockAdminApi, now } from './admin.fixtures';
 
 // Browser-level UI acceptance with deterministic API fixtures. These tests do
 // not exercise a live gateway or DCC backend.
-async function navigate(page: Page, name: string) {
+async function navigate(page: Page, name: string, group: string) {
   if (page.viewportSize()!.width <= 760) {
     await page.locator('.mobile-navigation-trigger').click();
     await page.getByRole('option', { name, exact: true }).click();
   } else {
-    await page.locator('.nav-links').getByRole('link', { name, exact: true }).click();
+    await page.locator('.sidebar-rail').getByRole('button', { name: group, exact: true }).click();
+    await page.getByRole('navigation', { name: group, exact: true }).getByRole('link', { name, exact: true }).click();
   }
 }
 
@@ -74,8 +75,23 @@ for (const width of [390, 1440]) {
       }));
       expect(clippedLinks).toBe(false);
       if (width > 760) {
-        await expect(page.locator('.nav-section-title')).toHaveText(['Runtime', 'Extensions', 'Execution', 'Observability']);
-        await expect(page.locator('.nav-links .nav-link')).toHaveCount(20);
+        const rail = page.locator('.sidebar-rail');
+        const groups = [
+          { name: 'Runtime', pages: 4 },
+          { name: 'Extensions', pages: 5 },
+          { name: 'Execution', pages: 5 },
+          { name: 'Observability', pages: 6 },
+        ];
+        for (const { name, pages } of groups) {
+          await rail.getByRole('button', { name, exact: true }).click();
+          await expect(page.getByRole('navigation', { name, exact: true }).getByRole('link')).toHaveCount(pages);
+        }
+        await rail.getByRole('button', { name: 'Collapse sidebar' }).click();
+        await expect(page.locator('.sidebar-pages')).toBeHidden();
+        await page.reload();
+        await expect(rail.getByRole('button', { name: 'Expand sidebar' })).toBeVisible();
+        await rail.getByRole('button', { name: 'Runtime' }).click();
+        await expect(page.getByRole('link', { name: 'Instances', exact: true })).toHaveAttribute('aria-current', 'page');
       } else {
         await page.locator('.mobile-navigation-trigger').click();
         await expect(page.getByRole('option')).toHaveCount(20);
@@ -85,13 +101,13 @@ for (const width of [390, 1440]) {
         await page.keyboard.press('Escape');
       }
       await evidence(page, testInfo, 'runtime-navigation');
-      await navigate(page, 'Skills');
+      await navigate(page, 'Skills', 'Extensions');
       await expect(page).toHaveURL(/panel=discover.*discoverTab=skills/);
       await expect(page.locator('.skill-paths-panel')).toBeVisible();
-      await navigate(page, 'Tasks');
+      await navigate(page, 'Tasks', 'Execution');
       await expect(page).toHaveURL(/panel=tasks/);
       await expect(page.locator('.task-card')).toHaveCount(2);
-      await navigate(page, 'Traces');
+      await navigate(page, 'Traces', 'Observability');
       await expect(page).toHaveURL(/panel=traces/);
       await expect(page.locator('.traces-panel')).toBeVisible();
       await page.goBack();
@@ -107,7 +123,7 @@ for (const width of [390, 1440]) {
 
     test('skill sheet closes, restores focus, reopens, and leaves no history overlay', async ({ page }, testInfo) => {
       await page.goto('/admin/?panel=instances');
-      await navigate(page, 'Skills');
+      await navigate(page, 'Skills', 'Extensions');
       const opener = page.getByRole('button', { name: 'Open maya-modeling detail', exact: true });
       await expect(opener).toBeVisible();
       const sources = page.locator('.skill-path-table-wrap .source-pill');

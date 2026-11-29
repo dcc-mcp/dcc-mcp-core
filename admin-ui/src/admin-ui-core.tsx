@@ -315,7 +315,7 @@ export function TimeValue({ value, className }: { value: string | null | undefin
 
 export function StatusLine({ text = '', error }: { text?: string; error?: string }) {
   if (!error && !text.trim()) return null;
-  return <div className="status-bar">{error ? `Error: ${error}` : text}</div>;
+  return <div className="status-bar" role={error ? 'alert' : undefined}>{error ? `Error: ${error}` : text}</div>;
 }
 
 export function HealthCard({ tone, label, value }: { tone?: 'ok' | 'warn'; label: string; value: string | number }) {

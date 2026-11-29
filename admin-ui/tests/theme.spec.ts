@@ -3,8 +3,8 @@ import { expect, test } from '@playwright/test';
 import { DEFAULT_THEME_MODE, isThemeMode, resolveTheme, THEMES } from '../src/theme';
 
 test.describe('theme mode helpers', () => {
-  test('defaults to the dark scheme', () => {
-    expect(DEFAULT_THEME_MODE).toBe('dark');
+  test('defaults to the light scheme', () => {
+    expect(DEFAULT_THEME_MODE).toBe('light');
   });
 
   test('recognises only the supported modes', () => {

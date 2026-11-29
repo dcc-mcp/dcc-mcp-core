@@ -16,11 +16,9 @@ export function isThemeMode(value: string | null | undefined): value is ThemeMod
   return value != null && THEME_ID_SET.has(value);
 }
 
-/// The dashboard's primary identity is the dark / black scheme, so an
-/// unset preference defaults to `dark` rather than following the OS.
-export const DEFAULT_THEME_MODE: ThemeMode = 'dark';
+export const DEFAULT_THEME_MODE: ThemeMode = 'light';
 
-/// Read the persisted preference, falling back to the dark default when
+/// Read the persisted preference, falling back to the light default when
 /// unset or when storage is unavailable (hardened embedded views).
 export function readThemeMode(): ThemeMode {
   try {

@@ -4,5 +4,7 @@
   "app.mode": "コントロールプレーン",
   "navigate": "ページを切り替え",
   "skipToContent": "コンテンツへ移動",
-  "currentPage": "現在のページ"
+  "currentPage": "現在のページ",
+  "collapseSidebar": "サイドバーを折りたたむ",
+  "expandSidebar": "サイドバーを展開"
 }

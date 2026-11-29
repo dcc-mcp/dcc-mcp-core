@@ -8,63 +8,59 @@
 :root {
   color-scheme: light;
   /* Neutral workbench surfaces keep DCC content and state colors readable. */
-  --background: #f5f5f7;
-  --foreground: #25262b;
+  --background: #ffffff;
+  --foreground: #18181b;
   --card: #ffffff;
-  --card-foreground: #25262b;
+  --card-foreground: #18181b;
   --popover: #ffffff;
-  --popover-foreground: #25262b;
-  /* Brand: muted forest green (#059669) with emerald light/dark variants. */
-  --brand: #059669;
-  --brand-dark: #047857;
-  --brand-light: #10b981;
-  --brand-50: #ecfdf5;
-  --brand-100: #d1fae5;
-  --primary: #047857;
+  --popover-foreground: #18181b;
+  --brand: #4d56bd;
+  --brand-dark: #4149a3;
+  --brand-light: #777fdb;
+  --brand-50: #f1f2fc;
+  --brand-100: #e6e8fa;
+  --primary: #242428;
   --primary-foreground: #ffffff;
-  --secondary: #f5f5f5;
+  --secondary: #f4f4f5;
   --secondary-foreground: #171717;
-  --muted: #ededf0;
-  --muted-foreground: #62646d;
-  --accent: #047857;
-  --accent-foreground: #ffffff;
+  --muted: #f5f5f6;
+  --muted-foreground: #66666f;
+  --accent: #eeeeef;
+  --accent-foreground: #18181b;
   --destructive: #c03636;
-  --border: rgba(37, 38, 43, 0.08);
-  --input: rgba(32, 38, 38, 0.18);
-  --input-background: #eeeef1;
-  --text-secondary: #494b54;
-  --ring: #10b981;
-  --chart-1: #6ee7b7;
-  --chart-2: #34d399;
-  --chart-3: #10b981;
-  --chart-4: #059669;
-  --chart-5: #047857;
+  --border: #e7e7eb;
+  --input: #d9d9df;
+  --input-background: #fafafa;
+  --text-secondary: #45454d;
+  --ring: #6069ca;
+  --chart-1: #adb3ee;
+  --chart-2: #8c93e4;
+  --chart-3: #737bd4;
+  --chart-4: #5b64c6;
+  --chart-5: #4149a3;
   /* Compact surface geometry; pills and circular controls keep their explicit radii. */
   --radius: 8px;
-  --sidebar: var(--background);
+  --sidebar: #fafafa;
   --sidebar-foreground: var(--foreground);
-  --sidebar-primary: #059669;
+  --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #eaeaec;
+  --sidebar-accent: #eeeef0;
   --sidebar-accent-foreground: #171717;
   --sidebar-border: var(--border);
-  --sidebar-ring: #10b981;
+  --sidebar-ring: var(--ring);
 
-  --ok: #047857;
-  --ok-soft: rgba(16, 185, 129, 0.14);
-  --warn: #8a5b00;
-  --warn-soft: rgba(245, 158, 11, 0.14);
-  --err: #c03636;
-  --err-soft: rgba(239, 68, 68, 0.14);
-  /* Informational / "slow" accent — teal, kept in the cool-green family so
-     nothing in the chrome falls back to an off-brand blue. */
-  --info: #0f766e;
-  --info-soft: rgba(13, 148, 136, 0.14);
-  /* Interactive accent (links, hovers, selection) — emerald, not blue. */
-  --link: #047857;
-  --link-strong: #065f46;
-  --accent-soft: rgba(16, 185, 129, 0.12);
-  --accent-line: rgba(16, 185, 129, 0.32);
+  --ok: #16724a;
+  --ok-soft: #e8f5ed;
+  --warn: #8c5806;
+  --warn-soft: #fff4e0;
+  --err: #b42330;
+  --err-soft: #fceced;
+  --info: #3e4aa4;
+  --info-soft: #eef0fc;
+  --link: var(--brand-dark);
+  --link-strong: #323886;
+  --accent-soft: var(--brand-50);
+  --accent-line: #c7cbef;
 
   --font-sans: 'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC',
     'Microsoft YaHei UI', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -79,66 +75,68 @@
   --shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
-  --nav-width: 208px;
+  --nav-width: 184px;
   --space: 4px;
 }
 
-/* Dark color scheme — toggled by adding `.dark` to <html> (see theme.ts).
-   Overrides only the palette tokens; layout, typography and the forest-green
-   brand carry over. The brand brightens slightly for AA contrast on dark. */
 :root.dark {
   color-scheme: dark;
-  --background: #19191c;
-  --foreground: #e9e9ed;
-  --card: #202024;
-  --card-foreground: #e9e9ed;
-  --popover: #29292e;
-  --popover-foreground: #e9e9ed;
-  --brand: #10b981;
-  --brand-dark: #059669;
-  --brand-light: #34d399;
-  --brand-50: #06281d;
-  --brand-100: #073d2b;
-  --primary: #10b981;
-  --primary-foreground: #04140d;
-  --secondary: #29292e;
+  --background: #17171a;
+  --foreground: #f0f0f2;
+  --card: #1d1d21;
+  --card-foreground: #f0f0f2;
+  --popover: #25252b;
+  --popover-foreground: #f0f0f2;
+  --brand: #a4abf4;
+  --brand-dark: #b8bef8;
+  --brand-light: #8c95ef;
+  --brand-50: #26283f;
+  --brand-100: #303454;
+  --primary: #ededf0;
+  --primary-foreground: #212125;
+  --secondary: #2c2c32;
   --secondary-foreground: #fafafa;
-  --muted: #27272c;
-  --muted-foreground: #adadb7;
-  --accent: #10b981;
-  --accent-foreground: #04140d;
+  --muted: #25252b;
+  --muted-foreground: #aaaab4;
+  --accent: #303036;
+  --accent-foreground: #f0f0f2;
   --destructive: #f87171;
-  --border: rgba(233, 233, 237, 0.07);
-  --input: rgba(237, 241, 241, 0.18);
-  --input-background: #242428;
-  --text-secondary: #c7c7cf;
-  --ring: #34d399;
-  --sidebar: var(--background);
+  --border: #33333a;
+  --input: #45454e;
+  --input-background: #25252b;
+  --text-secondary: #cccdd5;
+  --ring: #a4abf4;
+  --sidebar: #19191d;
   --sidebar-foreground: var(--foreground);
-  --sidebar-primary: #10b981;
-  --sidebar-primary-foreground: #04140d;
-  --sidebar-accent: #27272c;
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: #2a2a30;
   --sidebar-accent-foreground: #fafafa;
   --sidebar-border: var(--border);
-  --sidebar-ring: #34d399;
+  --sidebar-ring: var(--ring);
 
-  --ok: #34d399;
-  --ok-soft: rgba(52, 211, 153, 0.16);
-  --warn: #fbbf24;
-  --warn-soft: rgba(251, 191, 36, 0.16);
-  --err: #f87171;
-  --err-soft: rgba(248, 113, 113, 0.16);
-  --info: #2dd4bf;
-  --info-soft: rgba(45, 212, 191, 0.16);
-  --link: #34d399;
-  --link-strong: #6ee7b7;
-  --accent-soft: rgba(16, 185, 129, 0.18);
-  --accent-line: rgba(16, 185, 129, 0.4);
+  --ok: #76dca9;
+  --ok-soft: #223b2f;
+  --warn: #f2c06d;
+  --warn-soft: #422f1e;
+  --err: #ff929b;
+  --err-soft: #45292f;
+  --info: #b8bef8;
+  --info-soft: var(--brand-50);
+  --link: var(--brand-dark);
+  --link-strong: #d7daff;
+  --accent-soft: var(--brand-50);
+  --accent-line: #505685;
 
   --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.45);
   --shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.55), 0 1px 2px -1px rgba(0, 0, 0, 0.5);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.55), 0 2px 4px -2px rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.6), 0 4px 6px -4px rgba(0, 0, 0, 0.5);
+  --chart-1: #5159a9;
+  --chart-2: #676fc9;
+  --chart-3: #868ee8;
+  --chart-4: #a4abf4;
+  --chart-5: #c7cbff;
 }
 
 /* Skills panel brand tokens also brighten on dark. */
@@ -207,27 +205,64 @@ select {
 }
 
 .side-rail {
-  background: var(--sidebar);
-  border-right: 1px solid var(--sidebar-border);
   display: flex;
-  flex: 0 0 var(--nav-width);
-  flex-direction: column;
+  flex: 0 0 auto;
   min-height: 0;
   min-width: 0;
+}
+
+.sidebar-rail {
+  align-items: center;
+  background: var(--muted);
+  border-inline-end: 1px solid var(--sidebar-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 7px;
+}
+
+.sidebar-rail-button {
+  color: var(--muted-foreground);
+}
+
+.sidebar-rail-button:hover,
+.sidebar-rail-button[aria-pressed='true'] {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+}
+
+.sidebar-rail-button[aria-pressed='true'] {
+  border-color: var(--sidebar-border);
+}
+
+.sidebar-toggle {
+  margin-bottom: 10px;
+}
+
+.sidebar-pages {
+  background: var(--sidebar);
+  border-inline-end: 1px solid var(--sidebar-border);
+  display: flex;
+  flex-direction: column;
+  width: var(--nav-width);
+}
+
+.sidebar-pages[hidden] {
+  display: none;
 }
 
 .brand-lockup {
   border-bottom: 1px solid var(--sidebar-border);
   display: grid;
   gap: 4px;
-  padding: 12px 20px 16px;
+  padding: 14px 16px;
 }
 
 .brand-logo {
   aspect-ratio: 9 / 4;
   display: grid;
   overflow: hidden;
-  width: 112px;
+  width: 96px;
 }
 
 .brand-logo-image {
@@ -257,41 +292,36 @@ select {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 20px;
+  gap: 3px;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 20px 12px;
+  padding: 16px 9px;
   scrollbar-width: thin;
 }
 
-.nav-group {
-  display: grid;
-  gap: 4px;
-}
-
 .nav-section-title {
-  color: var(--muted-foreground);
-  font-size: 12px;
-  font-weight: 500;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 620;
   letter-spacing: 0;
   line-height: 16px;
-  margin: 0 0 4px;
+  margin: 0 0 6px;
   padding: 0 8px;
 }
 
 .nav-link {
   align-items: center;
   border: 1px solid transparent;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   color: var(--text-secondary);
   display: flex;
   font-size: 13px;
   font-weight: 500;
   gap: 8px;
-  min-height: 40px;
+  min-height: 34px;
   min-width: 0;
-  padding: 8px;
+  padding: 6px 8px;
   text-decoration: none;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -317,22 +347,14 @@ select {
 }
 
 .nav-link.active {
-  background: var(--accent-soft);
-  box-shadow: inset 2px 0 var(--primary);
-  color: var(--link);
+  background: var(--sidebar-accent);
+  color: var(--foreground);
   font-weight: 650;
 }
 
 .nav-link:focus-visible {
   outline: 2px solid var(--sidebar-ring);
   outline-offset: 2px;
-}
-
-.rail-footer {
-  border-top: 1px solid var(--sidebar-border);
-  color: var(--muted-foreground);
-  font-size: 11px;
-  padding: 12px 20px;
 }
 
 .workspace {
@@ -852,72 +874,6 @@ h2 {
 .metric-tile.err {
   background: color-mix(in srgb, var(--err) 3%, var(--card));
   border-color: var(--border);
-}
-
-.overview-issues {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  display: grid;
-  gap: 0.75rem;
-  margin-bottom: 1rem;
-  padding: 0.95rem;
-}
-
-.overview-issue-grid {
-  display: grid;
-  gap: 0.6rem;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-}
-
-.overview-issue {
-  align-items: center;
-  background: var(--muted);
-  border: 1px solid var(--border);
-  border-left: 4px solid var(--muted-foreground);
-  border-radius: var(--radius);
-  display: grid;
-  gap: 0.75rem;
-  grid-template-columns: minmax(0, 1fr) auto;
-  min-width: 0;
-  padding: 0.75rem;
-}
-
-.overview-issue.err {
-  border-left-color: var(--err);
-}
-
-.overview-issue.warn {
-  border-left-color: var(--warn);
-}
-
-.overview-issue.ok {
-  border-left-color: var(--ok);
-}
-
-.overview-issue-main {
-  align-items: start;
-  display: grid;
-  gap: 0.55rem;
-  grid-template-columns: auto minmax(0, 1fr);
-  min-width: 0;
-}
-
-.overview-issue h4 {
-  color: var(--foreground);
-  font-size: 14px;
-  font-weight: 550;
-  margin: 0;
-  overflow-wrap: anywhere;
-  letter-spacing: 0;
-  font-family: var(--font-sans);
-}
-
-.overview-issue p {
-  color: var(--muted-foreground);
-  font-size: 0.74rem;
-  margin: 0.18rem 0 0;
-  overflow-wrap: anywhere;
 }
 
 .metric-label {

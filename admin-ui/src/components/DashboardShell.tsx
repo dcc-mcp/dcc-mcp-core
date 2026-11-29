@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react';
-import { RiArrowRightSLine, RiBookOpenLine } from '@remixicon/react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { RiArrowRightSLine, RiBookOpenLine, RiLayoutLeftLine } from '@remixicon/react';
 import type { Panel, Translator } from '../admin-types';
 import { NavIcon } from '../admin-ui-core';
+import type { MessageKey } from '../i18n';
 import { hrefForAdmin, NAVIGATION, projectDocsHref, type AdminLinkExtra } from '../navigation';
 import { BrandLogo } from './BrandLogo';
 import { Button } from './ui/button';
@@ -20,6 +21,24 @@ type DashboardShellProps = {
   children: ReactNode;
   t: Translator;
 };
+
+const NAVIGATION_GROUPS = [
+  { key: 'navigation.group.connectOperate', icon: 'instances' },
+  { key: 'navigation.group.discoverExtend', icon: 'marketplace' },
+  { key: 'navigation.group.workflows', icon: 'workflows' },
+  { key: 'navigation.group.observe', icon: 'stats' },
+] as const satisfies readonly { key: MessageKey; icon: Panel }[];
+
+const SIDEBAR_STORAGE_KEY = 'dcc-mcp-admin-sidebar-collapsed';
+const SIDEBAR_PAGES_ID = 'admin-sidebar-pages';
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 export function DashboardShell({
   activePanel, discoverTab, overviewTab, tracesTab, sessionsTab, reliabilityTab,
@@ -40,7 +59,21 @@ export function DashboardShell({
     && (!entry.discoverTab || entry.discoverTab === discoverTab)
     && (!entry.overviewTab || entry.overviewTab === overviewTab)
     && (!entry.tracesTab || entry.tracesTab === tracesTab));
-  const groups = [...new Set(entries.map((entry) => entry.groupKey))];
+  const currentGroup = current?.groupKey ?? NAVIGATION_GROUPS[0].key;
+  const [openGroup, setOpenGroup] = useState(currentGroup);
+  const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
+  useEffect(() => setOpenGroup(currentGroup), [currentGroup]);
+
+  function changeSidebarCollapsed(next: boolean) {
+    setCollapsed(next);
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+    } catch {
+      // The in-memory preference also works in embedded views without storage.
+    }
+  }
+
+  const toggleLabel = t(collapsed ? 'chrome.expandSidebar' : 'chrome.collapseSidebar');
   const subpage = activePanel === 'sessions' && sessionsTab === 'memory'
     ? t('navigation.sessionsTab.memory')
     : activePanel === 'reliability' && reliabilityTab === 'policy'
@@ -51,38 +84,65 @@ export function DashboardShell({
     <div className="app-shell">
       <a className="skip-to-content" href="#main-content">{t('chrome.skipToContent')}</a>
       <aside className="side-rail">
-        <div className="brand-lockup">
-          <BrandLogo />
-          <p className="brand-tag">{t('chrome.app.subtitle')}</p>
-          <div className="brand-context">
-            <span className="brand-status-dot" aria-hidden="true" />
-            <span>{t('chrome.app.mode')}</span>
-          </div>
-        </div>
-        <nav className="nav-links" aria-label={t('common.aria.adminNavigation')}>
-          {groups.map((group) => (
-            <section className="nav-group" aria-labelledby={`nav-${group}`} key={group}>
-              <h2 className="nav-section-title" id={`nav-${group}`}>{t(group)}</h2>
-              {entries.filter((entry) => entry.groupKey === group).map((entry) => (
-                <a
-                  key={entry.id}
-                  href={hrefForAdmin(entry.panel, entry.extra)}
-                  className={entry.id === current?.id ? 'nav-link active' : 'nav-link'}
-                  aria-current={entry.id === current?.id ? 'page' : undefined}
-                  onClick={(event) => {
-                    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault();
-                    onNavigate(entry.panel, entry.extra);
-                  }}
-                >
-                  <NavIcon panel={entry.icon} />
-                  <span>{t(entry.labelKey)}</span>
-                </a>
-              ))}
-            </section>
+        <div className="sidebar-rail" role="group" aria-label={t('common.aria.adminNavigation')}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="sidebar-rail-button sidebar-toggle"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            aria-controls={SIDEBAR_PAGES_ID}
+            aria-expanded={!collapsed}
+            onClick={() => changeSidebarCollapsed(!collapsed)}
+          >
+            <RiLayoutLeftLine aria-hidden="true" />
+          </Button>
+          {NAVIGATION_GROUPS.map(({ key, icon }) => (
+            <Button
+              key={key}
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="sidebar-rail-button"
+              aria-label={t(key)}
+              title={t(key)}
+              aria-controls={SIDEBAR_PAGES_ID}
+              aria-pressed={openGroup === key}
+              onClick={() => {
+                setOpenGroup(key);
+                if (collapsed) changeSidebarCollapsed(false);
+              }}
+            >
+              <NavIcon panel={icon} />
+            </Button>
           ))}
-        </nav>
-        <div className="rail-footer">{t('chrome.app.title')}</div>
+        </div>
+        <div className="sidebar-pages" id={SIDEBAR_PAGES_ID} hidden={collapsed}>
+          <div className="brand-lockup">
+            <BrandLogo />
+            <p className="brand-tag">{t('chrome.app.subtitle')}</p>
+          </div>
+          <nav className="nav-links" aria-labelledby="admin-sidebar-group">
+            <h2 className="nav-section-title" id="admin-sidebar-group">{t(openGroup)}</h2>
+            {entries.filter((entry) => entry.groupKey === openGroup).map((entry) => (
+              <a
+                key={entry.id}
+                href={hrefForAdmin(entry.panel, entry.extra)}
+                className={entry.id === current?.id ? 'nav-link active' : 'nav-link'}
+                aria-current={entry.id === current?.id ? 'page' : undefined}
+                onClick={(event) => {
+                  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  onNavigate(entry.panel, entry.extra);
+                }}
+              >
+                <NavIcon panel={entry.icon} />
+                <span>{t(entry.labelKey)}</span>
+              </a>
+            ))}
+          </nav>
+        </div>
       </aside>
       <div className="workspace">
         <header className="workspace-bar">
@@ -112,7 +172,7 @@ export function DashboardShell({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="admin-select-content mobile-navigation-content" position="popper" align="start">
-                {groups.map((group) => (
+                {NAVIGATION_GROUPS.map(({ key: group }) => (
                   <SelectGroup key={group}>
                     <SelectLabel>{t(group)}</SelectLabel>
                     {entries.filter((entry) => entry.groupKey === group).map((entry) => (
