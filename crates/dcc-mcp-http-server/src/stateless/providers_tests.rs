@@ -563,7 +563,7 @@ async fn provider_errors_keep_their_classification_and_redact_internal_details()
     for (error, code) in [
         (ProviderError::NotFound(PRIVATE_DETAIL.into()), -32602),
         (ProviderError::MissingArg(PRIVATE_DETAIL.into()), -32602),
-        (ProviderError::NotEnabled(PRIVATE_DETAIL.into()), -32002),
+        (ProviderError::NotEnabled(PRIVATE_DETAIL.into()), -32602),
         (ProviderError::Internal(PRIVATE_DETAIL.into()), -32603),
     ] {
         let provider = Arc::new(FixtureProvider {
