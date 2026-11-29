@@ -14,14 +14,13 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use dcc_mcp_http_server::rmcp_handler::{DccMcpHandler, RegistryContext};
-use dcc_mcp_http_server::rmcp_providers::SkillProvider;
 use dcc_mcp_jsonrpc::NotificationBuilder;
 #[cfg(feature = "mcp-2026-07-28")]
 use http::header::HeaderValue;
 use http::{Request, Response, StatusCode};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tower::ServiceExt;
 use tracing::info;
 
@@ -44,50 +43,18 @@ pub fn attach_rmcp_endpoint(
     max_request_body_bytes: usize,
 ) -> Router {
     let registry_context = build_registry_context(app_state);
-    let legacy_registry_context = Arc::new(RegistryContext {
-        skill_provider: None,
-        ..registry_context.as_ref().clone()
-    });
-    let service = build_legacy_service(app_state, legacy_registry_context, max_request_body_bytes);
+    let service = build_service(app_state, registry_context, max_request_body_bytes);
     let server_state = Arc::new(app_state.server.clone());
-
-    #[cfg(feature = "mcp-2026-07-28")]
-    {
-        let stateless = dcc_mcp_http_server::stateless::StatelessMcpService::new(
-            app_state.server.clone(),
-            registry_context,
-        );
-        let dispatcher = tower::service_fn(move |request: Request<Body>| {
-            let legacy = service.clone();
-            let stateless = stateless.clone();
-            let server_state = server_state.clone();
-            async move {
-                dispatch_request(
-                    request,
-                    legacy,
-                    stateless,
-                    server_state,
-                    max_request_body_bytes,
-                )
-                .await
-            }
-        });
-        info!("rmcp MCP endpoint mounted at /mcp (legacy + 2026 stateless dispatcher)");
-        router.nest_service("/mcp", dispatcher)
-    }
-
-    #[cfg(not(feature = "mcp-2026-07-28"))]
-    {
-        let dispatcher = tower::service_fn(move |request: Request<Body>| {
-            let legacy = service.clone();
-            let server_state = server_state.clone();
-            async move {
-                dispatch_legacy_request(request, legacy, max_request_body_bytes, server_state).await
-            }
-        });
-        info!("rmcp MCP endpoint mounted at /mcp");
-        router.nest_service("/mcp", dispatcher)
-    }
+    let mount = tower::service_fn(move |request| {
+        dispatch_request(
+            request,
+            service.clone(),
+            server_state.clone(),
+            max_request_body_bytes,
+        )
+    });
+    info!("rmcp MCP endpoint mounted at /mcp");
+    router.nest_service("/mcp", mount)
 }
 
 /// Build the provider and readiness context shared by legacy and stateless
@@ -148,9 +115,8 @@ pub(crate) fn build_registry_context(app_state: &AppState) -> Arc<RegistryContex
     })
 }
 
-/// Construct the existing rmcp service. Keeping this separate makes the
-/// legacy service an explicit fallback for protocol dispatch.
-pub(crate) fn build_legacy_service(
+/// Configure the single RMCP transport for both protocol lifecycles.
+fn build_service(
     app_state: &AppState,
     registry_context: Arc<RegistryContext>,
     max_request_body_bytes: usize,
@@ -182,173 +148,129 @@ pub(crate) fn build_legacy_service(
     )
 }
 
-#[cfg(feature = "mcp-2026-07-28")]
 async fn dispatch_request(
     request: Request<Body>,
-    legacy: StreamableHttpService<DccMcpHandler, LocalSessionManager>,
-    stateless: dcc_mcp_http_server::stateless::StatelessMcpService,
-    server_state: Arc<dcc_mcp_http_server::ServerState>,
+    service: StreamableHttpService<DccMcpHandler, LocalSessionManager>,
+    #[cfg_attr(not(feature = "mcp-2026-07-28"), allow(unused_variables))] server_state: Arc<
+        dcc_mcp_http_server::ServerState,
+    >,
     max_request_body_bytes: usize,
 ) -> Result<Response<Body>, std::convert::Infallible> {
-    use dcc_mcp_jsonrpc::{
-        InboundRoute, JsonRpcResponse, MCP_PROTOCOL_VERSION_HEADER, ProtocolRequestHints,
-        SUPPORTED_MODERN_PROTOCOL_VERSIONS, classify_protocol_request,
-    };
-    // Body-less session operations stay entirely on the legacy transport.
     if request.method() != http::Method::POST {
-        return legacy
+        return service
             .oneshot(request)
             .await
             .map(|response| response.map(Body::new));
     }
-
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let body = match read_bounded_body(body, max_request_body_bytes).await {
         Ok(body) => body,
         Err(response) => return Ok(response),
     };
-    // Join duplicates as Fetch does; accepting only the first would hide a
-    // contradictory header. Do not rewrite headers on the legacy request.
-    let header = |name: &str| {
-        let values: Vec<_> = parts
-            .headers
-            .get_all(name)
-            .iter()
-            .map(|value| {
-                value
-                    .to_str()
-                    .map(|value| value.trim_matches([' ', '\t']))
-                    .unwrap_or("\0")
-            })
-            .collect();
-        (!values.is_empty()).then(|| values.join(", "))
-    };
-    let version = header(MCP_PROTOCOL_VERSION_HEADER);
-    let method = header("Mcp-Method");
-    let name = header("Mcp-Name");
-    let hints = ProtocolRequestHints {
-        protocol_version: version.as_deref(),
-        method: method.as_deref(),
-        name: name.as_deref(),
-        ..Default::default()
-    };
-    let parsed: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(_)
-            if version
-                .as_deref()
-                .is_some_and(|v| v.trim_matches([' ', '\t']) >= "2026-07-28") =>
-        {
-            return Ok(json_error_response(JsonRpcResponse::parse_error()));
-        }
-        Err(_) => {
-            return legacy
-                .oneshot(Request::from_parts(parts, Body::from(body)))
-                .await
-                .map(|r| r.map(Body::new));
-        }
-    };
-    if is_jsonrpc_response(&parsed) {
-        return Ok(accepted_empty_response());
-    }
-    if matches!(version.as_deref(), None | Some("2025-11-25"))
-        && method.is_none()
-        && let Some(response) = legacy_skill_response(&parsed, &server_state).await
+    let parsed = serde_json::from_slice::<Value>(&body).ok();
+
+    #[cfg(feature = "mcp-2026-07-28")]
     {
-        return Ok(response);
-    }
-    let req =
-        match classify_protocol_request("POST", hints, &parsed, SUPPORTED_MODERN_PROTOCOL_VERSIONS)
-        {
-            Ok(InboundRoute::Legacy) => {
-                let body = prepare_legacy_body(parsed);
-                let is_initialize =
-                    body.get("method").and_then(serde_json::Value::as_str) == Some("initialize");
-                let mut parts = parts;
-                if is_initialize {
-                    parts.headers.remove(MCP_PROTOCOL_VERSION_HEADER);
-                }
-                let response = legacy
-                    .oneshot(Request::from_parts(parts, Body::from(body.to_string())))
-                    .await
-                    .map(|r| r.map(Body::new));
-                if !is_initialize {
-                    return response;
-                }
-                let response = match response {
-                    Ok(response) => response,
-                    Err(error) => return Err(error),
-                };
-                return Ok(normalize_legacy_initialize_response(
-                    response,
-                    &body,
-                    max_request_body_bytes,
-                )
-                .await);
-            }
-            Ok(InboundRoute::Modern(req)) => req,
-            Err(response) => return Ok(json_error_response(*response)),
+        use dcc_mcp_jsonrpc::{
+            InboundRoute, JsonRpcResponse, MCP_PROTOCOL_VERSION_HEADER, ProtocolRequestHints,
+            SUPPORTED_MODERN_PROTOCOL_VERSIONS, classify_protocol_request,
         };
-    use dcc_mcp_http_server::stateless::StatelessDispatchOutcome;
-    let outcome = match stateless.parameter_header_error(&req, header) {
-        Some(error) => error,
-        None => stateless.handle_request_with_outcome(&req).await,
-    };
-    let status = match &outcome {
-        StatelessDispatchOutcome::Notification => StatusCode::ACCEPTED,
-        StatelessDispatchOutcome::Response(_) => StatusCode::OK,
-        StatelessDispatchOutcome::InvalidEnvelope(_) => StatusCode::BAD_REQUEST,
-        StatelessDispatchOutcome::MethodNotFound(_) => StatusCode::NOT_FOUND,
-    };
-    let response = outcome.into_response();
-    let mut builder = Response::builder().status(status);
-    builder = builder.header(
-        MCP_PROTOCOL_VERSION_HEADER,
-        HeaderValue::from_static("2026-07-28"),
-    );
-    if let Some(response) = response {
-        Ok(builder
-            .header(http::header::CONTENT_TYPE, "application/json")
-            .body(Body::from(response.to_string()))
-            .expect("valid response"))
-    } else {
-        Ok(builder.body(Body::empty()).expect("valid response"))
+        let header = |name: &str| {
+            let values: Vec<_> = parts
+                .headers
+                .get_all(name)
+                .iter()
+                .map(|value| value.to_str().unwrap_or("\0").trim_matches([' ', '\t']))
+                .collect();
+            (!values.is_empty()).then(|| values.join(", "))
+        };
+        let version = header(MCP_PROTOCOL_VERSION_HEADER);
+        let method = header("Mcp-Method");
+        let name = header("Mcp-Name");
+        if let Some(parsed) = parsed.as_ref() {
+            let hints = ProtocolRequestHints {
+                protocol_version: version.as_deref(),
+                method: method.as_deref(),
+                name: name.as_deref(),
+                ..Default::default()
+            };
+            match classify_protocol_request(
+                "POST",
+                hints,
+                parsed,
+                SUPPORTED_MODERN_PROTOCOL_VERSIONS,
+            ) {
+                Ok(InboundRoute::Modern(request)) => {
+                    if request.method == "initialize" && request.id.is_some() {
+                        return Ok(json_response(
+                            JsonRpcResponse::method_not_found(request.id, "initialize"),
+                            StatusCode::NOT_FOUND,
+                        ));
+                    }
+                    if let Some(error) = dcc_mcp_jsonrpc::modern_tool_call_parameter_error(&request)
+                    {
+                        return Ok(json_response(error, StatusCode::OK));
+                    }
+                    let preflight = dcc_mcp_http_server::stateless::parameter_header_error(
+                        &server_state,
+                        &request,
+                        header,
+                    );
+                    if let Some((error, bad_request)) = preflight {
+                        return Ok(json_response(
+                            error,
+                            if bad_request {
+                                StatusCode::BAD_REQUEST
+                            } else {
+                                StatusCode::OK
+                            },
+                        ));
+                    }
+                    parts.headers.remove(dcc_mcp_jsonrpc::MCP_SESSION_HEADER);
+                    let mut response = service
+                        .oneshot(Request::from_parts(parts, Body::from(body)))
+                        .await?
+                        .map(Body::new);
+                    response
+                        .headers_mut()
+                        .entry(MCP_PROTOCOL_VERSION_HEADER)
+                        .or_insert(HeaderValue::from_static("2026-07-28"));
+                    return Ok(response);
+                }
+                Ok(InboundRoute::Legacy) => {}
+                Err(error) => return Ok(json_response(*error, StatusCode::BAD_REQUEST)),
+            }
+        } else if version
+            .as_deref()
+            .is_some_and(|value| value >= "2026-07-28")
+        {
+            return Ok(json_response(
+                JsonRpcResponse::parse_error(),
+                StatusCode::BAD_REQUEST,
+            ));
+        }
     }
-}
 
-#[cfg(feature = "mcp-2026-07-28")]
-fn is_jsonrpc_response(value: &serde_json::Value) -> bool {
-    value.get("method").is_none() && (value.get("result").is_some() || value.get("error").is_some())
-}
-
-#[cfg(feature = "mcp-2026-07-28")]
-fn accepted_empty_response() -> Response<Body> {
-    Response::builder()
-        .status(StatusCode::ACCEPTED)
-        .body(Body::empty())
-        .expect("valid acknowledgement response")
-}
-
-fn prepare_legacy_body(mut value: serde_json::Value) -> serde_json::Value {
-    if value.get("method").and_then(serde_json::Value::as_str) != Some("tools/call") {
-        return value;
+    let is_initialize = parsed
+        .as_ref()
+        .and_then(|value| value.get("method"))
+        .and_then(Value::as_str)
+        == Some("initialize");
+    if is_initialize {
+        parts
+            .headers
+            .remove(dcc_mcp_jsonrpc::MCP_PROTOCOL_VERSION_HEADER);
     }
-    let Some(params) = value
-        .get_mut("params")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return value;
-    };
-    let Some(meta) = params.get("_meta").cloned() else {
-        return value;
-    };
-    let arguments = params
-        .entry("arguments")
-        .or_insert_with(|| serde_json::json!({}));
-    if let Some(arguments) = arguments.as_object_mut() {
-        arguments.entry("_meta").or_insert(meta);
+    let response = service
+        .oneshot(Request::from_parts(parts, Body::from(body)))
+        .await?
+        .map(Body::new);
+    if let Some(parsed) = parsed.as_ref().filter(|_| is_initialize) {
+        return Ok(
+            normalize_legacy_initialize_response(response, parsed, max_request_body_bytes).await,
+        );
     }
-    value
+    Ok(response)
 }
 
 async fn normalize_legacy_initialize_response(
@@ -373,143 +295,6 @@ async fn normalize_legacy_initialize_response(
         payload["result"]["protocolVersion"] = Value::String(negotiated.to_string());
     }
     Response::from_parts(parts, Body::from(payload.to_string()))
-}
-
-#[cfg(not(feature = "mcp-2026-07-28"))]
-async fn dispatch_legacy_request(
-    request: Request<Body>,
-    legacy: StreamableHttpService<DccMcpHandler, LocalSessionManager>,
-    max_request_body_bytes: usize,
-    server_state: Arc<dcc_mcp_http_server::ServerState>,
-) -> Result<Response<Body>, std::convert::Infallible> {
-    let request = if request.method() == http::Method::POST {
-        let (parts, body) = request.into_parts();
-        let body = match read_bounded_body(body, max_request_body_bytes).await {
-            Ok(body) => body,
-            Err(response) => return Ok(response),
-        };
-        Request::from_parts(parts, Body::from(body))
-    } else {
-        request
-    };
-    let (mut parts, body) = request.into_parts();
-    let body = match read_bounded_body(body, max_request_body_bytes).await {
-        Ok(body) => body,
-        Err(response) => return Ok(response),
-    };
-    let request_value = serde_json::from_slice::<Value>(&body).ok();
-    if let Some(value) = request_value.as_ref()
-        && let Some(response) = legacy_skill_response(value, &server_state).await
-    {
-        return Ok(response);
-    }
-    if request_value.as_ref().is_some_and(is_jsonrpc_response) {
-        return Ok(accepted_empty_response());
-    }
-    let is_initialize = request_value
-        .as_ref()
-        .and_then(|value| value.get("method"))
-        .and_then(Value::as_str)
-        == Some("initialize");
-    if is_initialize {
-        parts
-            .headers
-            .remove(dcc_mcp_jsonrpc::MCP_PROTOCOL_VERSION_HEADER);
-    }
-    let body = request_value
-        .clone()
-        .map(prepare_legacy_body)
-        .map(|value| value.to_string().into_bytes())
-        .unwrap_or_else(|| body.to_vec());
-    let request = Request::from_parts(parts, Body::from(body));
-    let response = legacy.oneshot(request).await.map(|r| r.map(Body::new));
-    if !is_initialize {
-        return response;
-    }
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => return Err(error),
-    };
-    let Some(request_value) = request_value.as_ref() else {
-        return Ok(response);
-    };
-    Ok(normalize_legacy_initialize_response(response, request_value, max_request_body_bytes).await)
-}
-
-#[cfg(not(feature = "mcp-2026-07-28"))]
-fn is_jsonrpc_response(value: &Value) -> bool {
-    value.get("method").is_none() && (value.get("result").is_some() || value.get("error").is_some())
-}
-
-#[cfg(not(feature = "mcp-2026-07-28"))]
-fn accepted_empty_response() -> Response<Body> {
-    Response::builder()
-        .status(StatusCode::ACCEPTED)
-        .body(Body::empty())
-        .expect("valid acknowledgement response")
-}
-
-async fn legacy_skill_response(
-    request: &Value,
-    state: &Arc<dcc_mcp_http_server::ServerState>,
-) -> Option<Response<Body>> {
-    let method = request.get("method").and_then(Value::as_str)?;
-    if !matches!(
-        method,
-        "skills/list" | "skills/get" | "resources/directory/read"
-    ) {
-        return None;
-    }
-    let method = method.to_string();
-    let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-    let catalog = state.catalog.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let provider = SkillCatalogProvider;
-        let result = match method.as_str() {
-            "skills/list" => serde_json::to_value(provider.list_skills(&catalog))
-                .map_err(|error| error.to_string()),
-            "skills/get" => {
-                let params: dcc_mcp_jsonrpc::GetSkillParams =
-                    serde_json::from_value(params).ok()?;
-                provider
-                    .get_skill(&params.uri, &catalog)
-                    .map_err(|error| error.to_string())
-                    .and_then(|value| {
-                        serde_json::to_value(value).map_err(|error| error.to_string())
-                    })
-            }
-            "resources/directory/read" => {
-                let params: dcc_mcp_jsonrpc::ReadResourceDirectoryParams =
-                    serde_json::from_value(params).ok()?;
-                provider
-                    .read_skill_directory(&params.uri, &catalog)
-                    .map_err(|error| error.to_string())
-                    .and_then(|value| {
-                        serde_json::to_value(value).map_err(|error| error.to_string())
-                    })
-            }
-            _ => return None,
-        };
-        Some(result)
-    })
-    .await
-    .unwrap_or_else(|error| Some(Err(format!("skill request task failed: {error}"))))?;
-    let response = match result {
-        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err(message) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {"code": -32602, "message": message}
-        }),
-    };
-    Some(
-        Response::builder()
-            .status(StatusCode::OK)
-            .header(http::header::CONTENT_TYPE, "application/json")
-            .body(Body::from(response.to_string()))
-            .expect("valid JSON response"),
-    )
 }
 
 /// The same bounded stream read protects both feature configurations. In
@@ -542,9 +327,9 @@ fn body_limit_exceeded(error: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 #[cfg(feature = "mcp-2026-07-28")]
-fn json_error_response(response: dcc_mcp_jsonrpc::JsonRpcResponse) -> Response<Body> {
+fn json_response(response: impl serde::Serialize, status: StatusCode) -> Response<Body> {
     Response::builder()
-        .status(StatusCode::BAD_REQUEST)
+        .status(status)
         .header(http::header::CONTENT_TYPE, "application/json")
         .header(dcc_mcp_jsonrpc::MCP_PROTOCOL_VERSION_HEADER, "2026-07-28")
         .body(Body::from(

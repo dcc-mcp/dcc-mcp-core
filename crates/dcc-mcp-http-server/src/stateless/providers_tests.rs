@@ -15,10 +15,10 @@ use dcc_mcp_skill_rest::StaticReadiness;
 use dcc_mcp_skills::SkillCatalog;
 use serde_json::{Value, json};
 
+use super::service::{StatelessDispatchOutcome, StatelessMcpService};
 use crate::rmcp_providers::{PromptProvider, ProviderError, ResourceProvider};
 use crate::rmcp_registry_context::RegistryContext;
 use crate::server_state::ServerState;
-use crate::stateless::{StatelessDispatchOutcome, StatelessMcpService};
 
 #[derive(Default)]
 struct FixtureProvider {

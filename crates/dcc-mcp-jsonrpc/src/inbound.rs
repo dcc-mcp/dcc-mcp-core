@@ -202,3 +202,22 @@ pub fn classify_protocol_request(
     validate_standard_headers(headers, &request)?;
     Ok(InboundRoute::Modern(request))
 }
+
+/// Preserve the public tool-call parameter contract before SDK decoding.
+pub fn modern_tool_call_parameter_error(request: &JsonRpcRequest) -> Option<JsonRpcResponse> {
+    if request.method != "tools/call" || request.id.is_none() {
+        return None;
+    }
+    let invalid = request.params.as_ref().is_none_or(|params| {
+        params
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+            || params
+                .get("arguments")
+                .is_some_and(|args| !args.is_object())
+    });
+    invalid.then(|| {
+        JsonRpcResponse::invalid_params(request.id.clone(), "Invalid tool name or arguments")
+    })
+}

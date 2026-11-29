@@ -457,12 +457,14 @@ impl JobManager {
         job.output = output;
         // Persist the seed before exposing it, even with offloaded job writes.
         // There are no queued writes for this new ID at this point.
-        if let Some(storage) = self.storage.as_ref() {
+        if let Some(storage) = self.storage().as_ref() {
             storage.put(&job)?;
         }
-        self.jobs
+        let event = job.to_event();
+        self.inner
+            .jobs
             .insert(job.id.clone(), Arc::new(RwLock::new(job.clone())));
-        self.emit(&job);
+        self.emit_event(event);
         Ok((token, job))
     }
 
