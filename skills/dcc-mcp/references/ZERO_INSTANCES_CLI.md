@@ -7,6 +7,15 @@ Use this document only when:
   `dccmcp list --gateway <name>` returns `"total": 0` for a remote profile, and
 - the user has explicitly approved setup guidance.
 
+Before using this setup guide, classify the request. A zero live-registry count
+does not prove that the GUI application is closed. If the user asked to continue
+prior work, diagnose the adapter and reattach that exact authorized
+process/document. If the user explicitly requests an independent new task, do
+not reattach the prior target merely because it remains available; continue the
+new-task path below. Do not launch, replace an instance, or ask setup-oriented
+questions solely because `total` is zero. See
+[continuation identity](CONTINUATION.md).
+
 Until all three are true, do not run install commands, edit environment files,
 launch GUI applications, or modify MCP host configuration.
 
@@ -28,7 +37,7 @@ Before any setup step, confirm:
 | Check | Meaning | Next step |
 |-------|---------|-----------|
 | `dccmcp doctor` reports local profile, registry path, zero local inventory, and server binary diagnostics | Confirms which local state the CLI is reading before adapter setup | Use the reported registry path when checking sidecar/server logs |
-| `dccmcp list` returns `total == 0` in local mode | The loopback gateway was ensured, but no local DCC sidecar/server is registered in the FileRegistry | Start a DCC adapter |
+| `dccmcp list` returns `total == 0` in local mode | The loopback gateway was ensured, but no matching local DCC sidecar/server is registered in the FileRegistry. This is not process-liveness evidence | For a continuation, diagnose and reattach the authorized process/document. For a new task, start or enable the DCC adapter |
 | `dccmcp list --gateway <name>` fails | Remote gateway profile is unreachable; remote gateways cannot be auto-started | Inspect the selected profile and remote gateway URL before adapter setup |
 | `dccmcp health` fails | CLI auto-ensure could not start or reach the local loopback gateway | Inspect structured CLI output before endpoint/admin/update workflows |
 

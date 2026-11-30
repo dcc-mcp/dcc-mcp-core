@@ -85,6 +85,23 @@ vx python scripts/dcc_gateway.py --ensure-cli list
 | `dccmcp gateway daemon status` | Explicit local daemon lifecycle check with registry dir, PID file, health URL, and CLI version |
 | `dccmcp list --pretty` (or `python scripts/dcc_gateway.py --pretty list`) | Human-readable JSON |
 
+## Continuation identity
+
+When resuming prior work, keep the exact authorized instance and application
+document/scene. `dccmcp list` is evidence for a registered route, not a process
+liveness check. `live_instances: 0` means no matching row was found and does not
+prove the application is closed. If the user
+reports a live host process or the prior task had an authorized DCC-CUA target,
+run `dccmcp doctor`, inspect registry/readiness diagnostics, and reattach the
+same target when its identity can be verified. Do not claim the application is
+closed, launch a replacement, or create IDs from process names or counts.
+
+`session_id` in `stats` is workflow attribution and a DCC-CUA UI `session_id` is
+scoped control state. Neither is an OS process identity. Never substitute one
+identifier for another. A new instance/document is valid for an explicit
+independent new task or after the original target is proven unrecoverable and
+the user agrees to replacement.
+
 ## Capability workflow
 
 | Command | Purpose |
@@ -199,7 +216,7 @@ python scripts/dcc_gateway.py call maya.a1b2c3d4.maya_primitives__create_sphere 
 |---------|--------|
 | CLI not found | Ask user permission, then run `vx python scripts/dcc_gateway.py --ensure-cli list` to download `dccmcp`; Python fallback runs if download fails |
 | Gateway health fails | Run `dccmcp doctor` and inspect the CLI JSON/stderr. Agent-control and endpoint/admin/update commands auto-ensure only loopback gateway targets. For remote profiles or `--base-url`, auto-start is not possible. Ask before installing adapters or launching GUI DCC apps |
-| `total == 0` | Start a DCC adapter, then re-run `dccmcp list` |
+| `total == 0` | For a continuation, diagnose and reattach the authorized target. For a new task, start or enable a DCC adapter, then re-run `dccmcp list` |
 | Listed row is booting or `dispatch_status=unavailable` | Read `direct_control.recommended_next_action` and `direct_control.diagnostics`, then run `dccmcp wait-ready --dcc-type <dcc> --instance-id <id>` or `dccmcp doctor`; do not call tools until `direct_control.ready=true` |
 | `unknown-slug` | Re-run `search`; the instance may have restarted |
 | `invalid-params` | Fix the JSON object per `describe` output |
