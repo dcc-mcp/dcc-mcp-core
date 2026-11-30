@@ -57,6 +57,11 @@ def test_zero_registry_and_session_counts_are_not_process_identity() -> None:
     assert "reattach that exact authorized process/document" in zero
     assert "if the user explicitly requests an independent new task" in zero
     assert "do not reattach the prior target" in zero
+    assert "including asking whether the user wants setup guidance" in zero
+    assert (
+        "for a continuation, do not ask setup-oriented questions or launch or replace an "
+        "instance solely because `total` is zero"
+    ) in zero
     assert "for a continuation, diagnose and reattach the authorized target" in cli
 
 

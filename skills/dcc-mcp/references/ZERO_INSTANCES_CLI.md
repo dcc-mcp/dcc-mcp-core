@@ -12,8 +12,10 @@ does not prove that the GUI application is closed. If the user asked to continue
 prior work, diagnose the adapter and reattach that exact authorized
 process/document. If the user explicitly requests an independent new task, do
 not reattach the prior target merely because it remains available; continue the
-new-task path below. Do not launch, replace an instance, or ask setup-oriented
-questions solely because `total` is zero. See
+new-task path below. Follow the new-task consent instruction in `SKILL.md`,
+including asking whether the user wants setup guidance when `total` is zero. For
+a continuation, do not ask setup-oriented questions or launch or replace an
+instance solely because `total` is zero. See
 [continuation identity](CONTINUATION.md).
 
 Until all three are true, do not run install commands, edit environment files,
