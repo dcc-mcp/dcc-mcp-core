@@ -85,6 +85,23 @@ vx python scripts/dcc_gateway.py --ensure-cli list
 | `dccmcp gateway daemon status` | Explicit local daemon lifecycle check with registry dir, PID file, health URL, and CLI version |
 | `dccmcp list --pretty` (or `python scripts/dcc_gateway.py --pretty list`) | Human-readable JSON |
 
+## Continuation identity
+
+When resuming prior work, keep the exact authorized instance and application
+document/scene. `dccmcp list` is evidence for a registered route, not a process
+liveness check. `live_instances: 0` means no matching row was found and does not
+prove the application is closed. If the user
+reports a live host process or the prior task had an authorized DCC-CUA target,
+run `dccmcp doctor`, inspect registry/readiness diagnostics, and reattach the
+same target when its identity can be verified. Do not claim the application is
+closed, launch a replacement, or create IDs from process names or counts.
+
+`session_id` in `stats` is workflow attribution and a DCC-CUA UI `session_id` is
+scoped control state. Neither is an OS process identity. Never substitute one
+identifier for another. A new instance/document is valid for an explicit
+independent new task or after the original target is proven unrecoverable and
+the user agrees to replacement.
+
 ## Capability workflow
 
 | Command | Purpose |

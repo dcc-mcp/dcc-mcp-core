@@ -107,6 +107,25 @@ If the requested DCC is installed but no live adapter instance is registered,
 follow the zero-instance flow. Do not silently switch to GUI automation or a
 different DCC application.
 
+## Continuation, session, and process identity
+
+A request to continue or resume existing work carries the previously authorized
+instance and application document or scene into the new turn. Reattach to that
+exact target and verify its document/scene identity before further mutation. A
+stats task ID or DCC UI Control `session_id` identifies logical work or
+attribution. It is not an OS process ID. See
+[continuation identity](references/CONTINUATION.md).
+
+Zero local registration (`live_instances: 0`, `total: 0`) proves only that no
+matching adapter row was found. It does not prove that a GUI application is
+closed. For example, eight running `maya.exe` processes with zero registry rows
+require adapter diagnosis or bounded discovery of the same authorized DCC-CUA
+process/document, not a blind launch. Never synthesize, infer, or silently
+replace a process, window, instance, stats-session, or document/scene
+identifier. If the original target cannot be recovered, report the blocker and
+ask before replacement. An explicit independent new-task request may use a new
+instance or document. Such work is not a continuation.
+
 ---
 
 ## Agent Path vs IDE Path
@@ -142,8 +161,11 @@ calling its tools.
    user to switch clients or manually repeat the operation.
 4. **Do not mix paths in one turn** — pick CLI+REST or MCP for the whole task,
    not both.
-5. **Zero instances** — stop, explain, ask consent before bootstrap; see
-   [`references/ZERO_INSTANCES_CLI.md`](references/ZERO_INSTANCES_CLI.md).
+5. **Continuation first** — reattach the previously authorized instance and
+   document/scene. A zero registry count does not prove the app is closed; see
+   [`references/CONTINUATION.md`](references/CONTINUATION.md).
+6. **Zero instances** — for a new task, stop, explain, and ask consent before
+   bootstrap; see [`references/ZERO_INSTANCES_CLI.md`](references/ZERO_INSTANCES_CLI.md).
 
 ### CLI installation
 
@@ -265,6 +287,13 @@ Native pointer or keyboard fallback requires one exact `process_id` or
 `DCC_MCP_UI_CONTROL_PROCESS_ID` or `DCC_MCP_UI_CONTROL_WINDOW_HANDLE`; request
 scope can only narrow that trusted target. Title-only and process-name scopes
 are observation-only.
+
+For a continuation, keep the existing authorized DCC-CUA process and document
+binding. The scoped UI `session_id` is a logical control session and the stats
+session is an attribution ID. Neither substitutes for the process identity.
+If the adapter cannot reattach, diagnose it or rebind the same exact authorized
+target after bounded metadata readback. Do not invent an ID or silently choose
+another process.
 If the user presses Ctrl+Alt+Esc and the tool returns `user_interrupted`, stop without
 retrying, changing `session_id`, or starting a new session. Only call
 `ui_control__snapshot(resume_computer_use=true)` after the user explicitly asks to
@@ -361,7 +390,8 @@ startup checklist:
 | Remote task and no profile is selected | Select or override with `dccmcp gateway set <name>` or `dccmcp list --gateway <name>` |
 | `dccmcp` missing | Ask permission before `--ensure-cli`; the Python REST fallback is allowed only if download fails |
 | CLI auto-ensure fails | Stop and explain; do not use agent-control or gateway endpoint commands until the gateway is reachable |
-| Inventory returns `total == 0` | Stop discovery; offer setup guidance and continue only after explicit approval |
+| Continuation request and inventory returns `total == 0` | Diagnose registration/readiness and reattach the same authorized process/document; the zero count does not prove the app is closed |
+| New task and inventory returns `total == 0` | Stop discovery; offer setup guidance and continue only after explicit approval |
 | Remote gateway unreachable | Stop, explain, and ask permission before troubleshooting |
 | User has not agreed to setup | Do not install packages, edit env files, launch GUI apps, or write configs |
 | User approved setup | Follow [`references/ZERO_INSTANCES_CLI.md`](references/ZERO_INSTANCES_CLI.md) |
@@ -414,8 +444,10 @@ Interpret only the checks you ran:
 
 Run `dccmcp list` whenever a DCC starts or stops. Report `total`, counts by
 `dcc_type`, stale rows, and the chosen `instance_id` or `instance_short`. If
-`total == 0`, stop and ask whether the user wants setup guidance. Continue only
-after explicit approval.
+the request is a continuation, first try to reattach its previously authorized
+process/document and verify the scene identity after adapter diagnosis. If the
+request is a new task and `total == 0`, stop and ask whether the user wants
+setup guidance. Continue only after explicit approval.
 
 ---
 
