@@ -1349,6 +1349,7 @@ jobs:
           - blender-version: "3.6.21"
             blender-url: "https://download.blender.org/release/Blender3.6/blender-3.6.21-linux-x64.tar.xz"
             blender-dir: "blender-3.6.21-linux-x64"
+            mcp-skills-preflight: true
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -1373,6 +1374,10 @@ jobs:
         run: blender --version
       - name: Test
         run: pytest tests/test_integration_dcc_blender.py -v --tb=short
+      - name: Preflight Skills over MCP in Blender
+        if: matrix.mcp-skills-preflight
+        timeout-minutes: 5
+        run: python scripts/ci/preflight_dcc_skills.py
 
   dcc-openscad:
     name: DCC OpenSCAD
