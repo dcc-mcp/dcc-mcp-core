@@ -57,9 +57,7 @@ def test_zero_registry_and_session_counts_are_not_process_identity() -> None:
     assert "reattach that exact authorized process/document" in zero
     assert "if the user explicitly requests an independent new task" in zero
     assert "do not reattach the prior target" in zero
-    assert (
-        "for a continuation, diagnose and reattach the authorized target" in cli
-    )
+    assert "for a continuation, diagnose and reattach the authorized target" in cli
 
 
 def test_continuation_skill_package_remains_valid() -> None:
