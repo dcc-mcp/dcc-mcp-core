@@ -7,7 +7,6 @@ from pathlib import Path
 from conftest import REPO_ROOT
 import dcc_mcp_core
 
-
 SKILL_DIR = REPO_ROOT / "skills" / "dcc-mcp"
 SKILL = SKILL_DIR / "SKILL.md"
 GUIDE = SKILL_DIR / "references" / "CONTINUATION.md"
