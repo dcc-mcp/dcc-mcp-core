@@ -103,7 +103,7 @@ def test_noop_patch_is_byte_identical():
 def test_prepare_update_retains_previous_outputs_on_blocked_candidate(monkeypatch):
     before, _ = _documents()
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "authority": "candidate_only",
         "observed_at": 1,
         "index_sha256": hashlib.sha256(b"index").hexdigest(),
@@ -152,7 +152,7 @@ def test_prepare_update_patches_verified_candidates_and_retains_blocked_pins(mon
         "catalog_entry": after["entries"][0],
     }
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "authority": "candidate_only",
         "observed_at": 1,
         "index_sha256": hashlib.sha256(b"index").hexdigest(),

@@ -427,7 +427,7 @@ def prepare_candidates(
                 raise Error(f"{source['name']}: {error}") from error
             blocked_sources.append({"name": source["name"], "reason": str(error)})
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "authority": "candidate_only",
         "observed_at": now,
         "index_sha256": _digest(index),
