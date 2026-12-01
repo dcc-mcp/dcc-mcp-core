@@ -101,10 +101,13 @@ merge to `main`, the existing `publish-install-catalog.yml` independently
 revalidates, attests and atomically publishes the signed `install-catalog`
 branch. A source-level network or release error is recorded in
 `blocked_sources` and leaves that adapter's reviewed pin unchanged while fully
-verified sources remain eligible. A discovery deadline, an inconsistent
-candidate, or a run with no fully verified source fails closed after writing its
-receipt, produces no catalog output, and closes an existing automatic catalog PR
-when its prior output is no longer publishable.
+verified sources remain eligible. A discovery deadline blocks only unfinished
+sources, so a completed verified source can still produce catalog output. If no
+eligible source remains, the receipt records `publisher_preflight: not_run` and
+no promotion output is written. Inconsistent candidate evidence or a rejected
+publisher preflight records `publisher_preflight: failed`, writes no promotion
+output, and closes an existing automatic catalog PR when its prior output is no
+longer publishable.
 
 This automatic path has one explicit artifact scope: a PyPI release with exactly
 one `py3-none-any` wheel. It does not install or import adapter code. A release

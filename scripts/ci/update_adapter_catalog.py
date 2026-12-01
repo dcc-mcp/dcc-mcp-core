@@ -196,25 +196,39 @@ def prepare_update(
         max_workers=max_workers,
         discovery_timeout_seconds=discovery_timeout_seconds,
     )
-    eligible = candidates.automatic_export_candidates(report, require_eligible=False)
+    unchanged_receipt = {
+        "catalog_before_sha256": catalog_before_sha256,
+        "catalog_after_sha256": catalog_before_sha256,
+        "compatibility_matrix_before_sha256": matrix_before_sha256,
+        "compatibility_matrix_after_sha256": matrix_before_sha256,
+        "catalog_changed": False,
+    }
+    try:
+        eligible = candidates.automatic_export_candidates(report, require_eligible=False)
+        if eligible:
+            updated = candidates.export_automatic_catalog(report, catalog)
+            names = [item["name"] for item in eligible]
+            catalog_output = patch_catalog_text(catalog_text, catalog, updated, names)
+            repositories = {item["name"]: item["repository"] for item in eligible}
+            matrix_output = patch_compatibility_matrix(matrix_text, catalog, updated, names, repositories)
+    except (Error, KeyError, TypeError, AttributeError) as error:
+        report.update(
+            {
+                **unchanged_receipt,
+                "publisher_preflight": "failed",
+                "publisher_preflight_reason": str(error),
+            }
+        )
+        return report, None, None
     if not eligible:
         report.update(
             {
-                "catalog_before_sha256": catalog_before_sha256,
-                "catalog_after_sha256": catalog_before_sha256,
-                "compatibility_matrix_before_sha256": matrix_before_sha256,
-                "compatibility_matrix_after_sha256": matrix_before_sha256,
-                "catalog_changed": False,
+                **unchanged_receipt,
                 "publisher_preflight": "not_run",
                 "publisher_preflight_reason": "no fully verified candidate was available",
             }
         )
         return report, None, None
-    updated = candidates.export_automatic_catalog(report, catalog)
-    names = [item["name"] for item in eligible]
-    catalog_output = patch_catalog_text(catalog_text, catalog, updated, names)
-    repositories = {item["name"]: item["repository"] for item in eligible}
-    matrix_output = patch_compatibility_matrix(matrix_text, catalog, updated, names, repositories)
 
     # The existing publisher remains the only preflight for artifact identity,
     # archive safety, pinned runbooks and exact bytes the signer will consume.

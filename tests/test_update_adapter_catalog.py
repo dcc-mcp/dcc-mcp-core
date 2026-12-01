@@ -70,19 +70,16 @@ def test_catalog_patch_changes_only_reviewed_entry_fields_and_preserves_comments
 
 
 def test_catalog_patch_recomputes_entry_range_after_top_level_insertions():
-    before = publisher._load_document(CATALOG)
-    entry = before["entries"][0]
-    entry.pop("version")
-    entry.pop("min_core_version")
-    entry["core_requirement"] = ">=0.19.0,<0.20.0"
+    source = CATALOG.replace('    version: "0.1.0"\n', "").replace('    min_core_version: "0.20.1"\n', "")
+    before = publisher._load_document(source)
     _, after = _documents()
 
-    patched = updater.patch_catalog_text(CATALOG, before, after, ["dcc-mcp-example"])
+    patched = updater.patch_catalog_text(source, before, after, ["dcc-mcp-example"])
 
     assert publisher._load_document(patched) == after
-    assert 'version: "0.2.0"' in patched
-    assert 'min_core_version: "0.20.2"' in patched
-    assert 'core_requirement: ">=0.20.2,<0.21.0"' in patched
+    assert patched.count('    version: "0.2.0"\n') == 1
+    assert patched.count('    min_core_version: "0.20.2"\n') == 1
+    assert patched.count('    core_requirement: ">=0.20.2,<0.21.0"\n') == 1
 
 
 def test_matrix_patch_updates_pin_and_invalidates_old_smoke_date():
@@ -117,10 +114,10 @@ def test_noop_patch_is_byte_identical():
 
 
 def test_catalog_and_matrix_patches_preserve_crlf_for_untouched_and_inserted_lines():
-    before = publisher._load_document(CATALOG)
-    before["entries"][0].pop("min_core_version")
+    source = CATALOG.replace('    min_core_version: "0.20.1"\n', "")
+    before = publisher._load_document(source)
     _, after = _documents()
-    catalog_crlf = CATALOG.replace("\n", "\r\n")
+    catalog_crlf = source.replace("\n", "\r\n")
     matrix_crlf = MATRIX.replace("\n", "\r\n")
 
     catalog_output = updater.patch_catalog_text(catalog_crlf, before, after, ["dcc-mcp-example"])
@@ -132,7 +129,8 @@ def test_catalog_and_matrix_patches_preserve_crlf_for_untouched_and_inserted_lin
         {"dcc-mcp-example": "dcc-mcp/dcc-mcp-example"},
     )
 
-    assert 'min_core_version: "0.20.2"\r\n' in catalog_output
+    assert catalog_output.count('    min_core_version: "0.20.2"\r\n') == 1
+    assert publisher._load_document(catalog_output) == after
     assert "\n" not in catalog_output.replace("\r\n", "")
     assert "\n" not in matrix_output.replace("\r\n", "")
 
@@ -230,6 +228,41 @@ def test_prepare_update_patches_verified_candidates_and_retains_blocked_pins(mon
     assert "| 0.2.0 | >=0.20.2,<0.21.0 |" in matrix_output
     assert result["blocked_sources"] == report["blocked_sources"]
     assert result["publisher_preflight"] == "passed"
+
+
+def test_prepare_update_writes_failed_receipt_for_inconsistent_candidate_evidence(monkeypatch):
+    report = {
+        "schema_version": 2,
+        "authority": "candidate_only",
+        "observed_at": 1,
+        "index_sha256": hashlib.sha256(b"index").hexdigest(),
+        "approved_catalog_sha256": hashlib.sha256(CATALOG.encode()).hexdigest(),
+        "automation_exclusions": [],
+        "candidates": [],
+    }
+    monkeypatch.setattr(updater.candidates, "prepare_candidates", lambda *args, **kwargs: report)
+
+    def reject_inconsistent_evidence(*args, **kwargs):
+        raise publisher.CatalogPreparationError("inconsistent evidence")
+
+    monkeypatch.setattr(updater.candidates, "automatic_export_candidates", reject_inconsistent_evidence)
+
+    result, catalog_output, matrix_output = updater.prepare_update(
+        {"schema_version": 1, "sources": []},
+        CATALOG,
+        MATRIX,
+        "a" * 40,
+        1,
+        object(),
+        lambda filename, repository: None,
+    )
+
+    assert catalog_output is None
+    assert matrix_output is None
+    assert result["catalog_changed"] is False
+    assert result["catalog_before_sha256"] == result["catalog_after_sha256"]
+    assert result["publisher_preflight"] == "failed"
+    assert result["publisher_preflight_reason"] == "inconsistent evidence"
 
 
 def test_main_writes_blocked_receipt_without_promoting_outputs(monkeypatch, tmp_path):
