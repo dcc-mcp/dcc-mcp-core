@@ -596,6 +596,8 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     try:
+        if args.automatic_only and not args.verify_provenance:
+            raise Error("--automatic-only requires --verify-provenance")
         selections = {}
         for value in args.select:
             parts = value.split("==")
@@ -632,10 +634,12 @@ def main(argv=None):
         publisher.write_payload(report, args.output)
         if catalog is not None:
             publisher.write_payload(catalog, args.catalog_output)
+        automatic_candidates = (
+            automatic_export_candidates(report, require_eligible=False) if args.automatic_only else None
+        )
     except (Error, OSError, UnicodeError) as error:
         print(f"Release candidate preparation failed: {error}", file=sys.stderr)
         return 1
-    automatic_candidates = automatic_export_candidates(report, require_eligible=False) if args.automatic_only else None
     if args.automatic_only and not automatic_candidates:
         print(
             "Release candidate preparation found no eligible automatic source; receipt written.",
