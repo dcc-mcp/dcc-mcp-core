@@ -109,14 +109,10 @@ def patch_catalog_text(text, before, after, names):
         if name not in ranges:
             raise Error("catalog YAML could not locate auto-pin entry")
         start, end = ranges[name]
-        changed_top = set()
         for key in _TOP_LEVEL_FIELDS:
             if old.get(key) != new.get(key):
-                changed_top.add(key)
                 _replace_field(lines, start, end, 4, key, new.get(key), key in new)
-        if changed_top:
-            ranges = _entry_ranges(lines)
-            start, end = ranges[name]
+                start, end = _entry_ranges(lines)[name]
         install_start = next(
             (index for index in range(start, end) if re.match(r"^    install:(?:\s|$)", lines[index].rstrip("\r\n"))),
             None,
