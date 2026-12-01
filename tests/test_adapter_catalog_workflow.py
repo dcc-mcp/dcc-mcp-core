@@ -1,0 +1,57 @@
+"""Policy tests for the scheduled adapter catalog promotion workflow."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from scripts.ci import prepare_install_catalog as publisher
+from scripts.ci import prepare_release_candidates as candidates
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github/workflows/update-adapter-catalog.yml"
+
+
+def test_workflow_is_main_bound_and_opens_one_review_pr_without_auto_merge():
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "github.repository == 'dcc-mcp/dcc-mcp-core'" in text
+    assert "github.ref == 'refs/heads/main'" in text
+    assert "automation/adapter-catalog-pins" in text
+    assert "gh pr create" in text
+    assert "gh pr edit" in text
+    assert "--auto" not in text
+    assert "gh pr merge" not in text
+    assert "gh api" not in text
+
+
+def test_workflow_fixes_both_git_identities_and_keeps_pr_token_out_of_artifacts():
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "GIT_AUTHOR_NAME: loonghao" in text
+    assert "GIT_AUTHOR_EMAIL: hal.long@outlook.com" in text
+    assert "GIT_COMMITTER_NAME: loonghao" in text
+    assert "GIT_COMMITTER_EMAIL: hal.long@outlook.com" in text
+    assert "${{ secrets.PERSONAL_ACCESS_TOKEN }}" in text
+    assert "echo ${{ secrets.PERSONAL_ACCESS_TOKEN }}" not in text
+
+
+def test_workflow_reuses_verified_evidence_and_rejects_unreviewed_paths():
+    text = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "pypi-attestations==0.0.32" in text
+    assert "scripts/ci/update_adapter_catalog.py" in text
+    assert "prepare_install_catalog.py" not in text  # the helper calls its owned preflight directly
+    assert text.find("docs/guide/adapter-compatibility-matrix.md") >= 0
+    assert "docs/adapter-coverage.json" in text
+    assert "unexpected path" in text
+
+
+def test_automatic_sources_cover_every_installable_catalog_entry():
+    index = publisher._load_document((ROOT / "compatibility/adapter-release-index.json").read_text(encoding="utf-8"))
+    catalog = publisher._load_document((ROOT / "dcc-mcp-catalog.yml").read_text(encoding="utf-8"))
+
+    automatic = {source["name"] for source in index["sources"] if source.get("automatic") is True}
+    installable = {entry["name"] for entry in catalog["entries"] if entry.get("install", {}).get("type") == "pip"}
+    assert automatic == installable
+    assert all("version" not in source and "sha256" not in source for source in index["sources"])
+    assert {source["name"] for source, _, active in candidates._sources(index, catalog) if active} == installable

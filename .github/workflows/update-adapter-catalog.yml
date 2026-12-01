@@ -1,0 +1,157 @@
+name: Refresh verified adapter catalog pins
+
+# This workflow is the discovery and promotion half of the verified catalog
+# pipeline. It only opens a reviewable catalog PR. The protected publisher on
+# main remains the only component which can attest and publish the feed.
+on:
+  schedule:
+    # Run after most adapter release windows and before the daily feed refresh.
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify and report without pushing a branch or opening a PR"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verified-adapter-catalog-pins
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.repository == 'dcc-mcp/dcc-mcp-core' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact main revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+
+      - name: Install bounded verification tools
+        run: |
+          python -m pip install --disable-pip-version-check \
+            pyyaml==6.0.2 pypi-attestations==0.0.32 pytest jsonschema
+
+      - name: Focused release-automation regression tests
+        run: |
+          python -m pytest \
+            tests/test_prepare_release_candidates.py \
+            tests/test_update_adapter_catalog.py \
+            tests/test_adapter_catalog_workflow.py \
+            -q --no-header --noconftest
+
+      - name: Build verified candidate catalog bytes
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          python scripts/ci/update_adapter_catalog.py \
+            --report-output "$RUNNER_TEMP/adapter-catalog-pin-report.json" \
+            --catalog-output "$RUNNER_TEMP/dcc-mcp-catalog.yml" \
+            --matrix-output "$RUNNER_TEMP/adapter-compatibility-matrix.md" \
+            --source-revision "$GITHUB_SHA"
+
+      - name: Validate the receipt schema
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          import jsonschema
+
+          root = Path.cwd()
+          schema = json.loads((root / "contracts/adapter-release-candidate-v1.schema.json").read_text())
+          receipt = json.loads((Path(os.environ["RUNNER_TEMP"]) / "adapter-catalog-pin-report.json").read_text())
+          jsonschema.Draft202012Validator(schema).validate(receipt)
+          PY
+
+      - name: Assemble reviewable files
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/dcc-mcp-catalog.yml" dcc-mcp-catalog.yml
+          cp "$RUNNER_TEMP/adapter-compatibility-matrix.md" docs/guide/adapter-compatibility-matrix.md
+          python scripts/generate_adapter_pointer.py report
+
+      - name: Verify only reviewed paths changed
+        run: |
+          set -euo pipefail
+          changed="$(git status --porcelain=v1 --untracked-files=no | sed -E 's/^...//' | sort)"
+          printf '%s\n' "$changed"
+          unexpected="$(printf '%s\n' "$changed" | grep -Ev '^(dcc-mcp-catalog.yml|docs/adapter-coverage.json|docs/adapter-coverage.md|docs/guide/adapter-compatibility-matrix.md)$' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::automatic catalog refresh modified an unexpected path"
+            exit 1
+          fi
+
+      - name: Upload verification receipt
+        if: always() && hashFiles(format('{0}/adapter-catalog-pin-report.json', runner.temp)) != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: adapter-catalog-pin-receipt
+          path: ${{ runner.temp }}/adapter-catalog-pin-report.json
+          if-no-files-found: error
+
+      - name: Open or refresh one review PR
+        if: github.event_name == 'schedule' || inputs.dry_run == false
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          GIT_AUTHOR_NAME: loonghao
+          GIT_AUTHOR_EMAIL: hal.long@outlook.com
+          GIT_COMMITTER_NAME: loonghao
+          GIT_COMMITTER_EMAIL: hal.long@outlook.com
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- dcc-mcp-catalog.yml docs/adapter-coverage.json docs/adapter-coverage.md docs/guide/adapter-compatibility-matrix.md; then
+            echo "catalog_updated=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          branch="automation/adapter-catalog-pins"
+          latest_main="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          if [ "$latest_main" != "$GITHUB_SHA" ]; then
+            echo "::error::main moved during verification; refusing to publish a stale promotion branch"
+            exit 1
+          fi
+
+          git config user.name loonghao
+          git config user.email hal.long@outlook.com
+          git switch -c "$branch"
+          git add dcc-mcp-catalog.yml docs/adapter-coverage.json docs/adapter-coverage.md docs/guide/adapter-compatibility-matrix.md
+          git commit -m "chore: sync verified adapter catalog pins"
+
+          remote_head="$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
+          git push --force-with-lease="refs/heads/$branch:$remote_head" origin "HEAD:refs/heads/$branch"
+
+          body="$RUNNER_TEMP/adapter-catalog-pr.md"
+          {
+            echo "Automated, review-only catalog refresh from published adapter releases."
+            echo
+            echo "- GitHub release: published, non-draft, non-prerelease, exact tag"
+            echo "- PyPI wheel: exact version, URL, byte count, metadata digest and SHA-256"
+            echo "- Provenance: PEP 740 verified against the adapter repository"
+            echo "- Compatibility: one bounded Core minor line; host smoke is not claimed"
+            echo "- Publisher: existing strict preflight passed; signing runs only after merge"
+            echo
+            echo "Receipt artifact: \`adapter-catalog-pin-receipt\` from this workflow run."
+          } > "$body"
+
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+              --title "chore: sync verified adapter catalog pins" --body-file "$body"
+          fi

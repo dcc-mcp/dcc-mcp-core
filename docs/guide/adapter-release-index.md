@@ -1,9 +1,10 @@
-# Adapter release-index pilot
+# Adapter release automation
 
-Status: **opt-in, review-only CLI distribution tooling**. The production catalog,
-installer, update notifier and Marketplace behavior are unchanged. This pilot
-reduces manual version/URL/hash transcription without making a new upstream
-release an automatic installation approval.
+Status: **scheduled, review-only catalog maintenance**. The scheduled workflow
+opens or refreshes one pull request when an allowlisted adapter has a newer
+verified release. It never merges, signs, publishes or installs that release.
+The existing install-catalog publisher remains the signer, and the CLI remains
+the owner of feed verification and offline fallback.
 
 ## Existing ownership and the missing link
 
@@ -21,11 +22,12 @@ release-commit instructions. The CLI already verifies the fixed feed's Sigstore
 identity, expiry and rollback history, atomically preserves the verified envelope,
 and keeps the selected artifact fixed through planning and execution.
 
-The missing link is **discovery and promotion**, not a second installer. The new
-[release index](../../compatibility/adapter-release-index.json) stores only stable bindings between an
-existing approved catalog entry, its official repository and its PyPI project.
-The two-source pilot covers OpenUSD and FreeCAD. No version, asset URL or hash
-needs to be copied into this index when an adapter publishes a new release.
+The missing link was **discovery and promotion**, not a second installer. The new
+[release index](../../compatibility/adapter-release-index.json) covers every
+installable `pip` entry in the approved catalog and stores only stable bindings
+between that entry, its official repository and its PyPI project. No version,
+asset URL or hash is copied into this index when an adapter publishes a new
+release. Discovery-only connectors without an installable package are excluded.
 
 ## Run the candidate compiler
 
@@ -53,13 +55,51 @@ Its `authority` is always `candidate_only`. Each candidate records:
 - Released wheel `Requires-Python`, all `Requires-Dist`, entrypoints and any
   indexed compatibility JSON, bound to the verified archive bytes
 - Existing Core-bound policy evaluation, promotion blockers and a field diff
-- A PyPI provenance reference explicitly marked `verification: not_checked`
+- A PyPI provenance reference, plus the repository-bound verifier outcome used
+  by the automatic promotion path
 
-The provenance URL is a reference, not evidence that a bundle exists or that its
-signature has been verified. Resolving the repository tag to a commit does not
-cryptographically prove that the wheel was built from that commit. The existing
-Core signer remains the official CLI
-trust authority. Adding a PyPI attestation verifier is a separate policy change.
+The provenance URL alone is only a reference. The automatic workflow invokes
+the pinned `pypi-attestations` verifier and records `verified` only after the
+wheel's PEP 740 publisher identity matches the adapter repository. The existing
+Core signer remains the official CLI trust authority.
+
+## Automatic catalog refresh
+
+[`.github/workflows/update-adapter-catalog.yml`](../../.github/workflows/update-adapter-catalog.yml)
+runs daily and can be dispatched manually. For each installable source with
+`"automatic": true`, it:
+
+1. Reads GitHub's latest published, non-draft, non-prerelease release and requires
+   a stable `vMAJOR.MINOR.PATCH` tag resolving to one full commit.
+2. Requires the identical version on PyPI with exactly one unyanked universal
+   wheel, a matching SHA-256 and byte count, and a digest of the exact PyPI JSON
+   response used for the decision.
+3. Inspects the downloaded wheel without importing it. The receipt records the
+   wheel metadata digest, Python requirement, entrypoint, single bounded Core
+   requirement and optional packaged compatibility document.
+4. Runs `pypi-attestations verify pypi` with the adapter repository as the
+   expected publisher, so a valid attestation from another repository does not
+   count.
+5. Pins the release-specific `install.md`, replaces only the selected catalog
+   entry fields, sets a newly changed matrix row's `Last Verified` cell to `—`,
+   and regenerates the coverage map.
+6. Runs the existing `prepare_install_catalog.py` publisher preflight against the
+   complete updated catalog before a pull request is created.
+
+The workflow uses the repository automation token so its pull request runs
+normal pull-request CI. Commit author and committer are both
+`loonghao <hal.long@outlook.com>`. There is no auto-merge. After human review and
+merge to `main`, the existing `publish-install-catalog.yml` independently
+revalidates, attests and atomically publishes the signed `install-catalog`
+branch. A source-level network or release error is recorded in
+`blocked_sources` and leaves that adapter's reviewed pin unchanged while fully
+verified sources remain eligible. An inconsistent candidate, or a run with no
+fully verified source, fails closed and produces no catalog output or PR.
+
+The fixed signed feed remains the only official aggregate consumed by the CLI.
+`dcc-mcp.github.io` may mirror those exact verified bytes in the future, but the
+existing GitHub raw source identity, signature, expiry and rollback verification
+and the bundled offline catalog remain in place.
 
 Universal wheel tags describe the adapter package, not the external host or
 optional native libraries. `host_status` and `native_extras_status` remain
@@ -90,7 +130,7 @@ installation policy, policy reasons needing review, missing/ambiguous/conditiona
 Core requirements, or bounds rejected by the existing one-minor-line policy.
 Core dependency identity follows PyPA name normalization, so equivalent spelling
 variants cannot hide duplicate declarations or direct-reference requirements.
-For this pilot, Core requirement clauses must use complete three-component
+For automatic promotion, Core requirement clauses must use complete three-component
 versions; abbreviated compatible-release specifiers, wildcards, prereleases,
 direct URLs and malformed requirement syntax are blocked rather than interpreted
 by a permissive policy parser. It does not invent tighter compatibility bounds.
@@ -100,7 +140,7 @@ this opt-in gate does not retroactively invalidate that legacy path.
 
 On October 13, 2026, the published OpenUSD 0.11.0 and FreeCAD 0.9.1 wheels both
 used a `<1.0.0` Core ceiling. That is wider than the current Core compatibility
-contract. The pilot therefore discovers their exact release evidence but blocks
+contract. The gate therefore discovers their exact release evidence but blocks
 catalog export. Adapter owners must publish accurate tested bounds before these
 candidates can be promoted through this gate. Green upstream CI does not remove
 that contract mismatch. The [recorded public observation](../../tests/fixtures/release-index/public-observation-2026-10-13.json)
@@ -111,14 +151,14 @@ After review, the selected values can be proposed in the curated catalog. The
 existing `prepare_install_catalog.py` revalidates all release evidence before the
 existing protected workflow signs and publishes the aggregate. Review the final
 source commit and artifact digest against the candidate receipt: a GitHub tag can
-move, and a rerun is a new observation, not permission to substitute bytes. No
-workflow, automatic promotion policy, signing key, credential or permission is
-introduced by this pilot.
+move, and a rerun is a new observation, not permission to substitute bytes.
 
-A failed network/identity/hash/archive check fails the invocation and retains the
-previous output. It never turns an unavailable upstream into "latest". Previous
-candidate reports are historical observations; they are not verified offline
-installation receipts and must not be used to bypass expiry or revocation checks.
+An explicit selection fails the invocation on a network, identity, hash or
+archive check. The scheduled automatic path records that source in
+`blocked_sources` and retains its previous pin. Neither path turns an unavailable
+upstream into "latest". Previous candidate reports are historical observations;
+they are not verified offline installation receipts and must not be used to
+bypass expiry or revocation checks.
 
 ## Follow-on consumer/cache contract
 

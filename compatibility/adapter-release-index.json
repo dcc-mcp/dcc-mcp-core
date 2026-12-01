@@ -2,15 +2,287 @@
   "schema_version": 1,
   "sources": [
     {
-      "name": "dcc-mcp-openusd",
-      "repository": "dcc-mcp/dcc-mcp-openusd",
-      "pypi_project": "dcc-mcp-openusd"
+      "name": "dcc-mcp-kdenlive",
+      "repository": "dcc-mcp/dcc-mcp-kdenlive",
+      "pypi_project": "dcc-mcp-kdenlive",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-PowerPoint",
+      "repository": "dcc-mcp/dcc-mcp-PowerPoint",
+      "pypi_project": "dcc-mcp-powerpoint",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-maya",
+      "repository": "dcc-mcp/dcc-mcp-maya",
+      "pypi_project": "dcc-mcp-maya",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-blender",
+      "repository": "dcc-mcp/dcc-mcp-blender",
+      "pypi_project": "dcc-mcp-blender",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-houdini",
+      "repository": "dcc-mcp/dcc-mcp-houdini",
+      "pypi_project": "dcc-mcp-houdini",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-3dsmax",
+      "repository": "dcc-mcp/dcc-mcp-3dsmax",
+      "pypi_project": "dcc-mcp-3dsmax",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-photoshop",
+      "repository": "dcc-mcp/dcc-mcp-photoshop",
+      "pypi_project": "dcc-mcp-photoshop",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-nuke",
+      "repository": "dcc-mcp/dcc-mcp-nuke",
+      "pypi_project": "dcc-mcp-nuke",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-unreal",
+      "repository": "dcc-mcp/dcc-mcp-unreal",
+      "pypi_project": "dcc-mcp-unreal",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-liquigen",
+      "repository": "dcc-mcp/dcc-mcp-liquigen",
+      "pypi_project": "dcc-mcp-liquigen",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-zbrush",
+      "repository": "dcc-mcp/dcc-mcp-zbrush",
+      "pypi_project": "dcc-mcp-zbrush",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-premiere",
+      "repository": "dcc-mcp/dcc-mcp-premiere",
+      "pypi_project": "dcc-mcp-premiere",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-aftereffects",
+      "repository": "dcc-mcp/dcc-mcp-aftereffects",
+      "pypi_project": "dcc-mcp-aftereffects",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-illustrator",
+      "repository": "dcc-mcp/dcc-mcp-illustrator",
+      "pypi_project": "dcc-mcp-illustrator",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-gimp",
+      "repository": "dcc-mcp/dcc-mcp-gimp",
+      "pypi_project": "dcc-mcp-gimp",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-krita",
+      "repository": "dcc-mcp/dcc-mcp-krita",
+      "pypi_project": "dcc-mcp-krita",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-katana",
+      "repository": "dcc-mcp/dcc-mcp-katana",
+      "pypi_project": "dcc-mcp-katana",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-mobu",
+      "repository": "dcc-mcp/dcc-mcp-mobu",
+      "pypi_project": "dcc-mcp-mobu",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-renderdoc",
+      "repository": "dcc-mcp/dcc-mcp-renderdoc",
+      "pypi_project": "dcc-mcp-renderdoc",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-obs",
+      "repository": "dcc-mcp/dcc-mcp-obs",
+      "pypi_project": "dcc-mcp-obs",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-substance3d-designer",
+      "repository": "dcc-mcp/dcc-mcp-substance3d-designer",
+      "pypi_project": "dcc-mcp-substance3d-designer",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-substance3d-painter",
+      "repository": "dcc-mcp/dcc-mcp-substance3d-painter",
+      "pypi_project": "dcc-mcp-substance3d-painter",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-godot",
+      "repository": "dcc-mcp/dcc-mcp-godot",
+      "pypi_project": "dcc-mcp-godot",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-unity",
+      "repository": "dcc-mcp/dcc-mcp-unity",
+      "pypi_project": "dcc-mcp-unity",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-marmoset",
+      "repository": "dcc-mcp/dcc-mcp-marmoset",
+      "pypi_project": "dcc-mcp-marmoset",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-openscad",
+      "repository": "dcc-mcp/dcc-mcp-openscad",
+      "pypi_project": "dcc-mcp-openscad",
+      "automatic": true
     },
     {
       "name": "dcc-mcp-freecad",
       "repository": "dcc-mcp/dcc-mcp-freecad",
       "pypi_project": "dcc-mcp-freecad",
-      "compatibility_path": "dcc_mcp_freecad/compat_matrix.json"
+      "compatibility_path": "dcc_mcp_freecad/compat_matrix.json",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-cinema4d",
+      "repository": "dcc-mcp/dcc-mcp-cinema4d",
+      "pypi_project": "dcc-mcp-cinema4d",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-comfyui",
+      "repository": "dcc-mcp/dcc-mcp-comfyui",
+      "pypi_project": "dcc-mcp-comfyui",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-mari",
+      "repository": "dcc-mcp/dcc-mcp-mari",
+      "pypi_project": "dcc-mcp-mari",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-sketchup",
+      "repository": "dcc-mcp/dcc-mcp-sketchup",
+      "pypi_project": "dcc-mcp-sketchup",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-touchdesigner",
+      "repository": "dcc-mcp/dcc-mcp-touchdesigner",
+      "pypi_project": "dcc-mcp-touchdesigner",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-shogun",
+      "repository": "dcc-mcp/dcc-mcp-shogun",
+      "pypi_project": "dcc-mcp-shogun",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-tiled",
+      "repository": "dcc-mcp/dcc-mcp-tiled",
+      "pypi_project": "dcc-mcp-tiled",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-wwise",
+      "repository": "dcc-mcp/dcc-mcp-wwise",
+      "pypi_project": "dcc-mcp-wwise",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-excel",
+      "repository": "dcc-mcp/dcc-mcp-excel",
+      "pypi_project": "dcc-mcp-excel",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-word",
+      "repository": "dcc-mcp/dcc-mcp-word",
+      "pypi_project": "dcc-mcp-word",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-fpt",
+      "repository": "dcc-mcp/dcc-mcp-fpt",
+      "pypi_project": "dcc-mcp-fpt",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-openusd",
+      "repository": "dcc-mcp/dcc-mcp-openusd",
+      "pypi_project": "dcc-mcp-openusd",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-roblox-studio",
+      "repository": "dcc-mcp/dcc-mcp-roblox-studio",
+      "pypi_project": "dcc-mcp-roblox-studio",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-autocad",
+      "repository": "dcc-mcp/dcc-mcp-autocad",
+      "pypi_project": "dcc-mcp-autocad",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-capcut",
+      "repository": "dcc-mcp/dcc-mcp-capcut",
+      "pypi_project": "dcc-mcp-capcut",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-epic",
+      "repository": "dcc-mcp/dcc-mcp-epic",
+      "pypi_project": "dcc-mcp-epic",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-gaea",
+      "repository": "dcc-mcp/dcc-mcp-gaea",
+      "pypi_project": "dcc-mcp-gaea",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-openscreen",
+      "repository": "dcc-mcp/dcc-mcp-openscreen",
+      "pypi_project": "dcc-mcp-openscreen",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-speedtree",
+      "repository": "dcc-mcp/dcc-mcp-speedtree",
+      "pypi_project": "dcc-mcp-speedtree",
+      "automatic": true
+    },
+    {
+      "name": "dcc-mcp-tracy",
+      "repository": "dcc-mcp/dcc-mcp-tracy",
+      "pypi_project": "dcc-mcp-tracy",
+      "automatic": true
     }
   ]
 }
