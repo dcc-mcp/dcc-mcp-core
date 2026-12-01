@@ -43,7 +43,15 @@
       "type": "boolean"
     },
     "publisher_preflight": {
-      "const": "passed"
+      "enum": [
+        "not_run",
+        "failed",
+        "passed"
+      ]
+    },
+    "publisher_preflight_reason": {
+      "type": "string",
+      "minLength": 1
     },
     "blocked_sources": {
       "type": "array",
@@ -312,6 +320,7 @@
             },
             "required": [
               "requires_python",
+              "wheel_metadata_sha256",
               "requires_dist",
               "entry_points",
               "core_bounds",
@@ -391,6 +400,8 @@
           "repository",
           "source_commit",
           "metadata_url",
+          "metadata_sha256",
+          "github_release",
           "artifact",
           "compatibility",
           "provenance",
@@ -439,5 +450,31 @@
     "approved_catalog_sha256",
     "automation_exclusions",
     "candidates"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "publisher_preflight": {
+            "enum": [
+              "failed",
+              "not_run"
+            ]
+          },
+          "publisher_preflight_reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "publisher_preflight"
+        ]
+      },
+      "then": {
+        "required": [
+          "publisher_preflight_reason"
+        ]
+      }
+    }
   ]
 }

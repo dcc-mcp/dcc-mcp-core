@@ -36,8 +36,9 @@ _INSTALL_FIELDS = frozenset(("url", "sha256", "entry_point", "instructions_url",
 _TOP_LEVEL_FIELDS = frozenset(("version", "min_core_version", "core_requirement"))
 
 
-def _sha256(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _sha256(value):
+    data = value.encode("utf-8") if isinstance(value, str) else value
+    return hashlib.sha256(data).hexdigest()
 
 
 def _entry_ranges(lines):
@@ -92,7 +93,7 @@ def _replace_field(lines, start, end, indent, key, desired, present):
         if body.strip() and not body.lstrip().startswith("#") and len(body) - len(body.lstrip(" ")) == indent:
             insertion = index
             break
-    lines.insert(insertion, rendered + "\n")
+    lines.insert(insertion, rendered + _newline(lines[start]))
 
 
 def patch_catalog_text(text, before, after, names):
@@ -176,9 +177,13 @@ def prepare_update(
     now,
     transport,
     provenance_verifier,
+    max_workers=6,
+    discovery_timeout_seconds=1200,
 ):
     """Return a verified full catalog, matrix text and review receipt."""
     catalog = publisher._load_document(catalog_text)
+    catalog_before_sha256 = _sha256(catalog_text)
+    matrix_before_sha256 = _sha256(matrix_text)
     report = candidates.prepare_candidates(
         index,
         catalog,
@@ -188,9 +193,22 @@ def prepare_update(
         automatic_only=True,
         provenance_verifier=provenance_verifier,
         allow_source_failures=True,
+        max_workers=max_workers,
+        discovery_timeout_seconds=discovery_timeout_seconds,
     )
     eligible = candidates.automatic_export_candidates(report, require_eligible=False)
     if not eligible:
+        report.update(
+            {
+                "catalog_before_sha256": catalog_before_sha256,
+                "catalog_after_sha256": catalog_before_sha256,
+                "compatibility_matrix_before_sha256": matrix_before_sha256,
+                "compatibility_matrix_after_sha256": matrix_before_sha256,
+                "catalog_changed": False,
+                "publisher_preflight": "not_run",
+                "publisher_preflight_reason": "no fully verified candidate was available",
+            }
+        )
         return report, None, None
     updated = candidates.export_automatic_catalog(report, catalog)
     names = [item["name"] for item in eligible]
@@ -200,25 +218,41 @@ def prepare_update(
 
     # The existing publisher remains the only preflight for artifact identity,
     # archive safety, pinned runbooks and exact bytes the signer will consume.
-    prepared = publisher.prepare_catalog(
-        copy.deepcopy(updated), source_revision, now, transport, quarantine_invalid=True
-    )
-    expected_entries = {entry["name"]: entry for entry in updated["entries"]}
-    prepared_entries = {entry["name"]: entry for entry in prepared["entries"]}
-    for name in names:
-        prepared_entry = prepared_entries.get(name, {})
-        if "install" not in prepared_entry or prepared_entry.get("policy", {}).get("installation") == "not_available":
-            raise Error(f"{name} failed the publisher's exact-release preflight")
-        expected_instructions = expected_entries[name]["install"].get("instructions_url")
-        if prepared_entry["install"].get("instructions_url") != expected_instructions:
-            raise Error(f"{name} preflight changed the verified instructions pin")
+    receipt = {
+        "catalog_before_sha256": catalog_before_sha256,
+        "catalog_after_sha256": _sha256(catalog_output),
+        "compatibility_matrix_before_sha256": matrix_before_sha256,
+        "compatibility_matrix_after_sha256": _sha256(matrix_output),
+        "catalog_changed": catalog_output != catalog_text,
+    }
+    try:
+        prepared = publisher.prepare_catalog(
+            copy.deepcopy(updated), source_revision, now, transport, quarantine_invalid=True
+        )
+        expected_entries = {entry["name"]: entry for entry in updated["entries"]}
+        prepared_entries = {entry["name"]: entry for entry in prepared["entries"]}
+        for name in names:
+            prepared_entry = prepared_entries.get(name, {})
+            if (
+                "install" not in prepared_entry
+                or prepared_entry.get("policy", {}).get("installation") == "not_available"
+            ):
+                raise Error(f"{name} failed the publisher's exact-release preflight")
+            expected_instructions = expected_entries[name]["install"].get("instructions_url")
+            if prepared_entry["install"].get("instructions_url") != expected_instructions:
+                raise Error(f"{name} preflight changed the verified instructions pin")
+    except (Error, KeyError, TypeError, AttributeError) as error:
+        report.update(
+            {
+                **receipt,
+                "publisher_preflight": "failed",
+                "publisher_preflight_reason": str(error),
+            }
+        )
+        return report, None, None
     report.update(
         {
-            "catalog_before_sha256": _sha256(catalog_text),
-            "catalog_after_sha256": _sha256(catalog_output),
-            "compatibility_matrix_before_sha256": _sha256(matrix_text),
-            "compatibility_matrix_after_sha256": _sha256(matrix_output),
-            "catalog_changed": catalog_output != catalog_text,
+            **receipt,
             "publisher_preflight": "passed",
         }
     )
@@ -252,6 +286,13 @@ def main(argv=None):
     parser.add_argument("--matrix-output", type=Path, required=True)
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--now", type=int)
+    parser.add_argument("--max-workers", type=int, default=6, help="Bounded concurrent release discovery workers")
+    parser.add_argument(
+        "--discovery-timeout-seconds",
+        type=float,
+        default=1200,
+        help="Elapsed-wall discovery deadline; unfinished sources remain blocked",
+    )
     args = parser.parse_args(argv)
     try:
         outputs = [args.report_output, args.catalog_output, args.matrix_output]
@@ -263,24 +304,27 @@ def main(argv=None):
         now = int(time.time()) if args.now is None else args.now
         transport = publisher.HttpTransport(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
         report, catalog_output, matrix_output = prepare_update(
-            publisher._load_document(args.index.read_text(encoding="utf-8")),
-            args.catalog.read_text(encoding="utf-8"),
-            args.matrix.read_text(encoding="utf-8"),
+            publisher._load_document(args.index.read_bytes().decode("utf-8")),
+            args.catalog.read_bytes().decode("utf-8"),
+            args.matrix.read_bytes().decode("utf-8"),
             args.source_revision,
             now,
             transport,
             candidates.verify_pypi_provenance,
+            max_workers=args.max_workers,
+            discovery_timeout_seconds=args.discovery_timeout_seconds,
         )
         publisher.write_payload(report, args.report_output)
         if catalog_output is None or matrix_output is None:
+            reason = report.get("publisher_preflight_reason", "verification did not produce publishable outputs")
             print(
-                "Adapter catalog refresh blocked: no fully verified candidate; receipt written, catalog unchanged.",
+                f"Adapter catalog refresh blocked: {reason}; receipt written, catalog unchanged.",
                 file=sys.stderr,
             )
             return 1
         _write_text_atomic(args.catalog_output, catalog_output)
         _write_text_atomic(args.matrix_output, matrix_output)
-    except (Error, OSError) as error:
+    except (Error, OSError, UnicodeError) as error:
         print(f"Adapter catalog refresh failed: {error}", file=sys.stderr)
         return 1
     changed = "updated" if report["catalog_changed"] else "unchanged"

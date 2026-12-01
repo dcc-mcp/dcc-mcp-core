@@ -67,7 +67,9 @@ Core signer remains the official CLI trust authority.
 
 [`.github/workflows/update-adapter-catalog.yml`](../../.github/workflows/update-adapter-catalog.yml)
 runs daily and can be dispatched manually. For each installable source with
-`"automatic": true`, it:
+`"automatic": true`, it uses at most six concurrent discovery workers and a
+20-minute elapsed-wall deadline. Work which has not completed at the deadline is
+recorded in `blocked_sources` rather than extending the run without a bound. It:
 
 1. Reads GitHub's latest published, non-draft, non-prerelease release and requires
    a stable `vMAJOR.MINOR.PATCH` tag resolving to one full commit.
@@ -80,11 +82,17 @@ runs daily and can be dispatched manually. For each installable source with
 4. Runs `pypi-attestations verify pypi` with the adapter repository as the
    expected publisher, so a valid attestation from another repository does not
    count.
-5. Pins the release-specific `install.md`, replaces only the selected catalog
-   entry fields, sets a newly changed matrix row's `Last Verified` cell to `—`,
-   and regenerates the coverage map.
-6. Runs the existing `prepare_install_catalog.py` publisher preflight against the
-   complete updated catalog before a pull request is created.
+5. Pins `install.md` from the resolved release commit. When that canonical file
+   is absent, the existing reviewed catalog path is pinned instead, including a
+   reviewed fallback such as `README.md`. Reviewers inspect `instructions_url`
+   in the receipt rather than assuming every repository uses `install.md`.
+6. Replaces only the selected catalog entry fields, sets a newly changed matrix
+   row's `Last Verified` cell to `—`, and regenerates the coverage map.
+7. Runs the existing `prepare_install_catalog.py` publisher preflight against the
+   complete updated catalog before a pull request is created. A rejected
+   preflight writes `publisher_preflight: failed` and its reason into the
+   candidate receipt, leaves promotion outputs unchanged, and closes any stale
+   automatic catalog PR after that receipt validates.
 
 The workflow uses the repository automation token so its pull request runs
 normal pull-request CI. Commit author and committer are both
@@ -93,9 +101,10 @@ merge to `main`, the existing `publish-install-catalog.yml` independently
 revalidates, attests and atomically publishes the signed `install-catalog`
 branch. A source-level network or release error is recorded in
 `blocked_sources` and leaves that adapter's reviewed pin unchanged while fully
-verified sources remain eligible. An inconsistent candidate, or a run with no
-fully verified source, fails closed after writing its receipt and produces no
-catalog output or PR.
+verified sources remain eligible. A discovery deadline, an inconsistent
+candidate, or a run with no fully verified source fails closed after writing its
+receipt, produces no catalog output, and closes an existing automatic catalog PR
+when its prior output is no longer publishable.
 
 This automatic path has one explicit artifact scope: a PyPI release with exactly
 one `py3-none-any` wheel. It does not install or import adapter code. A release

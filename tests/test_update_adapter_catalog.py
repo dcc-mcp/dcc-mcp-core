@@ -116,6 +116,27 @@ def test_noop_patch_is_byte_identical():
     )
 
 
+def test_catalog_and_matrix_patches_preserve_crlf_for_untouched_and_inserted_lines():
+    before = publisher._load_document(CATALOG)
+    before["entries"][0].pop("min_core_version")
+    _, after = _documents()
+    catalog_crlf = CATALOG.replace("\n", "\r\n")
+    matrix_crlf = MATRIX.replace("\n", "\r\n")
+
+    catalog_output = updater.patch_catalog_text(catalog_crlf, before, after, ["dcc-mcp-example"])
+    matrix_output = updater.patch_compatibility_matrix(
+        matrix_crlf,
+        before,
+        after,
+        ["dcc-mcp-example"],
+        {"dcc-mcp-example": "dcc-mcp/dcc-mcp-example"},
+    )
+
+    assert 'min_core_version: "0.20.2"\r\n' in catalog_output
+    assert "\n" not in catalog_output.replace("\r\n", "")
+    assert "\n" not in matrix_output.replace("\r\n", "")
+
+
 def test_prepare_update_retains_previous_outputs_on_blocked_candidate(monkeypatch):
     before, _ = _documents()
     report = {
@@ -148,6 +169,8 @@ def test_prepare_update_retains_previous_outputs_on_blocked_candidate(monkeypatc
     )
 
     assert blocked_report is report
+    assert report["publisher_preflight"] == "not_run"
+    assert report["publisher_preflight_reason"] == "no fully verified candidate was available"
     assert catalog_output is None
     assert matrix_output is None
     assert publisher._load_document(CATALOG) == before
@@ -206,6 +229,7 @@ def test_prepare_update_patches_verified_candidates_and_retains_blocked_pins(mon
     assert [item["name"] for item in updater.candidates.automatic_export_candidates(result)] == ["dcc-mcp-example"]
     assert "| 0.2.0 | >=0.20.2,<0.21.0 |" in matrix_output
     assert result["blocked_sources"] == report["blocked_sources"]
+    assert result["publisher_preflight"] == "passed"
 
 
 def test_main_writes_blocked_receipt_without_promoting_outputs(monkeypatch, tmp_path):
@@ -223,7 +247,7 @@ def test_main_writes_blocked_receipt_without_promoting_outputs(monkeypatch, tmp_
     report = {"blocked_sources": [{"name": "dcc-mcp-example", "reason": "release unavailable"}]}
     observed = []
 
-    monkeypatch.setattr(updater, "prepare_update", lambda *args: (report, None, None))
+    monkeypatch.setattr(updater, "prepare_update", lambda *args, **kwargs: (report, None, None))
     monkeypatch.setattr(
         updater.publisher,
         "write_payload",
@@ -302,7 +326,7 @@ def test_main_rejects_duplicate_or_input_output_paths_before_work(monkeypatch, t
     assert status == 1
 
 
-def test_prepare_update_rejects_instructions_pin_changed_by_preflight(monkeypatch):
+def test_prepare_update_writes_receipt_when_preflight_changes_instructions_pin(monkeypatch):
     _before, after = _documents()
     eligible = {
         "name": "dcc-mcp-example",
@@ -332,13 +356,90 @@ def test_prepare_update_rejects_instructions_pin_changed_by_preflight(monkeypatc
     monkeypatch.setattr(updater.candidates, "prepare_candidates", lambda *args, **kwargs: report)
     monkeypatch.setattr(updater.publisher, "prepare_catalog", preflight)
 
-    with pytest.raises(publisher.CatalogPreparationError, match="changed the verified instructions pin"):
-        updater.prepare_update(
-            {"schema_version": 1, "sources": []},
-            CATALOG,
-            MATRIX,
-            "a" * 40,
-            1,
-            object(),
-            lambda filename, repository: None,
+    result, catalog_output, matrix_output = updater.prepare_update(
+        {"schema_version": 1, "sources": []},
+        CATALOG,
+        MATRIX,
+        "a" * 40,
+        1,
+        object(),
+        lambda filename, repository: None,
+    )
+
+    assert catalog_output is None
+    assert matrix_output is None
+    assert result["publisher_preflight"] == "failed"
+    assert "changed the verified instructions pin" in result["publisher_preflight_reason"]
+
+
+def test_main_reads_utf8_bytes_without_newline_translation(monkeypatch, tmp_path):
+    index = tmp_path / "index.json"
+    catalog = tmp_path / "catalog.yml"
+    matrix = tmp_path / "matrix.md"
+    report_path = tmp_path / "report.json"
+    catalog_output = tmp_path / "catalog-output.yml"
+    matrix_output = tmp_path / "matrix-output.md"
+    catalog_bytes = CATALOG.replace("\n", "\r\n").encode("utf-8")
+    matrix_bytes = MATRIX.replace("\n", "\r\n").encode("utf-8")
+    index.write_text('{"schema_version":1,"sources":[]}', encoding="utf-8")
+    catalog.write_bytes(catalog_bytes)
+    matrix.write_bytes(matrix_bytes)
+    captured = {}
+
+    def prepare(index_document, catalog_text, matrix_text, *args, **kwargs):
+        captured.update(
+            {
+                "index": index_document,
+                "catalog": catalog_text,
+                "matrix": matrix_text,
+                "max_workers": kwargs["max_workers"],
+                "discovery_timeout_seconds": kwargs["discovery_timeout_seconds"],
+            }
         )
+        return (
+            {
+                "catalog_changed": False,
+                "automation_exclusions": [],
+                "candidates": [
+                    {
+                        "status": "review_required",
+                        "selection": "observed_stable_release",
+                        "catalog_entry": {},
+                        "provenance": {"verification": "verified"},
+                        "blockers": [],
+                    }
+                ],
+            },
+            catalog_text,
+            matrix_text,
+        )
+
+    monkeypatch.setattr(updater, "prepare_update", prepare)
+    monkeypatch.setattr(updater.publisher, "write_payload", lambda payload, path: path.write_text("receipt"))
+
+    status = updater.main(
+        [
+            "--index",
+            str(index),
+            "--catalog",
+            str(catalog),
+            "--matrix",
+            str(matrix),
+            "--report-output",
+            str(report_path),
+            "--catalog-output",
+            str(catalog_output),
+            "--matrix-output",
+            str(matrix_output),
+            "--source-revision",
+            "a" * 40,
+            "--now",
+            "1",
+        ]
+    )
+
+    assert status == 0
+    assert captured["catalog"].encode("utf-8") == catalog_bytes
+    assert captured["matrix"].encode("utf-8") == matrix_bytes
+    assert captured["max_workers"] == 6
+    assert captured["discovery_timeout_seconds"] == 1200

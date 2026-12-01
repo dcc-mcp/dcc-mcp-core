@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 from scripts.ci import prepare_install_catalog as publisher
@@ -50,7 +51,7 @@ def test_workflow_limits_credentials_and_pins_artifact_actions():
     upload = next(step for step in steps if step.get("name") == "Upload verification receipt")
     assert upload["uses"] == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 
-    promotion = next(step for step in steps if step.get("name") == "Open or refresh one review PR")
+    promotion = next(step for step in steps if step.get("name") == "Reconcile one review PR")
     assert promotion["env"]["GH_TOKEN"] == "${{ secrets.PERSONAL_ACCESS_TOKEN }}"
     assert 'credential_file="$(mktemp)"' in promotion["run"]
     assert 'export GIT_CONFIG_VALUE_1="store --file=${credential_file}"' in promotion["run"]
@@ -68,14 +69,43 @@ def test_workflow_reuses_verified_evidence_and_rejects_unreviewed_paths():
     assert "hashFiles(format(" not in text
     assert "id: verification-receipt" in text
     assert "steps.verification-receipt.outputs.available == 'true'" in text
+    assert "--max-workers 6" in text
+    assert "--discovery-timeout-seconds 1200" in text
+    assert "publisher_preflight: failed" in (ROOT / "docs/guide/adapter-release-index.md").read_text(encoding="utf-8")
+
+
+def test_workflow_cleans_stale_pr_only_after_a_valid_receipt_and_outside_dry_run():
+    workflow = publisher._load_document(WORKFLOW.read_text(encoding="utf-8"))
+    reconciliation = next(
+        step for step in workflow["jobs"]["refresh"]["steps"] if step.get("name") == "Reconcile one review PR"
+    )
+
+    condition = reconciliation["if"]
+    assert "always()" in condition
+    assert "inputs.dry_run == false" in condition
+    assert "steps.verification-receipt-schema.outcome == 'success'" in condition
+    assert "steps.upload-verification-receipt.outcome == 'success'" in condition
+    assert "gh pr close" in reconciliation["run"]
+    assert "git diff --quiet" in reconciliation["run"]
+    assert reconciliation["run"].find("git diff --quiet") < reconciliation["run"].find("git push")
 
 
 def test_automatic_sources_bind_every_pip_catalog_entry():
     index = publisher._load_document((ROOT / "compatibility/adapter-release-index.json").read_text(encoding="utf-8"))
     catalog = publisher._load_document((ROOT / "dcc-mcp-catalog.yml").read_text(encoding="utf-8"))
 
+    bindings = {source["name"] for source in index["sources"]}
     automatic = {source["name"] for source in index["sources"] if source.get("automatic") is True}
     installable = {entry["name"] for entry in catalog["entries"] if entry.get("install", {}).get("type") == "pip"}
-    assert automatic == installable
+    assert bindings == installable
+    assert automatic <= installable
     assert all("version" not in source and "sha256" not in source for source in index["sources"])
-    assert {source["name"] for source, _, active in candidates._sources(index, catalog) if active} == installable
+    assert {source["name"] for source, _, active in candidates._sources(index, catalog) if active} == automatic
+
+    disabled = copy.deepcopy(index)
+    freecad = next(source for source in disabled["sources"] if source["name"] == "dcc-mcp-freecad")
+    freecad["automatic"] = False
+    validated = candidates._sources(disabled, catalog)
+    exclusions = candidates._automation_exclusions(catalog, validated)
+    assert "dcc-mcp-freecad" not in {source["name"] for source, _, active in validated if active}
+    assert {"name": "dcc-mcp-freecad", "reason": "automatic_pin_disabled"} in exclusions

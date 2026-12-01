@@ -10,6 +10,9 @@ verified PEP 740 publisher identity; its output remains review-only.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait
 import configparser
 import copy
 from datetime import datetime
@@ -421,36 +424,88 @@ def prepare_candidates(
     automatic_only=False,
     provenance_verifier=None,
     allow_source_failures=False,
+    max_workers=1,
+    discovery_timeout_seconds=None,
 ):
     """Return review evidence; a newer version never grants installation authority."""
     if isinstance(now, bool) or not isinstance(now, int) or now < 0:
         raise Error("observation time must be a nonnegative Unix timestamp")
+    if isinstance(max_workers, bool) or not isinstance(max_workers, int) or not 1 <= max_workers <= _MAX_SOURCES:
+        raise Error("discovery worker count must be between 1 and 128")
+    if discovery_timeout_seconds is not None and (
+        isinstance(discovery_timeout_seconds, bool)
+        or not isinstance(discovery_timeout_seconds, (int, float))
+        or discovery_timeout_seconds <= 0
+    ):
+        raise Error("discovery timeout must be a positive number of seconds")
     validated_sources = _sources(index, catalog)
-    sources = validated_sources
-    if automatic_only:
-        sources = [item for item in sources if item[2]]
-        if not sources:
-            raise Error("release index contains no automatic sources")
-    names = {source["name"] for source, _, _ in sources}
+    names = {source["name"] for source, _, _ in validated_sources}
     if not isinstance(selections, dict) or set(selections) - names:
         raise Error("explicit selections must belong to the release index")
-    candidates = []
+    sources = [item for item in validated_sources if not selections or item[0]["name"] in selections]
+    if automatic_only:
+        sources = [item for item in sources if item[2]]
+    candidate_results = [None] * len(sources)
     blocked_sources = []
-    for source, base, _ in sources:
+
+    def prepare_one(source, base):
         try:
-            candidates.append(
+            return (
+                "candidate",
                 _candidate(
                     source,
                     base,
                     selections.get(source["name"]),
                     transport,
                     provenance_verifier=provenance_verifier,
-                )
+                ),
             )
         except (Error, KeyError, TypeError, AttributeError, UnicodeError) as error:
-            if not allow_source_failures:
-                raise Error(f"{source['name']}: {error}") from error
-            blocked_sources.append({"name": source["name"], "reason": str(error)})
+            return "error", error
+
+    deadline = time.monotonic() + discovery_timeout_seconds if discovery_timeout_seconds is not None else None
+    if sources and (max_workers > 1 or deadline is not None):
+        executor = ThreadPoolExecutor(max_workers=min(max_workers, len(sources)))
+        futures = {
+            executor.submit(prepare_one, source, base): position for position, (source, base, _) in enumerate(sources)
+        }
+        pending = set(futures)
+        try:
+            while pending:
+                remaining = None if deadline is None else max(0, deadline - time.monotonic())
+                if remaining == 0:
+                    break
+                done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+                for future in done:
+                    candidate_results[futures[future]] = future.result()
+        finally:
+            timed_out = bool(pending)
+            for future, position in futures.items():
+                if future in pending:
+                    future.cancel()
+                    blocked_sources.append(
+                        {
+                            "name": sources[position][0]["name"],
+                            "reason": "discovery deadline reached before source verification completed",
+                        }
+                    )
+            executor.shutdown(wait=not timed_out, cancel_futures=True)
+    else:
+        for position, (source, base, _) in enumerate(sources):
+            candidate_results[position] = prepare_one(source, base)
+
+    candidates = []
+    for position, (source, _, _) in enumerate(sources):
+        result = candidate_results[position]
+        if result is None:
+            continue
+        result_type, value = result
+        if result_type == "candidate":
+            candidates.append(value)
+        elif allow_source_failures:
+            blocked_sources.append({"name": source["name"], "reason": str(value)})
+        else:
+            raise Error(f"{source['name']}: {value}") from value
     report = {
         "schema_version": 2,
         "authority": "candidate_only",
@@ -460,7 +515,7 @@ def prepare_candidates(
         "automation_exclusions": _automation_exclusions(catalog, validated_sources),
         "candidates": candidates,
     }
-    if allow_source_failures:
+    if allow_source_failures or blocked_sources:
         report["blocked_sources"] = blocked_sources
     return report
 
@@ -532,6 +587,13 @@ def main(argv=None):
         "--catalog-output", type=Path, help="Explicit opt-in unsigned catalog; all entries must be unblocked"
     )
     parser.add_argument("--now", type=int, default=None)
+    parser.add_argument("--max-workers", type=int, default=1, help="Bounded concurrent release discovery workers")
+    parser.add_argument(
+        "--discovery-timeout-seconds",
+        type=float,
+        default=None,
+        help="Elapsed-wall discovery deadline; unfinished sources remain blocked",
+    )
     args = parser.parse_args(argv)
     try:
         selections = {}
@@ -547,28 +609,38 @@ def main(argv=None):
         ):
             raise Error("output paths must be distinct and must not overwrite input files")
         transport = publisher.HttpTransport(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+        index_document = publisher._load_document(args.index.read_bytes().decode("utf-8"))
+        catalog_document = publisher._load_document(args.catalog.read_bytes().decode("utf-8"))
         report = prepare_candidates(
-            publisher._load_document(args.index.read_text(encoding="utf-8")),
-            publisher._load_document(args.catalog.read_text(encoding="utf-8")),
+            index_document,
+            catalog_document,
             selections,
             int(time.time()) if args.now is None else args.now,
             transport,
             automatic_only=args.automatic_only,
             provenance_verifier=verify_pypi_provenance if args.verify_provenance else None,
             allow_source_failures=args.automatic_only,
+            max_workers=args.max_workers,
+            discovery_timeout_seconds=args.discovery_timeout_seconds,
         )
         # Validate export eligibility before replacing either prior output.
         catalog = None
         if args.catalog_output:
-            approved_catalog = publisher._load_document(args.catalog.read_text(encoding="utf-8"))
             catalog = (
-                export_automatic_catalog(report, approved_catalog) if args.automatic_only else export_catalog(report)
+                export_automatic_catalog(report, catalog_document) if args.automatic_only else export_catalog(report)
             )
         publisher.write_payload(report, args.output)
         if catalog is not None:
             publisher.write_payload(catalog, args.catalog_output)
-    except (Error, OSError) as error:
+    except (Error, OSError, UnicodeError) as error:
         print(f"Release candidate preparation failed: {error}", file=sys.stderr)
+        return 1
+    automatic_candidates = automatic_export_candidates(report, require_eligible=False) if args.automatic_only else None
+    if args.automatic_only and not automatic_candidates:
+        print(
+            "Release candidate preparation found no eligible automatic source; receipt written.",
+            file=sys.stderr,
+        )
         return 1
     blocked = len(report.get("blocked_sources", [])) + sum(bool(item["blockers"]) for item in report["candidates"])
     print(
