@@ -45,7 +45,7 @@ are explicit and atomically replaced after successful validation. It does not
 write any runtime cache or edit its catalog/index inputs.
 
 The report follows
-[`adapter-release-candidate-v1.schema.json`](../../contracts/adapter-release-candidate-v1.schema.json).
+[`adapter-release-candidate-v2.schema.json`](../../contracts/adapter-release-candidate-v2.schema.json).
 Its `authority` is always `candidate_only`. Each candidate records:
 
 - Observation time, approved catalog/index digests and per-entry baseline digest

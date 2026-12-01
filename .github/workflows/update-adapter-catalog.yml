@@ -73,7 +73,7 @@ jobs:
           import jsonschema
 
           root = Path.cwd()
-          schema = json.loads((root / "contracts/adapter-release-candidate-v1.schema.json").read_text())
+          schema = json.loads((root / "contracts/adapter-release-candidate-v2.schema.json").read_text())
           receipt = json.loads((Path(os.environ["RUNNER_TEMP"]) / "adapter-catalog-pin-report.json").read_text())
           jsonschema.Draft202012Validator(schema).validate(receipt)
           PY

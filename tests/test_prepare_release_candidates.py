@@ -560,7 +560,7 @@ def test_malformed_approved_entry_fails_before_network(field, value):
 
 def test_reports_conform_to_closed_schema_and_never_claim_install_authority():
     jsonschema = pytest.importorskip("jsonschema")
-    schema_path = Path(__file__).resolve().parents[1] / "contracts/adapter-release-candidate-v1.schema.json"
+    schema_path = Path(__file__).resolve().parents[1] / "contracts/adapter-release-candidate-v2.schema.json"
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     validator = jsonschema.Draft202012Validator(schema)
     validator.check_schema(schema)
@@ -568,6 +568,7 @@ def test_reports_conform_to_closed_schema_and_never_claim_install_authority():
         index, catalog, transport, _ = fixture(requirement, compatibility=True)
         index["sources"][0]["compatibility_path"] = "dcc_mcp_openusd/compat_matrix.json"
         report = prepare(index, catalog, transport)
+        assert report["schema_version"] == 2
         validator.validate(report)
         invalid = copy.deepcopy(report)
         invalid["authority"] = "official_verified"
