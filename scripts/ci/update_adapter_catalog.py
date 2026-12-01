@@ -189,7 +189,9 @@ def prepare_update(
         provenance_verifier=provenance_verifier,
         allow_source_failures=True,
     )
-    eligible = candidates.automatic_export_candidates(report)
+    eligible = candidates.automatic_export_candidates(report, require_eligible=False)
+    if not eligible:
+        return report, None, None
     updated = candidates.export_automatic_catalog(report, catalog)
     names = [item["name"] for item in eligible]
     catalog_output = patch_catalog_text(catalog_text, catalog, updated, names)
@@ -201,11 +203,15 @@ def prepare_update(
     prepared = publisher.prepare_catalog(
         copy.deepcopy(updated), source_revision, now, transport, quarantine_invalid=True
     )
+    expected_entries = {entry["name"]: entry for entry in updated["entries"]}
     prepared_entries = {entry["name"]: entry for entry in prepared["entries"]}
     for name in names:
         prepared_entry = prepared_entries.get(name, {})
         if "install" not in prepared_entry or prepared_entry.get("policy", {}).get("installation") == "not_available":
             raise Error(f"{name} failed the publisher's exact-release preflight")
+        expected_instructions = expected_entries[name]["install"].get("instructions_url")
+        if prepared_entry["install"].get("instructions_url") != expected_instructions:
+            raise Error(f"{name} preflight changed the verified instructions pin")
     report.update(
         {
             "catalog_before_sha256": _sha256(catalog_text),
@@ -248,6 +254,12 @@ def main(argv=None):
     parser.add_argument("--now", type=int)
     args = parser.parse_args(argv)
     try:
+        outputs = [args.report_output, args.catalog_output, args.matrix_output]
+        protected = {args.index.resolve(), args.catalog.resolve(), args.matrix.resolve()}
+        if len({path.resolve() for path in outputs}) != len(outputs) or any(
+            path.resolve() in protected for path in outputs
+        ):
+            raise Error("output paths must be distinct and must not overwrite input files")
         now = int(time.time()) if args.now is None else args.now
         transport = publisher.HttpTransport(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
         report, catalog_output, matrix_output = prepare_update(
@@ -260,6 +272,12 @@ def main(argv=None):
             candidates.verify_pypi_provenance,
         )
         publisher.write_payload(report, args.report_output)
+        if catalog_output is None or matrix_output is None:
+            print(
+                "Adapter catalog refresh blocked: no fully verified candidate; receipt written, catalog unchanged.",
+                file=sys.stderr,
+            )
+            return 1
         _write_text_atomic(args.catalog_output, catalog_output)
         _write_text_atomic(args.matrix_output, matrix_output)
     except (Error, OSError) as error:
