@@ -31,8 +31,29 @@ def test_workflow_fixes_both_git_identities_and_keeps_pr_token_out_of_artifacts(
     assert "GIT_AUTHOR_EMAIL: hal.long@outlook.com" in text
     assert "GIT_COMMITTER_NAME: loonghao" in text
     assert "GIT_COMMITTER_EMAIL: hal.long@outlook.com" in text
-    assert "${{ secrets.PERSONAL_ACCESS_TOKEN }}" in text
+    assert text.count("${{ secrets.PERSONAL_ACCESS_TOKEN }}") == 1
     assert "echo ${{ secrets.PERSONAL_ACCESS_TOKEN }}" not in text
+
+
+def test_workflow_limits_credentials_and_pins_artifact_actions():
+    workflow = publisher._load_document(WORKFLOW.read_text(encoding="utf-8"))
+    assert workflow["permissions"] == {"contents": "read"}
+
+    steps = workflow["jobs"]["refresh"]["steps"]
+    checkout = next(step for step in steps if step.get("name") == "Check out the exact main revision")
+    assert checkout["uses"] == "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+    assert checkout["with"] == {"ref": "${{ github.sha }}", "persist-credentials": False}
+
+    discovery = next(step for step in steps if step.get("name") == "Build verified candidate catalog bytes")
+    assert discovery["env"] == {"GITHUB_TOKEN": "${{ github.token }}"}
+
+    upload = next(step for step in steps if step.get("name") == "Upload verification receipt")
+    assert upload["uses"] == "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+
+    promotion = next(step for step in steps if step.get("name") == "Open or refresh one review PR")
+    assert promotion["env"]["GH_TOKEN"] == "${{ secrets.PERSONAL_ACCESS_TOKEN }}"
+    assert 'credential_file="$(mktemp)"' in promotion["run"]
+    assert 'export GIT_CONFIG_VALUE_1="store --file=${credential_file}"' in promotion["run"]
 
 
 def test_workflow_reuses_verified_evidence_and_rejects_unreviewed_paths():
@@ -49,7 +70,7 @@ def test_workflow_reuses_verified_evidence_and_rejects_unreviewed_paths():
     assert "steps.verification-receipt.outputs.available == 'true'" in text
 
 
-def test_automatic_sources_cover_every_installable_catalog_entry():
+def test_automatic_sources_bind_every_pip_catalog_entry():
     index = publisher._load_document((ROOT / "compatibility/adapter-release-index.json").read_text(encoding="utf-8"))
     catalog = publisher._load_document((ROOT / "dcc-mcp-catalog.yml").read_text(encoding="utf-8"))
 
