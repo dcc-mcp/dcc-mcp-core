@@ -241,6 +241,7 @@ def test_main_fails_an_all_disabled_automatic_run_after_writing_receipt(tmp_path
             "--output",
             str(report_path),
             "--automatic-only",
+            "--verify-provenance",
             "--now",
             "1234567",
         ]
@@ -705,6 +706,35 @@ def test_cli_failure_preserves_previous_output_and_inputs(tmp_path, monkeypatch)
     assert export_path.read_text(encoding="utf-8") == "old export"
     assert candidates.main([*args, "--output", str(catalog_path)]) == 1
     assert json.loads(catalog_path.read_text(encoding="utf-8")) == catalog
+
+
+def test_automatic_cli_requires_provenance_before_network_or_output(tmp_path, monkeypatch):
+    index, catalog, _, _ = fixture()
+    index_path = tmp_path / "index.json"
+    catalog_path = tmp_path / "catalog.json"
+    report_path = tmp_path / "report.json"
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(
+        publisher,
+        "HttpTransport",
+        lambda token: pytest.fail("incompatible automatic options must fail before network access"),
+    )
+
+    status = candidates.main(
+        [
+            "--index",
+            str(index_path),
+            "--catalog",
+            str(catalog_path),
+            "--output",
+            str(report_path),
+            "--automatic-only",
+        ]
+    )
+
+    assert status == 1
+    assert not report_path.exists()
 
 
 def test_existing_legacy_curated_catalog_still_prepares_without_index():
