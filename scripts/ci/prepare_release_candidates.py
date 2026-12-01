@@ -202,6 +202,27 @@ def _sources(index, catalog):
     return validated
 
 
+def _automation_exclusions(catalog, sources):
+    """Explain every catalog entry which the PyPI wheel pipeline cannot manage."""
+    records = {source["name"]: automatic for source, _, automatic in sources}
+    exclusions = []
+    for entry in catalog["entries"]:
+        name = entry["name"]
+        install = entry.get("install")
+        if not isinstance(install, dict) or not install:
+            reason = "no_installable_artifact"
+        elif install.get("type") != "pip":
+            reason = "non_pypi_install_type"
+        elif name not in records:
+            reason = "release_source_binding_missing"
+        elif not records[name]:
+            reason = "automatic_pin_disabled"
+        else:
+            continue
+        exclusions.append({"name": name, "reason": reason})
+    return exclusions
+
+
 def _core_declaration_syntax(declaration):
     suffix = _CORE_NAME.sub("", declaration, count=1).strip()
     if suffix.startswith("(") and suffix.endswith(")"):
@@ -307,7 +328,10 @@ def _candidate(source, base, selected, transport, provenance_verifier=None):
         raise Error("PyPI artifact list is invalid")
     matches = [item for item in artifacts if isinstance(item, dict) and item.get("filename") == filename]
     if len(matches) != 1:
-        raise Error("release requires exactly one official universal wheel")
+        raise Error(
+            "release requires exactly one py3-none-any universal wheel; "
+            "source archives and platform- or CPython-ABI-specific artifacts are outside automatic catalog scope"
+        )
     artifact = matches[0]
     entry = copy.deepcopy(base)
     entry["version"] = version
@@ -401,7 +425,8 @@ def prepare_candidates(
     """Return review evidence; a newer version never grants installation authority."""
     if isinstance(now, bool) or not isinstance(now, int) or now < 0:
         raise Error("observation time must be a nonnegative Unix timestamp")
-    sources = _sources(index, catalog)
+    validated_sources = _sources(index, catalog)
+    sources = validated_sources
     if automatic_only:
         sources = [item for item in sources if item[2]]
         if not sources:
@@ -432,6 +457,7 @@ def prepare_candidates(
         "observed_at": now,
         "index_sha256": _digest(index),
         "approved_catalog_sha256": _digest(catalog),
+        "automation_exclusions": _automation_exclusions(catalog, validated_sources),
         "candidates": candidates,
     }
     if allow_source_failures:
@@ -546,7 +572,8 @@ def main(argv=None):
         return 1
     blocked = len(report.get("blocked_sources", [])) + sum(bool(item["blockers"]) for item in report["candidates"])
     print(
-        f"Prepared {len(report['candidates'])} review-only candidates; {blocked} blocked. "
+        f"Prepared {len(report['candidates'])} review-only candidates; {blocked} blocked; "
+        f"{len(report['automation_exclusions'])} outside PyPI-wheel automation. "
         "Nothing published or installed."
     )
     return 0

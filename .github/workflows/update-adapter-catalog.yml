@@ -144,6 +144,8 @@ jobs:
             echo "- Provenance: PEP 740 verified against the adapter repository"
             echo "- Compatibility: one bounded Core minor line; host smoke is not claimed"
             echo "- Publisher: existing strict preflight passed; signing runs only after merge"
+            echo "- Scope: PyPI universal wheels only; non-PyPI and platform/ABI artifacts remain unchanged"
+            echo "- Every out-of-scope or blocked source is recorded in the verification receipt"
             echo
             echo "Receipt artifact: \`adapter-catalog-pin-receipt\` from this workflow run."
           } > "$body"
