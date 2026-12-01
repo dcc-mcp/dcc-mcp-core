@@ -53,6 +53,7 @@ jobs:
             -q --no-header --noconftest
 
       - name: Build verified candidate catalog bytes
+        id: build-candidate-catalog
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -61,9 +62,24 @@ jobs:
             --report-output "$RUNNER_TEMP/adapter-catalog-pin-report.json" \
             --catalog-output "$RUNNER_TEMP/dcc-mcp-catalog.yml" \
             --matrix-output "$RUNNER_TEMP/adapter-compatibility-matrix.md" \
-            --source-revision "$GITHUB_SHA"
+            --source-revision "$GITHUB_SHA" \
+            --max-workers 6 \
+            --discovery-timeout-seconds 1200
+
+      - name: Detect verification receipt
+        id: verification-receipt
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/adapter-catalog-pin-report.json" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Validate the receipt schema
+        id: verification-receipt-schema
+        if: always() && steps.verification-receipt.outputs.available == 'true'
         run: |
           python - <<'PY'
           import json
@@ -79,6 +95,8 @@ jobs:
           PY
 
       - name: Assemble reviewable files
+        id: assemble-reviewable-files
+        if: steps.build-candidate-catalog.outcome == 'success' && steps.verification-receipt-schema.outcome == 'success'
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP/dcc-mcp-catalog.yml" dcc-mcp-catalog.yml
@@ -86,6 +104,8 @@ jobs:
           python scripts/generate_adapter_pointer.py report
 
       - name: Verify only reviewed paths changed
+        id: verified-paths
+        if: steps.assemble-reviewable-files.outcome == 'success'
         run: |
           set -euo pipefail
           changed="$(git status --porcelain=v1 --untracked-files=no | sed -E 's/^...//' | sort)"
@@ -96,18 +116,8 @@ jobs:
             exit 1
           fi
 
-      - name: Detect verification receipt
-        id: verification-receipt
-        if: always()
-        shell: bash
-        run: |
-          if [[ -f "$RUNNER_TEMP/adapter-catalog-pin-report.json" ]]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Upload verification receipt
+        id: upload-verification-receipt
         if: always() && steps.verification-receipt.outputs.available == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -115,16 +125,49 @@ jobs:
           path: ${{ runner.temp }}/adapter-catalog-pin-report.json
           if-no-files-found: error
 
-      - name: Open or refresh one review PR
-        if: github.event_name == 'schedule' || inputs.dry_run == false
+      - name: Reconcile one review PR
+        if: >-
+          always() &&
+          (github.event_name == 'schedule' || inputs.dry_run == false) &&
+          steps.verification-receipt-schema.outcome == 'success' &&
+          steps.upload-verification-receipt.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
           GIT_AUTHOR_NAME: loonghao
           GIT_AUTHOR_EMAIL: hal.long@outlook.com
           GIT_COMMITTER_NAME: loonghao
           GIT_COMMITTER_EMAIL: hal.long@outlook.com
+          BUILD_OUTCOME: ${{ steps.build-candidate-catalog.outcome }}
+          ASSEMBLY_OUTCOME: ${{ steps.assemble-reviewable-files.outcome }}
+          PATHS_OUTCOME: ${{ steps.verified-paths.outcome }}
         run: |
           set -euo pipefail
+          branch="automation/adapter-catalog-pins"
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base main --state open --json number --jq '.[0].number // empty')"
+
+          close_stale_pr() {
+            if [[ -n "$existing" ]]; then
+              gh pr close "$existing" --repo "$GITHUB_REPOSITORY" \
+                --comment "Closed because the latest verified discovery produced no publishable catalog update. The workflow receipt is retained as the run artifact."
+            fi
+          }
+
+          if [[ "$BUILD_OUTCOME" != "success" ]]; then
+            close_stale_pr
+            echo "catalog_updated=false" >> "$GITHUB_STEP_SUMMARY"
+            echo "publishable=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ "$ASSEMBLY_OUTCOME" != "success" || "$PATHS_OUTCOME" != "success" ]]; then
+            echo "::error::verified files were not assembled and path-checked"
+            exit 1
+          fi
+          if git diff --quiet -- dcc-mcp-catalog.yml docs/adapter-coverage.json docs/adapter-coverage.md docs/guide/adapter-compatibility-matrix.md; then
+            close_stale_pr
+            echo "catalog_updated=false" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
           credential_file="$(mktemp)"
           trap 'rm -f "$credential_file"' EXIT
           chmod 600 "$credential_file"
@@ -135,12 +178,6 @@ jobs:
           export GIT_CONFIG_KEY_1="credential.helper"
           export GIT_CONFIG_VALUE_1="store --file=${credential_file}"
 
-          if git diff --quiet -- dcc-mcp-catalog.yml docs/adapter-coverage.json docs/adapter-coverage.md docs/guide/adapter-compatibility-matrix.md; then
-            echo "catalog_updated=false" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          branch="automation/adapter-catalog-pins"
           latest_main="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
           if [ "$latest_main" != "$GITHUB_SHA" ]; then
             echo "::error::main moved during verification; refusing to publish a stale promotion branch"
@@ -164,14 +201,13 @@ jobs:
             echo "- PyPI wheel: exact version, URL, byte count, metadata digest and SHA-256"
             echo "- Provenance: PEP 740 verified against the adapter repository"
             echo "- Compatibility: one bounded Core minor line; host smoke is not claimed"
-            echo "- Publisher: existing strict preflight passed; signing runs only after merge"
+            echo "- Publisher: changed entries passed the existing preflight in quarantine mode; signing runs only after merge"
             echo "- Scope: PyPI universal wheels only; non-PyPI and platform/ABI artifacts remain unchanged"
-            echo "- Every out-of-scope or blocked source is recorded in the verification receipt"
+            echo "- Unchanged entries retain their approved data; exclusions and blocked sources are recorded in the verification receipt"
             echo
             echo "Receipt artifact: \`adapter-catalog-pin-receipt\` from this workflow run."
           } > "$body"
 
-          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base main --state open --json number --jq '.[0].number // empty')"
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --repo "$GITHUB_REPOSITORY" --body-file "$body"
           else

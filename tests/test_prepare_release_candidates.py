@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 import zipfile
 
@@ -201,6 +202,55 @@ def test_automatic_export_requires_verified_stable_release_and_preserves_unrelat
     }
     assert updated["entries"][0]["version"] == VERSION
     assert updated["entries"][1] == unrelated
+
+
+def test_automatic_only_can_emit_a_report_when_every_source_is_disabled():
+    index, catalog, transport, _ = fixture()
+    report = candidates.prepare_candidates(
+        index,
+        catalog,
+        {},
+        1234567,
+        transport,
+        automatic_only=True,
+        allow_source_failures=True,
+    )
+
+    assert report["candidates"] == []
+    assert report["blocked_sources"] == []
+    assert report["automation_exclusions"] == [{"name": NAME, "reason": "automatic_pin_disabled"}]
+    assert transport.calls == []
+
+
+def test_main_fails_an_all_disabled_automatic_run_after_writing_receipt(tmp_path):
+    index, catalog, _, _ = fixture()
+    for source in index["sources"]:
+        source["automatic"] = False
+    index_path = tmp_path / "index.json"
+    catalog_path = tmp_path / "catalog.yml"
+    report_path = tmp_path / "report.json"
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    catalog_path.write_text(json.dumps(catalog), encoding="utf-8")
+
+    status = candidates.main(
+        [
+            "--index",
+            str(index_path),
+            "--catalog",
+            str(catalog_path),
+            "--output",
+            str(report_path),
+            "--automatic-only",
+            "--now",
+            "1234567",
+        ]
+    )
+
+    assert status == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["candidates"] == []
+    assert report["blocked_sources"] == []
+    assert report["automation_exclusions"] == [{"name": NAME, "reason": "automatic_pin_disabled"}]
 
 
 def test_failed_provenance_verification_blocks_automatic_export():
@@ -447,6 +497,77 @@ def test_explicit_selection_exports_legacy_catalog_and_reuses_existing_publisher
     assert payload["expires_at"] == 1234567 + publisher.VALIDITY_SECONDS
 
 
+def test_explicit_selection_does_not_compile_unselected_sources():
+    index, catalog, transport, _ = fixture()
+    second = "dcc-mcp-unselected"
+    index["sources"].append({"name": second, "repository": f"dcc-mcp/{second}", "pypi_project": second})
+    entry = copy.deepcopy(catalog["entries"][0])
+    entry.update({"name": second, "url": f"https://github.com/dcc-mcp/{second}"})
+    entry["install"].update({"pip_package": second})
+    catalog["entries"].append(entry)
+
+    report = prepare(index, catalog, transport, {NAME: VERSION})
+
+    assert [item["name"] for item in report["candidates"]] == [NAME]
+    assert all(second not in url for url in transport.calls)
+
+
+def test_discovery_uses_bounded_concurrency_and_records_elapsed_deadline(monkeypatch):
+    index, catalog, transport, _ = fixture()
+    second = "dcc-mcp-slow"
+    index["sources"].append({"name": second, "repository": f"dcc-mcp/{second}", "pypi_project": second})
+    entry = copy.deepcopy(catalog["entries"][0])
+    entry.update({"name": second, "url": f"https://github.com/dcc-mcp/{second}"})
+    entry["install"].update({"pip_package": second})
+    catalog["entries"].append(entry)
+    release_slow = threading.Event()
+    both_started = threading.Event()
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def prepare_candidate(source, *args, **kwargs):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == 2:
+                both_started.set()
+        try:
+            if source["name"] == second:
+                release_slow.wait(timeout=1)
+            else:
+                both_started.wait(timeout=1)
+            return {"name": source["name"]}
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(candidates, "_candidate", prepare_candidate)
+    try:
+        report = candidates.prepare_candidates(
+            index,
+            catalog,
+            {},
+            1234567,
+            transport,
+            allow_source_failures=True,
+            max_workers=2,
+            discovery_timeout_seconds=0.05,
+        )
+    finally:
+        release_slow.set()
+
+    assert peak == 2
+    assert [item["name"] for item in report["candidates"]] == [NAME]
+    assert report["blocked_sources"] == [
+        {
+            "name": second,
+            "reason": "discovery deadline reached before source verification completed",
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     ("requirement", "code"),
     [
@@ -675,6 +796,13 @@ def test_reports_conform_to_closed_schema_and_never_claim_install_authority():
         assert list(validator.iter_errors(invalid))
         invalid = copy.deepcopy(report)
         invalid["candidates"][0]["compatibility"]["core_bounds"]["install_authorized"] = True
+        assert list(validator.iter_errors(invalid))
+        for field in ("metadata_sha256", "github_release"):
+            invalid = copy.deepcopy(report)
+            invalid["candidates"][0].pop(field)
+            assert list(validator.iter_errors(invalid))
+        invalid = copy.deepcopy(report)
+        invalid["candidates"][0]["compatibility"].pop("wheel_metadata_sha256")
         assert list(validator.iter_errors(invalid))
 
     report["blocked_sources"] = [{"name": NAME, "reason": "latest release unavailable"}]
