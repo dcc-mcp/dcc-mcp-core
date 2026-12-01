@@ -126,14 +126,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-houdini"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-houdini/issues"
     tags: ["adapter", "houdini", "official", "pip", "core"]
-    version: "0.31.5"
-    min_core_version: "0.19.45"
+    version: "0.45.0"
+    min_core_version: "0.20.14"
+    core_requirement: ">=0.20.14,<0.21.0"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-houdini"
-      url: "https://files.pythonhosted.org/packages/af/9e/7e37c169d3f52ccad8ad441521dc1dbff5e8eabd984d21c6e2f65a2f49d4/dcc_mcp_houdini-0.31.5-py3-none-any.whl"
-      sha256: "af8b68d2d7c6002a575e93de073404f2bebc04f415833d6d1a60363b607d5c15"
+      url: "https://files.pythonhosted.org/packages/12/da/98d957c396581180ff3df552ad00d1c5611f015851f368cf0ed4402b0cc8/dcc_mcp_houdini-0.45.0-py3-none-any.whl"
+      sha256: "ba7255f6958e292ff0d7c0275eca62a0aa2e80f54329b6b47705fcabaced8e33"
       entry_point: "dcc_mcp_houdini.cli:main"
       instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-houdini/main/install.md"
 

@@ -80,6 +80,34 @@ def test_obs_release_is_available_to_the_install_planner() -> None:
     }
 
 
+def test_houdini_release_is_available_to_the_install_planner() -> None:
+    entries = {entry["name"]: entry for entry in _entries()}
+    houdini = entries["dcc-mcp-houdini"]
+
+    assert houdini["dcc"] == ["houdini"]
+    assert houdini["version"] == "0.45.0"
+    assert houdini["min_core_version"] == "0.20.14"
+    assert houdini["core_requirement"] == ">=0.20.14,<0.21.0"
+    assert houdini["install"] == {
+        "type": "pip",
+        "pip_package": "dcc-mcp-houdini",
+        "url": (
+            "https://files.pythonhosted.org/packages/12/da/"
+            "98d957c396581180ff3df552ad00d1c5611f015851f368cf0ed4402b0cc8/"
+            "dcc_mcp_houdini-0.45.0-py3-none-any.whl"
+        ),
+        "sha256": "ba7255f6958e292ff0d7c0275eca62a0aa2e80f54329b6b47705fcabaced8e33",
+        "entry_point": "dcc_mcp_houdini.cli:main",
+        "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-houdini/main/install.md",
+    }
+
+    matrix = (REPO_ROOT / "docs/guide/adapter-compatibility-matrix.md").read_text(encoding="utf-8")
+    row = next(line for line in matrix.splitlines() if "[dcc-mcp-houdini](" in line)
+    columns = [column.strip() for column in row.split("|")]
+    assert columns[3] == "0.45.0"
+    assert columns[4] == ">=0.20.14,<0.21.0"
+
+
 def test_godot_release_replaces_the_resolved_timeout_hold() -> None:
     entries = {entry["name"]: entry for entry in _entries()}
     godot = entries["dcc-mcp-godot"]

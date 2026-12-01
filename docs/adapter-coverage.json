@@ -68,7 +68,7 @@
         "houdini"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-houdini",
-      "version": "0.31.5",
+      "version": "0.45.0",
       "pip_package": "dcc-mcp-houdini",
       "pointer": true,
       "registry": "pending",
