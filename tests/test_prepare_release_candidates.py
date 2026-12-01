@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import zipfile
 
 import pytest
@@ -20,6 +21,8 @@ WHEEL_URL = f"https://files.pythonhosted.org/packages/example/dcc_mcp_openusd-{V
 PYPI_URL = f"https://pypi.org/pypi/{NAME}/{VERSION}/json"
 LATEST_URL = f"https://pypi.org/pypi/{NAME}/json"
 REF_URL = f"https://api.github.com/repos/dcc-mcp/{NAME}/git/ref/tags/v{VERSION}"
+LATEST_RELEASE_URL = f"https://api.github.com/repos/dcc-mcp/{NAME}/releases/latest"
+RELEASE_URL = f"https://api.github.com/repos/dcc-mcp/{NAME}/releases/tags/v{VERSION}"
 RUNBOOK_URL = f"https://raw.githubusercontent.com/dcc-mcp/{NAME}/{COMMIT}/install.md"
 
 
@@ -95,11 +98,21 @@ def fixture(requirement="dcc-mcp-core>=0.20.36,<0.21.0", compatibility=False, ex
         "info": {"name": NAME, "version": VERSION, "requires_python": ">=3.9", "yanked": False},
         "urls": [artifact],
     }
+    release = {
+        "id": 12345,
+        "tag_name": f"v{VERSION}",
+        "draft": False,
+        "prerelease": False,
+        "published_at": "2026-10-01T00:00:00Z",
+        "html_url": f"https://github.com/dcc-mcp/{NAME}/releases/tag/v{VERSION}",
+    }
     transport = Transport(
         {
             LATEST_URL: json.dumps(pypi).encode(),
             PYPI_URL: json.dumps(pypi).encode(),
             WHEEL_URL: data,
+            LATEST_RELEASE_URL: json.dumps(release).encode(),
+            RELEASE_URL: json.dumps(release).encode(),
             REF_URL: json.dumps({"object": {"type": "commit", "sha": COMMIT}}).encode(),
             RUNBOOK_URL: b"# Install\n",
         }
@@ -141,9 +154,11 @@ def test_latest_is_review_evidence_never_an_install_selection():
     assert catalog == original
     assert report["authority"] == "candidate_only"
     assert report["observed_at"] == 1234567
-    assert item["selection"] == "observed_latest"
+    assert item["selection"] == "observed_stable_release"
     assert item["status"] == "review_required"
     assert item["source_commit"] == COMMIT
+    assert item["github_release"]["tag"] == f"v{VERSION}"
+    assert len(item["metadata_sha256"]) == 64
     assert item["artifact"]["sha256"] == hashlib.sha256(transport.responses[WHEEL_URL]).hexdigest()
     assert item["catalog_entry"]["install"]["instructions_url"] == RUNBOOK_URL
     assert item["compatibility"]["host_status"] == "not_checked"
@@ -152,6 +167,175 @@ def test_latest_is_review_evidence_never_an_install_selection():
     assert "sop_version" not in item["catalog_entry"]["install"]
     with pytest.raises(publisher.CatalogPreparationError, match="explicit versions"):
         candidates.export_catalog(report)
+
+
+def test_automatic_export_requires_verified_stable_release_and_preserves_unrelated_entries():
+    index, catalog, transport, _ = fixture()
+    index["sources"][0]["automatic"] = True
+    unrelated = copy.deepcopy(catalog["entries"][0])
+    unrelated.update({"name": "dcc-mcp-unrelated", "url": "https://github.com/dcc-mcp/dcc-mcp-unrelated"})
+    unrelated.pop("install")
+    catalog["entries"].append(unrelated)
+    verified = []
+
+    def verify(filename, repository):
+        verified.append((filename, repository))
+
+    report = candidates.prepare_candidates(
+        index,
+        catalog,
+        {},
+        1234567,
+        transport,
+        automatic_only=True,
+        provenance_verifier=verify,
+    )
+    updated = candidates.export_automatic_catalog(report, catalog)
+
+    assert verified == [(WHEEL_URL.rsplit("/", 1)[-1], f"dcc-mcp/{NAME}")]
+    assert report["candidates"][0]["provenance"] == {
+        "url": (f"https://pypi.org/integrity/{NAME}/{VERSION}/dcc_mcp_openusd-{VERSION}-py3-none-any.whl/provenance"),
+        "verification": "verified",
+        "repository": f"dcc-mcp/{NAME}",
+    }
+    assert updated["entries"][0]["version"] == VERSION
+    assert updated["entries"][1] == unrelated
+
+
+def test_failed_provenance_verification_blocks_automatic_export():
+    index, catalog, transport, _ = fixture()
+    index["sources"][0]["automatic"] = True
+
+    def reject(filename, repository):
+        raise publisher.CatalogPreparationError("publisher mismatch")
+
+    report = candidates.prepare_candidates(
+        index,
+        catalog,
+        {},
+        1234567,
+        transport,
+        automatic_only=True,
+        provenance_verifier=reject,
+    )
+    item = report["candidates"][0]
+    assert item["blockers"] == ["provenance_verification_failed"]
+    assert item["catalog_entry"] is None
+    with pytest.raises(publisher.CatalogPreparationError, match="fully verified candidate"):
+        candidates.export_automatic_catalog(report, catalog)
+
+
+def test_source_failure_is_recorded_without_suppressing_an_eligible_candidate(monkeypatch):
+    index, catalog, transport, _ = fixture()
+    index["sources"][0]["automatic"] = True
+    blocked_name = "dcc-mcp-freecad"
+    blocked_entry = copy.deepcopy(catalog["entries"][0])
+    blocked_entry.update(
+        {
+            "name": blocked_name,
+            "url": f"https://github.com/dcc-mcp/{blocked_name}",
+        }
+    )
+    blocked_entry["install"]["pip_package"] = blocked_name
+    catalog["entries"].append(blocked_entry)
+    index["sources"].append(
+        {
+            "name": blocked_name,
+            "repository": f"dcc-mcp/{blocked_name}",
+            "pypi_project": blocked_name,
+            "automatic": True,
+        }
+    )
+    original = candidates._candidate
+
+    def candidate_with_one_unavailable_source(source, *args, **kwargs):
+        if source["name"] == blocked_name:
+            raise publisher.CatalogPreparationError("latest release unavailable")
+        return original(source, *args, **kwargs)
+
+    monkeypatch.setattr(candidates, "_candidate", candidate_with_one_unavailable_source)
+    report = candidates.prepare_candidates(
+        index,
+        catalog,
+        {},
+        1234567,
+        transport,
+        automatic_only=True,
+        provenance_verifier=lambda filename, repository: None,
+        allow_source_failures=True,
+    )
+
+    assert report["blocked_sources"] == [{"name": blocked_name, "reason": "latest release unavailable"}]
+    assert [item["name"] for item in report["candidates"]] == [NAME]
+    updated = candidates.export_automatic_catalog(report, catalog)
+    assert updated["entries"][0]["version"] == VERSION
+    assert updated["entries"][1] == blocked_entry
+
+
+def test_provenance_verifier_binds_exact_wheel_and_adapter_repository(monkeypatch):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="OK: wheel.whl\n")
+
+    monkeypatch.setattr(candidates.subprocess, "run", run)
+    candidates.verify_pypi_provenance("wheel.whl", f"dcc-mcp/{NAME}", executable="verifier")
+    assert calls[0][0] == [
+        "verifier",
+        "verify",
+        "pypi",
+        "pypi:wheel.whl",
+        "--repository",
+        f"https://github.com/dcc-mcp/{NAME}",
+    ]
+    assert calls[0][1]["capture_output"] is True
+    assert calls[0][1]["text"] is True
+
+
+def test_provenance_verifier_rejects_success_exit_without_ok_binding(monkeypatch):
+    monkeypatch.setattr(
+        candidates.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="warning\n", stderr=""),
+    )
+    with pytest.raises(publisher.CatalogPreparationError, match="provenance verification failed"):
+        candidates.verify_pypi_provenance("wheel.whl", f"dcc-mcp/{NAME}")
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["draft", "prerelease", "tag", "published_at", "url", "id"],
+)
+def test_latest_selection_rejects_unpublished_or_mismatched_github_release(mutation):
+    index, catalog, transport, _ = fixture()
+    release = json.loads(transport.responses[LATEST_RELEASE_URL])
+    if mutation == "draft":
+        release["draft"] = True
+    elif mutation == "prerelease":
+        release["prerelease"] = True
+    elif mutation == "tag":
+        release["tag_name"] = "main"
+    elif mutation == "published_at":
+        release["published_at"] = "pending"
+    elif mutation == "url":
+        release["html_url"] = "https://example.com/release"
+    else:
+        release["id"] = True
+    transport.responses[LATEST_RELEASE_URL] = json.dumps(release).encode()
+    with pytest.raises(publisher.CatalogPreparationError):
+        prepare(index, catalog, transport)
+
+
+def test_github_release_url_accepts_repository_case_normalization():
+    index, catalog, transport, _ = fixture()
+    release = json.loads(transport.responses[LATEST_RELEASE_URL])
+    release["html_url"] = f"https://github.com/dcc-mcp/{NAME.upper()}/releases/tag/v{VERSION}"
+    transport.responses[LATEST_RELEASE_URL] = json.dumps(release).encode()
+
+    report = prepare(index, catalog, transport)
+
+    assert report["candidates"][0]["github_release"]["url"] == release["html_url"]
 
 
 def test_explicit_selection_exports_legacy_catalog_and_reuses_existing_publisher():
@@ -286,7 +470,7 @@ def test_policy_and_downgrade_are_not_overridden_by_new_release_metadata():
 
 def test_network_failure_is_not_reported_as_latest_or_a_successful_observation():
     index, catalog, transport, _ = fixture()
-    transport.responses[LATEST_URL] = publisher.CatalogPreparationError("HTTP verification failed")
+    transport.responses[LATEST_RELEASE_URL] = publisher.CatalogPreparationError("HTTP verification failed")
     with pytest.raises(publisher.CatalogPreparationError, match="invalid remote JSON metadata"):
         prepare(index, catalog, transport)
 
@@ -323,8 +507,12 @@ def test_existing_legacy_curated_catalog_still_prepares_without_index():
 def test_repository_index_is_only_bindings_without_release_pins():
     root = Path(__file__).resolve().parents[1]
     index = json.loads((root / "compatibility/adapter-release-index.json").read_text(encoding="utf-8"))
-    assert {source["name"] for source in index["sources"]} == {NAME, "dcc-mcp-freecad"}
+    catalog = publisher._load_document((root / "dcc-mcp-catalog.yml").read_text(encoding="utf-8"))
+    installable = {entry["name"] for entry in catalog["entries"] if entry.get("install", {}).get("type") == "pip"}
+    assert {source["name"] for source in index["sources"]} == installable
+    assert all(source.get("automatic") is True for source in index["sources"])
     assert all("version" not in source and "sha256" not in source for source in index["sources"])
+    assert next(source for source in index["sources"] if source["name"] == "dcc-mcp-houdini")["automatic"] is True
 
 
 def test_same_approved_version_cannot_replace_digest_or_move_pinned_commit():
@@ -338,6 +526,18 @@ def test_same_approved_version_cannot_replace_digest_or_move_pinned_commit():
         "release_commit_changed_for_approved_version",
     }
     assert item["catalog_entry"] is None
+
+
+def test_same_version_keeps_schema_digest_and_does_not_invent_a_release_declaration():
+    index, catalog, transport, _ = fixture()
+    entry = catalog["entries"][0]
+    entry["version"] = VERSION
+    entry["install"]["url"] = WHEEL_URL
+    entry["install"]["sha256"] = hashlib.sha256(transport.responses[WHEEL_URL]).hexdigest()
+    entry["install"]["sop_schema_digest"] = "c" * 64
+    item = prepare(index, catalog, transport)["candidates"][0]
+    assert item["catalog_entry"]["install"]["sop_schema_digest"] == "c" * 64
+    assert "sop_version" not in item["catalog_entry"]["install"]
 
 
 @pytest.mark.parametrize("version", [True, "1", 1.0, 2])
@@ -381,6 +581,12 @@ def test_reports_conform_to_closed_schema_and_never_claim_install_authority():
         invalid = copy.deepcopy(report)
         invalid["candidates"][0]["compatibility"]["core_bounds"]["install_authorized"] = True
         assert list(validator.iter_errors(invalid))
+
+    report["blocked_sources"] = [{"name": NAME, "reason": "latest release unavailable"}]
+    validator.validate(report)
+    invalid = copy.deepcopy(report)
+    invalid["blocked_sources"][0]["authorized"] = True
+    assert list(validator.iter_errors(invalid))
 
 
 @pytest.mark.parametrize(

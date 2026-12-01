@@ -23,10 +23,53 @@
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
+    "catalog_before_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "catalog_after_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "compatibility_matrix_before_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "compatibility_matrix_after_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "catalog_changed": {
+      "type": "boolean"
+    },
+    "publisher_preflight": {
+      "const": "passed"
+    },
+    "blocked_sources": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name",
+          "reason"
+        ]
+      }
+    },
     "candidates": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 32,
+      "maxItems": 128,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -41,7 +84,8 @@
           "selection": {
             "enum": [
               "explicit_version",
-              "observed_latest"
+              "observed_latest",
+              "observed_stable_release"
             ]
           },
           "status": {
@@ -69,6 +113,36 @@
           },
           "metadata_url": {
             "type": "string"
+          },
+          "metadata_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "github_release": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "tag": {
+                "type": "string",
+                "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+              },
+              "url": {
+                "type": "string"
+              },
+              "published_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "tag",
+              "url",
+              "published_at"
+            ]
           },
           "artifact": {
             "type": "object",
@@ -102,6 +176,10 @@
             "properties": {
               "requires_python": {
                 "type": "string"
+              },
+              "wheel_metadata_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
               },
               "requires_dist": {
                 "type": "array",
@@ -226,12 +304,35 @@
                 "type": "string"
               },
               "verification": {
-                "const": "not_checked"
+                "enum": [
+                  "verified",
+                  "not_checked"
+                ]
+              },
+              "repository": {
+                "type": "string",
+                "pattern": "^dcc-mcp/[A-Za-z0-9_.-]+$"
               }
             },
             "required": [
               "url",
               "verification"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "verification": {
+                      "const": "verified"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "repository"
+                  ]
+                }
+              }
             ]
           },
           "changes": {

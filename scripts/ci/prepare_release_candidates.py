@@ -2,8 +2,9 @@
 """Compile an opt-in adapter release index into review-only candidate evidence.
 
 Reuse the install-catalog publisher's bounded transport, archive verification,
-runbook pinning and atomic output. Never install, import, sign, publish or change
-approved catalog pins. Export requires explicit versions and no blockers.
+runbook pinning and atomic output. Never install, import, sign or publish. The
+automatic export path requires a stable GitHub release, exact PyPI bytes and a
+verified PEP 740 publisher identity; its output remains review-only.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import copy
+from datetime import datetime
 from email.parser import Parser
 import hashlib
 import importlib.util
@@ -18,9 +20,11 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from urllib.parse import quote
+from urllib.parse import urlsplit
 
 try:
     from . import prepare_install_catalog as publisher
@@ -34,7 +38,8 @@ _VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\
 # Match PyPA-normalized identity before checking syntax or duplicate claims.
 # Adjacent direct-reference separators also belong to the Core dependency.
 _CORE_NAME = re.compile(r"^dcc[-_.]+mcp[-_.]+core(?=[\s\[(@<>=!~;]|$)", re.IGNORECASE)
-_MAX_SOURCES = 32
+_MAX_SOURCES = 128
+_SOURCE_FIELDS = frozenset(("name", "repository", "pypi_project", "compatibility_path", "automatic"))
 
 
 def _core_bounds():
@@ -59,6 +64,70 @@ def _version(value):
     return value
 
 
+def _json_with_digest(transport, url):
+    """Decode one bounded JSON response and retain the exact response digest."""
+    data = publisher._fetch(transport, url, publisher.MAX_JSON_BYTES)
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except (UnicodeError, ValueError) as error:
+        raise Error("invalid remote JSON metadata") from error
+    if not isinstance(document, dict):
+        raise Error("remote metadata must be an object")
+    return document, hashlib.sha256(data).hexdigest()
+
+
+def _stable_release(transport, source, version=None):
+    """Return a published GitHub release bound to an exact stable vX.Y.Z tag."""
+    repository = source["repository"]
+    if version is None:
+        url = f"https://api.github.com/repos/{repository}/releases/latest"
+        release = publisher._json(transport, url)
+        tag = release.get("tag_name")
+        if not isinstance(tag, str) or not tag.startswith("v"):
+            raise Error("latest GitHub release requires a v-prefixed stable tag")
+        version = _version(tag[1:])
+    else:
+        version = _version(version)
+        url = "https://api.github.com/repos/{}/releases/tags/{}".format(repository, quote("v" + version, safe=""))
+        release = publisher._json(transport, url)
+    expected_tag = "v" + version
+    published_at = release.get("published_at")
+    try:
+        parsed_publish_time = (
+            datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ") if isinstance(published_at, str) else None
+        )
+    except ValueError:
+        parsed_publish_time = None
+    if (
+        release.get("tag_name") != expected_tag
+        or release.get("draft") is not False
+        or release.get("prerelease") is not False
+        or parsed_publish_time is None
+    ):
+        raise Error("GitHub release must be published, non-draft, non-prerelease, and match the exact version")
+    evidence = {
+        "id": release.get("id"),
+        "tag": expected_tag,
+        "url": release.get("html_url"),
+        "published_at": published_at,
+    }
+    if isinstance(evidence["id"], bool) or not isinstance(evidence["id"], int) or evidence["id"] <= 0:
+        raise Error("GitHub release id is invalid")
+    parsed_url = urlsplit(evidence["url"]) if isinstance(evidence["url"], str) else None
+    prefix = f"/{repository.casefold()}/releases/tag/"
+    if (
+        parsed_url is None
+        or parsed_url.scheme != "https"
+        or parsed_url.netloc.casefold() != "github.com"
+        or parsed_url.query
+        or parsed_url.fragment
+        or parsed_url.path[: len(prefix)].casefold() != prefix
+        or parsed_url.path[len(prefix) :] != expected_tag
+    ):
+        raise Error("GitHub release URL is invalid")
+    return version, evidence
+
+
 def _sources(index, catalog):
     if (
         not isinstance(index, dict)
@@ -69,7 +138,7 @@ def _sources(index, catalog):
         raise Error("unsupported release index schema")
     sources = index["sources"]
     if not isinstance(sources, list) or not 1 <= len(sources) <= _MAX_SOURCES:
-        raise Error("release index requires 1..32 sources")
+        raise Error("release index requires 1..128 sources")
     if (
         not isinstance(catalog, dict)
         or set(catalog) - {"version", "entries"}
@@ -83,13 +152,17 @@ def _sources(index, catalog):
             raise Error("catalog entry identity is invalid or duplicated")
         entries[entry["name"]] = entry
     names = set()
+    validated = []
     for source in sources:
-        if not isinstance(source, dict) or set(source) - {"name", "repository", "pypi_project", "compatibility_path"}:
+        if not isinstance(source, dict) or set(source) - _SOURCE_FIELDS:
             raise Error("invalid release source fields")
         name = source.get("name")
         if not isinstance(name, str) or name in names or name not in entries:
             raise Error("release source must uniquely bind an existing catalog entry")
         names.add(name)
+        pypi_project = source.get("pypi_project")
+        if not isinstance(pypi_project, str) or not pypi_project:
+            raise Error("release source PyPI project must be a nonempty string")
         entry = entries[name]
         if not isinstance(entry.get("url"), str):
             raise Error("approved repository URL must be a string")
@@ -109,7 +182,7 @@ def _sources(index, catalog):
             raise Error("invalid approved installation metadata or policy")
         if (
             source.get("repository") != repo
-            or source.get("pypi_project") != name
+            or publisher._project_name(pypi_project) != publisher._project_name(name)
             or not publisher._NAME.fullmatch(name)
             or install.get("type") != "pip"
             or publisher._project_name(install.get("pip_package", "")) != publisher._project_name(name)
@@ -122,7 +195,11 @@ def _sources(index, catalog):
             or any(part in (".", "..") for part in path.split("/"))
         ):
             raise Error("compatibility evidence must be a relative JSON member of the verified wheel")
-    return [(source, entries[source["name"]]) for source in sources]
+        automatic = source.get("automatic", False)
+        if not isinstance(automatic, bool):
+            raise Error("release source automatic flag must be boolean")
+        validated.append((source, entries[source["name"]], automatic))
+    return validated
 
 
 def _core_declaration_syntax(declaration):
@@ -137,7 +214,8 @@ def _wheel_evidence(data, source):
     with publisher._open_archive(data) as archive:
         names = archive.namelist()
         metadata_name = next(name for name in names if name.endswith(".dist-info/METADATA"))
-        metadata = Parser().parsestr(archive.read(metadata_name).decode("utf-8"))
+        metadata_bytes = archive.read(metadata_name)
+        metadata = Parser().parsestr(metadata_bytes.decode("utf-8"))
         entrypoints = {}
         entrypoints_name = metadata_name.rsplit("/", 1)[0] + "/entry_points.txt"
         if entrypoints_name in names:
@@ -184,6 +262,7 @@ def _wheel_evidence(data, source):
                     blockers.append("core_empty_range")
         return {
             "requires_python": metadata["Requires-Python"],
+            "wheel_metadata_sha256": hashlib.sha256(metadata_bytes).hexdigest(),
             "requires_dist": requirements,
             "entry_points": entrypoints,
             "core_bounds": bounds,
@@ -193,18 +272,36 @@ def _wheel_evidence(data, source):
         }, blockers
 
 
-def _candidate(source, base, selected, transport):
+def verify_pypi_provenance(filename, repository, executable=None, timeout=120):
+    """Verify one released wheel's PEP 740 publisher identity."""
+    if not isinstance(filename, str) or not filename.endswith(".whl"):
+        raise Error("provenance requires an exact wheel filename")
+    if not isinstance(repository, str) or not re.fullmatch(r"dcc-mcp/[A-Za-z0-9_.-]+", repository):
+        raise Error("provenance repository is invalid")
+    command = [
+        executable or os.environ.get("PYPI_ATTESTATIONS_COMMAND", "pypi-attestations"),
+        "verify",
+        "pypi",
+        "pypi:" + filename,
+        "--repository",
+        "https://github.com/" + repository,
+    ]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Error("PyPI provenance verifier could not run") from error
+    verifier_output = (completed.stdout + "\n" + completed.stderr).strip()
+    if completed.returncode != 0 or not verifier_output.startswith("OK: "):
+        raise Error("PyPI provenance verification failed")
+
+
+def _candidate(source, base, selected, transport, provenance_verifier=None):
     name = source["name"]
     project = quote(source["pypi_project"], safe="")
-    discovery_url = f"https://pypi.org/pypi/{project}/json"
-    if selected is None:
-        latest = publisher._json(transport, discovery_url)
-        version = _version(latest.get("info", {}).get("version"))
-    else:
-        version = _version(selected)
+    version, release = _stable_release(transport, source, selected)
     metadata_url = f"https://pypi.org/pypi/{project}/{version}/json"
-    metadata = publisher._json(transport, metadata_url)
-    filename = name.replace("-", "_") + f"-{version}-py3-none-any.whl"
+    metadata, metadata_sha256 = _json_with_digest(transport, metadata_url)
+    filename = publisher._project_name(source["pypi_project"]).replace("-", "_") + f"-{version}-py3-none-any.whl"
     artifacts = metadata.get("urls", [])
     if not isinstance(artifacts, list):
         raise Error("PyPI artifact list is invalid")
@@ -216,14 +313,17 @@ def _candidate(source, base, selected, transport):
     entry["version"] = version
     entry["install"]["url"] = artifact.get("url")
     entry["install"]["sha256"] = publisher._checksum(artifact.get("digests", {}).get("sha256"))
-    # SOP declarations belong to each release's runbook. Do not carry a prior
-    # release's assertion into a new release which may not declare it.
+    # A runbook declaration belongs to one release. The schema digest is part of
+    # the catalog contract and remains stable across adapter releases.
     entry["install"].pop("sop_version", None)
-    entry["install"].pop("sop_schema_digest", None)
     _, data = publisher._verify_pip(transport, entry)
     commit = publisher._release_commit(transport, source["repository"], version)
     publisher._pin_instructions(transport, entry, commit)
     evidence, blockers = _wheel_evidence(data, source)
+    provenance = {
+        "url": f"https://pypi.org/integrity/{project}/{version}/{filename}/provenance",
+        "verification": "not_checked",
+    }
     policy = base.get("policy", {})
     if policy.get("installation") == "not_available":
         blockers.append("installation_policy_not_available")
@@ -237,6 +337,17 @@ def _candidate(source, base, selected, transport):
         previous = base["install"].get("instructions_url", "").split("/")
         if len(previous) > 5 and publisher._SHA.fullmatch(previous[5]) and previous[5].lower() != commit:
             blockers.append("release_commit_changed_for_approved_version")
+    if provenance_verifier is not None and not blockers:
+        try:
+            provenance_verifier(filename, source["repository"])
+        except (Error, OSError, subprocess.SubprocessError):
+            blockers.append("provenance_verification_failed")
+        else:
+            provenance = {
+                "url": provenance["url"],
+                "verification": "verified",
+                "repository": source["repository"],
+            }
     if evidence["core_bounds"] and evidence["core_bounds"]["ok"]:
         requirement = _core_bounds().parse_requirement(evidence["core_bounds"]["declaration"])
         entry["core_requirement"] = requirement.to_spec()
@@ -255,13 +366,15 @@ def _candidate(source, base, selected, transport):
     return {
         "name": name,
         "version": version,
-        "selection": "explicit_version" if selected is not None else "observed_latest",
+        "selection": "explicit_version" if selected is not None else "observed_stable_release",
         "status": "blocked" if blockers else "review_required",
         "blockers": blockers,
         "approved_entry_sha256": _digest(base),
         "repository": source["repository"],
         "source_commit": commit,
         "metadata_url": metadata_url,
+        "metadata_sha256": metadata_sha256,
+        "github_release": release,
         "artifact": {
             "url": entry["install"]["url"],
             "sha256": entry["install"]["sha256"],
@@ -269,30 +382,51 @@ def _candidate(source, base, selected, transport):
             "platform_tag": "py3-none-any",
         },
         "compatibility": evidence,
-        "provenance": {
-            "url": f"https://pypi.org/integrity/{project}/{version}/{filename}/provenance",
-            "verification": "not_checked",
-        },
+        "provenance": provenance,
         "changes": changes,
         "catalog_entry": None if blockers else entry,
     }
 
 
-def prepare_candidates(index, catalog, selections, now, transport):
+def prepare_candidates(
+    index,
+    catalog,
+    selections,
+    now,
+    transport,
+    automatic_only=False,
+    provenance_verifier=None,
+    allow_source_failures=False,
+):
     """Return review evidence; a newer version never grants installation authority."""
     if isinstance(now, bool) or not isinstance(now, int) or now < 0:
         raise Error("observation time must be a nonnegative Unix timestamp")
     sources = _sources(index, catalog)
-    names = {source["name"] for source, _ in sources}
+    if automatic_only:
+        sources = [item for item in sources if item[2]]
+        if not sources:
+            raise Error("release index contains no automatic sources")
+    names = {source["name"] for source, _, _ in sources}
     if not isinstance(selections, dict) or set(selections) - names:
         raise Error("explicit selections must belong to the release index")
     candidates = []
-    for source, base in sources:
+    blocked_sources = []
+    for source, base, _ in sources:
         try:
-            candidates.append(_candidate(source, base, selections.get(source["name"]), transport))
+            candidates.append(
+                _candidate(
+                    source,
+                    base,
+                    selections.get(source["name"]),
+                    transport,
+                    provenance_verifier=provenance_verifier,
+                )
+            )
         except (Error, KeyError, TypeError, AttributeError, UnicodeError) as error:
-            raise Error("{}: {}".format(source["name"], error)) from error
-    return {
+            if not allow_source_failures:
+                raise Error(f"{source['name']}: {error}") from error
+            blocked_sources.append({"name": source["name"], "reason": str(error)})
+    report = {
         "schema_version": 1,
         "authority": "candidate_only",
         "observed_at": now,
@@ -300,6 +434,9 @@ def prepare_candidates(index, catalog, selections, now, transport):
         "approved_catalog_sha256": _digest(catalog),
         "candidates": candidates,
     }
+    if allow_source_failures:
+        report["blocked_sources"] = blocked_sources
+    return report
 
 
 def export_catalog(report):
@@ -310,6 +447,48 @@ def export_catalog(report):
     return {"version": "1", "entries": [copy.deepcopy(item["catalog_entry"]) for item in candidates]}
 
 
+def automatic_export_candidates(report):
+    """Return only fully verified candidates while retaining blocked evidence."""
+    report_candidates = report.get("candidates") if isinstance(report, dict) else None
+    if not isinstance(report_candidates, list) or not report_candidates:
+        raise Error("automatic catalog export requires candidates")
+    eligible = []
+    for item in report_candidates:
+        if item.get("status") == "blocked" or item.get("blockers"):
+            if item.get("status") != "blocked" or not item.get("blockers") or item.get("catalog_entry") is not None:
+                raise Error("blocked automatic candidate evidence is inconsistent")
+            continue
+        if (
+            item.get("status") != "review_required"
+            or item.get("selection") != "observed_stable_release"
+            or not isinstance(item.get("catalog_entry"), dict)
+            or item.get("provenance", {}).get("verification") != "verified"
+        ):
+            raise Error("automatic catalog export requires verified stable releases and no blockers")
+        eligible.append(item)
+    if not eligible:
+        raise Error("automatic catalog export requires at least one fully verified candidate")
+    return eligible
+
+
+def export_automatic_catalog(report, approved_catalog):
+    """Apply verified stable candidates to a copy of the reviewed full catalog."""
+    eligible = automatic_export_candidates(report)
+    updated = copy.deepcopy(approved_catalog)
+    entries = updated.get("entries") if isinstance(updated, dict) else None
+    if not isinstance(entries, list):
+        raise Error("approved catalog entries are required")
+    indexes = {}
+    for index, entry in enumerate(entries):
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+            indexes[entry["name"]] = index
+    for item in eligible:
+        if item["name"] not in indexes:
+            raise Error("automatic candidate no longer matches the approved catalog")
+        entries[indexes[item["name"]]] = copy.deepcopy(item["catalog_entry"])
+    return updated
+
+
 def main(argv=None):
     """Write candidate evidence atomically without changing any published catalog."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -317,6 +496,12 @@ def main(argv=None):
     parser.add_argument("--catalog", type=Path, default=ROOT / "dcc-mcp-catalog.yml")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--select", action="append", default=[], metavar="NAME==VERSION")
+    parser.add_argument("--automatic-only", action="store_true", help="Process only reviewed auto-pin sources")
+    parser.add_argument(
+        "--verify-provenance",
+        action="store_true",
+        help="Require PEP 740 verification against each adapter repository",
+    )
     parser.add_argument(
         "--catalog-output", type=Path, help="Explicit opt-in unsigned catalog; all entries must be unblocked"
     )
@@ -342,16 +527,24 @@ def main(argv=None):
             selections,
             int(time.time()) if args.now is None else args.now,
             transport,
+            automatic_only=args.automatic_only,
+            provenance_verifier=verify_pypi_provenance if args.verify_provenance else None,
+            allow_source_failures=args.automatic_only,
         )
         # Validate export eligibility before replacing either prior output.
-        catalog = export_catalog(report) if args.catalog_output else None
+        catalog = None
+        if args.catalog_output:
+            approved_catalog = publisher._load_document(args.catalog.read_text(encoding="utf-8"))
+            catalog = (
+                export_automatic_catalog(report, approved_catalog) if args.automatic_only else export_catalog(report)
+            )
         publisher.write_payload(report, args.output)
         if catalog is not None:
             publisher.write_payload(catalog, args.catalog_output)
     except (Error, OSError) as error:
         print(f"Release candidate preparation failed: {error}", file=sys.stderr)
         return 1
-    blocked = sum(bool(item["blockers"]) for item in report["candidates"])
+    blocked = len(report.get("blocked_sources", [])) + sum(bool(item["blockers"]) for item in report["candidates"])
     print(
         f"Prepared {len(report['candidates'])} review-only candidates; {blocked} blocked. "
         "Nothing published or installed."
