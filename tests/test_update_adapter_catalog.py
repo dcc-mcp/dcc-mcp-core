@@ -137,16 +137,19 @@ def test_prepare_update_retains_previous_outputs_on_blocked_candidate(monkeypatc
         ],
     }
     monkeypatch.setattr(updater.candidates, "prepare_candidates", lambda *args, **kwargs: report)
-    with pytest.raises(publisher.CatalogPreparationError, match="fully verified candidate"):
-        updater.prepare_update(
-            {"schema_version": 1, "sources": []},
-            CATALOG,
-            MATRIX,
-            "a" * 40,
-            1,
-            object(),
-            lambda filename, repository: None,
-        )
+    blocked_report, catalog_output, matrix_output = updater.prepare_update(
+        {"schema_version": 1, "sources": []},
+        CATALOG,
+        MATRIX,
+        "a" * 40,
+        1,
+        object(),
+        lambda filename, repository: None,
+    )
+
+    assert blocked_report is report
+    assert catalog_output is None
+    assert matrix_output is None
     assert publisher._load_document(CATALOG) == before
 
 
@@ -203,3 +206,139 @@ def test_prepare_update_patches_verified_candidates_and_retains_blocked_pins(mon
     assert [item["name"] for item in updater.candidates.automatic_export_candidates(result)] == ["dcc-mcp-example"]
     assert "| 0.2.0 | >=0.20.2,<0.21.0 |" in matrix_output
     assert result["blocked_sources"] == report["blocked_sources"]
+
+
+def test_main_writes_blocked_receipt_without_promoting_outputs(monkeypatch, tmp_path):
+    index = tmp_path / "index.json"
+    catalog = tmp_path / "catalog.yml"
+    matrix = tmp_path / "matrix.md"
+    report_path = tmp_path / "report.json"
+    catalog_output = tmp_path / "catalog-output.yml"
+    matrix_output = tmp_path / "matrix-output.md"
+    index.write_text('{"schema_version": 1, "sources": []}', encoding="utf-8")
+    catalog.write_text(CATALOG, encoding="utf-8")
+    matrix.write_text(MATRIX, encoding="utf-8")
+    catalog_output.write_text("previous catalog\n", encoding="utf-8")
+    matrix_output.write_text("previous matrix\n", encoding="utf-8")
+    report = {"blocked_sources": [{"name": "dcc-mcp-example", "reason": "release unavailable"}]}
+    observed = []
+
+    monkeypatch.setattr(updater, "prepare_update", lambda *args: (report, None, None))
+    monkeypatch.setattr(
+        updater.publisher,
+        "write_payload",
+        lambda payload, path: observed.append((payload, path)),
+    )
+    monkeypatch.setattr(
+        updater,
+        "_write_text_atomic",
+        lambda *args: pytest.fail("blocked refresh must not write promotion outputs"),
+    )
+
+    status = updater.main(
+        [
+            "--index",
+            str(index),
+            "--catalog",
+            str(catalog),
+            "--matrix",
+            str(matrix),
+            "--report-output",
+            str(report_path),
+            "--catalog-output",
+            str(catalog_output),
+            "--matrix-output",
+            str(matrix_output),
+            "--source-revision",
+            "a" * 40,
+            "--now",
+            "1",
+        ]
+    )
+
+    assert status == 1
+    assert observed == [(report, report_path)]
+    assert catalog_output.read_text(encoding="utf-8") == "previous catalog\n"
+    assert matrix_output.read_text(encoding="utf-8") == "previous matrix\n"
+
+
+def test_main_rejects_duplicate_or_input_output_paths_before_work(monkeypatch, tmp_path):
+    path = tmp_path / "shared.json"
+    monkeypatch.setattr(
+        updater.publisher,
+        "write_payload",
+        lambda *args: pytest.fail("invalid output paths must be rejected before writing"),
+    )
+
+    status = updater.main(
+        [
+            "--report-output",
+            str(path),
+            "--catalog-output",
+            str(path),
+            "--matrix-output",
+            str(tmp_path / "matrix.md"),
+            "--source-revision",
+            "a" * 40,
+        ]
+    )
+
+    assert status == 1
+    input_path = tmp_path / "input.yml"
+    status = updater.main(
+        [
+            "--catalog",
+            str(input_path),
+            "--report-output",
+            str(input_path),
+            "--catalog-output",
+            str(tmp_path / "catalog.yml"),
+            "--matrix-output",
+            str(tmp_path / "matrix.md"),
+            "--source-revision",
+            "a" * 40,
+        ]
+    )
+    assert status == 1
+
+
+def test_prepare_update_rejects_instructions_pin_changed_by_preflight(monkeypatch):
+    _before, after = _documents()
+    eligible = {
+        "name": "dcc-mcp-example",
+        "status": "review_required",
+        "selection": "observed_stable_release",
+        "blockers": [],
+        "provenance": {"verification": "verified"},
+        "repository": "dcc-mcp/dcc-mcp-example",
+        "catalog_entry": after["entries"][0],
+    }
+    report = {
+        "schema_version": 2,
+        "authority": "candidate_only",
+        "observed_at": 1,
+        "index_sha256": hashlib.sha256(b"index").hexdigest(),
+        "approved_catalog_sha256": hashlib.sha256(CATALOG.encode()).hexdigest(),
+        "candidates": [eligible],
+    }
+
+    def preflight(document, source_revision, now, transport, quarantine_invalid):
+        prepared = {"entries": copy.deepcopy(document["entries"])}
+        prepared["entries"][0]["install"]["instructions_url"] = (
+            "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-example/" + "d" * 40 + "/install.md"
+        )
+        return prepared
+
+    monkeypatch.setattr(updater.candidates, "prepare_candidates", lambda *args, **kwargs: report)
+    monkeypatch.setattr(updater.publisher, "prepare_catalog", preflight)
+
+    with pytest.raises(publisher.CatalogPreparationError, match="changed the verified instructions pin"):
+        updater.prepare_update(
+            {"schema_version": 1, "sources": []},
+            CATALOG,
+            MATRIX,
+            "a" * 40,
+            1,
+            object(),
+            lambda filename, repository: None,
+        )

@@ -473,10 +473,10 @@ def export_catalog(report):
     return {"version": "1", "entries": [copy.deepcopy(item["catalog_entry"]) for item in candidates]}
 
 
-def automatic_export_candidates(report):
-    """Return only fully verified candidates while retaining blocked evidence."""
+def automatic_export_candidates(report, require_eligible=True):
+    """Validate automatic candidates, optionally requiring at least one eligible entry."""
     report_candidates = report.get("candidates") if isinstance(report, dict) else None
-    if not isinstance(report_candidates, list) or not report_candidates:
+    if not isinstance(report_candidates, list):
         raise Error("automatic catalog export requires candidates")
     eligible = []
     for item in report_candidates:
@@ -492,7 +492,7 @@ def automatic_export_candidates(report):
         ):
             raise Error("automatic catalog export requires verified stable releases and no blockers")
         eligible.append(item)
-    if not eligible:
+    if require_eligible and not eligible:
         raise Error("automatic catalog export requires at least one fully verified candidate")
     return eligible
 

@@ -94,7 +94,8 @@ revalidates, attests and atomically publishes the signed `install-catalog`
 branch. A source-level network or release error is recorded in
 `blocked_sources` and leaves that adapter's reviewed pin unchanged while fully
 verified sources remain eligible. An inconsistent candidate, or a run with no
-fully verified source, fails closed and produces no catalog output or PR.
+fully verified source, fails closed after writing its receipt and produces no
+catalog output or PR.
 
 This automatic path has one explicit artifact scope: a PyPI release with exactly
 one `py3-none-any` wheel. It does not install or import adapter code. A release

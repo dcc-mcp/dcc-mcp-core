@@ -361,7 +361,8 @@ def test_platform_or_cpython_abi_wheel_is_reported_as_outside_scope():
             ),
         }
     ]
-    with pytest.raises(publisher.CatalogPreparationError, match="requires candidates"):
+    assert candidates.automatic_export_candidates(report, require_eligible=False) == []
+    with pytest.raises(publisher.CatalogPreparationError, match="fully verified candidate"):
         candidates.export_automatic_catalog(report, catalog)
 
 
