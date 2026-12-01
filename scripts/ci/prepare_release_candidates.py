@@ -489,7 +489,7 @@ def prepare_candidates(
                             "reason": "discovery deadline reached before source verification completed",
                         }
                     )
-            executor.shutdown(wait=not timed_out, cancel_futures=True)
+            executor.shutdown(wait=not timed_out)
     else:
         for position, (source, base, _) in enumerate(sources):
             candidate_results[position] = prepare_one(source, base)
