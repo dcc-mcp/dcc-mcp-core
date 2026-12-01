@@ -66,6 +66,31 @@
         ]
       }
     },
+    "automation_exclusions": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "no_installable_artifact",
+              "non_pypi_install_type",
+              "release_source_binding_missing",
+              "automatic_pin_disabled"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "reason"
+        ]
+      }
+    },
     "candidates": {
       "type": "array",
       "minItems": 1,
@@ -413,6 +438,7 @@
     "observed_at",
     "index_sha256",
     "approved_catalog_sha256",
+    "automation_exclusions",
     "candidates"
   ]
 }

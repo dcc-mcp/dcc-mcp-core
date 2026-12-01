@@ -272,6 +272,98 @@ def test_source_failure_is_recorded_without_suppressing_an_eligible_candidate(mo
     assert updated["entries"][1] == blocked_entry
 
 
+def test_automatic_report_explains_entries_outside_pypi_wheel_scope():
+    index, catalog, transport, _ = fixture()
+    index["sources"][0]["automatic"] = True
+
+    def entry(name, install=None):
+        document = {
+            "name": name,
+            "description": "Adapter",
+            "url": f"https://github.com/dcc-mcp/{name}",
+            "version": "0.1.0",
+            "min_core_version": "0.20.1",
+        }
+        if install is not None:
+            document["install"] = install
+        return document
+
+    def pip_install(name):
+        wheel_name = name.replace("dcc-mcp-", "", 1).replace("-", "_")
+        return {
+            "type": "pip",
+            "pip_package": name,
+            "url": f"https://files.pythonhosted.org/packages/old/dcc_mcp_{wheel_name}-0.1.0-py3-none-any.whl",
+            "sha256": "a" * 64,
+            "instructions_url": f"https://raw.githubusercontent.com/dcc-mcp/{name}/main/install.md",
+        }
+
+    catalog["entries"].extend(
+        [
+            entry("dcc-mcp-disabled", pip_install("dcc-mcp-disabled")),
+            entry("dcc-mcp-unbound", pip_install("dcc-mcp-unbound")),
+            entry("dcc-mcp-archive", {"type": "archive"}),
+            entry("dcc-mcp-discovery"),
+        ]
+    )
+    index["sources"].append(
+        {
+            "name": "dcc-mcp-disabled",
+            "repository": "dcc-mcp/dcc-mcp-disabled",
+            "pypi_project": "dcc-mcp-disabled",
+            "automatic": False,
+        }
+    )
+
+    report = candidates.prepare_candidates(
+        index,
+        catalog,
+        {},
+        1234567,
+        transport,
+        automatic_only=True,
+        provenance_verifier=lambda filename, repository: None,
+    )
+
+    assert report["automation_exclusions"] == [
+        {"name": "dcc-mcp-disabled", "reason": "automatic_pin_disabled"},
+        {"name": "dcc-mcp-unbound", "reason": "release_source_binding_missing"},
+        {"name": "dcc-mcp-archive", "reason": "non_pypi_install_type"},
+        {"name": "dcc-mcp-discovery", "reason": "no_installable_artifact"},
+    ]
+
+
+def test_platform_or_cpython_abi_wheel_is_reported_as_outside_scope():
+    index, catalog, transport, pypi = fixture()
+    index["sources"][0]["automatic"] = True
+    pypi["urls"][0]["filename"] = f"dcc_mcp_openusd-{VERSION}-cp312-cp312-win_amd64.whl"
+    transport.responses[PYPI_URL] = json.dumps(pypi).encode()
+
+    report = candidates.prepare_candidates(
+        index,
+        catalog,
+        {},
+        1234567,
+        transport,
+        automatic_only=True,
+        provenance_verifier=lambda filename, repository: None,
+        allow_source_failures=True,
+    )
+
+    assert report["candidates"] == []
+    assert report["blocked_sources"] == [
+        {
+            "name": NAME,
+            "reason": (
+                "release requires exactly one py3-none-any universal wheel; "
+                "source archives and platform- or CPython-ABI-specific artifacts are outside automatic catalog scope"
+            ),
+        }
+    ]
+    with pytest.raises(publisher.CatalogPreparationError, match="requires candidates"):
+        candidates.export_automatic_catalog(report, catalog)
+
+
 def test_provenance_verifier_binds_exact_wheel_and_adapter_repository(monkeypatch):
     calls = []
 

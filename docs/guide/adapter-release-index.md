@@ -96,6 +96,27 @@ branch. A source-level network or release error is recorded in
 verified sources remain eligible. An inconsistent candidate, or a run with no
 fully verified source, fails closed and produces no catalog output or PR.
 
+This automatic path has one explicit artifact scope: a PyPI release with exactly
+one `py3-none-any` wheel. It does not install or import adapter code. A release
+which publishes only platform-specific or CPython-ABI wheels is reported as a
+blocked source and cannot alter the catalog through this path. Catalog entries
+without an installable artifact, entries using another install type, and pip
+entries missing from the reviewed source index are listed in
+`automation_exclusions` with their reason. Those artifact classes retain their
+separate manual or future owner-specific promotion policy instead of being
+forced through the universal-wheel verifier.
+
+| Exclusion reason | Meaning |
+| --- | --- |
+| `no_installable_artifact` | The catalog entry intentionally has no install mapping. |
+| `non_pypi_install_type` | The entry uses a non-PyPI artifact or installer policy. |
+| `release_source_binding_missing` | A pip entry has no reviewed repository/PyPI source binding. |
+| `automatic_pin_disabled` | The binding exists but automatic promotion is not enabled. |
+
+A pip source which publishes only source archives, platform-specific wheels, or
+Python-ABI-specific wheels is recorded in `blocked_sources` with a reason that
+states the universal-wheel requirement. Its reviewed pin remains unchanged.
+
 The fixed signed feed remains the only official aggregate consumed by the CLI.
 `dcc-mcp.github.io` may mirror those exact verified bytes in the future, but the
 existing GitHub raw source identity, signature, expiry and rollback verification

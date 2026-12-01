@@ -272,7 +272,10 @@ def main(argv=None):
     changed = "updated" if report["catalog_changed"] else "unchanged"
     eligible = candidates.automatic_export_candidates(report)
     blocked = len(report.get("blocked_sources", [])) + sum(bool(item["blockers"]) for item in report["candidates"])
-    print(f"Verified {len(eligible)} automatic adapter release pins; {blocked} sources blocked; catalog {changed}.")
+    print(
+        f"Verified {len(eligible)} automatic adapter release pins; {blocked} sources blocked; "
+        f"{len(report['automation_exclusions'])} outside PyPI-wheel automation; catalog {changed}."
+    )
     return 0
 
 
