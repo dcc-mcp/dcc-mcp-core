@@ -32,7 +32,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
-          token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -54,7 +54,7 @@ jobs:
 
       - name: Build verified candidate catalog bytes
         env:
-          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python scripts/ci/update_adapter_catalog.py \
@@ -109,7 +109,7 @@ jobs:
 
       - name: Upload verification receipt
         if: always() && steps.verification-receipt.outputs.available == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: adapter-catalog-pin-receipt
           path: ${{ runner.temp }}/adapter-catalog-pin-report.json
@@ -125,6 +125,16 @@ jobs:
           GIT_COMMITTER_EMAIL: hal.long@outlook.com
         run: |
           set -euo pipefail
+          credential_file="$(mktemp)"
+          trap 'rm -f "$credential_file"' EXIT
+          chmod 600 "$credential_file"
+          printf 'https://x-access-token:%s@github.com\n' "$GH_TOKEN" > "$credential_file"
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0="credential.helper"
+          export GIT_CONFIG_VALUE_0=""
+          export GIT_CONFIG_KEY_1="credential.helper"
+          export GIT_CONFIG_VALUE_1="store --file=${credential_file}"
+
           if git diff --quiet -- dcc-mcp-catalog.yml docs/adapter-coverage.json docs/adapter-coverage.md docs/guide/adapter-compatibility-matrix.md; then
             echo "catalog_updated=false" >> "$GITHUB_STEP_SUMMARY"
             exit 0
