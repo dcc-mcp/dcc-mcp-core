@@ -212,7 +212,7 @@ def _verify_wheel(data: bytes, package: str, version: str, requires_python: str,
                 raise CatalogPreparationError("wheel is missing its declared entry-point module")
 
 
-def _verify_pip(transport, entry: dict) -> tuple:
+def _verify_pip(transport, entry: dict, metadata=None) -> tuple:
     install = entry["install"]
     package, version = install.get("pip_package"), entry.get("version")
     if not isinstance(package, str) or not _NAME.fullmatch(package) or not isinstance(version, str) or not version:
@@ -228,9 +228,12 @@ def _verify_pip(transport, entry: dict) -> tuple:
     ):
         raise CatalogPreparationError("pip artifact must be the declared official universal wheel")
     expected = _checksum(install.get("sha256"))
-    metadata = _json(
-        transport, "https://pypi.org/pypi/{}/{}/json".format(quote(package, safe=""), quote(version, safe=""))
-    )
+    if metadata is None:
+        metadata = _json(
+            transport, "https://pypi.org/pypi/{}/{}/json".format(quote(package, safe=""), quote(version, safe=""))
+        )
+    if not isinstance(metadata, dict):
+        raise CatalogPreparationError("PyPI metadata must be an object")
     info = metadata.get("info", {})
     if (
         not isinstance(info, dict)

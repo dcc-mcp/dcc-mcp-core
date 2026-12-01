@@ -44,6 +44,9 @@ def test_workflow_reuses_verified_evidence_and_rejects_unreviewed_paths():
     assert text.find("docs/guide/adapter-compatibility-matrix.md") >= 0
     assert "docs/adapter-coverage.json" in text
     assert "unexpected path" in text
+    assert "hashFiles(format(" not in text
+    assert "id: verification-receipt" in text
+    assert "steps.verification-receipt.outputs.available == 'true'" in text
 
 
 def test_automatic_sources_cover_every_installable_catalog_entry():

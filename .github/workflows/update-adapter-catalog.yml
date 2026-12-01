@@ -96,8 +96,19 @@ jobs:
             exit 1
           fi
 
+      - name: Detect verification receipt
+        id: verification-receipt
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/adapter-catalog-pin-report.json" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload verification receipt
-        if: always() && hashFiles(format('{0}/adapter-catalog-pin-report.json', runner.temp)) != ''
+        if: always() && steps.verification-receipt.outputs.available == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: adapter-catalog-pin-receipt

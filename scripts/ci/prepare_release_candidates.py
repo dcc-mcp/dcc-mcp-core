@@ -340,7 +340,7 @@ def _candidate(source, base, selected, transport, provenance_verifier=None):
     # A runbook declaration belongs to one release. The schema digest is part of
     # the catalog contract and remains stable across adapter releases.
     entry["install"].pop("sop_version", None)
-    _, data = publisher._verify_pip(transport, entry)
+    _, data = publisher._verify_pip(transport, entry, metadata)
     commit = publisher._release_commit(transport, source["repository"], version)
     publisher._pin_instructions(transport, entry, commit)
     evidence, blockers = _wheel_evidence(data, source)

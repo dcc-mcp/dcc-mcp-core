@@ -158,7 +158,8 @@ def test_latest_is_review_evidence_never_an_install_selection():
     assert item["status"] == "review_required"
     assert item["source_commit"] == COMMIT
     assert item["github_release"]["tag"] == f"v{VERSION}"
-    assert len(item["metadata_sha256"]) == 64
+    assert item["metadata_sha256"] == hashlib.sha256(transport.responses[PYPI_URL]).hexdigest()
+    assert transport.calls.count(PYPI_URL) == 1
     assert item["artifact"]["sha256"] == hashlib.sha256(transport.responses[WHEEL_URL]).hexdigest()
     assert item["catalog_entry"]["install"]["instructions_url"] == RUNBOOK_URL
     assert item["compatibility"]["host_status"] == "not_checked"
@@ -677,6 +678,9 @@ def test_reports_conform_to_closed_schema_and_never_claim_install_authority():
 
     report["blocked_sources"] = [{"name": NAME, "reason": "latest release unavailable"}]
     validator.validate(report)
+    blocked_only = copy.deepcopy(report)
+    blocked_only["candidates"] = []
+    validator.validate(blocked_only)
     invalid = copy.deepcopy(report)
     invalid["blocked_sources"][0]["authorized"] = True
     assert list(validator.iter_errors(invalid))

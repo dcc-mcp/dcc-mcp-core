@@ -69,6 +69,22 @@ def test_catalog_patch_changes_only_reviewed_entry_fields_and_preserves_comments
     assert "dcc_mcp_example-0.1.0" not in patched
 
 
+def test_catalog_patch_recomputes_entry_range_after_top_level_insertions():
+    before = publisher._load_document(CATALOG)
+    entry = before["entries"][0]
+    entry.pop("version")
+    entry.pop("min_core_version")
+    entry["core_requirement"] = ">=0.19.0,<0.20.0"
+    _, after = _documents()
+
+    patched = updater.patch_catalog_text(CATALOG, before, after, ["dcc-mcp-example"])
+
+    assert publisher._load_document(patched) == after
+    assert 'version: "0.2.0"' in patched
+    assert 'min_core_version: "0.20.2"' in patched
+    assert 'core_requirement: ">=0.20.2,<0.21.0"' in patched
+
+
 def test_matrix_patch_updates_pin_and_invalidates_old_smoke_date():
     before, after = _documents()
     patched = updater.patch_compatibility_matrix(
