@@ -116,9 +116,8 @@ def _exclusive_file_lock(path: Path, timeout_seconds: float = 10.0) -> Iterator[
     """Hold a cross-process advisory lock on one stable lock file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as stream:
-        if stream.tell() == 0:
-            stream.write(b"\0")
-            stream.flush()
+        # Windows can lock a byte beyond EOF. Writing before acquiring the lock
+        # races another writer and raises PermissionError on a locked empty file.
         deadline = time.monotonic() + timeout_seconds
         while True:
             try:

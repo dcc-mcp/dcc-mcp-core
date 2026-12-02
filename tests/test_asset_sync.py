@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 import json
+import os
 from pathlib import Path
 from threading import Barrier
+from threading import Event
 
 import pytest
 
@@ -178,6 +181,47 @@ def test_concurrent_publish_allows_only_one_writer(tmp_path: Path, monkeypatch) 
     assert successes[0].revision == 1
     assert len(failures) == 1
     assert isinstance(failures[0], AssetSyncConflictError)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows byte-range lock semantics")
+def test_publish_waits_for_an_empty_locked_file(tmp_path: Path, monkeypatch) -> None:
+    import msvcrt
+
+    import dcc_mcp_core.asset_sync as asset_sync
+
+    source = tmp_path / "model.obj"
+    source.write_bytes(b"concurrent-model")
+    store = FileAssetSyncStore(tmp_path / "sync")
+    lock_path = tmp_path / "sync" / "channels" / "houdini-comfyui" / "heads" / "test-model.lock"
+    lock_path.parent.mkdir(parents=True)
+    hashed = Event()
+    original_sha256_file = asset_sync._sha256_file
+
+    def signal_source_hash(path: Path) -> str:
+        digest = original_sha256_file(path)
+        hashed.set()
+        return digest
+
+    monkeypatch.setattr(asset_sync, "_sha256_file", signal_source_hash)
+    with lock_path.open("a+b") as held, ThreadPoolExecutor(max_workers=1) as executor:
+        msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+        try:
+            future = executor.submit(
+                store.publish,
+                source,
+                channel_id="houdini-comfyui",
+                asset_id="test-model",
+                format="obj",
+                mime="model/obj",
+                expected_head_revision=0,
+            )
+            assert hashed.wait(5)
+            with pytest.raises(FutureTimeoutError):
+                future.result(timeout=0.5)
+        finally:
+            held.seek(0)
+            msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1)
+        assert future.result(timeout=5).revision == 1
 
 
 def test_resolve_rejects_tampered_content_addressed_object(tmp_path: Path) -> None:
