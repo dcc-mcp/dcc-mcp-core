@@ -14,6 +14,9 @@ pub(super) mod agent_trace;
 pub mod artifacts;
 
 #[cfg(feature = "admin")]
+pub mod capability_refresh;
+
+#[cfg(feature = "admin")]
 pub(super) mod debug_response;
 
 #[cfg(feature = "admin")]
@@ -41,6 +44,9 @@ pub(super) mod memory;
 pub mod marketplace;
 
 #[cfg(feature = "admin")]
+pub mod nodes;
+
+#[cfg(feature = "admin")]
 pub(super) mod recordings;
 
 #[cfg(feature = "admin")]
@@ -66,6 +72,9 @@ pub mod workers;
 
 #[cfg(feature = "admin")]
 pub mod workflows;
+
+#[cfg(feature = "admin")]
+pub mod workflows_dag;
 
 #[cfg(feature = "admin")]
 pub mod handlers;

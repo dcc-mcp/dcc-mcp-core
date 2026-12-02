@@ -27,6 +27,7 @@ pub use domain::error::DbError;
 pub use domain::feedback_finding::{FeedbackFindingInsert, FeedbackFindingRow};
 pub use domain::gateway_admin_audit::GatewayAdminAuditPersistedJson;
 pub use domain::gateway_admin_deregistered::GatewayDeregisteredInstanceJson;
+pub use domain::gateway_admin_rollup::{DailyRollupRow, HourlyRollupRow};
 pub use domain::script_promotion::{
     DEFAULT_SCRIPT_PROMOTION_MIN_REPEATS, ScriptPromotionBumpJson, ScriptPromotionCounter,
     ScriptPromotionPolicy, ScriptPromotionProposalState, UNKNOWN_DCC_TYPE,

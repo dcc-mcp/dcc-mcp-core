@@ -52,6 +52,8 @@ import type {
   MemoryFilters,
   MemoryPayload,
   IntegrationsPayload,
+  NodeStateSnapshot,
+  SkillPayload,
   TestIntegrationRequest,
   TestIntegrationResult,
   UpdateIntegrationRequest,
@@ -73,6 +75,7 @@ export const adminKeys = {
   artifacts: (limit?: number) => [...adminKeys.all, 'artifacts', { limit }] as const,
   health: () => [...adminKeys.all, 'health'] as const,
   instances: () => [...adminKeys.all, 'instances'] as const,
+  nodes: () => [...adminKeys.all, 'nodes'] as const,
   workers: () => [...adminKeys.all, 'workers'] as const,
   tools: () => [...adminKeys.all, 'tools'] as const,
   calls: () => [...adminKeys.all, 'calls'] as const,
@@ -157,13 +160,66 @@ export function useWorkersQuery(enabled: boolean) {
   });
 }
 
+export function useNodesQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: adminKeys.nodes(),
+    queryFn: () => apiJson<NodeStateSnapshot>('/nodes'),
+    enabled,
+    refetchInterval: enabled ? LIVE_POLL_INTERVAL_MS : false,
+  });
+}
+
 export function useToolsQuery(enabled: boolean) {
   return useQuery({
     queryKey: adminKeys.tools(),
-    queryFn: () => apiJson<{ tools: ToolRow[] }>('/tools'),
+    queryFn: () => apiJson<{ tools: ToolRow[] }>('/tools?refresh=false'),
     select: (payload) => payload.tools,
     enabled,
     refetchInterval: enabled ? PANEL_POLL_INTERVAL_MS : false,
+  });
+}
+
+export function useSkillsQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: adminKeys.skills(),
+    queryFn: () => apiJson<SkillPayload>('/skills?refresh=false'),
+    enabled,
+    refetchInterval: enabled ? PANEL_POLL_INTERVAL_MS : false,
+  });
+}
+
+export function useRefreshToolsMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`${API_BASE}/tools/refresh`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(ADMIN_FETCH_TIMEOUT_MS),
+      });
+      await adminOkResponse(res, '/tools/refresh');
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: adminKeys.tools() });
+      queryClient.invalidateQueries({ queryKey: adminKeys.nodes() });
+    },
+  });
+}
+
+export function useRefreshSkillsMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const res = await fetch(`${API_BASE}/skills/refresh`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(ADMIN_FETCH_TIMEOUT_MS),
+      });
+      await adminOkResponse(res, '/skills/refresh');
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: adminKeys.skills() });
+      queryClient.invalidateQueries({ queryKey: adminKeys.tools() });
+      queryClient.invalidateQueries({ queryKey: adminKeys.nodes() });
+    },
   });
 }
 

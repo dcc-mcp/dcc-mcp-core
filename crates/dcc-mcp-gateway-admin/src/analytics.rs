@@ -166,7 +166,7 @@ fn days_to_ymd(mut days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
-fn format_day(time: SystemTime) -> String {
+pub(crate) fn format_day(time: SystemTime) -> String {
     let seconds = time
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -175,16 +175,17 @@ fn format_day(time: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn format_day_ms(timestamp_ms: u64) -> String {
+#[must_use]
+pub fn format_day_ms(timestamp_ms: u64) -> String {
     let (year, month, day) = days_to_ymd((timestamp_ms / 1000 / 86_400) as i64);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-fn hour_from_ms(timestamp_ms: i64) -> u32 {
+pub(crate) fn hour_from_ms(timestamp_ms: i64) -> u32 {
     ((timestamp_ms / 1000 % 86_400) / 3600) as u32
 }
 
-fn weekday_from_ms(timestamp_ms: i64) -> u32 {
+pub(crate) fn weekday_from_ms(timestamp_ms: i64) -> u32 {
     ((timestamp_ms / 1000 / 86_400 + 4) % 7) as u32
 }
 
@@ -333,12 +334,12 @@ fn compute_heatmap(audits: &[AdminAuditRecord]) -> Vec<HeatmapCell> {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-struct TopEntry {
-    name: String,
-    calls: u64,
-    failures: u64,
-    success_rate_pct: f64,
-    avg_duration_ms: f64,
+pub(crate) struct TopEntry {
+    pub(crate) name: String,
+    pub(crate) calls: u64,
+    pub(crate) failures: u64,
+    pub(crate) success_rate_pct: f64,
+    pub(crate) avg_duration_ms: f64,
 }
 
 fn compute_top_tools(audits: &[AdminAuditRecord], top_n: usize) -> Vec<TopEntry> {
@@ -585,7 +586,7 @@ pub fn analytics_csv_export(audits: &[AdminAuditRecord]) -> String {
     output
 }
 
-fn format_2dp(value: f64) -> String {
+pub(crate) fn format_2dp(value: f64) -> String {
     format!("{value:.2}")
 }
 

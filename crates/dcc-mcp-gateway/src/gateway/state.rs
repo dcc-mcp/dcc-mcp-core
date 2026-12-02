@@ -391,6 +391,24 @@ impl GatewayState {
         format!("http://{}:{}/mcp", self.own_host, self.own_port)
     }
 
+    /// Return the unified SSOT node lifecycle store.
+    #[must_use]
+    pub fn node_state(&self) -> std::sync::Arc<super::node_state::NodeStateStore> {
+        self.instance_diagnostics.node_state()
+    }
+
+    /// Reconcile the node lifecycle state store against current merged discovery entries.
+    pub async fn reconcile_node_state(&self) -> Vec<super::node_state::NodeTransitionEvent> {
+        let entries = self.all_instances_async().await;
+        self.instance_diagnostics.node_state().reconcile(
+            &entries,
+            self.stale_timeout,
+            &self.instance_diagnostics,
+            &self.resilience,
+            &self.capability_index,
+        )
+    }
+
     /// Serialize a registry row with optional cached diagnostics (#1076).
     #[must_use]
     pub fn instance_json(&self, e: &ServiceEntry) -> Value {

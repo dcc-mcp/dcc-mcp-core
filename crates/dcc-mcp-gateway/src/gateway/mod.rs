@@ -54,6 +54,7 @@ pub mod mdns_registration;
 pub(crate) mod metrics_sampler;
 pub mod middleware;
 pub mod native_resources;
+pub mod node_state;
 pub mod openapi;
 pub(crate) mod port_recovery;
 pub mod proxy;

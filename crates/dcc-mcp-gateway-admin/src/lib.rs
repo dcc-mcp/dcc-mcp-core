@@ -13,6 +13,7 @@
 mod activity;
 mod agent_trace;
 mod analytics;
+mod analytics_rollup;
 mod artifacts;
 mod audit;
 mod debug;
@@ -50,9 +51,15 @@ pub use agent_trace::agent_trace_packet;
 pub use analytics::{
     AnalyticsQuery, analytics_csv_export, analytics_heatmap_payload, analytics_jsonl_export,
     analytics_overview_payload, analytics_range_duration, analytics_timeseries_payload,
+    format_day_ms,
+};
+pub use analytics_rollup::{
+    analytics_heatmap_from_hourly_rollups, analytics_overview_from_rollups,
+    analytics_timeseries_from_daily_rollups, analytics_timeseries_from_hourly_rollups,
 };
 pub use artifacts::{ArtifactFilter, artifact_payload, artifact_refs};
 pub use audit::{AdminAuditRecord, AuditLog};
+pub use dcc_mcp_db::{DailyRollupRow, HourlyRollupRow};
 pub use debug::{DebugListQuery, debug_bundle_payload};
 // #2297-A3: repeat-counter contract for escape-hatch scripts. Re-exported from
 // `dcc-mcp-db` (the type itself carries no I/O) so gateway call sites compile

@@ -12,6 +12,7 @@ use super::analytics::{
     handle_admin_analytics_timeseries,
 };
 use super::artifacts::handle_admin_artifacts;
+use super::capability_refresh::{handle_admin_skills_refresh, handle_admin_tools_refresh};
 use super::events::handle_admin_events;
 use super::experiments::{
     handle_experiment_create, handle_experiment_detail, handle_experiment_judge_result,
@@ -37,6 +38,7 @@ use super::marketplace::{
     handle_marketplace_uninstall, handle_marketplace_update,
 };
 use super::memory::{handle_admin_memory, handle_admin_memory_forget};
+use super::nodes::{handle_admin_node_transitions, handle_admin_nodes};
 use super::recordings::{
     handle_recording_compile, handle_recording_replay_validate, handle_recording_review,
     handle_recording_review_body, handle_recording_start, handle_recording_stop,
@@ -78,12 +80,25 @@ pub fn build_admin_router(state: AdminState) -> Router {
         .route("/", routing::get(handle_admin_ui))
         .route("/api/activity", routing::get(handle_admin_activity))
         .route("/api/instances", routing::get(handle_admin_instances))
+        .route("/api/nodes", routing::get(handle_admin_nodes))
+        .route(
+            "/api/nodes/transitions",
+            routing::get(handle_admin_node_transitions),
+        )
         .route(
             "/api/instances/{instance_id}/update",
             routing::post(handle_admin_instance_update),
         )
         .route("/api/tools", routing::get(handle_admin_tools))
+        .route(
+            "/api/tools/refresh",
+            routing::post(handle_admin_tools_refresh),
+        )
         .route("/api/skills", routing::get(handle_admin_skills))
+        .route(
+            "/api/skills/refresh",
+            routing::post(handle_admin_skills_refresh),
+        )
         .route("/api/skill-detail", routing::get(handle_admin_skill_detail))
         .route("/api/calls", routing::get(handle_admin_calls))
         .route("/api/traces", routing::get(handle_admin_traces))

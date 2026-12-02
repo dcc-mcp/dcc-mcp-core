@@ -85,6 +85,34 @@ pub struct ToolCallEvent {
     /// OpenTelemetry span ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span_id: Option<String>,
+
+    /// Token count of serialized input parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+
+    /// Token count of returned tool output payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+
+    /// Response tokens saved via compression / compact shaping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_tokens: Option<u64>,
+
+    /// Schema tokens avoided via progressive discovery / compact schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_tokens_saved: Option<u64>,
+
+    /// Downstream LLM prompt tokens if reported by client telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_prompt_tokens: Option<u64>,
+
+    /// Downstream LLM completion tokens if reported by client telemetry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_completion_tokens: Option<u64>,
+
+    /// Estimated token cost in micro-USD (1 USD = 1_000_000 micro_usd).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_micro_usd: Option<u64>,
 }
 
 impl ToolCallEvent {
@@ -118,6 +146,13 @@ impl ToolCallEvent {
             mcp_method: None,
             trace_id: None,
             span_id: None,
+            input_tokens: None,
+            output_tokens: None,
+            saved_tokens: None,
+            schema_tokens_saved: None,
+            llm_prompt_tokens: None,
+            llm_completion_tokens: None,
+            estimated_cost_micro_usd: None,
         }
     }
 
@@ -171,6 +206,28 @@ impl ToolCallEvent {
     pub fn with_trace(mut self, trace_id: String, span_id: String) -> Self {
         self.trace_id = Some(trace_id);
         self.span_id = Some(span_id);
+        self
+    }
+
+    /// Set structured payload and LLM token attribution metrics.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_token_metrics(
+        mut self,
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        saved_tokens: Option<u64>,
+        schema_tokens_saved: Option<u64>,
+        llm_prompt_tokens: Option<u64>,
+        llm_completion_tokens: Option<u64>,
+        estimated_cost_micro_usd: Option<u64>,
+    ) -> Self {
+        self.input_tokens = input_tokens;
+        self.output_tokens = output_tokens;
+        self.saved_tokens = saved_tokens;
+        self.schema_tokens_saved = schema_tokens_saved;
+        self.llm_prompt_tokens = llm_prompt_tokens;
+        self.llm_completion_tokens = llm_completion_tokens;
+        self.estimated_cost_micro_usd = estimated_cost_micro_usd;
         self
     }
 }

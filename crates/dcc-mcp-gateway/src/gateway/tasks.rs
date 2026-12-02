@@ -633,9 +633,14 @@ pub(crate) async fn start_gateway_tasks(
         }
     });
 
+    let instance_diagnostics =
+        Arc::new(crate::gateway::instance_diagnostics::InstanceDiagnosticsStore::new());
+    let capability_index = Arc::new(crate::gateway::capability::CapabilityIndex::new());
+
     // ── Instance-change watcher (every 2 s) ───────────────────────────────
-    // Detects when DCC instances join or leave and broadcasts
-    // `notifications/resources/list_changed` to all connected SSE clients.
+    // Detects when DCC instances join or leave, reconciles the unified node
+    // lifecycle store, and broadcasts `notifications/resources/list_changed`
+    // + `node.transition` events to connected SSE clients.
     let reg_watch = registry.clone();
     let http_watch = http_instance_registry.clone();
     let mdns_watch = mdns_instance_registry.clone();
@@ -644,6 +649,9 @@ pub(crate) async fn start_gateway_tasks(
     let instance_event_log = contention_log.clone();
     #[cfg(feature = "prometheus")]
     let instance_event_metrics = gateway_metrics.clone();
+    let diag_watch = instance_diagnostics.clone();
+    let resilience_watch = resilience.clone();
+    let cap_watch = capability_index.clone();
     let watch_own_host = own_host.clone();
     let watch_own_port = own_port;
     let watcher_handle = tokio::spawn(async move {
@@ -656,30 +664,49 @@ pub(crate) async fn start_gateway_tasks(
         loop {
             interval.tick().await;
 
-            let current_instances = {
-                let entries: Vec<_> = reg_watch
+            let (current_instances, transitions) = {
+                let file_all: Vec<_> = reg_watch
                     .list_all_async()
                     .await
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|e| {
                         e.dcc_type != GATEWAY_SENTINEL_DCC_TYPE
-                            && !e.is_stale(stale_timeout)
                             && !is_own_instance(e, &watch_own_host, watch_own_port)
                     })
                     .collect();
                 let now = std::time::SystemTime::now();
-                let http_entries = http_watch.read().live_entries(now);
-                let mdns_entries = mdns_watch.read().live_entries(now);
-                let relay_entries = relay_watch.read().live_entries(now);
-                let entries = crate::gateway::state::merge_gateway_sources(
-                    entries,
-                    mdns_entries,
-                    relay_entries,
-                    http_entries,
+                let http_all = http_watch.read().all_entries(now);
+                let mdns_all = mdns_watch.read().all_entries(now);
+                let relay_all = relay_watch.read().all_entries(now);
+                let all_merged = crate::gateway::state::merge_gateway_sources(
+                    file_all, mdns_all, relay_all, http_all,
                 );
-                instance_membership(entries)
+                let transitions = diag_watch.node_state().reconcile(
+                    &all_merged,
+                    stale_timeout,
+                    &diag_watch,
+                    &resilience_watch,
+                    &cap_watch,
+                );
+                let live_entries: Vec<_> = all_merged
+                    .into_iter()
+                    .filter(|e| !e.is_stale(stale_timeout))
+                    .collect();
+                (instance_membership(live_entries), transitions)
             };
+            if !transitions.is_empty() && events_tx_watch.receiver_count() > 0 {
+                for ev in transitions {
+                    if let Ok(payload) = serde_json::to_string(&serde_json::json!({
+                        "event": "node.transition",
+                        "id": ev.seq.to_string(),
+                        "revision": ev.revision,
+                        "transition": ev,
+                    })) {
+                        let _ = events_tx_watch.send(payload);
+                    }
+                }
+            }
             let mut keys: Vec<_> = current_instances.keys().cloned().collect();
             keys.sort_unstable();
             let fingerprint = keys.join("|");
@@ -968,8 +995,6 @@ pub(crate) async fn start_gateway_tasks(
     // When `admin` feature is disabled the AuditMiddleware block is compiled
     // out, so `gw_state` is never mutated.  With `admin` enabled the block
     // below reassigns `gw_state.middleware_chain`, so `mut` is required.
-    let instance_diagnostics =
-        Arc::new(crate::gateway::instance_diagnostics::InstanceDiagnosticsStore::new());
     let traffic_capture = Arc::new(crate::gateway::traffic::TrafficCapture::from_env()?);
     if traffic_capture.is_enabled() {
         tracing::info!("Gateway traffic capture enabled");
@@ -1008,7 +1033,7 @@ pub(crate) async fn start_gateway_tasks(
         policy: Arc::new(policy),
         adapter_version,
         adapter_dcc,
-        capability_index: Arc::new(crate::gateway::capability::CapabilityIndex::new()),
+        capability_index,
         search_cache: Arc::new(crate::gateway::capability::search_cache::SearchCache::new(
             Default::default(),
         )),

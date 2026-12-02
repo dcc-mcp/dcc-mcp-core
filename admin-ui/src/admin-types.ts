@@ -6,6 +6,7 @@ export type Panel = 'setup' | 'debug' | 'activity' | 'health' | 'instances' | 't
 
 export type AnalyticsOverview = {
   range: string;
+  data_source?: 'rollup' | 'raw';
   period_start: string;
   period_end: string;
   kpi: {
@@ -672,7 +673,34 @@ export type WorkflowRow = {
     search_ids?: string[];
   };
   steps: WorkflowStep[];
+  dag?: WorkflowDag;
   links?: AdminLinks;
+};
+
+export type WorkflowDagNode = {
+  id: string;
+  kind: string;
+  label: string;
+  status: string;
+  dcc_type?: string | null;
+  tool?: string | null;
+  duration_ms?: number | null;
+  depth: number;
+  started_ms: number;
+};
+
+export type WorkflowDagEdge = {
+  from: string;
+  to: string;
+  relation: string;
+};
+
+export type WorkflowDag = {
+  nodes: WorkflowDagNode[];
+  edges: WorkflowDagEdge[];
+  root_ids: string[];
+  max_depth: number;
+  critical_path_ms: number;
 };
 
 export type WorkflowGraphStage = 'intent' | 'discovery' | 'skillLoad' | 'toolCalls' | 'fallbacks' | 'artifacts' | 'validation' | 'report';
@@ -921,6 +949,74 @@ export type InstanceRow = {
   dispatch_ready_at_unix?: string | null;
   host_rpc_uri?: string | null;
   host_rpc_scheme?: string | null;
+  lifecycle_state?: NodeLifecycleState;
+  state_revision?: number;
+  circuit_open?: boolean;
+};
+
+export type NodeLifecycleState =
+  | 'booting'
+  | 'ready'
+  | 'busy'
+  | 'degraded'
+  | 'stale'
+  | 'unreachable'
+  | 'shutting_down'
+  | 'offline';
+
+export type NodeRecord = {
+  instance_id: string;
+  instance_short: string;
+  dcc_type: string;
+  dcc_version?: string | null;
+  host: string;
+  port: number;
+  pid?: number | null;
+  mcp_url?: string | null;
+  source: string;
+  lifecycle: NodeLifecycleState;
+  revision: number;
+  entered_state_at_ms: number;
+  last_seen_at_ms: number;
+  last_transition_reason?: string | null;
+  circuit_open: boolean;
+  capability_tools: number;
+  capability_skills: number;
+  readiness_status?: string | null;
+  last_error?: string | null;
+};
+
+export type NodeStateSummary = {
+  total: number;
+  online: number;
+  booting: number;
+  ready: number;
+  busy: number;
+  degraded: number;
+  stale: number;
+  unreachable: number;
+  shutting_down: number;
+  offline: number;
+};
+
+export type NodeStateSnapshot = {
+  revision: number;
+  updated_at_ms: number;
+  transitions_seq: number;
+  summary: NodeStateSummary;
+  nodes: NodeRecord[];
+};
+
+export type NodeTransitionEvent = {
+  seq: number;
+  revision: number;
+  timestamp_ms: number;
+  instance_id: string;
+  dcc_type: string;
+  from?: NodeLifecycleState | null;
+  to: NodeLifecycleState;
+  reason: string;
+  source: string;
 };
 
 export type InstanceSummary = {

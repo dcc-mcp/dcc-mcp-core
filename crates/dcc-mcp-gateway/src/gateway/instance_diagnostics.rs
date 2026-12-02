@@ -5,6 +5,7 @@
 //! and gateway-proxied error envelopes — not on successful search/call hits.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dcc_mcp_skill_rest::ReadinessReport;
@@ -15,6 +16,7 @@ use uuid::Uuid;
 
 use crate::gateway::backend_client::probe::ProbeFailure;
 use crate::gateway::http_registration::entry_mcp_url;
+use crate::gateway::node_state::NodeStateStore;
 use dcc_mcp_transport::discovery::types::ServiceEntry;
 
 /// Summary of the last failed backend call for an instance.
@@ -48,12 +50,19 @@ pub struct InstanceDiagnostics {
 #[derive(Debug, Default)]
 pub struct InstanceDiagnosticsStore {
     inner: RwLock<HashMap<Uuid, InstanceDiagnostics>>,
+    node_state: Arc<NodeStateStore>,
 }
 
 impl InstanceDiagnosticsStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Return the unified SSOT node lifecycle store co-owned by this gateway.
+    #[must_use]
+    pub fn node_state(&self) -> Arc<NodeStateStore> {
+        self.node_state.clone()
     }
 
     pub fn record_readiness(&self, instance_id: Uuid, report: ReadinessReport) {

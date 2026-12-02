@@ -15,9 +15,11 @@ use serde_json::json;
 
 use crate::domain::error::DbError;
 use crate::domain::feedback_finding::{FeedbackFindingInsert, FeedbackFindingRow};
+use crate::domain::gateway_admin_rollup::{DailyRollupRow, HourlyRollupRow};
 use crate::infra::feedback_finding_sqlite as finding;
 use crate::infra::feedback_report_sqlite::list_feedback_reports_json;
 use crate::infra::gateway_admin_reader_pool::{PooledConnection, SqliteReadPool};
+use crate::infra::gateway_admin_rollup_sqlite as rollup;
 use crate::infra::gateway_admin_schema::GATEWAY_ADMIN_SQLITE_DDL;
 use crate::infra::gateway_admin_session_sqlite as session;
 use crate::infra::gateway_admin_writer::{PersistMsg, sqlite_like_prefix, writer_main};
@@ -52,6 +54,33 @@ impl GatewayAdminSqliteReader {
             return (0, 0, 0);
         };
         session::session_stability_24h(&conn, since_ms)
+    }
+
+    /// Read pre-aggregated hourly analytics buckets since `since_ms` (inclusive).
+    #[must_use]
+    pub fn list_hourly_rollups(&self, since_ms: i64) -> Vec<HourlyRollupRow> {
+        let Some(conn) = self.open_ro() else {
+            return Vec::new();
+        };
+        rollup::query_hourly_rollups(&conn, since_ms)
+    }
+
+    /// Read pre-aggregated daily analytics buckets with `bucket_date >= since_date`.
+    #[must_use]
+    pub fn list_daily_rollups(&self, since_date: &str) -> Vec<DailyRollupRow> {
+        let Some(conn) = self.open_ro() else {
+            return Vec::new();
+        };
+        rollup::query_daily_rollups(&conn, since_date)
+    }
+
+    /// Scalar distinct counts of non-empty `(instance_id, agent_id)` in audits since `since_ms`.
+    #[must_use]
+    pub fn count_distinct_audits_meta(&self, since_ms: i64) -> (u64, u64) {
+        let Some(conn) = self.open_ro() else {
+            return (0, 0);
+        };
+        rollup::count_distinct_audits_meta(&conn, since_ms)
     }
 
     /// Raw `trace_json` rows, newest first, bounded by `limit`.
@@ -426,6 +455,7 @@ impl GatewayAdminSqliteLane {
         {
             let conn = Connection::open(&path).map_err(|e| e.to_string())?;
             conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+            rollup::migrate_tool_calls_token_columns(&conn);
         }
 
         let (tx, rx) = sync_channel::<PersistMsg>(ADMIN_SQLITE_QUEUE_CAPACITY);

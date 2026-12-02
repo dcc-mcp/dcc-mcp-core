@@ -80,7 +80,54 @@ CREATE TABLE IF NOT EXISTS tool_calls (
   error_kind TEXT,
   mcp_method TEXT,
   trace_id TEXT,
-  span_id TEXT
+  span_id TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  saved_tokens INTEGER,
+  schema_tokens_saved INTEGER,
+  llm_prompt_tokens INTEGER,
+  llm_completion_tokens INTEGER,
+  estimated_cost_micro_usd INTEGER
+);
+-- Pre-aggregated analytics rollup tables updated transactionally inside writer batches.
+CREATE TABLE IF NOT EXISTS metrics_rollup_hourly (
+  bucket_start_ms INTEGER NOT NULL,
+  dcc_type TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  calls_total INTEGER NOT NULL DEFAULT 0,
+  calls_success INTEGER NOT NULL DEFAULT 0,
+  calls_failed INTEGER NOT NULL DEFAULT 0,
+  duration_ms_sum INTEGER NOT NULL DEFAULT 0,
+  duration_ms_min INTEGER,
+  duration_ms_max INTEGER NOT NULL DEFAULT 0,
+  tokens_input INTEGER NOT NULL DEFAULT 0,
+  tokens_output INTEGER NOT NULL DEFAULT 0,
+  tokens_response_original INTEGER NOT NULL DEFAULT 0,
+  tokens_response_returned INTEGER NOT NULL DEFAULT 0,
+  tokens_saved INTEGER NOT NULL DEFAULT 0,
+  llm_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  llm_completion_tokens INTEGER NOT NULL DEFAULT 0,
+  llm_total_tokens INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bucket_start_ms, dcc_type, tool_name)
+);
+CREATE TABLE IF NOT EXISTS metrics_rollup_daily (
+  bucket_date TEXT NOT NULL,
+  dcc_type TEXT NOT NULL,
+  calls_total INTEGER NOT NULL DEFAULT 0,
+  calls_success INTEGER NOT NULL DEFAULT 0,
+  calls_failed INTEGER NOT NULL DEFAULT 0,
+  duration_ms_sum INTEGER NOT NULL DEFAULT 0,
+  duration_ms_min INTEGER,
+  duration_ms_max INTEGER NOT NULL DEFAULT 0,
+  tokens_input INTEGER NOT NULL DEFAULT 0,
+  tokens_output INTEGER NOT NULL DEFAULT 0,
+  tokens_response_original INTEGER NOT NULL DEFAULT 0,
+  tokens_response_returned INTEGER NOT NULL DEFAULT 0,
+  tokens_saved INTEGER NOT NULL DEFAULT 0,
+  llm_prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  llm_completion_tokens INTEGER NOT NULL DEFAULT 0,
+  llm_total_tokens INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bucket_date, dcc_type)
 );
 -- PIP-2751: Session lifecycle tracking with parent-child support.
 CREATE TABLE IF NOT EXISTS sessions (
@@ -160,6 +207,9 @@ CREATE INDEX IF NOT EXISTS idx_tool_calls_parent ON tool_calls(parent_request_id
 CREATE INDEX IF NOT EXISTS idx_tool_calls_batch ON tool_calls(batch_id);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_tool ON tool_calls(tool_name, started_at_ms);
 CREATE INDEX IF NOT EXISTS idx_tool_calls_dcc ON tool_calls(dcc_type, started_at_ms);
+CREATE INDEX IF NOT EXISTS idx_rollup_hourly_bucket ON metrics_rollup_hourly(bucket_start_ms);
+CREATE INDEX IF NOT EXISTS idx_rollup_hourly_dcc_bucket ON metrics_rollup_hourly(dcc_type, bucket_start_ms);
+CREATE INDEX IF NOT EXISTS idx_rollup_daily_date ON metrics_rollup_daily(bucket_date);
 CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_dcc ON sessions(dcc_type, started_at_ms);
