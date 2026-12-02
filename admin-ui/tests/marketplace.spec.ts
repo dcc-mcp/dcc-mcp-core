@@ -122,6 +122,13 @@ async function mockMarketplaceApi(page: Page, state: MockState) {
         removed_files: true,
         reload_required: true,
       };
+    } else if (path === '/events') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: ': connected\n\n',
+      });
+      return;
     } else {
       status = 404;
       body = { error: `Unhandled test route: ${method} ${path}` };

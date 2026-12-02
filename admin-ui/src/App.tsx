@@ -53,6 +53,8 @@ import { filterLogs, isProblemLog, normalizeLogRow, summarizeLogSeverity, type L
 import { CRITICAL_LATENCY_MS, SLOW_LATENCY_MS, type ClientPlatform, type DebugSignal, type FailureSignal, type IdeTarget, type InstanceRow, type InstanceSummary, type InstanceUpdatePayload, type OpenApiSource, type Panel, type SetupUrlMode, type TokenBreakdownEntry, type TraceDetailPayload } from './admin-types';
 import { apiJson, backendAccessUrls, compactId, configPathFileUrl, configPathForTarget, detectClientPlatform, downloadJsonText, flattenOpenApiOperations, gatewayMcpUrl, gatewayOpenApiSource, IDE_TARGETS, ideConfigText, IdeIcon, instanceSetupLabel, isErrStatus, isOkStatus, isProblemActivity, isSlowLatency, issueReportFilename, issueReportJsonText, isWarnStatus, lanGatewayMcpUrl, matchesListFilter, openApiSpecFilename, PanelHeader, readOpenApiSourceFromUrl, readPanelFromUrl, readStatsRangeFromUrl, readTraceIdFromUrl, STATS_RANGE_IDS, statusClass, StatusLine, totalTraceTokens, traceLatency, haystack, trafficRequestId, trafficSessionId, trafficMethod, trafficRedactedPaths, agentLabel, formatDurationMs, formatTokenCount } from './admin-ui-core';
 import {
+  LIVE_POLL_INTERVAL_MS,
+  SSE_FALLBACK_POLL_INTERVAL_MS,
   useActivityQuery,
   useCallsQuery,
   useGovernanceQuery,
@@ -69,6 +71,7 @@ import {
   useWorkersQuery,
   useWorkflowsQuery,
 } from './hooks/queries';
+import { useRealtimeEvents } from './hooks/useRealtime';
 
 function instanceUpdateTone(payload: InstanceUpdatePayload): InstanceUpdateNotice['tone'] {
   if (payload.status === 'staged' || payload.status === 'up_to_date') return 'ok';
@@ -131,6 +134,17 @@ function App() {
   // Polling is driven by refetchInterval (5s), replacing the old setInterval.
   // ────────────────────────────────────────────────────────────────────────
 
+  const realtimeStatus = useRealtimeEvents(true, [
+    'node.transition',
+    'lag',
+    'contention',
+    'health',
+    'workers',
+  ]);
+  const livePollInterval = realtimeStatus === 'connected'
+    ? SSE_FALLBACK_POLL_INTERVAL_MS
+    : LIVE_POLL_INTERVAL_MS;
+
   const isActive = useCallback((...panels: Panel[]) => panels.includes(activePanel), [activePanel]);
 
   // Panels that need each data source (mirrors the old fetchPanel dispatch):
@@ -139,8 +153,8 @@ function App() {
   // tasks→tasks | calls→calls | traces→traces | traffic→traffic
   // stats→stats+calls+traces | governance→governance | logs→logs
 
-  const healthQuery = useHealthQuery(isActive('health', 'debug', 'setup'));
-  const workersQuery = useWorkersQuery(isActive('instances', 'debug', 'setup'));
+  const healthQuery = useHealthQuery(isActive('health', 'debug', 'setup'), livePollInterval);
+  const workersQuery = useWorkersQuery(isActive('instances', 'debug', 'setup'), livePollInterval);
   const activityQuery = useActivityQuery(isActive('activity', 'debug'));
   const toolsQuery = useToolsQuery(isActive('tools', 'debug'));
   const overviewStatsActive = activePanel === 'overview' && overviewTab === 'stats';

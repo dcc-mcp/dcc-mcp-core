@@ -1613,6 +1613,29 @@ export async function mockAdminApi(page: Page) {
           uptime_pct: 99.8,
         },
       };
+    } else if (path === '/events') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: ': connected\n\n',
+      });
+      return;
+    } else if (path === '/nodes') {
+      body = {
+        revision: 2,
+        total: 2,
+        ready: 1,
+        degraded: 1,
+        offline: 0,
+        by_state: { ready: 1, degraded: 1 },
+        nodes: [],
+      };
+    } else if (path === '/nodes/transitions') {
+      body = { revision: 2, transitions: [] };
+    } else if (path === '/tools/refresh' && method === 'POST') {
+      body = { refreshed_instances: 2, failed_instances: 0, failures: [], total_tools: 5 };
+    } else if (path === '/skills/refresh' && method === 'POST') {
+      body = { refreshed_instances: 2, failed_instances: 0, failures: [] };
     } else {
       status = 404;
       body = { error: `Unhandled test route: ${method} ${path}` };

@@ -39,6 +39,8 @@ export interface RealtimeEvent<T = unknown> {
 export interface RealtimeConfig {
   /** EventSource URL. Defaults to `${API_BASE}/events`. */
   url?: string;
+  /** Optional comma-joined topics query parameter appended when non-empty. */
+  topics?: string[];
   /** Max reconnect interval in ms. Default 30_000. */
   maxReconnectMs?: number;
   /** Polling interval in ms when SSE is unavailable or tab is in background. Default 30_000. */
@@ -47,14 +49,40 @@ export interface RealtimeConfig {
   baseReconnectMs?: number;
 }
 
+const INVALIDATION_EVENTS: Record<string, ReadonlyArray<readonly string[]>> = {
+  'node.transition': [
+    ['admin', 'nodes'],
+    ['admin', 'instances'],
+    ['admin', 'workers'],
+    ['admin', 'health'],
+  ],
+  lag: [
+    ['admin', 'nodes'],
+    ['admin', 'instances'],
+    ['admin', 'workers'],
+    ['admin', 'health'],
+  ],
+  contention: [
+    ['admin', 'logs'],
+    ['admin', 'activity'],
+  ],
+};
+
 // ── defaults ────────────────────────────────────────────────────────────────
 
-const DEFAULT_CONFIG: Required<RealtimeConfig> = {
+const DEFAULT_CONFIG: Required<Omit<RealtimeConfig, 'topics'>> & { topics: string[] } = {
   url: `${API_BASE}/events`,
+  topics: [],
   maxReconnectMs: 30_000,
   pollIntervalMs: 30_000,
   baseReconnectMs: 1_000,
 };
+
+function appendTopicsParam(baseUrl: string, topics: string[]): string {
+  if (!topics.length) return baseUrl;
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}topics=${encodeURIComponent(topics.join(','))}`;
+}
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -87,10 +115,11 @@ export function useRealtimeEvents(
   eventTypes: string[] = [],
   config: RealtimeConfig = {},
 ): ConnectionStatus {
-  const { url, maxReconnectMs, pollIntervalMs, baseReconnectMs } = {
+  const { url, topics, maxReconnectMs, pollIntervalMs, baseReconnectMs } = {
     ...DEFAULT_CONFIG,
     ...config,
   };
+  const resolvedUrl = appendTopicsParam(url, topics);
 
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
@@ -104,8 +133,8 @@ export function useRealtimeEvents(
   // Refs for the config values that change — so stale closures are never a problem.
   const eventTypesRef = useRef(eventTypes);
   eventTypesRef.current = eventTypes;
-  const urlRef = useRef(url);
-  urlRef.current = url;
+  const urlRef = useRef(resolvedUrl);
+  urlRef.current = resolvedUrl;
   const maxReconnectMsRef = useRef(maxReconnectMs);
   maxReconnectMsRef.current = maxReconnectMs;
   const pollIntervalMsRef = useRef(pollIntervalMs);
@@ -167,45 +196,41 @@ export function useRealtimeEvents(
         reconnectAttemptRef.current = 0;
       };
 
-      es.onmessage = (event: MessageEvent) => {
-        const type = (event as MessageEvent & { type?: string }).type || 'message';
+      const dispatchEventPayload = (eventType: string, rawData: string) => {
         const types = eventTypesRef.current;
-        if (types.length > 0 && !types.includes(type)) return;
-
+        if (types.length > 0 && !types.includes(eventType)) return;
+        const invalidateTargets = INVALIDATION_EVENTS[eventType];
+        if (invalidateTargets) {
+          for (const key of invalidateTargets) {
+            queryClient.invalidateQueries({ queryKey: [...key] });
+          }
+          return;
+        }
         try {
-          const payload = JSON.parse(event.data);
+          const payload = JSON.parse(rawData);
           const rt = payload as RealtimeEvent;
           if (Array.isArray(rt.queryKeys) && rt.queryKeys.length > 0) {
             for (const key of rt.queryKeys) {
               queryClient.setQueryData(key, rt.data);
             }
           } else {
-            queryClient.setQueryData(['admin', type], rt.data ?? payload);
+            queryClient.setQueryData(['admin', eventType], rt.data ?? payload);
           }
         } catch {
           // Non-JSON event — skip.
         }
       };
 
+      es.onmessage = (event: MessageEvent) => {
+        const type = (event as MessageEvent & { type?: string }).type || 'message';
+        dispatchEventPayload(type, event.data);
+      };
+
       if (eventTypesRef.current.length > 0) {
         for (const type of eventTypesRef.current) {
           es.addEventListener(type, (event: Event) => {
             const me = event as MessageEvent;
-            const types = eventTypesRef.current;
-            if (types.length > 0 && !types.includes(me.type || 'message')) return;
-            try {
-              const payload = JSON.parse(me.data);
-              const rt = payload as RealtimeEvent;
-              if (Array.isArray(rt.queryKeys) && rt.queryKeys.length > 0) {
-                for (const key of rt.queryKeys) {
-                  queryClient.setQueryData(key, rt.data);
-                }
-              } else {
-                queryClient.setQueryData(['admin', me.type], rt.data ?? payload);
-              }
-            } catch {
-              // Non-JSON event — skip.
-            }
+            dispatchEventPayload(me.type || 'message', me.data);
           });
         }
       }
