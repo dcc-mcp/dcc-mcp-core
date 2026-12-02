@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { useQuery } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTranslator } from '../../i18n';
-import { SessionsPanel } from './SessionsPanel';
+import { buildTree, flattenTree, SessionsPanel } from './SessionsPanel';
 
 vi.mock('@tanstack/react-query', () => ({ useQuery: vi.fn() }));
 afterEach(cleanup);
@@ -47,5 +47,19 @@ describe('SessionsPanel', () => {
     expect(detail).toHaveTextContent('instance-one');
     fireEvent.click(screen.getByRole('button', { name: 'View context' }));
     expect(onOpenMemory).toHaveBeenCalledWith('child');
+  });
+
+  it('guards against self-parenting and cyclic session references without overflowing', () => {
+    const flat = flattenTree(
+      buildTree([
+        { ...session, session_id: 'self', parent_session_id: 'self' },
+        { ...session, session_id: 'cyc-a', parent_session_id: 'cyc-b' },
+        { ...session, session_id: 'cyc-b', parent_session_id: 'cyc-a' },
+      ] as unknown as Parameters<typeof buildTree>[0]),
+    );
+    expect(flat.map((n) => n.session.session_id)).toEqual(['self', 'cyc-a', 'cyc-b']);
+    expect(flat[0].depth).toBe(0);
+    expect(flat[1].depth).toBe(0);
+    expect(flat[2].depth).toBe(1);
   });
 });

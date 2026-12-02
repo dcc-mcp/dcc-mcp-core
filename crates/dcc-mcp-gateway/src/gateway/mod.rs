@@ -51,6 +51,7 @@ pub mod instance_diagnostics;
 pub mod instance_resolver;
 mod lease_guard;
 pub mod mdns_registration;
+pub(crate) mod metrics_sampler;
 pub mod middleware;
 pub mod native_resources;
 pub mod openapi;

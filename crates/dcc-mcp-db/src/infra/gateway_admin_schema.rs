@@ -145,6 +145,8 @@ CREATE TABLE IF NOT EXISTS feedback_reports (
   report_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_traces_started ON traces(started_ms);
+CREATE INDEX IF NOT EXISTS idx_traces_session_started
+  ON traces(json_extract(trace_json, '$.session_id'), started_ms);
 CREATE INDEX IF NOT EXISTS idx_audits_ts ON audits(ts_ms);
 CREATE INDEX IF NOT EXISTS idx_deregistered_instances_ts ON deregistered_instances(ts_ms);
 CREATE INDEX IF NOT EXISTS idx_skill_loaded_state_dcc ON skill_loaded_state(dcc_type);

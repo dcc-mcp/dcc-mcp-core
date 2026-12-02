@@ -143,12 +143,14 @@ function App() {
   const workersQuery = useWorkersQuery(isActive('instances', 'debug', 'setup'));
   const activityQuery = useActivityQuery(isActive('activity', 'debug'));
   const toolsQuery = useToolsQuery(isActive('tools', 'debug'));
-  const callsQuery = useCallsQuery(isActive('traces', 'debug', 'overview'));
-  const tracesQuery = useTracesQuery(isActive('traces', 'debug', 'overview'));
-  const trafficQuery = useTrafficQuery(isActive('overview', 'debug'));
+  const overviewStatsActive = activePanel === 'overview' && overviewTab === 'stats';
+  const overviewTrafficActive = activePanel === 'overview' && overviewTab === 'traffic';
+  const callsQuery = useCallsQuery(isActive('traces', 'debug') || overviewStatsActive);
+  const tracesQuery = useTracesQuery(isActive('traces', 'debug') || overviewStatsActive);
+  const trafficQuery = useTrafficQuery(isActive('debug') || overviewTrafficActive);
   const tasksQuery = useTasksQuery(isActive('tasks', 'debug'));
   const workflowsQuery = useWorkflowsQuery(isActive('workflows', 'debug'));
-  const statsQuery = useStatsQuery(isActive('overview', 'debug'), statsRange);
+  const statsQuery = useStatsQuery(isActive('debug') || overviewStatsActive, statsRange);
   const governanceQuery = useGovernanceQuery(
     isActive('debug') || (activePanel === 'reliability' && reliabilityTab === 'policy'),
   );
@@ -232,7 +234,19 @@ function App() {
       sessions: '',
       reliability: '',
     };
-  }, [healthQuery, workersQuery, activityQuery, toolsQuery, callsQuery, tracesQuery, trafficQuery, tasksQuery, workflowsQuery, statsQuery, governanceQuery, logsQuery, openApiQuery]);
+  }, [
+    t,
+    healthQuery.dataUpdatedAt, healthQuery.error?.message, healthQuery.isLoading,
+    workersQuery.dataUpdatedAt, workersQuery.error?.message, workersQuery.isLoading,
+    activityQuery.dataUpdatedAt, activityQuery.error?.message, activityQuery.isLoading,
+    toolsQuery.dataUpdatedAt, toolsQuery.error?.message, toolsQuery.isLoading,
+    tracesQuery.dataUpdatedAt, tracesQuery.error?.message, tracesQuery.isLoading,
+    tasksQuery.dataUpdatedAt, tasksQuery.error?.message, tasksQuery.isLoading,
+    workflowsQuery.dataUpdatedAt, workflowsQuery.error?.message, workflowsQuery.isLoading,
+    governanceQuery.dataUpdatedAt, governanceQuery.error?.message, governanceQuery.isLoading,
+    logsQuery.dataUpdatedAt, logsQuery.error?.message, logsQuery.isLoading,
+    openApiQuery.dataUpdatedAt, openApiQuery.error?.message, openApiQuery.isLoading,
+  ]);
 
   const errors = useMemo<Partial<Record<string, string>>>(() => {
     const errs: Partial<Record<string, string>> = {};
@@ -251,7 +265,21 @@ function App() {
     if (marketplaceError) errs.marketplace = marketplaceError;
     if (integrationsError) errs.integrations = integrationsError;
     return errs;
-  }, [healthQuery, workersQuery, activityQuery, toolsQuery, callsQuery, tracesQuery, trafficQuery, tasksQuery, workflowsQuery, statsQuery, governanceQuery, logsQuery, openApiQuery, skillPathsError, marketplaceError, integrationsError]);
+  }, [
+    healthQuery.error?.message,
+    workersQuery.error?.message,
+    activityQuery.error?.message,
+    toolsQuery.error?.message,
+    tracesQuery.error?.message,
+    tasksQuery.error?.message,
+    workflowsQuery.error?.message,
+    governanceQuery.error?.message,
+    logsQuery.error?.message,
+    openApiQuery.error?.message,
+    skillPathsError,
+    marketplaceError,
+    integrationsError,
+  ]);
 
   const changeLocale = useCallback((locale: SupportedLocale) => {
     storeLocaleOverride(locale);

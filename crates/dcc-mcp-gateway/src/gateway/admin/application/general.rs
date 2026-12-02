@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use axum::Json;
 use axum::extract::{OriginalUri, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -12,13 +14,51 @@ fn traffic_export_filename() -> &'static str {
     "dcc-mcp-traffic-capture.jsonl"
 }
 
+fn admin_html_etag() -> &'static str {
+    static ETAG: OnceLock<String> = OnceLock::new();
+    ETAG.get_or_init(|| {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in ADMIN_HTML.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("\"{hash:016x}-{}\"", ADMIN_HTML.len())
+    })
+}
+
+fn etag_matches(if_none_match: &str, current_etag: &str) -> bool {
+    let current_bare = current_etag.trim_matches('"');
+    if_none_match.split(',').any(|candidate| {
+        let trimmed = candidate.trim();
+        let without_weak = trimmed.strip_prefix("W/").unwrap_or(trimmed).trim();
+        without_weak == "*"
+            || without_weak == current_etag
+            || without_weak.trim_matches('"') == current_bare
+    })
+}
+
 /// `GET /admin` — serve the inline HTML dashboard.
-pub async fn handle_admin_ui() -> impl IntoResponse {
+pub async fn handle_admin_ui(headers: HeaderMap) -> impl IntoResponse {
+    let etag = admin_html_etag();
+    let etag_header = HeaderValue::from_static(etag);
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| etag_matches(value, etag))
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, etag_header),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+            ],
+        )
+            .into_response();
+    }
     let mut resp = axum::response::Html(ADMIN_HTML).into_response();
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, no-store"),
-    );
+    resp.headers_mut().insert(header::ETAG, etag_header);
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     resp
 }
 

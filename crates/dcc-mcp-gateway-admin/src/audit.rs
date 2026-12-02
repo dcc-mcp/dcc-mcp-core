@@ -69,6 +69,10 @@ pub struct AdminAuditRecord {
     pub token_accounting: Option<TokenTelemetry>,
     /// Optional upstream LLM billing token counts, when supplied.
     pub llm_usage: Option<LlmUsage>,
+    /// Estimated input payload tokens (`chars / 4`) captured on dispatch.
+    pub payload_input_tokens: Option<u64>,
+    /// Estimated output payload tokens (`chars / 4`) captured on dispatch.
+    pub payload_output_tokens: Option<u64>,
 }
 
 /// Bounded in-memory audit storage shared by gateway adapters.

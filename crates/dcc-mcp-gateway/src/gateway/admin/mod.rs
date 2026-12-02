@@ -145,3 +145,5 @@ mod raw_proxy_lease_tests;
 mod tests;
 #[cfg(all(test, feature = "admin"))]
 mod ui_control_dispatch_tests;
+#[cfg(all(test, feature = "admin"))]
+mod workers_tests;

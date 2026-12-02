@@ -70,7 +70,9 @@ import type {
 export const adminKeys = {
   all: ['admin'] as const,
   activity: () => [...adminKeys.all, 'activity'] as const,
+  artifacts: (limit?: number) => [...adminKeys.all, 'artifacts', { limit }] as const,
   health: () => [...adminKeys.all, 'health'] as const,
+  instances: () => [...adminKeys.all, 'instances'] as const,
   workers: () => [...adminKeys.all, 'workers'] as const,
   tools: () => [...adminKeys.all, 'tools'] as const,
   calls: () => [...adminKeys.all, 'calls'] as const,
@@ -101,10 +103,10 @@ export const adminKeys = {
 // ── polling config ─────────────────────────────────────────────────────────
 
 /** Fast cadence for instance liveness and worker state. */
-const LIVE_POLL_INTERVAL_MS = 5_000;
+export const LIVE_POLL_INTERVAL_MS = 5_000;
 
 /** Slower cadence for retained activity and aggregate analytics payloads. */
-const PANEL_POLL_INTERVAL_MS = 15_000;
+export const PANEL_POLL_INTERVAL_MS = 15_000;
 
 function isInstanceUpdatePayload(value: unknown): value is InstanceUpdatePayload {
   if (!value || typeof value !== 'object') {

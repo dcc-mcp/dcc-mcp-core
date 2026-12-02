@@ -163,6 +163,12 @@ impl AdminSqliteReader {
             .collect()
     }
 
+    /// Aggregate 24-hour session crashes, reconnects, and active recoveries in SQL.
+    #[must_use]
+    pub fn session_stability_24h(&self, since_ms: i64) -> (i64, i64, i64) {
+        self.inner.session_stability_24h(since_ms)
+    }
+
     #[must_use]
     pub fn list_recording_events(
         &self,
@@ -318,6 +324,8 @@ fn admin_audit_from_persisted(p: GatewayAdminAuditPersistedJson) -> AdminAuditRe
         llm_usage: p
             .llm_usage
             .and_then(|value| serde_json::from_value(value).ok()),
+        payload_input_tokens: p.payload_input_tokens,
+        payload_output_tokens: p.payload_output_tokens,
     }
 }
 
@@ -441,6 +449,16 @@ impl AdminSqliteLane {
     pub fn list_feedback_findings(&self, limit: usize) -> Vec<FeedbackFindingRow> {
         self.inner.list_feedback_findings(limit)
     }
+
+    #[must_use]
+    pub fn dropped_writes(&self) -> u64 {
+        self.inner.dropped_writes()
+    }
+
+    #[must_use]
+    pub fn queue_capacity(&self) -> usize {
+        self.inner.queue_capacity()
+    }
 }
 
 #[cfg(feature = "persist-sqlite")]
@@ -492,6 +510,8 @@ fn audit_to_persisted(r: &AdminAuditRecord) -> GatewayAdminAuditPersistedJson {
             .llm_usage
             .as_ref()
             .and_then(|value| serde_json::to_value(value).ok()),
+        payload_input_tokens: r.payload_input_tokens,
+        payload_output_tokens: r.payload_output_tokens,
     }
 }
 
@@ -599,6 +619,11 @@ impl AdminSqliteReader {
     #[must_use]
     pub fn list_session_events(&self, _session_id: &str, _limit: usize) -> Vec<serde_json::Value> {
         vec![]
+    }
+
+    #[must_use]
+    pub fn session_stability_24h(&self, _since_ms: i64) -> (i64, i64, i64) {
+        (0, 0, 0)
     }
 
     #[must_use]
@@ -731,6 +756,16 @@ impl AdminSqliteLane {
     }
 
     pub fn try_persist_feedback_report(&self, _: &FeedbackReportRow) {}
+
+    #[must_use]
+    pub fn dropped_writes(&self) -> u64 {
+        0
+    }
+
+    #[must_use]
+    pub fn queue_capacity(&self) -> usize {
+        0
+    }
 }
 
 #[cfg(not(feature = "persist-sqlite"))]

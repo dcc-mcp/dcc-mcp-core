@@ -316,7 +316,94 @@ pub(super) fn list_all_tool_calls_json(
     rows.filter_map(|r| r.ok()).collect()
 }
 
+/// Aggregate 24h session crashes, reconnects, and active recoveries in SQL.
+pub(super) fn session_stability_24h(conn: &Connection, since_ms: i64) -> (i64, i64, i64) {
+    let crashes: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sessions \
+             WHERE status IN ('\"crashed\"', '\"gpu_crashed\"', '\"disconnected\"', 'crashed', 'gpu_crashed', 'disconnected') \
+             AND ended_at_ms IS NOT NULL AND ended_at_ms >= ?1",
+            params![since_ms],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let reconnects: i64 = conn
+        .query_row(
+            "SELECT COUNT(DISTINCT session_id) FROM session_events \
+             WHERE event_type = 'reconnect' AND created_at_ms >= ?1",
+            params![since_ms],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let recoveries: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE status IN ('\"active\"', 'active')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    (crashes, reconnects, recoveries)
+}
+
 /// Treat whitespace-only filters as absent so callers can pass raw user input.
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_stability_24h;
+    use crate::infra::gateway_admin_schema::GATEWAY_ADMIN_SQLITE_DDL;
+    use rusqlite::{Connection, params};
+
+    #[test]
+    fn session_stability_24h_counts_crashes_reconnects_and_active_sessions() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(GATEWAY_ADMIN_SQLITE_DDL).unwrap();
+
+        let now_ms = 1_700_000_000_000_i64;
+        let since_ms = now_ms - 86_400_000;
+        conn.execute(
+            "INSERT INTO sessions (session_id, dcc_type, status, started_at_ms, last_activity_at_ms, ended_at_ms, core_version) \
+             VALUES ('s1', 'maya', '\"crashed\"', ?1, ?1, ?2, '0.22.2')",
+            params![now_ms - 1_000, now_ms - 500],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (session_id, dcc_type, status, started_at_ms, last_activity_at_ms, ended_at_ms, core_version) \
+             VALUES ('s2', 'blender', 'disconnected', ?1, ?1, ?2, '0.22.2')",
+            params![now_ms - 2_000, now_ms - 1_000],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (session_id, dcc_type, status, started_at_ms, last_activity_at_ms, ended_at_ms, core_version) \
+             VALUES ('s3', 'houdini', '\"crashed\"', ?1, ?1, ?2, '0.22.2')",
+            params![since_ms - 5_000, since_ms - 1],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (session_id, dcc_type, status, started_at_ms, last_activity_at_ms, core_version) \
+             VALUES ('s4', 'maya', '\"active\"', ?1, ?1, '0.22.2')",
+            params![now_ms - 100],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO session_events (session_id, event_type, event_json, created_at_ms) \
+             VALUES ('s4', 'reconnect', '{}', ?1)",
+            params![now_ms - 50],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_events (session_id, event_type, event_json, created_at_ms) \
+             VALUES ('s4', 'reconnect', '{}', ?1)",
+            params![now_ms - 25],
+        )
+        .unwrap();
+
+        let (crashes, reconnects, recoveries) = session_stability_24h(&conn, since_ms);
+        assert_eq!(crashes, 2);
+        assert_eq!(reconnects, 1);
+        assert_eq!(recoveries, 1);
+    }
 }

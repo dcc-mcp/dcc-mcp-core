@@ -132,6 +132,16 @@ impl AuditSink for AdminAuditSink {
             script_execution: entry.script_execution.clone(),
             token_accounting: entry.token_accounting.clone(),
             llm_usage: entry.llm_usage.clone(),
+            payload_input_tokens: entry
+                .input_payload
+                .as_ref()
+                .and_then(|p| p.estimated_tokens)
+                .map(|n| n as u64),
+            payload_output_tokens: entry
+                .output_payload
+                .as_ref()
+                .and_then(|p| p.estimated_tokens)
+                .map(|n| n as u64),
         };
         if let Some(store) = &self.durable_store {
             store.append_audit(&record);

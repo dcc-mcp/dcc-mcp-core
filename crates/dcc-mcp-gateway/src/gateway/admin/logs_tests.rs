@@ -389,6 +389,8 @@ async fn test_admin_logs_merges_audit_tail_when_audit_attached() {
             script_execution: None,
             token_accounting: Some(token_telemetry("json", 50, 50)),
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         },
         AdminAuditRecord {
             timestamp: UNIX_EPOCH + Duration::from_millis(1),
@@ -421,6 +423,8 @@ async fn test_admin_logs_merges_audit_tail_when_audit_attached() {
             script_execution: None,
             token_accounting: None,
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         },
     ]);
     let state = AdminState::new(gs).with_audit_log(Arc::new(audit));

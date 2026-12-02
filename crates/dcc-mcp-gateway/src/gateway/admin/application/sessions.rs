@@ -36,14 +36,19 @@ pub async fn handle_admin_sessions(
 ) -> impl IntoResponse {
     let limit = params.limit.unwrap_or(200).clamp(1, 1_000);
 
-    let rows = s
-        .admin_sqlite_lane
-        .as_ref()
-        .map(|lane| {
-            lane.reader()
-                .list_sessions(limit, params.dcc_type.as_deref(), params.status.as_deref())
-        })
-        .unwrap_or_default();
+    let rows = match &s.admin_sqlite_lane {
+        Some(lane) => {
+            let reader = lane.reader();
+            let dcc_type = params.dcc_type;
+            let status = params.status;
+            tokio::task::spawn_blocking(move || {
+                reader.list_sessions(limit, dcc_type.as_deref(), status.as_deref())
+            })
+            .await
+            .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
 
     Json(sessions_payload(rows)).into_response()
 }
@@ -70,7 +75,17 @@ pub async fn handle_admin_session_detail(
     };
 
     let reader = lane.reader();
-    let Some(session) = reader.get_session(&session_id) else {
+    let sid = session_id.clone();
+    let detail = tokio::task::spawn_blocking(move || {
+        let session = reader.get_session(&sid)?;
+        let tool_calls = reader.list_tool_calls(&sid, 500);
+        let events = reader.list_session_events(&sid, 200);
+        Some((session, tool_calls, events))
+    })
+    .await
+    .unwrap_or(None);
+
+    let Some((session, tool_calls, events)) = detail else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -81,9 +96,6 @@ pub async fn handle_admin_session_detail(
         )
             .into_response();
     };
-
-    let tool_calls = reader.list_tool_calls(&session_id, 500);
-    let events = reader.list_session_events(&session_id, 200);
 
     Json(session_detail_payload(session, tool_calls, events)).into_response()
 }

@@ -4,56 +4,54 @@
 //! into its own trace/audit types.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use rusqlite::{Connection, ToSql, params, params_from_iter};
-use serde::Deserialize;
 use serde_json::json;
 
 use crate::domain::error::DbError;
 use crate::domain::feedback_finding::{FeedbackFindingInsert, FeedbackFindingRow};
-use crate::domain::gateway_admin_audit::GatewayAdminAuditPersistedJson;
-use crate::domain::gateway_admin_deregistered::GatewayDeregisteredInstanceJson;
-use crate::domain::script_promotion::ScriptPromotionBumpJson;
 use crate::infra::feedback_finding_sqlite as finding;
-use crate::infra::feedback_report_sqlite::{
-    insert_feedback_report, list_feedback_reports_json, prune_feedback_reports,
-};
+use crate::infra::feedback_report_sqlite::list_feedback_reports_json;
+use crate::infra::gateway_admin_reader_pool::{PooledConnection, SqliteReadPool};
 use crate::infra::gateway_admin_schema::GATEWAY_ADMIN_SQLITE_DDL;
 use crate::infra::gateway_admin_session_sqlite as session;
+use crate::infra::gateway_admin_writer::{PersistMsg, sqlite_like_prefix, writer_main};
 use crate::infra::script_promotion_sqlite::{
-    bump_script_promotion_counter, get_script_promotion_counter_json,
-    list_script_promotion_counters_json,
+    get_script_promotion_counter_json, list_script_promotion_counters_json,
 };
 
 const SCHEMA: &str = GATEWAY_ADMIN_SQLITE_DDL;
-
-#[derive(Deserialize)]
-struct TraceInsertMeta {
-    request_id: String,
-    started_at: u64,
-}
+pub const ADMIN_SQLITE_QUEUE_CAPACITY: usize = 8_192;
 
 #[derive(Clone)]
 pub struct GatewayAdminSqliteReader {
-    path: PathBuf,
+    pool: Arc<SqliteReadPool>,
 }
 
 impl GatewayAdminSqliteReader {
     #[must_use]
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            pool: Arc::new(SqliteReadPool::new(path)),
+        }
     }
 
-    fn open_ro(&self) -> Option<Connection> {
-        Connection::open_with_flags(
-            &self.path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()
+    fn open_ro(&self) -> Option<PooledConnection<'_>> {
+        self.pool.checkout()
+    }
+
+    /// Aggregate 24-hour session crashes, reconnects, and active recoveries in SQL.
+    #[must_use]
+    pub fn session_stability_24h(&self, since_ms: i64) -> (i64, i64, i64) {
+        let Some(conn) = self.open_ro() else {
+            return (0, 0, 0);
+        };
+        session::session_stability_24h(&conn, since_ms)
     }
 
     /// Raw `trace_json` rows, newest first, bounded by `limit`.
@@ -62,7 +60,7 @@ impl GatewayAdminSqliteReader {
             return Vec::new();
         };
         let cutoff_ms = cutoff
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let mut stmt = match conn.prepare_cached(
@@ -137,7 +135,7 @@ impl GatewayAdminSqliteReader {
             return Vec::new();
         };
         let cutoff_ms = cutoff
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let mut stmt = match conn.prepare_cached(
@@ -395,37 +393,11 @@ impl GatewayAdminSqliteReader {
     }
 }
 
-enum PersistMsg {
-    TraceJson(String),
-    AuditJson(String),
-    DeregisteredInstanceJson(String),
-    AddSkillPath(String),
-    DeleteSkillPath(i64),
-    DeleteAgentMemory {
-        id: Option<i64>,
-        layer: Option<String>,
-        dcc_name: Option<String>,
-        session_id: Option<String>,
-        key_prefix: Option<String>,
-    },
-    /// PIP-2751: Structured tool-call event (JSON-serialized ToolCallEvent).
-    ToolCallEventJson(String),
-    /// PIP-2751: Session upsert (JSON-serialized Session).
-    SessionUpsertJson(String),
-    /// PIP-2751: Session lifecycle event (JSON-serialized).
-    SessionEventJson(String),
-    /// #2253-E1: Agent feedback report (JSON-serialized).
-    FeedbackReportJson(String),
-    /// #2297-A3: Repeat-counter bump (JSON-serialized ScriptPromotionBumpJson).
-    ScriptPromotionBumpJson(String),
-    /// A read-after-write barrier for callers that need durable visibility.
-    Flush(Sender<()>),
-}
-
 struct LaneShared {
     reader: GatewayAdminSqliteReader,
     tx: Mutex<Option<SyncSender<PersistMsg>>>,
     join: Mutex<Option<JoinHandle<()>>>,
+    dropped_writes: AtomicU64,
 }
 
 impl Drop for LaneShared {
@@ -456,7 +428,7 @@ impl GatewayAdminSqliteLane {
             conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
         }
 
-        let (tx, rx) = sync_channel::<PersistMsg>(8_192);
+        let (tx, rx) = sync_channel::<PersistMsg>(ADMIN_SQLITE_QUEUE_CAPACITY);
         let path_thread = path.clone();
         let join = std::thread::Builder::new()
             .name("dcc-mcp-admin-sqlite".into())
@@ -468,8 +440,36 @@ impl GatewayAdminSqliteLane {
                 reader: GatewayAdminSqliteReader::new(path),
                 tx: Mutex::new(Some(tx)),
                 join: Mutex::new(Some(join)),
+                dropped_writes: AtomicU64::new(0),
             }),
         })
+    }
+
+    fn send_nonblocking(&self, msg: PersistMsg) -> bool {
+        let Ok(guard) = self.inner.tx.lock() else {
+            self.inner.dropped_writes.fetch_add(1, Ordering::Relaxed);
+            return false;
+        };
+        let Some(tx) = guard.as_ref() else {
+            self.inner.dropped_writes.fetch_add(1, Ordering::Relaxed);
+            return false;
+        };
+        if tx.try_send(msg).is_ok() {
+            true
+        } else {
+            self.inner.dropped_writes.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
+
+    #[must_use]
+    pub fn dropped_writes(&self) -> u64 {
+        self.inner.dropped_writes.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub const fn queue_capacity(&self) -> usize {
+        ADMIN_SQLITE_QUEUE_CAPACITY
     }
 
     #[must_use]
@@ -478,11 +478,7 @@ impl GatewayAdminSqliteLane {
     }
 
     pub fn try_persist_trace_json(&self, trace_json: &str) {
-        if let Ok(g) = self.inner.tx.lock()
-            && let Some(tx) = g.as_ref()
-        {
-            let _ = tx.try_send(PersistMsg::TraceJson(trace_json.to_owned()));
-        }
+        self.send_nonblocking(PersistMsg::TraceJson(trace_json.to_owned()));
     }
 
     /// Wait until all writes queued before this call have been applied.
@@ -504,43 +500,19 @@ impl GatewayAdminSqliteLane {
     }
 
     pub fn try_persist_audit_json(&self, audit_json: &str) {
-        if let Ok(g) = self.inner.tx.lock()
-            && let Some(tx) = g.as_ref()
-        {
-            let _ = tx.try_send(PersistMsg::AuditJson(audit_json.to_owned()));
-        }
+        self.send_nonblocking(PersistMsg::AuditJson(audit_json.to_owned()));
     }
 
     pub fn try_persist_deregistered_instance_json(&self, json: &str) {
-        if let Ok(g) = self.inner.tx.lock()
-            && let Some(tx) = g.as_ref()
-        {
-            let _ = tx.try_send(PersistMsg::DeregisteredInstanceJson(json.to_owned()));
-        }
+        self.send_nonblocking(PersistMsg::DeregisteredInstanceJson(json.to_owned()));
     }
 
     pub fn try_add_skill_path(&self, path: String) -> bool {
-        self.inner
-            .tx
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.as_ref()
-                    .map(|tx| tx.try_send(PersistMsg::AddSkillPath(path)).is_ok())
-            })
-            .unwrap_or(false)
+        self.send_nonblocking(PersistMsg::AddSkillPath(path))
     }
 
     pub fn try_delete_skill_path(&self, id: i64) -> bool {
-        self.inner
-            .tx
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.as_ref()
-                    .map(|tx| tx.try_send(PersistMsg::DeleteSkillPath(id)).is_ok())
-            })
-            .unwrap_or(false)
+        self.send_nonblocking(PersistMsg::DeleteSkillPath(id))
     }
 
     pub fn try_delete_agent_memory(
@@ -551,59 +523,33 @@ impl GatewayAdminSqliteLane {
         session_id: Option<String>,
         key_prefix: Option<String>,
     ) -> bool {
-        self.inner
-            .tx
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.as_ref().map(|tx| {
-                    tx.try_send(PersistMsg::DeleteAgentMemory {
-                        id,
-                        layer,
-                        dcc_name,
-                        session_id,
-                        key_prefix,
-                    })
-                    .is_ok()
-                })
-            })
-            .unwrap_or(false)
+        self.send_nonblocking(PersistMsg::DeleteAgentMemory {
+            id,
+            layer,
+            dcc_name,
+            session_id,
+            key_prefix,
+        })
     }
 
     /// PIP-2751: Persist a structured tool-call event.
     pub fn try_persist_tool_call_event_json(&self, json: &str) {
-        if let Ok(g) = self.inner.tx.lock()
-            && let Some(tx) = g.as_ref()
-        {
-            let _ = tx.try_send(PersistMsg::ToolCallEventJson(json.to_owned()));
-        }
+        self.send_nonblocking(PersistMsg::ToolCallEventJson(json.to_owned()));
     }
 
     /// PIP-2751: Upsert a session record.
     pub fn try_upsert_session_json(&self, json: &str) {
-        if let Ok(g) = self.inner.tx.lock()
-            && let Some(tx) = g.as_ref()
-        {
-            let _ = tx.try_send(PersistMsg::SessionUpsertJson(json.to_owned()));
-        }
+        self.send_nonblocking(PersistMsg::SessionUpsertJson(json.to_owned()));
     }
 
     /// PIP-2751: Persist a session lifecycle event.
     pub fn try_persist_session_event_json(&self, json: &str) {
-        if let Ok(g) = self.inner.tx.lock()
-            && let Some(tx) = g.as_ref()
-        {
-            let _ = tx.try_send(PersistMsg::SessionEventJson(json.to_owned()));
-        }
+        self.send_nonblocking(PersistMsg::SessionEventJson(json.to_owned()));
     }
 
     /// #2253-E1: Persist an agent feedback report.
     pub fn try_persist_feedback_report_json(&self, json: &str) {
-        if let Ok(g) = self.inner.tx.lock()
-            && let Some(tx) = g.as_ref()
-        {
-            let _ = tx.try_send(PersistMsg::FeedbackReportJson(json.to_owned()));
-        }
+        self.send_nonblocking(PersistMsg::FeedbackReportJson(json.to_owned()));
     }
 
     /// #2297-A3: Record one repeat observation of a materialised script.
@@ -611,11 +557,7 @@ impl GatewayAdminSqliteLane {
     /// Fire-and-forget: the bump is applied by the writer thread, so the
     /// caller must not block on the resulting count.
     pub fn try_bump_script_promotion_counter_json(&self, json: &str) {
-        if let Ok(g) = self.inner.tx.lock()
-            && let Some(tx) = g.as_ref()
-        {
-            let _ = tx.try_send(PersistMsg::ScriptPromotionBumpJson(json.to_owned()));
-        }
+        self.send_nonblocking(PersistMsg::ScriptPromotionBumpJson(json.to_owned()));
     }
 
     /// Insert or collapse one feedback report and return the resulting row.
@@ -640,7 +582,7 @@ impl GatewayAdminSqliteLane {
     /// Filesystem path of the admin SQLite database.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.inner.reader.path
+        self.inner.reader.pool.path()
     }
 
     /// Look up one report by its dedup key without writing.
@@ -658,225 +600,6 @@ impl GatewayAdminSqliteLane {
     pub fn list_feedback_findings(&self, limit: usize) -> Vec<FeedbackFindingRow> {
         self.inner.reader.list_feedback_findings(limit)
     }
-}
-
-fn writer_main(path: PathBuf, retention_days: u32, rx: Receiver<PersistMsg>) {
-    let Ok(mut conn) = Connection::open(&path) else {
-        tracing::error!(path = %path.display(), "admin sqlite writer: failed to open DB");
-        return;
-    };
-    let _ = conn.execute_batch(SCHEMA);
-    let mut n: u64 = 0;
-    while let Ok(msg) = rx.recv() {
-        match msg {
-            PersistMsg::TraceJson(json) => {
-                if let Ok(meta) = serde_json::from_str::<TraceInsertMeta>(&json) {
-                    let ms = meta.started_at.min(i64::MAX as u64) as i64;
-                    if let Err(e) = conn.execute(
-                        "INSERT OR REPLACE INTO traces (request_id, started_ms, trace_json) VALUES (?1, ?2, ?3)",
-                        params![meta.request_id, ms, json],
-                    ) {
-                        tracing::debug!(error = %e, request_id = %meta.request_id, "admin sqlite: trace insert failed");
-                    }
-                }
-            }
-            PersistMsg::AuditJson(json) => {
-                if let Ok(p) = serde_json::from_str::<GatewayAdminAuditPersistedJson>(&json)
-                    && let Err(e) = conn.execute(
-                        "INSERT OR REPLACE INTO audits (request_id, ts_ms, audit_json) VALUES (?1, ?2, ?3)",
-                        params![p.request_id, p.timestamp_ms as i64, json],
-                    )
-                {
-                    tracing::debug!(error = %e, request_id = %p.request_id, "admin sqlite: audit insert failed");
-                }
-            }
-            PersistMsg::DeregisteredInstanceJson(json) => {
-                if let Ok(p) = serde_json::from_str::<GatewayDeregisteredInstanceJson>(&json) {
-                    if let Err(e) = conn.execute(
-                        "INSERT INTO deregistered_instances (ts_ms, dcc_type, instance_id, reason, entry_json) VALUES (?1, ?2, ?3, ?4, ?5)",
-                        params![
-                            p.timestamp_ms.min(i64::MAX as u64) as i64,
-                            p.dcc_type,
-                            p.instance_id,
-                            p.reason,
-                            json,
-                        ],
-                    ) {
-                        tracing::debug!(error = %e, "admin sqlite: deregistered instance insert failed");
-                    } else {
-                        prune_deregistered_instances(&mut conn, 100);
-                    }
-                }
-            }
-            PersistMsg::AddSkillPath(p) => {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
-                if let Err(e) = conn.execute(
-                    "INSERT OR IGNORE INTO skill_paths_custom (path, created_ms) VALUES (?1, ?2)",
-                    params![p, now],
-                ) {
-                    tracing::debug!(error = %e, path = %p, "admin sqlite: skill path insert failed");
-                }
-            }
-            PersistMsg::DeleteSkillPath(id) => {
-                if let Err(e) = conn.execute("DELETE FROM skill_paths_custom WHERE id = ?1", params![id]) {
-                    tracing::debug!(error = %e, id = id, "admin sqlite: skill path delete failed");
-                }
-            }
-            PersistMsg::DeleteAgentMemory {
-                id,
-                layer,
-                dcc_name,
-                session_id,
-                key_prefix,
-            } => {
-                if let Err(e) =
-                    delete_agent_memory_rows(&mut conn, id, layer, dcc_name, session_id, key_prefix)
-                {
-                    tracing::debug!(error = %e, "admin sqlite: agent memory delete failed");
-                }
-            }
-            PersistMsg::ToolCallEventJson(json) => {
-                if let Ok(event) = serde_json::from_str::<dcc_mcp_models::ToolCallEvent>(&json)
-                    && let Err(e) = conn.execute(
-                        "INSERT OR REPLACE INTO tool_calls \
-                         (request_id, session_id, parent_request_id, batch_id, tool_name, skill_name, \
-                          dcc_type, instance_id, agent_id, transport, via_gateway, started_at_ms, \
-                          duration_ms, success, error_message, error_kind, mcp_method, trace_id, span_id) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
-                        params![
-                            event.request_id,
-                            event.session_id,
-                            event.parent_request_id,
-                            event.batch_id,
-                            event.tool_name,
-                            event.skill_name,
-                            event.dcc_type,
-                            event.instance_id,
-                            event.agent_id,
-                            event.transport,
-                            event.via_gateway.map(|v| v as i64),
-                            event.started_at_ms,
-                            event.duration_ms,
-                            event.success as i64,
-                            event.error_message,
-                            event.error_kind,
-                            event.mcp_method,
-                            event.trace_id,
-                            event.span_id,
-                        ],
-                    )
-                {
-                    tracing::debug!(error = %e, "admin sqlite: tool call event insert failed");
-                }
-            }
-            PersistMsg::SessionUpsertJson(json) => {
-                if let Ok(session) = serde_json::from_str::<dcc_mcp_models::Session>(&json) {
-                    let end_reason_json = session
-                        .end_reason
-                        .as_ref()
-                        .and_then(|r| serde_json::to_string(r).ok());
-                    if let Err(e) = conn.execute(
-                        "INSERT OR REPLACE INTO sessions \
-                         (session_id, parent_session_id, dcc_type, instance_id, status, \
-                          started_at_ms, last_activity_at_ms, ended_at_ms, end_reason_json, \
-                          tool_call_count, error_count, core_version, adapter_version, build_sha) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                        params![
-                            session.session_id,
-                            session.parent_session_id,
-                            session.dcc_type,
-                            session.instance_id,
-                            serde_json::to_string(&session.status).unwrap_or_default(),
-                            session.started_at_ms,
-                            session.last_activity_at_ms,
-                            session.ended_at_ms,
-                            end_reason_json,
-                            session.tool_call_count as i64,
-                            session.error_count as i64,
-                            session.core_version,
-                            session.adapter_version,
-                            session.build_sha,
-                        ],
-                    ) {
-                        tracing::debug!(error = %e, session_id = %session.session_id, "admin sqlite: session upsert failed");
-                    }
-                }
-            }
-            PersistMsg::FeedbackReportJson(json) => {
-                if let Err(e) = insert_feedback_report(&conn, &json) {
-                    tracing::debug!(error = %e, "admin sqlite: feedback report insert failed");
-                }
-            }
-            PersistMsg::SessionEventJson(json) => {
-                if let Ok(event) = serde_json::from_str::<serde_json::Value>(&json)
-                    && let (Some(session_id), Some(event_type), Some(created_at_ms)) = (
-                        event.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                        event.get("event_type").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                        event.get("created_at_ms").and_then(|v| v.as_i64()),
-                    )
-                    && let Err(e) = conn.execute(
-                        "INSERT INTO session_events (session_id, event_type, event_json, created_at_ms) \
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![session_id, event_type, json, created_at_ms],
-                    )
-                {
-                    tracing::debug!(error = %e, "admin sqlite: session event insert failed");
-                }
-            }
-            PersistMsg::ScriptPromotionBumpJson(json) => {
-                if let Ok(bump) = serde_json::from_str::<ScriptPromotionBumpJson>(&json)
-                    && let Err(e) = bump_script_promotion_counter(&conn, &bump)
-                {
-                    tracing::debug!(error = %e, "admin sqlite: script promotion bump failed");
-                }
-            }
-            PersistMsg::Flush(ack) => {
-                let _ = ack.send(());
-            }
-        }
-        n += 1;
-        if n.is_multiple_of(128) {
-            prune_old_rows(&mut conn, retention_days);
-        }
-    }
-    let _ = conn.execute("PRAGMA optimize", []);
-}
-
-fn prune_old_rows(conn: &mut Connection, retention_days: u32) {
-    let days = u64::from(retention_days.clamp(1, 3650));
-    let cutoff = SystemTime::now()
-        .checked_sub(Duration::from_secs(days * 86_400))
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let _ = conn.execute("DELETE FROM traces WHERE started_ms < ?1", params![cutoff]);
-    let _ = conn.execute("DELETE FROM audits WHERE ts_ms < ?1", params![cutoff]);
-    let _ = conn.execute(
-        "DELETE FROM sessions WHERE ended_at_ms IS NOT NULL AND ended_at_ms < ?1",
-        params![cutoff],
-    );
-    let _ = conn.execute(
-        "DELETE FROM session_events WHERE created_at_ms < ?1",
-        params![cutoff],
-    );
-    let _ = conn.execute(
-        "DELETE FROM tool_calls WHERE started_at_ms < ?1",
-        params![cutoff],
-    );
-    let _ = prune_feedback_reports(conn, cutoff);
-}
-
-fn prune_deregistered_instances(conn: &mut Connection, keep: usize) {
-    let keep = keep.max(1) as i64;
-    let _ = conn.execute(
-        "DELETE FROM deregistered_instances WHERE id NOT IN (
-            SELECT id FROM deregistered_instances ORDER BY ts_ms DESC, id DESC LIMIT ?1
-        )",
-        params![keep],
-    );
 }
 
 pub fn read_custom_skill_paths_for_startup(db_path: &Path) -> Vec<PathBuf> {
@@ -901,58 +624,17 @@ pub fn read_custom_skill_paths_for_startup(db_path: &Path) -> Vec<PathBuf> {
     rows.filter_map(|r| r.ok()).collect()
 }
 
-fn delete_agent_memory_rows(
-    conn: &mut Connection,
-    id: Option<i64>,
-    layer: Option<String>,
-    dcc_name: Option<String>,
-    session_id: Option<String>,
-    key_prefix: Option<String>,
-) -> rusqlite::Result<usize> {
-    if let Some(id) = id {
-        return conn.execute("DELETE FROM agent_memory WHERE id = ?1", params![id]);
-    }
-    let mut sql = String::from("DELETE FROM agent_memory WHERE 1 = 1");
-    let mut values: Vec<Box<dyn ToSql>> = Vec::new();
-    if let Some(value) = non_empty(layer.as_deref()) {
-        sql.push_str(" AND layer = ?");
-        values.push(Box::new(value.to_owned()));
-    }
-    if let Some(value) = non_empty(dcc_name.as_deref()) {
-        sql.push_str(" AND dcc_name = ?");
-        values.push(Box::new(value.to_owned()));
-    }
-    if let Some(value) = non_empty(session_id.as_deref()) {
-        sql.push_str(" AND session_id = ?");
-        values.push(Box::new(value.to_owned()));
-    }
-    if let Some(value) = non_empty(key_prefix.as_deref()) {
-        sql.push_str(r" AND key LIKE ? ESCAPE '\'");
-        values.push(Box::new(sqlite_like_prefix(value)));
-    }
-    let refs: Vec<&dyn ToSql> = values.iter().map(|value| value.as_ref()).collect();
-    conn.execute(&sql, params_from_iter(refs))
-}
-
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
-}
-
-fn sqlite_like_prefix(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 1);
-    for ch in value.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out.push('%');
-    out
 }
 
 #[cfg(all(test, feature = "gateway-admin-sqlite"))]
 mod tests {
     use super::*;
+    use crate::domain::gateway_admin_audit::GatewayAdminAuditPersistedJson;
+    use crate::domain::gateway_admin_deregistered::GatewayDeregisteredInstanceJson;
+    use crate::infra::gateway_admin_writer::prune_old_rows;
+    use std::time::UNIX_EPOCH;
     use tempfile::tempdir;
 
     #[test]
@@ -1030,6 +712,8 @@ mod tests {
                 "saved_tokens": 12,
             })),
             llm_usage: None,
+            payload_input_tokens: Some(15),
+            payload_output_tokens: Some(25),
         };
         lane.try_persist_audit_json(&serde_json::to_string(&row).unwrap());
         drop(lane);
