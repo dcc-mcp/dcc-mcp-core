@@ -1682,9 +1682,7 @@
           "defer-loading": false,
           "source_file": "scripts/create_extension.py",
           "next-tools": {
-            "on-success": [
-              "dcc_mcp_skills_creator__validate_skill_dir"
-            ],
+            "on-success": [],
             "on-failure": [
               "dcc_diagnostics__audit_log"
             ]
@@ -5051,7 +5049,7 @@
           "source_file": "scripts/make_comparison_sheet.py",
           "next-tools": {
             "on-success": [
-              "image_stats"
+              "verification__image_stats"
             ],
             "on-failure": []
           },
