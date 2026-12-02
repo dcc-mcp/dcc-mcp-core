@@ -353,6 +353,7 @@ jobs:
           echo "Pending release PR #$pr_number on $head_ref; refreshing its pins as well."
 
           git fetch --no-tags origin "refs/heads/$head_ref"
+          fetched_sha="$(git rev-parse FETCH_HEAD)"
           # Use the main-branch guard even if the release branch predates this fix.
           cp scripts/ci/uv_lock_refresh.py /tmp/uv_lock_refresh.py
           git checkout --detach FETCH_HEAD
@@ -395,14 +396,11 @@ jobs:
           git add uv.lock
           git commit --no-verify -m "$release_title"
 
-          # The branch belongs to release-please, which force-pushes it whenever
-          # it rebuilds the PR, so the lease is taken against the live remote
-          # head instead of the fetched one.
-          lease=()
-          remote_sha="$(git ls-remote origin "refs/heads/$head_ref" | awk 'NR==1 {print $1}')"
-          if [ -n "$remote_sha" ]; then
-            lease=("--force-with-lease=refs/heads/${head_ref}:${remote_sha}")
-          fi
+          # This commit was built from the fetched head. Never lease against a
+          # newer remote head: doing so would overwrite release-please updates
+          # that arrived while the lock was being resolved. A concurrent change
+          # must fail closed and be retried from a fresh fetch.
+          lease=("--force-with-lease=refs/heads/${head_ref}:${fetched_sha}")
 
           credential_file="$(mktemp)"
           trap 'rm -f "$credential_file"' EXIT
