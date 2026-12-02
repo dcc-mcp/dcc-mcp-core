@@ -54,6 +54,8 @@ struct DayAggregate {
     calls_failed: u64,
     tokens_input: u64,
     tokens_output: u64,
+    tokens_response_original: u64,
+    tokens_response_returned: u64,
     tokens_saved: u64,
     llm_prompt: u64,
     llm_completion: u64,
@@ -61,8 +63,8 @@ struct DayAggregate {
     duration_ms_sum: u64,
     duration_ms_min: u64,
     duration_ms_max: u64,
-    instance_ids: Vec<String>,
-    agent_ids: Vec<String>,
+    instance_ids: HashSet<String>,
+    agent_ids: HashSet<String>,
 }
 
 impl DayAggregate {
@@ -76,6 +78,8 @@ impl DayAggregate {
             calls_failed: 0,
             tokens_input: 0,
             tokens_output: 0,
+            tokens_response_original: 0,
+            tokens_response_returned: 0,
             tokens_saved: 0,
             llm_prompt: 0,
             llm_completion: 0,
@@ -83,16 +87,19 @@ impl DayAggregate {
             duration_ms_sum: 0,
             duration_ms_min: u64::MAX,
             duration_ms_max: 0,
-            instance_ids: Vec::new(),
-            agent_ids: Vec::new(),
+            instance_ids: HashSet::new(),
+            agent_ids: HashSet::new(),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ingest(
         &mut self,
         success: bool,
         duration_ms: Option<u64>,
         tokens: &TokenTelemetry,
+        payload_input_tokens: Option<u64>,
+        payload_output_tokens: Option<u64>,
         llm: Option<&LlmUsage>,
         instance_id: Option<&str>,
         agent_id: Option<&str>,
@@ -108,8 +115,10 @@ impl DayAggregate {
         self.duration_ms_sum += duration_ms;
         self.duration_ms_min = self.duration_ms_min.min(duration_ms);
         self.duration_ms_max = self.duration_ms_max.max(duration_ms);
-        self.tokens_input += tokens.original_tokens as u64;
-        self.tokens_output += tokens.returned_tokens as u64;
+        self.tokens_input += payload_input_tokens.unwrap_or(0);
+        self.tokens_output += payload_output_tokens.unwrap_or(tokens.returned_tokens as u64);
+        self.tokens_response_original += tokens.original_tokens as u64;
+        self.tokens_response_returned += tokens.returned_tokens as u64;
         self.tokens_saved += tokens.saved_tokens as u64;
 
         if let Some(llm) = llm {
@@ -131,12 +140,11 @@ impl DayAggregate {
     }
 }
 
-fn push_unique(values: &mut Vec<String>, candidate: Option<&str>) {
+fn push_unique(values: &mut HashSet<String>, candidate: Option<&str>) {
     if let Some(candidate) = candidate
         && !candidate.is_empty()
-        && !values.iter().any(|value| value == candidate)
     {
-        values.push(candidate.to_string());
+        values.insert(candidate.to_string());
     }
 }
 
@@ -215,6 +223,8 @@ fn aggregate_audits(
             audit.success,
             audit.duration_ms,
             audit.token_accounting.as_ref().unwrap_or(&default_tokens),
+            audit.payload_input_tokens,
+            audit.payload_output_tokens,
             audit.llm_usage.as_ref(),
             audit.instance_id.as_deref(),
             audit.agent_id.as_deref(),
@@ -236,6 +246,8 @@ fn merge_daily(
         entry.calls_failed += aggregate.calls_failed;
         entry.tokens_input += aggregate.tokens_input;
         entry.tokens_output += aggregate.tokens_output;
+        entry.tokens_response_original += aggregate.tokens_response_original;
+        entry.tokens_response_returned += aggregate.tokens_response_returned;
         entry.tokens_saved += aggregate.tokens_saved;
         entry.llm_prompt += aggregate.llm_prompt;
         entry.llm_completion += aggregate.llm_completion;
@@ -257,6 +269,8 @@ struct HeatmapCell {
     failures: u64,
     avg_duration_ms: f64,
     tokens_total: u64,
+    llm_tokens_total: u64,
+    tokens_saved: u64,
 }
 
 fn compute_heatmap(audits: &[AdminAuditRecord]) -> Vec<HeatmapCell> {
@@ -276,6 +290,8 @@ fn compute_heatmap(audits: &[AdminAuditRecord]) -> Vec<HeatmapCell> {
             failures: 0,
             avg_duration_ms: 0.0,
             tokens_total: 0,
+            llm_tokens_total: 0,
+            tokens_saved: 0,
         });
         cell.calls += 1;
         if !audit.success {
@@ -284,12 +300,28 @@ fn compute_heatmap(audits: &[AdminAuditRecord]) -> Vec<HeatmapCell> {
         let duration_ms = audit.duration_ms.unwrap_or(0) as f64;
         cell.avg_duration_ms =
             (cell.avg_duration_ms * (cell.calls - 1) as f64 + duration_ms) / cell.calls as f64;
+        let payload_input = audit.payload_input_tokens.unwrap_or(0);
+        let payload_output = audit.payload_output_tokens.unwrap_or_else(|| {
+            audit
+                .token_accounting
+                .as_ref()
+                .map_or(0, |t| t.returned_tokens as u64)
+        });
+        let payload_tokens = payload_input + payload_output;
         if let Some(tokens) = &audit.token_accounting {
-            cell.tokens_total += tokens.original_tokens as u64 + tokens.returned_tokens as u64;
+            cell.tokens_saved += tokens.saved_tokens as u64;
         }
-        if let Some(llm) = &audit.llm_usage {
-            cell.tokens_total += llm.total_tokens.unwrap_or(0);
-        }
+        let llm_tokens = audit
+            .llm_usage
+            .as_ref()
+            .and_then(|llm| llm.total_tokens)
+            .unwrap_or(0);
+        cell.llm_tokens_total += llm_tokens;
+        cell.tokens_total += if payload_tokens > 0 {
+            payload_tokens
+        } else {
+            llm_tokens
+        };
     }
     let mut result: Vec<_> = cells.into_values().collect();
     result.sort_by(|left, right| {
@@ -354,6 +386,8 @@ pub fn analytics_overview_payload(
     let total_failed: u64 = daily.iter().map(|day| day.calls_failed).sum();
     let total_input: u64 = daily.iter().map(|day| day.tokens_input).sum();
     let total_output: u64 = daily.iter().map(|day| day.tokens_output).sum();
+    let total_response_original: u64 = daily.iter().map(|day| day.tokens_response_original).sum();
+    let total_response_returned: u64 = daily.iter().map(|day| day.tokens_response_returned).sum();
     let total_saved: u64 = daily.iter().map(|day| day.tokens_saved).sum();
     let total_llm: u64 = daily.iter().map(|day| day.llm_total).sum();
     let total_duration_ms: u64 = daily.iter().map(|day| day.duration_ms_sum).sum();
@@ -386,6 +420,8 @@ pub fn analytics_overview_payload(
             "success_rate_pct": format_2dp(if total_calls > 0 { (total_calls - total_failed) as f64 / total_calls as f64 * 100.0 } else { 100.0 }),
             "tokens_input_total": total_input,
             "tokens_output_total": total_output,
+            "tokens_response_original": total_response_original,
+            "tokens_response_returned": total_response_returned,
             "tokens_response_saved": total_saved,
             "tokens_total": total_input + total_output,
             "llm_tokens_total": total_llm,
@@ -505,17 +541,17 @@ pub fn analytics_csv_export(audits: &[AdminAuditRecord]) -> String {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
-        let (tokens_input, tokens_output, tokens_saved) = audit
+        let tokens_input = audit.payload_input_tokens.unwrap_or(0);
+        let tokens_output = audit.payload_output_tokens.unwrap_or_else(|| {
+            audit
+                .token_accounting
+                .as_ref()
+                .map_or(0, |tokens| tokens.returned_tokens as u64)
+        });
+        let tokens_saved = audit
             .token_accounting
             .as_ref()
-            .map(|tokens| {
-                (
-                    tokens.original_tokens as u64,
-                    tokens.returned_tokens as u64,
-                    tokens.saved_tokens as u64,
-                )
-            })
-            .unwrap_or_default();
+            .map_or(0, |tokens| tokens.saved_tokens as u64);
         let (llm_prompt, llm_completion, llm_total) = audit
             .llm_usage
             .as_ref()
@@ -620,6 +656,8 @@ mod tests {
             script_execution: None,
             token_accounting: None,
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         }
     }
 
@@ -658,5 +696,44 @@ mod tests {
         assert_eq!(heatmap["heatmap"][0]["calls"], 2);
         assert_eq!(heatmap["heatmap"][0]["failures"], 1);
         assert_eq!(heatmap["heatmap"][0]["hour"], 2);
+    }
+
+    #[test]
+    fn token_accounting_avoids_double_counting_compressed_responses() {
+        let timestamp = UNIX_EPOCH + Duration::from_secs(4 * 86_400 + 2 * 3_600);
+        let mut maya = audit_record("req-maya", timestamp, true);
+        maya.payload_input_tokens = Some(15);
+        maya.payload_output_tokens = Some(40);
+        maya.token_accounting = Some(TokenTelemetry::from_parts(
+            "toon", 400, 160, 100, 40, 60, 60.0,
+        ));
+        maya.llm_usage = Some(LlmUsage {
+            prompt_tokens: Some(300),
+            completion_tokens: Some(120),
+            total_tokens: Some(420),
+            model: Some("test-model".to_string()),
+        });
+
+        let mut blender = audit_record("req-blender", timestamp, true);
+        blender.dcc_type = Some("blender".to_string());
+        blender.action = "blender.render".to_string();
+        blender.token_accounting = Some(TokenTelemetry::from_parts(
+            "toon", 400, 160, 100, 40, 60, 60.0,
+        ));
+
+        let audits = [maya, blender];
+        let overview = analytics_overview_payload(&audits, "7d", timestamp);
+        assert_eq!(overview["kpi"]["tokens_input_total"], 15);
+        assert_eq!(overview["kpi"]["tokens_output_total"], 80);
+        assert_eq!(overview["kpi"]["tokens_total"], 95);
+        assert_eq!(overview["kpi"]["tokens_response_original"], 200);
+        assert_eq!(overview["kpi"]["tokens_response_returned"], 80);
+        assert_eq!(overview["kpi"]["tokens_response_saved"], 120);
+        assert_eq!(overview["kpi"]["llm_tokens_total"], 420);
+
+        let heatmap = analytics_heatmap_payload(&audits, "7d");
+        assert_eq!(heatmap["heatmap"][0]["tokens_total"], 95);
+        assert_eq!(heatmap["heatmap"][0]["llm_tokens_total"], 420);
+        assert_eq!(heatmap["heatmap"][0]["tokens_saved"], 120);
     }
 }

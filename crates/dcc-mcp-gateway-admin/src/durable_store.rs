@@ -77,6 +77,10 @@ struct PersistedAuditRecord {
     token_accounting: Option<TokenTelemetry>,
     #[serde(default)]
     llm_usage: Option<LlmUsage>,
+    #[serde(default)]
+    payload_input_tokens: Option<u64>,
+    #[serde(default)]
+    payload_output_tokens: Option<u64>,
 }
 
 impl DurableAuditStore {
@@ -247,6 +251,8 @@ impl From<&AdminAuditRecord> for PersistedAuditRecord {
             script_execution: record.script_execution.clone(),
             token_accounting: record.token_accounting.clone(),
             llm_usage: record.llm_usage.clone(),
+            payload_input_tokens: record.payload_input_tokens,
+            payload_output_tokens: record.payload_output_tokens,
         }
     }
 }
@@ -284,6 +290,8 @@ impl From<PersistedAuditRecord> for AdminAuditRecord {
             script_execution: record.script_execution,
             token_accounting: record.token_accounting,
             llm_usage: record.llm_usage,
+            payload_input_tokens: record.payload_input_tokens,
+            payload_output_tokens: record.payload_output_tokens,
         }
     }
 }
@@ -325,6 +333,8 @@ mod tests {
             script_execution: None,
             token_accounting: None,
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         }
     }
 

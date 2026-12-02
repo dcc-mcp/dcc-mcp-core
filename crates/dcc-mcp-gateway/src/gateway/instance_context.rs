@@ -1,32 +1,17 @@
 //! Live context for one or more gateway instances.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sysinfo::{Pid, ProcessesToUpdate, System};
 use uuid::Uuid;
 
 use super::capability_service::ensure_safe_backend_target;
 use super::http_registration::entry_mcp_url;
+pub(crate) use super::metrics_sampler::{MachineMetrics, ProcessMetrics};
 use super::state::GatewayState;
 use dcc_mcp_transport::discovery::types::ServiceEntry;
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ProcessMetrics {
-    pub cpu_percent: Option<f32>,
-    pub memory_bytes: Option<u64>,
-    pub virtual_memory_bytes: Option<u64>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct MachineMetrics {
-    pub cpu_percent: f32,
-    pub total_memory_bytes: u64,
-    pub used_memory_bytes: u64,
-    pub available_memory_bytes: u64,
-    pub total_swap_bytes: u64,
-    pub used_swap_bytes: u64,
-}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct InstanceContext {
@@ -171,6 +156,16 @@ pub(crate) fn skills_json(context: &InstanceContext) -> Value {
     })
 }
 
+const BACKEND_CONTEXT_CACHE_TTL: Duration = Duration::from_secs(2);
+const BACKEND_CONTEXT_CACHE_CAP: usize = 256;
+type BackendContextCacheEntry = (Instant, Result<Value, String>);
+type BackendContextCache = Mutex<HashMap<(Uuid, String), BackendContextCacheEntry>>;
+
+fn backend_context_cache() -> &'static BackendContextCache {
+    static CACHE: OnceLock<BackendContextCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 async fn fetch_backend_context(
     gs: &GatewayState,
     entry: ServiceEntry,
@@ -182,53 +177,46 @@ async fn fetch_backend_context(
         let base = path.strip_suffix("/mcp").unwrap_or(path);
         url.set_path(&format!("{base}/v1/context"));
         url.set_query(None);
-        let response = gs
-            .http_client
-            .get(url)
-            .timeout(gs.backend_timeout.min(std::time::Duration::from_secs(2)))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?;
-        response.json::<Value>().await.map_err(|e| e.to_string())
+
+        let cache_key = (entry.instance_id, url.as_str().to_string());
+        if let Ok(cache) = backend_context_cache().lock()
+            && let Some((cached_at, cached)) = cache.get(&cache_key)
+            && cached_at.elapsed() < BACKEND_CONTEXT_CACHE_TTL
+        {
+            return cached.clone();
+        }
+
+        let outcome = async {
+            let response = gs
+                .http_client
+                .get(url)
+                .timeout(gs.backend_timeout.min(std::time::Duration::from_secs(2)))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+                .error_for_status()
+                .map_err(|e| e.to_string())?;
+            response.json::<Value>().await.map_err(|e| e.to_string())
+        }
+        .await;
+
+        if let Ok(mut cache) = backend_context_cache().lock() {
+            if cache.len() >= BACKEND_CONTEXT_CACHE_CAP {
+                cache.retain(|_, (ts, _)| ts.elapsed() < BACKEND_CONTEXT_CACHE_TTL);
+                if cache.len() >= BACKEND_CONTEXT_CACHE_CAP {
+                    cache.clear();
+                }
+            }
+            cache.insert(cache_key, (Instant::now(), outcome.clone()));
+        }
+        outcome
     }
     .await;
     (entry, result)
 }
 
 fn sample_metrics(pids: Vec<u32>) -> (HashMap<u32, ProcessMetrics>, MachineMetrics) {
-    let sysinfo_pids: Vec<Pid> = pids.iter().copied().map(Pid::from_u32).collect();
-    let mut system = System::new_all();
-    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
-    system.refresh_cpu_usage();
-    system.refresh_memory();
-    system.refresh_processes(ProcessesToUpdate::Some(&sysinfo_pids), true);
-
-    let processes = pids
-        .into_iter()
-        .filter_map(|pid| {
-            system.process(Pid::from_u32(pid)).map(|process| {
-                (
-                    pid,
-                    ProcessMetrics {
-                        cpu_percent: Some(process.cpu_usage()),
-                        memory_bytes: Some(process.memory()),
-                        virtual_memory_bytes: Some(process.virtual_memory()),
-                    },
-                )
-            })
-        })
-        .collect();
-    let machine = MachineMetrics {
-        cpu_percent: system.global_cpu_usage(),
-        total_memory_bytes: system.total_memory(),
-        used_memory_bytes: system.used_memory(),
-        available_memory_bytes: system.available_memory(),
-        total_swap_bytes: system.total_swap(),
-        used_swap_bytes: system.used_swap(),
-    };
-    (processes, machine)
+    super::metrics_sampler::sample(&pids)
 }
 
 #[cfg(test)]

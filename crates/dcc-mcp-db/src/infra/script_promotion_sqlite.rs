@@ -518,6 +518,8 @@ mod tests {
                 })),
                 token_accounting: None,
                 llm_usage: None,
+                payload_input_tokens: None,
+                payload_output_tokens: None,
             };
             lane.try_persist_audit_json(&serde_json::to_string(&audit).unwrap());
             let bump = ScriptPromotionBumpJson {

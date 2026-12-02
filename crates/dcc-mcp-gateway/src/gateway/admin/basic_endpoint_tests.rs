@@ -178,6 +178,85 @@ mod endpoint_contracts {
     }
 
     #[tokio::test]
+    async fn test_admin_ui_etag_and_not_modified() {
+        let app = admin_router();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .expect("admin HTML response must include ETag")
+            .to_string();
+
+        let cached = app
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .header("if-none-match", etag)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        let bytes = to_bytes(cached.into_body(), 1024).await.unwrap();
+        assert!(bytes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_admin_and_debug_routes_enforce_gateway_body_limit() {
+        let mut gateway = make_gateway_state();
+        let mut limits = gateway.ingress.limits().clone();
+        limits.body_max_bytes = 64;
+        gateway.ingress = Arc::new(crate::gateway::http_limits::GatewayIngressState::new(
+            limits,
+        ));
+        let router = gateway_router_with_admin(gateway);
+
+        let oversized = "x".repeat(256);
+        let admin_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/api/skill-paths")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(format!(
+                        r#"{{"path":"{oversized}"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(admin_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let debug_resp = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/experiments")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(format!(
+                        r#"{{"name":"{oversized}"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(debug_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
     async fn test_admin_html_has_title() {
         let (_, _, html) = body_html(admin_router(), "/").await;
         assert!(

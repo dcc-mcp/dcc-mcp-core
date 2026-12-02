@@ -4,12 +4,18 @@ import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { useQuery } from '@tanstack/react-query';
 import { apiJson } from '../../admin-ui-core';
+import {
+  LIVE_POLL_INTERVAL_MS,
+  PANEL_POLL_INTERVAL_MS,
+  adminKeys,
+  useHealthQuery,
+  useReliabilityQuery,
+  useStatsQuery,
+} from '../../hooks/queries';
 import type { Translator } from '../../admin-types';
-import type { HealthPayload, InstanceRow, StatsPayload, SkillPayload, ReliabilityPayload } from '../../admin-types';
+import type { InstanceRow, SkillPayload } from '../../admin-types';
 import type { ReliabilityTab } from '../../navigation';
 import './reliability.css';
-
-const POLL_INTERVAL_MS = 5_000;
 
 type ArtifactsPayload = {
   total?: number;
@@ -78,47 +84,32 @@ export function ReliabilityPanel({
   onTabChange: (tab: ReliabilityTab) => void;
   t: Translator;
 }) {
-  const healthQuery = useQuery({
-    queryKey: ['admin', 'health'],
-    queryFn: () => apiJson<HealthPayload>(`/health`),
-    enabled: active,
-    refetchInterval: active ? POLL_INTERVAL_MS : false,
-  });
+  const healthQuery = useHealthQuery(active);
 
   const instancesQuery = useQuery({
-    queryKey: ['admin', 'instances'],
+    queryKey: adminKeys.instances(),
     queryFn: () => apiJson<InstancesPayload>(`/instances`),
     select: (payload) => payload.instances ?? [],
     enabled: active,
-    refetchInterval: active ? POLL_INTERVAL_MS : false,
+    refetchInterval: active ? LIVE_POLL_INTERVAL_MS : false,
   });
 
   const skillsQuery = useQuery({
-    queryKey: ['admin', 'skills'],
+    queryKey: adminKeys.skills(),
     queryFn: () => apiJson<SkillPayload>(`/skills`),
     enabled: active,
-    refetchInterval: active ? POLL_INTERVAL_MS : false,
+    refetchInterval: active ? PANEL_POLL_INTERVAL_MS : false,
   });
 
-  const statsQuery = useQuery({
-    queryKey: ['admin', 'stats', '24h'],
-    queryFn: () => apiJson<StatsPayload>(`/stats?range=24h`),
-    enabled: active,
-    refetchInterval: active ? POLL_INTERVAL_MS : false,
-  });
+  const statsQuery = useStatsQuery(active, '24h');
 
-  const reliabilityQuery = useQuery({
-    queryKey: ['admin', 'reliability'],
-    queryFn: () => apiJson<ReliabilityPayload>(`/reliability`),
-    enabled: active,
-    refetchInterval: active ? POLL_INTERVAL_MS : false,
-  });
+  const reliabilityQuery = useReliabilityQuery(active);
 
   const artifactsQuery = useQuery({
-    queryKey: ['admin', 'artifacts'],
+    queryKey: adminKeys.artifacts(20),
     queryFn: () => apiJson<ArtifactsPayload>(`/artifacts?limit=20`),
     enabled: active,
-    refetchInterval: active ? POLL_INTERVAL_MS : false,
+    refetchInterval: active ? PANEL_POLL_INTERVAL_MS : false,
   });
 
   const error = healthQuery.error
@@ -169,16 +160,22 @@ export function ReliabilityPanel({
   const circuitsOpen = health?.circuits?.circuits_open ?? 0;
   const circuitsTone = toneForCircuits(circuitsOpen, circuitsTracked);
 
-  const instancesReady = instances.filter((i) => i.status === 'ready').length;
-  const instancesTotal = instances.length;
+  const instancesReady = instancesQuery.data
+    ? instances.filter((i) => i.status === 'ready').length
+    : (reliability?.capability_funnel?.instances_ready ?? 0);
+  const instancesTotal = instancesQuery.data
+    ? instances.length
+    : (reliability?.capability_funnel?.instances_total ?? 0);
   const instancesTone = toneForRatio(instancesReady, instancesTotal);
 
-  const skillsLoaded = skills?.loaded ?? 0;
-  const skillsTotal = (skills?.loaded ?? 0) + (skills?.unloaded ?? 0);
+  const skillsLoaded = skills?.loaded ?? reliability?.capability_funnel?.skills_loaded ?? 0;
+  const skillsTotal = skills
+    ? (skills.loaded ?? 0) + (skills.unloaded ?? 0)
+    : (reliability?.capability_funnel?.skills_total ?? 0);
   const skillsTone = toneForRatio(skillsLoaded, skillsTotal);
 
-  const toolsRegistered = skills?.action_count ?? 0;
-  const resourcesExposed = instancesTotal > 0 ? instancesTotal : 0; // approximate
+  const toolsRegistered = skills?.action_count ?? reliability?.capability_funnel?.tools_registered ?? 0;
+  const resourcesExposed = reliability?.capability_funnel?.resources_exposed ?? instancesTotal;
 
   // Stability data comes from /api/reliability.
   const crashes24h = reliability?.stability?.crashes_24h ?? 0;

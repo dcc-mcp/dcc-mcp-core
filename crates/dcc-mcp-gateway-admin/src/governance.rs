@@ -363,6 +363,8 @@ mod tests {
             script_execution: None,
             token_accounting: None,
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         }
     }
 

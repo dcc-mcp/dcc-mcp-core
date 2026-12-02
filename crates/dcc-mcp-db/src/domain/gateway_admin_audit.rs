@@ -56,4 +56,8 @@ pub struct GatewayAdminAuditPersistedJson {
     pub token_accounting: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_usage: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_output_tokens: Option<u64>,
 }

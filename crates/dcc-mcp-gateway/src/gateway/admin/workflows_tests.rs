@@ -378,6 +378,8 @@ async fn test_admin_workflows_group_steps_and_quality_signals() {
         script_execution: None,
         token_accounting: None,
         llm_usage: None,
+        payload_input_tokens: None,
+        payload_output_tokens: None,
     }]));
 
     let state = AdminState::new(gs)
@@ -570,6 +572,8 @@ async fn test_admin_tasks_and_debug_bundle_from_trace() {
             script_execution: None,
             token_accounting: Some(token_telemetry("toon", 100, 40)),
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         }]));
     let state = AdminState::new(gateway)
         .with_audit_log(audit_log)

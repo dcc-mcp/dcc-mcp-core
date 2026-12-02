@@ -430,11 +430,15 @@ pub async fn handle_admin_deregistered(
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(100)
         .clamp(1, 100);
-    let rows = s
-        .admin_sqlite_lane
-        .as_ref()
-        .map(|lane| lane.reader().list_deregistered_instances(limit))
-        .unwrap_or_default();
+    let rows = match &s.admin_sqlite_lane {
+        Some(lane) => {
+            let reader = lane.reader();
+            tokio::task::spawn_blocking(move || reader.list_deregistered_instances(limit))
+                .await
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
 
     Json(json!({
         "total": rows.len(),
@@ -729,8 +733,12 @@ pub async fn handle_admin_calls(
     let limit = params.limit(200, 1_000);
     let mut by_rid: HashMap<String, Value> = HashMap::new();
     if let Some(ref lane) = s.admin_sqlite_lane {
-        let r = lane.reader();
-        for rec in r.list_audits_recent(limit.saturating_mul(4).max(500)) {
+        let reader = lane.reader();
+        let fetch_limit = limit.saturating_mul(4).max(500);
+        let recs = tokio::task::spawn_blocking(move || reader.list_audits_recent(fetch_limit))
+            .await
+            .unwrap_or_default();
+        for rec in recs {
             by_rid.insert(
                 rec.request_id.clone(),
                 admin_audit_row_json(&rec, links.clone()),
@@ -873,8 +881,12 @@ pub async fn handle_admin_traces(
     let limit = params.limit(200, 500);
     let mut by_id: HashMap<String, DispatchTrace> = HashMap::new();
     if let Some(ref lane) = s.admin_sqlite_lane {
-        let r = lane.reader();
-        for t in r.list_traces_since(None, limit.saturating_mul(4).max(500)) {
+        let reader = lane.reader();
+        let fetch_limit = limit.saturating_mul(4).max(500);
+        let rows = tokio::task::spawn_blocking(move || reader.list_traces_since(None, fetch_limit))
+            .await
+            .unwrap_or_default();
+        for t in rows {
             by_id.insert(t.request_id.clone(), t);
         }
     }
@@ -923,8 +935,11 @@ pub async fn handle_admin_trace_detail(
         return debug_response(&headers, &params, StatusCode::OK, payload, Some(compact));
     }
     if let Some(ref lane) = s.admin_sqlite_lane {
-        let r = lane.reader();
-        if let Some(trace) = r.get_trace(&request_id) {
+        let reader = lane.reader();
+        let lookup = request_id.clone();
+        if let Ok(Some(trace)) =
+            tokio::task::spawn_blocking(move || reader.get_trace(&lookup)).await
+        {
             let payload = trace_detail_json(&trace, Some(links.request_links(&request_id)));
             let compact = dcc_mcp_gateway_admin::compact_trace_detail_payload(&payload);
             return debug_response(&headers, &params, StatusCode::OK, payload, Some(compact));
@@ -1088,7 +1103,13 @@ pub async fn handle_admin_stats(
 
     match &s.stats {
         Some(agg) => {
-            let stats = agg.compute_filtered(range, &filters);
+            let agg = agg.clone();
+            let filters_for_compute = filters.clone();
+            let stats = tokio::task::spawn_blocking(move || {
+                agg.compute_filtered(range, &filters_for_compute)
+            })
+            .await
+            .unwrap_or_else(|_| s.stats.as_ref().unwrap().compute_filtered(range, &filters));
             let mut root = serde_json::to_value(&stats).unwrap_or(json!({}));
             if let Some(obj) = root.as_object_mut() {
                 obj.insert("filters".to_string(), json!(filters));

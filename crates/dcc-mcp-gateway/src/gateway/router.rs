@@ -99,22 +99,13 @@ pub fn build_gateway_router_with_admin(
     let ingress = state.ingress.clone();
     let body_max_bytes = ingress.limits().body_max_bytes;
     let rate_limit_enabled = ingress.limits().rate_limit_per_minute_per_ip > 0;
-    let mut router = build_base_router(state);
-    router = router.layer(RequestBodyLimitLayer::new(body_max_bytes));
-    router = router.layer(middleware::from_fn_with_state(
-        ingress.clone(),
-        caller_attribution_middleware,
-    ));
-    if rate_limit_enabled {
-        router = router.layer(middleware::from_fn_with_state(
-            ingress,
-            rate_limit_middleware,
-        ));
-    }
+    let router = build_base_router(state);
 
     // ── #772 admin UI (opt-in feature + runtime flag) ─────────────────────
+    // Mount admin/debug routes BEFORE ingress body-limit, attribution, and
+    // rate-limit layers so admin endpoints follow the same ingress controls.
     #[cfg(feature = "admin")]
-    let router = if let Some(admin_st) = admin_state {
+    let mut router = if let Some(admin_st) = admin_state {
         let debug_router = super::admin::build_v1_debug_router(admin_st.clone());
         let admin_router = super::admin::build_admin_router(admin_st.clone());
         // nest adds the prefix; requests to e.g. `/admin/api/health` are
@@ -127,6 +118,20 @@ pub fn build_gateway_router_with_admin(
     } else {
         router
     };
+    #[cfg(not(feature = "admin"))]
+    let mut router = router;
+
+    router = router.layer(RequestBodyLimitLayer::new(body_max_bytes));
+    router = router.layer(middleware::from_fn_with_state(
+        ingress.clone(),
+        caller_attribution_middleware,
+    ));
+    if rate_limit_enabled {
+        router = router.layer(middleware::from_fn_with_state(
+            ingress,
+            rate_limit_middleware,
+        ));
+    }
 
     router.layer(TraceLayer::new_for_http()).layer(
         CorsLayer::new()

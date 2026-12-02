@@ -217,6 +217,8 @@ pub(in crate::gateway::admin) mod admin_tests {
             script_execution: None,
             token_accounting: None,
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         }
     }
 
@@ -1104,6 +1106,8 @@ filters:
                 script_execution: None,
                 token_accounting: Some(token_telemetry("toon", 100, 40)),
                 llm_usage: None,
+                payload_input_tokens: None,
+                payload_output_tokens: None,
             },
             AdminAuditRecord {
                 timestamp: std::time::SystemTime::now(),
@@ -1136,6 +1140,8 @@ filters:
                 script_execution: None,
                 token_accounting: None,
                 llm_usage: None,
+                payload_input_tokens: None,
+                payload_output_tokens: None,
             },
         ]));
         let state = AdminState::new(make_gateway_state()).with_audit_log(audit_log);
@@ -1231,6 +1237,8 @@ filters:
             script_execution: None,
             token_accounting: None,
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         }]));
         let state = AdminState::new(make_gateway_state()).with_audit_log(audit_log);
         let (_, body) = body_json(build_admin_router(state), "/api/calls").await;
@@ -1527,6 +1535,8 @@ filters:
             script_execution: None,
             token_accounting: None,
             llm_usage: None,
+            payload_input_tokens: None,
+            payload_output_tokens: None,
         }]));
         let traces = Arc::new(TraceLog::new(10));
         traces.push(DispatchTrace {

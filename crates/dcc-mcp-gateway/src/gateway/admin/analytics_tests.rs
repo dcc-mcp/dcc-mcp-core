@@ -180,6 +180,8 @@ fn analytics_audit_record(
         script_execution: None,
         token_accounting: Some(token_telemetry("json", 100, 40)),
         llm_usage: None,
+        payload_input_tokens: Some(12),
+        payload_output_tokens: Some(40),
     }
 }
 
@@ -280,4 +282,46 @@ async fn test_v1_debug_analytics_export_mirrors_admin_export() {
     );
     assert!(body.starts_with("request_id,timestamp,action,dcc_type"));
     assert!(body.contains("analytics-v1-csv-1"));
+}
+
+#[tokio::test]
+async fn test_admin_analytics_avoids_token_double_counting_across_dccs() {
+    let mut maya = analytics_audit_record(
+        "analytics-maya-1",
+        "maya.inst-a.scene__info",
+        Some("inst-a"),
+        Some("agent-a"),
+        true,
+    );
+    maya.token_accounting = Some(token_telemetry("toon", 100, 40));
+
+    let mut houdini = analytics_audit_record(
+        "analytics-houdini-1",
+        "houdini.inst-b.cook_node",
+        Some("inst-b"),
+        Some("agent-a"),
+        true,
+    );
+    houdini.dcc_type = Some("houdini".to_string());
+    houdini.payload_input_tokens = Some(8);
+    houdini.payload_output_tokens = Some(40);
+    houdini.token_accounting = Some(token_telemetry("toon", 100, 40));
+
+    let audit: AuditLog = Mutex::new(vec![maya, houdini]);
+    let state = AdminState::new(make_gateway_state()).with_audit_log(Arc::new(audit));
+    let router = build_admin_router(state);
+
+    let (status, overview) = body_json(router.clone(), "/api/analytics/overview?range=7d").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overview["kpi"]["tokens_input_total"], 20);
+    assert_eq!(overview["kpi"]["tokens_output_total"], 80);
+    assert_eq!(overview["kpi"]["tokens_total"], 100);
+    assert_eq!(overview["kpi"]["tokens_response_original"], 200);
+    assert_eq!(overview["kpi"]["tokens_response_returned"], 80);
+    assert_eq!(overview["kpi"]["tokens_response_saved"], 120);
+
+    let (hm_status, heatmap) = body_json(router, "/api/analytics/heatmap?range=7d").await;
+    assert_eq!(hm_status, StatusCode::OK);
+    assert_eq!(heatmap["heatmap"][0]["tokens_total"], 100);
+    assert_eq!(heatmap["heatmap"][0]["tokens_saved"], 120);
 }

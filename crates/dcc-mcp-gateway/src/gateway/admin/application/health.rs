@@ -1,18 +1,21 @@
 //! Admin health and reliability endpoints.
 
+use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use dcc_mcp_gateway_admin::gateway_health_payload;
+use dcc_mcp_gateway_admin::{StatsRange, gateway_health_payload};
 use futures::future::join_all;
 use serde_json::{Value, json};
 
 use crate::gateway::GatewayPolicy;
 use crate::gateway::admin::state::AdminState;
 use crate::gateway::backend_client::health_url_from_mcp_url;
+use crate::gateway::capability::is_backend_job_tool;
 use crate::gateway::capability_service::{is_public_ip, safe_discovery_target};
 use crate::gateway::http_registration::{SOURCE_HTTP, entry_mcp_url, entry_registry_source};
 use crate::gateway::response_codec::{
@@ -20,11 +23,27 @@ use crate::gateway::response_codec::{
 };
 use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry};
 
+fn no_redirect_probe_client(fallback: &reqwest::Client) -> reqwest::Client {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok()
+        })
+        .clone()
+        .unwrap_or_else(|| fallback.clone())
+}
+
 /// `GET /admin/api/health` — service health summary.
 pub async fn handle_admin_health(State(s): State<AdminState>) -> impl IntoResponse {
     let registry = s.gateway.registry.clone();
-    let all = s.gateway.all_instances_async().await;
-    let live = s.gateway.live_instances_async().await;
+    let (all, live, gateway_sentinels_res) = tokio::join!(
+        s.gateway.all_instances_async(),
+        s.gateway.live_instances_async(),
+        registry.list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string()),
+    );
     let live_eligibility = classify_health_entries(&s.gateway.policy, live);
     let all_eligibility = classify_health_entries(&s.gateway.policy, all);
     let ready = live_eligibility.eligible.len();
@@ -32,10 +51,7 @@ pub async fn handle_admin_health(State(s): State<AdminState>) -> impl IntoRespon
     let rejected = all_eligibility.rejected;
     let job_persistence =
         collect_job_persistence_health(&s.gateway, &live_eligibility.eligible).await;
-    let gateway_sentinels = registry
-        .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
-        .await
-        .unwrap_or_default();
+    let gateway_sentinels = gateway_sentinels_res.unwrap_or_default();
     let uptime_secs = s.started_at.elapsed().unwrap_or_default().as_secs();
 
     let status = if ready > 0 || (total == 0 && rejected == 0) {
@@ -94,10 +110,7 @@ async fn collect_job_persistence_health(
     let timeout = gateway
         .backend_timeout
         .min(std::time::Duration::from_secs(2));
-    let probe_client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_else(|_| gateway.http_client.clone());
+    let probe_client = no_redirect_probe_client(&gateway.http_client);
     let reports = join_all(entries.iter().filter(|entry| entry.port != 0).map(|entry| {
         let client = probe_client.clone();
         let url = health_probe_url(entry);
@@ -426,11 +439,7 @@ fn gateway_sentinel_json(entry: &ServiceEntry) -> Value {
 }
 
 pub(crate) fn gateway_self_rss_bytes() -> Option<u64> {
-    use sysinfo::{Pid, ProcessesToUpdate, System};
-    let mut sys = System::new();
-    let pid = Pid::from_u32(std::process::id());
-    sys.refresh_processes(ProcessesToUpdate::Some(std::slice::from_ref(&pid)), true);
-    sys.process(pid).map(|p| p.memory())
+    crate::gateway::metrics_sampler::self_rss_bytes()
 }
 
 /// `GET /admin/api/reliability` — reliability & stability summary.
@@ -440,17 +449,17 @@ pub(crate) fn gateway_self_rss_bytes() -> Option<u64> {
 /// payload for the admin UI Reliability panel.
 pub async fn handle_admin_reliability(State(s): State<AdminState>) -> impl IntoResponse {
     let registry = s.gateway.registry.clone();
-    let all = s.gateway.all_instances_async().await;
-    let live = s.gateway.live_instances_async().await;
+    let (all, live, gateway_sentinels_res) = tokio::join!(
+        s.gateway.all_instances_async(),
+        s.gateway.live_instances_async(),
+        registry.list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string()),
+    );
     let live_eligibility = classify_health_entries(&s.gateway.policy, live);
     let all_eligibility = classify_health_entries(&s.gateway.policy, all);
     let ready = live_eligibility.eligible.len();
     let total = all_eligibility.eligible.len();
     let rejected = all_eligibility.rejected;
-    let gateway_sentinels = registry
-        .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
-        .await
-        .unwrap_or_default();
+    let gateway_sentinels = gateway_sentinels_res.unwrap_or_default();
 
     let uptime_secs = s.started_at.elapsed().unwrap_or_default().as_secs();
     let status = if ready > 0 || (total == 0 && rejected == 0) {
@@ -463,64 +472,71 @@ pub async fn handle_admin_reliability(State(s): State<AdminState>) -> impl IntoR
     let circuits = s.gateway.resilience.circuits().snapshot_json();
     let rss_bytes = gateway_self_rss_bytes();
 
-    // Stability: query sessions table for crash/reconnect/recovery counts
-    // in the last 24 hours.
-    let (crashes_24h, reconnects_24h, recoveries_24h) = if let Some(ref lane) = s.admin_sqlite_lane
+    // Capability funnel derived from live capability_index snapshot.
+    let records = s.gateway.capability_index.snapshot().records;
+    let tools_registered = records.len();
+    let mut skills_seen: HashSet<String> = HashSet::new();
+    let mut skills_loaded_set: HashSet<String> = HashSet::new();
+    for record in records
+        .iter()
+        .filter(|record| !is_backend_job_tool(&record.backend_tool))
     {
+        if let Some(skill) = record
+            .skill_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            skills_seen.insert(skill.to_owned());
+            if record.loaded {
+                skills_loaded_set.insert(skill.to_owned());
+            }
+        }
+    }
+    let skills_total = skills_seen.len();
+    let skills_loaded = skills_loaded_set.len();
+
+    // Stability: single SQL aggregate query offloaded to blocking pool.
+    let stability_fut = async {
+        let Some(ref lane) = s.admin_sqlite_lane else {
+            return (0_i64, 0_i64, 0_i64);
+        };
         let reader = lane.reader();
         let since_ms = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64
-            - 86_400_000; // 24 hours
-
-        // Count sessions that ended abnormally in the last 24h
-        let all_sessions = reader.list_sessions(10_000, None, None);
-        let crashes = all_sessions
-            .iter()
-            .filter(|row| {
-                let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                let ended = row.get("ended_at_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-                (status == "crashed" || status == "gpu_crashed" || status == "disconnected")
-                    && ended >= since_ms
-            })
-            .count();
-
-        // Count session_events with event_type = 'reconnect' in the last 24h
-        let reconnects = all_sessions
-            .iter()
-            .filter(|row| {
-                let session_id = row.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
-                let events = reader.list_session_events(session_id, 1000);
-                events.iter().any(|ev| {
-                    let event_type = ev.get("event_type").and_then(|v| v.as_str()).unwrap_or("");
-                    let created = ev
-                        .get("created_at_ms")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0);
-                    event_type == "reconnect" && created >= since_ms
-                })
-            })
-            .count();
-
-        // Active sessions now (recoveries)
-        let recoveries = all_sessions
-            .iter()
-            .filter(|row| {
-                let status = row.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                status == "active"
-            })
-            .count();
-
-        (crashes as i64, reconnects as i64, recoveries as i64)
-    } else {
-        (0, 0, 0)
+            - 86_400_000;
+        tokio::task::spawn_blocking(move || reader.session_stability_24h(since_ms))
+            .await
+            .unwrap_or((0, 0, 0))
     };
 
-    // Stats for success rate — derive from existing stats if available,
-    // otherwise report 100% as safe default.
-    let success_rate = 100.0_f64;
-    let p50_latency_ms = 0_i64;
+    // 24h success rate and p50 latency from StatsAggregator.
+    let stats_fut = async {
+        let Some(agg) = s.stats.clone() else {
+            return (100.0_f64, 0_i64);
+        };
+        tokio::task::spawn_blocking(move || {
+            let stats = agg.compute(StatsRange::Hour24);
+            if stats.total_calls == 0 {
+                (100.0_f64, 0_i64)
+            } else {
+                let pct = (stats.success_rate * 10_000.0).round() / 100.0;
+                (pct, stats.latency_ms.p50_ms as i64)
+            }
+        })
+        .await
+        .unwrap_or((100.0_f64, 0_i64))
+    };
+
+    let ((crashes_24h, reconnects_24h, recoveries_24h), (success_rate, p50_latency_ms)) =
+        tokio::join!(stability_fut, stats_fut);
+
+    let (sqlite_enabled, dropped_writes, queue_capacity) = match &s.admin_sqlite_lane {
+        Some(lane) => (true, lane.dropped_writes(), lane.queue_capacity()),
+        None => (false, 0, 0),
+    };
 
     (
         StatusCode::OK,
@@ -548,9 +564,9 @@ pub async fn handle_admin_reliability(State(s): State<AdminState>) -> impl IntoR
                 "instances_ready": ready,
                 "instances_total": total,
                 "instances_rejected": rejected,
-                "skills_loaded": 0,
-                "skills_total": 0,
-                "tools_registered": 0,
+                "skills_loaded": skills_loaded,
+                "skills_total": skills_total,
+                "tools_registered": tools_registered,
                 "resources_exposed": total,
             },
             "artifact_verification": {
@@ -564,6 +580,11 @@ pub async fn handle_admin_reliability(State(s): State<AdminState>) -> impl IntoR
                 "recoveries_24h": recoveries_24h,
                 "uptime_pct": success_rate,
                 "p50_latency_ms": p50_latency_ms,
+            },
+            "sqlite_lane": {
+                "enabled": sqlite_enabled,
+                "dropped_writes": dropped_writes,
+                "queue_capacity": queue_capacity,
             },
         })),
     )

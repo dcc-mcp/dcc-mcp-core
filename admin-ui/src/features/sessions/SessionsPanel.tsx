@@ -75,44 +75,66 @@ function sessionDurationMs(session: SessionRow): number | null {
   return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
 }
 
-type TreeNode = {
+export type TreeNode = {
   session: SessionRow;
   children: TreeNode[];
   depth: number;
 };
 
-function buildTree(sessions: SessionRow[]): TreeNode[] {
+export function buildTree(sessions: SessionRow[]): TreeNode[] {
   const byId = new Map<string, TreeNode>();
   const roots: TreeNode[] = [];
 
   for (const s of sessions) {
-    byId.set(s.session_id, { session: s, children: [], depth: 0 });
+    if (!byId.has(s.session_id)) {
+      byId.set(s.session_id, { session: s, children: [], depth: 0 });
+    }
   }
 
   for (const node of byId.values()) {
     const parentId = node.session.parent_session_id;
-    if (parentId && byId.has(parentId)) {
+    if (parentId && parentId !== node.session.session_id && byId.has(parentId)) {
       byId.get(parentId)!.children.push(node);
     } else {
       roots.push(node);
     }
   }
 
+  const visited = new Set<string>();
   function assignDepth(nodes: TreeNode[], depth: number) {
     for (const node of nodes) {
+      if (visited.has(node.session.session_id)) {
+        continue;
+      }
+      visited.add(node.session.session_id);
       node.depth = depth;
       assignDepth(node.children, depth + 1);
     }
   }
 
   assignDepth(roots, 0);
+
+  // Any remaining nodes belong to disconnected cycles with no external root;
+  // break each cycle deterministically by promoting its first unseen node to root.
+  for (const node of byId.values()) {
+    if (!visited.has(node.session.session_id)) {
+      roots.push(node);
+      assignDepth([node], 0);
+    }
+  }
+
   return roots;
 }
 
-function flattenTree(nodes: TreeNode[]): TreeNode[] {
+export function flattenTree(nodes: TreeNode[]): TreeNode[] {
   const result: TreeNode[] = [];
+  const visited = new Set<string>();
   function walk(list: TreeNode[]) {
     for (const node of list) {
+      if (visited.has(node.session.session_id)) {
+        continue;
+      }
+      visited.add(node.session.session_id);
       result.push(node);
       walk(node.children);
     }

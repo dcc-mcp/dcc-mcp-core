@@ -20,72 +20,75 @@ pub async fn handle_admin_analytics_overview(
     Query(query): Query<AnalyticsQuery>,
 ) -> impl IntoResponse {
     let now = SystemTime::now();
-    let audits = fetch_audits(
-        &state,
-        now.checked_sub(analytics_range_duration(&query.range)),
-    );
-    (
-        StatusCode::OK,
-        axum::Json(analytics_overview_payload(&audits, &query.range, now)),
-    )
-        .into_response()
+    let cutoff = now.checked_sub(analytics_range_duration(&query.range));
+    let audits = fetch_audits(&state, cutoff).await;
+    let range = query.range;
+    let payload =
+        tokio::task::spawn_blocking(move || analytics_overview_payload(&audits, &range, now))
+            .await
+            .unwrap_or_else(|_| serde_json::json!({}));
+    (StatusCode::OK, axum::Json(payload)).into_response()
 }
 
 pub async fn handle_admin_analytics_timeseries(
     State(state): State<AdminState>,
     Query(query): Query<AnalyticsQuery>,
 ) -> impl IntoResponse {
-    let audits = fetch_audits(
-        &state,
-        SystemTime::now().checked_sub(analytics_range_duration(&query.range)),
-    );
-    (
-        StatusCode::OK,
-        axum::Json(analytics_timeseries_payload(
-            &audits,
-            &query.range,
-            &query.granularity,
-        )),
-    )
-        .into_response()
+    let cutoff = SystemTime::now().checked_sub(analytics_range_duration(&query.range));
+    let audits = fetch_audits(&state, cutoff).await;
+    let range = query.range;
+    let granularity = query.granularity;
+    let payload = tokio::task::spawn_blocking(move || {
+        analytics_timeseries_payload(&audits, &range, &granularity)
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({}));
+    (StatusCode::OK, axum::Json(payload)).into_response()
 }
 
 pub async fn handle_admin_analytics_heatmap(
     State(state): State<AdminState>,
     Query(query): Query<AnalyticsQuery>,
 ) -> impl IntoResponse {
-    let audits = fetch_audits(
-        &state,
-        SystemTime::now().checked_sub(analytics_range_duration(&query.range)),
-    );
-    (
-        StatusCode::OK,
-        axum::Json(analytics_heatmap_payload(&audits, &query.range)),
-    )
-        .into_response()
+    let cutoff = SystemTime::now().checked_sub(analytics_range_duration(&query.range));
+    let audits = fetch_audits(&state, cutoff).await;
+    let range = query.range;
+    let payload = tokio::task::spawn_blocking(move || analytics_heatmap_payload(&audits, &range))
+        .await
+        .unwrap_or_else(|_| serde_json::json!({}));
+    (StatusCode::OK, axum::Json(payload)).into_response()
 }
 
 pub async fn handle_admin_analytics_export(
     State(state): State<AdminState>,
     Query(query): Query<AnalyticsQuery>,
 ) -> impl IntoResponse {
-    let audits = fetch_audits(
-        &state,
-        SystemTime::now().checked_sub(analytics_range_duration(&query.range)),
-    );
-    let (body, content_type, extension) = if query.format == "csv" {
+    let cutoff = SystemTime::now().checked_sub(analytics_range_duration(&query.range));
+    let audits = fetch_audits(&state, cutoff).await;
+    let is_csv = query.format == "csv";
+    let (body, content_type, extension) = tokio::task::spawn_blocking(move || {
+        if is_csv {
+            (
+                analytics_csv_export(&audits),
+                "text/csv; charset=utf-8",
+                "csv",
+            )
+        } else {
+            (
+                analytics_jsonl_export(&audits),
+                "application/x-ndjson; charset=utf-8",
+                "jsonl",
+            )
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
         (
-            analytics_csv_export(&audits),
-            "text/csv; charset=utf-8",
-            "csv",
-        )
-    } else {
-        (
-            analytics_jsonl_export(&audits),
+            String::new(),
             "application/x-ndjson; charset=utf-8",
             "jsonl",
         )
-    };
+    });
     let filename = format!("dcc-mcp-analytics-export-{}.{}", query.range, extension);
     let mut response = axum::response::Response::new(axum::body::Body::from(body));
     response
@@ -99,9 +102,12 @@ pub async fn handle_admin_analytics_export(
     response
 }
 
-fn fetch_audits(state: &AdminState, cutoff: Option<SystemTime>) -> Vec<AdminAuditRecord> {
+async fn fetch_audits(state: &AdminState, cutoff: Option<SystemTime>) -> Vec<AdminAuditRecord> {
     if let Some(ref lane) = state.admin_sqlite_lane {
-        lane.reader().list_audits_since(cutoff, 50_000)
+        let reader = lane.reader();
+        tokio::task::spawn_blocking(move || reader.list_audits_since(cutoff, 50_000))
+            .await
+            .unwrap_or_default()
     } else if let Some(ref log) = state.audit_log {
         log.lock()
             .iter()

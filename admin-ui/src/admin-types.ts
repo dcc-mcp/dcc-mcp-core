@@ -15,6 +15,8 @@ export type AnalyticsOverview = {
     success_rate_pct: string;
     tokens_input_total: number;
     tokens_output_total: number;
+    tokens_response_original?: number;
+    tokens_response_returned?: number;
     tokens_response_saved: number;
     tokens_total: number;
     llm_tokens_total: number;
@@ -44,6 +46,8 @@ export type AnalyticsHeatmapCell = {
   failures: number;
   avg_duration_ms: number;
   tokens_total: number;
+  llm_tokens_total?: number;
+  tokens_saved?: number;
 };
 
 export type MemoryRow = {
