@@ -105,8 +105,11 @@ export const adminKeys = {
 
 // ── polling config ─────────────────────────────────────────────────────────
 
-/** Fast cadence for instance liveness and worker state. */
+/** Fast cadence for instance liveness and worker state when SSE is not connected. */
 export const LIVE_POLL_INTERVAL_MS = 5_000;
+
+/** Reduced background cadence for live queries when SSE push stream is connected. */
+export const SSE_FALLBACK_POLL_INTERVAL_MS = 30_000;
 
 /** Slower cadence for retained activity and aggregate analytics payloads. */
 export const PANEL_POLL_INTERVAL_MS = 15_000;
@@ -142,30 +145,30 @@ export function useActivityQuery(enabled: boolean) {
   });
 }
 
-export function useHealthQuery(enabled: boolean) {
+export function useHealthQuery(enabled: boolean, pollIntervalMs = LIVE_POLL_INTERVAL_MS) {
   return useQuery({
     queryKey: adminKeys.health(),
     queryFn: () => apiJson<HealthPayload>('/health'),
     enabled,
-    refetchInterval: enabled ? LIVE_POLL_INTERVAL_MS : false,
+    refetchInterval: enabled ? pollIntervalMs : false,
   });
 }
 
-export function useWorkersQuery(enabled: boolean) {
+export function useWorkersQuery(enabled: boolean, pollIntervalMs = LIVE_POLL_INTERVAL_MS) {
   return useQuery({
     queryKey: adminKeys.workers(),
     queryFn: () => apiJson<{ workers: InstanceRow[]; summary: InstanceSummary }>('/workers'),
     enabled,
-    refetchInterval: enabled ? LIVE_POLL_INTERVAL_MS : false,
+    refetchInterval: enabled ? pollIntervalMs : false,
   });
 }
 
-export function useNodesQuery(enabled: boolean) {
+export function useNodesQuery(enabled: boolean, pollIntervalMs = LIVE_POLL_INTERVAL_MS) {
   return useQuery({
     queryKey: adminKeys.nodes(),
     queryFn: () => apiJson<NodeStateSnapshot>('/nodes'),
     enabled,
-    refetchInterval: enabled ? LIVE_POLL_INTERVAL_MS : false,
+    refetchInterval: enabled ? pollIntervalMs : false,
   });
 }
 

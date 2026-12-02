@@ -335,5 +335,57 @@ pub fn build_v1_debug_router(state: AdminState) -> Router {
         )
         .route("/v1/debug/events", routing::get(handle_admin_events))
         .route("/v1/debug/artifacts", routing::get(handle_admin_artifacts))
+        // Versioned /v1/observability/* & /v1/events contract for external desktop/IDE SDKs.
+        .route("/v1/observability/nodes", routing::get(handle_admin_nodes))
+        .route(
+            "/v1/observability/nodes/transitions",
+            routing::get(handle_admin_node_transitions),
+        )
+        .route(
+            "/v1/observability/health",
+            routing::get(handle_admin_health),
+        )
+        .route(
+            "/v1/observability/reliability",
+            routing::get(handle_admin_reliability),
+        )
+        .route(
+            "/v1/observability/analytics/overview",
+            routing::get(handle_admin_analytics_overview),
+        )
+        .route(
+            "/v1/observability/analytics/timeseries",
+            routing::get(handle_admin_analytics_timeseries),
+        )
+        .route(
+            "/v1/observability/analytics/heatmap",
+            routing::get(handle_admin_analytics_heatmap),
+        )
+        .route(
+            "/v1/observability/workflows",
+            routing::get(handle_admin_workflows),
+        )
+        .route(
+            "/v1/observability/sessions",
+            routing::get(handle_admin_sessions),
+        )
+        .route(
+            "/v1/observability/sessions/{session_id}",
+            routing::get(handle_admin_session_detail),
+        )
+        .route("/v1/observability/tools", routing::get(handle_admin_tools))
+        .route(
+            "/v1/observability/tools/refresh",
+            routing::post(handle_admin_tools_refresh),
+        )
+        .route(
+            "/v1/observability/skills",
+            routing::get(handle_admin_skills),
+        )
+        .route(
+            "/v1/observability/skills/refresh",
+            routing::post(handle_admin_skills_refresh),
+        )
+        .route("/v1/events", routing::get(handle_admin_events))
         .with_state(state)
 }

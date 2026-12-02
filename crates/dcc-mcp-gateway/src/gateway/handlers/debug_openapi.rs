@@ -369,6 +369,8 @@ pub(crate) fn add_gateway_debug_openapi_paths(doc: &mut Value) {
             }),
         );
     }
+
+    super::observability_openapi::add_gateway_observability_openapi_paths(doc);
 }
 
 #[cfg(feature = "admin")]

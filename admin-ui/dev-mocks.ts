@@ -1387,6 +1387,14 @@ export function adminApiMockPlugin(): Plugin {
         if (pathname === '/memory/forget') return send(res, 200, { ok: true });
         if (url.startsWith('/memory')) return send(res, 200, memoryPayload(requestUrl));
         if (url.startsWith('/workers')) return send(res, 200, WORKERS_PAYLOAD);
+        if (url.startsWith('/tools/refresh') && req.method === 'POST') {
+          return send(res, 200, {
+            refreshed_instances: 2,
+            failed_instances: 0,
+            failures: [],
+            total_tools: TOOLS_PAYLOAD.total ?? TOOLS_PAYLOAD.tools.length,
+          });
+        }
         if (url.startsWith('/tools')) return send(res, 200, TOOLS_PAYLOAD);
         if (url.startsWith('/calls')) {
           return send(res, 200, { total: CALLS.length, calls: CALLS });
@@ -1475,6 +1483,13 @@ export function adminApiMockPlugin(): Plugin {
         if (pathname.startsWith('/debug-bundle/')) {
           const requestId = decodeURIComponent(pathname.slice('/debug-bundle/'.length));
           return send(res, 200, mockDebugBundle(requestId));
+        }
+        if (url.startsWith('/skills/refresh') && req.method === 'POST') {
+          return send(res, 200, {
+            refreshed_instances: 2,
+            failed_instances: 0,
+            failures: [],
+          });
         }
         if (url.startsWith('/skills')) return send(res, 200, SKILLS_PAYLOAD);
         if (url.startsWith('/skill-paths')) {
@@ -1685,7 +1700,23 @@ export function adminApiMockPlugin(): Plugin {
           return send(res, 200, { total: 1, experiments: [EXPERIMENT] });
         }
         if (url.startsWith('/sessions')) return send(res, 200, SESSIONS_PAYLOAD);
-        if (url.startsWith('/events')) return send(res, 200, { status: 'connected' });
+        if (url.startsWith('/nodes/transitions')) {
+          return send(res, 200, { revision: 2, transitions: [] });
+        }
+        if (url.startsWith('/nodes')) {
+          return send(res, 200, {
+            revision: 2,
+            total: 2,
+            ready: 1,
+            degraded: 1,
+            offline: 0,
+            by_state: { ready: 1, degraded: 1 },
+            nodes: [],
+          });
+        }
+        if (url.startsWith('/events')) {
+          return sendText(res, 200, 'text/event-stream; charset=utf-8', ': connected\n\n');
+        }
         if (url.startsWith('/artifacts')) return send(res, 200, { artifacts: [] });
         return next();
       };

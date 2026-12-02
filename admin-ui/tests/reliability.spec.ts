@@ -155,6 +155,25 @@ async function mockAdminApi(page: Page) {
           p50_latency_ms: 120,
         },
       };
+    } else if (path === '/events') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream; charset=utf-8',
+        body: ': connected\n\n',
+      });
+      return;
+    } else if (path === '/nodes') {
+      body = {
+        revision: 2,
+        total: 2,
+        ready: 1,
+        degraded: 1,
+        offline: 0,
+        by_state: { ready: 1, degraded: 1 },
+        nodes: [],
+      };
+    } else if (path === '/nodes/transitions') {
+      body = { revision: 2, transitions: [] };
     } else if (path === '/artifacts') {
       body = {
         total: 1,
