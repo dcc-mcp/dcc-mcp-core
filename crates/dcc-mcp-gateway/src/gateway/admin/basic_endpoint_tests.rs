@@ -698,6 +698,8 @@ mod endpoint_contracts {
     async fn test_json_endpoints_content_type() {
         for uri in [
             "/api/instances",
+            "/api/nodes",
+            "/api/nodes/transitions",
             "/api/health",
             "/api/tools",
             "/api/skills",
@@ -729,5 +731,88 @@ mod endpoint_contracts {
                 "endpoint {uri} must return application/json, got '{ct}'"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_admin_nodes_and_transitions_track_multi_dcc_instances() {
+        use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceStatus};
+
+        let gs = make_gateway_state();
+        let mut maya = ServiceEntry::new("maya", "127.0.0.1", 19010);
+        maya.status = ServiceStatus::Available;
+        let mut blender = ServiceEntry::new("blender", "127.0.0.1", 0);
+        blender.status = ServiceStatus::Booting;
+        gs.registry.register(maya.clone()).unwrap();
+        gs.registry.register(blender.clone()).unwrap();
+
+        let router = build_admin_router(AdminState::new(gs));
+        let (status, nodes_body) = body_json(router.clone(), "/api/nodes").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(nodes_body["summary"]["total"], 2);
+        assert_eq!(nodes_body["summary"]["ready"], 1);
+        assert_eq!(nodes_body["summary"]["booting"], 1);
+        let rev = nodes_body["revision"].as_u64().unwrap();
+        assert!(rev >= 2);
+
+        let (t_status, trans_body) = body_json(router.clone(), "/api/nodes/transitions").await;
+        assert_eq!(t_status, StatusCode::OK);
+        assert_eq!(trans_body["total"], 2);
+
+        let (i_status, inst_body) = body_json(router, "/api/instances?view=all").await;
+        assert_eq!(i_status, StatusCode::OK);
+        assert_eq!(inst_body["node_state_revision"], rev);
+        assert!(
+            inst_body["instances"][0]["lifecycle_state"]
+                .as_str()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_admin_skills_read_path_skips_repeated_reload_while_explicit_refresh_runs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_hook = calls.clone();
+        let state = AdminState::new(make_gateway_state()).with_skill_paths_reload(Some(Arc::new(
+            move || {
+                calls_hook.fetch_add(1, Ordering::SeqCst);
+            },
+        )));
+        let router = build_admin_router(state);
+
+        // Explicit ?refresh=false before bootstrap never invokes reload hook.
+        let (s0, _) = body_json(router.clone(), "/api/skills?refresh=false").await;
+        assert_eq!(s0, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Cold first default GET performs one bootstrap reload.
+        let (s1, _) = body_json(router.clone(), "/api/skills").await;
+        assert_eq!(s1, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Subsequent default GET skips side effects.
+        let (s2, _) = body_json(router.clone(), "/api/skills").await;
+        assert_eq!(s2, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Explicit ?refresh=true triggers reload.
+        let (s3, _) = body_json(router.clone(), "/api/skills?refresh=true").await;
+        assert_eq!(s3, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Explicit POST /api/skills/refresh triggers reload.
+        let post_resp = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/skills/refresh")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post_resp.status(), StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 }

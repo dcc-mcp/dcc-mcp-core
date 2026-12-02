@@ -169,6 +169,24 @@ impl AdminSqliteReader {
         self.inner.session_stability_24h(since_ms)
     }
 
+    /// Read pre-aggregated hourly analytics buckets since `since_ms` (inclusive).
+    #[must_use]
+    pub fn list_hourly_rollups(&self, since_ms: i64) -> Vec<dcc_mcp_db::HourlyRollupRow> {
+        self.inner.list_hourly_rollups(since_ms)
+    }
+
+    /// Read pre-aggregated daily analytics buckets with `bucket_date >= since_date`.
+    #[must_use]
+    pub fn list_daily_rollups(&self, since_date: &str) -> Vec<dcc_mcp_db::DailyRollupRow> {
+        self.inner.list_daily_rollups(since_date)
+    }
+
+    /// Scalar distinct counts of non-empty `(instance_id, agent_id)` in audits since `since_ms`.
+    #[must_use]
+    pub fn count_distinct_audits_meta(&self, since_ms: i64) -> (u64, u64) {
+        self.inner.count_distinct_audits_meta(since_ms)
+    }
+
     #[must_use]
     pub fn list_recording_events(
         &self,
@@ -624,6 +642,21 @@ impl AdminSqliteReader {
     #[must_use]
     pub fn session_stability_24h(&self, _since_ms: i64) -> (i64, i64, i64) {
         (0, 0, 0)
+    }
+
+    #[must_use]
+    pub fn list_hourly_rollups(&self, _since_ms: i64) -> Vec<dcc_mcp_db::HourlyRollupRow> {
+        vec![]
+    }
+
+    #[must_use]
+    pub fn list_daily_rollups(&self, _since_date: &str) -> Vec<dcc_mcp_db::DailyRollupRow> {
+        vec![]
+    }
+
+    #[must_use]
+    pub fn count_distinct_audits_meta(&self, _since_ms: i64) -> (u64, u64) {
+        (0, 0)
     }
 
     #[must_use]

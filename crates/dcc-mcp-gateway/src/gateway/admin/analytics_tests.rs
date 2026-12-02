@@ -325,3 +325,65 @@ async fn test_admin_analytics_avoids_token_double_counting_across_dccs() {
     assert_eq!(heatmap["heatmap"][0]["tokens_total"], 100);
     assert_eq!(heatmap["heatmap"][0]["tokens_saved"], 120);
 }
+
+#[cfg(feature = "admin-persist-sqlite")]
+#[tokio::test]
+async fn test_admin_analytics_endpoints_prefer_sqlite_rollups() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("analytics_rollups.sqlite");
+    let lane = crate::gateway::admin::sqlite_lane::AdminSqliteLane::spawn(db, 30).unwrap();
+
+    let mut maya = analytics_audit_record(
+        "rollup-maya-1",
+        "maya.inst-a.create_sphere",
+        Some("inst-a"),
+        Some("agent-a"),
+        true,
+    );
+    maya.payload_input_tokens = Some(15);
+    maya.payload_output_tokens = Some(40);
+    maya.token_accounting = Some(token_telemetry("toon", 100, 40));
+
+    let mut blender = analytics_audit_record(
+        "rollup-blender-1",
+        "blender.inst-b.add_mesh",
+        Some("inst-b"),
+        Some("agent-b"),
+        false,
+    );
+    blender.dcc_type = Some("blender".to_string());
+    blender.payload_input_tokens = Some(10);
+    blender.payload_output_tokens = Some(25);
+    blender.token_accounting = Some(token_telemetry("toon", 80, 25));
+
+    lane.try_persist_audit(&maya);
+    lane.try_persist_audit(&blender);
+    assert!(lane.flush());
+
+    let state = AdminState::new(make_gateway_state()).with_admin_sqlite_lane(Some(lane));
+    let router = build_admin_router(state);
+
+    let (ov_status, overview) = body_json(router.clone(), "/api/analytics/overview?range=7d").await;
+    assert_eq!(ov_status, StatusCode::OK);
+    assert_eq!(overview["data_source"], "rollup");
+    assert_eq!(overview["kpi"]["calls_total"], 2);
+    assert_eq!(overview["kpi"]["calls_failed"], 1);
+    assert_eq!(overview["kpi"]["tokens_input_total"], 25);
+    assert_eq!(overview["kpi"]["tokens_output_total"], 65);
+    assert_eq!(overview["kpi"]["unique_instances"], 2);
+    assert_eq!(overview["kpi"]["unique_agents"], 2);
+
+    let (ts_status, ts_day) = body_json(
+        router.clone(),
+        "/api/analytics/timeseries?range=7d&granularity=day",
+    )
+    .await;
+    assert_eq!(ts_status, StatusCode::OK);
+    assert_eq!(ts_day["data_source"], "rollup");
+    assert_eq!(ts_day["series"][0]["calls"], 2);
+
+    let (hm_status, heatmap) = body_json(router, "/api/analytics/heatmap?range=7d").await;
+    assert_eq!(hm_status, StatusCode::OK);
+    assert_eq!(heatmap["data_source"], "rollup");
+    assert_eq!(heatmap["heatmap"][0]["calls"], 2);
+}

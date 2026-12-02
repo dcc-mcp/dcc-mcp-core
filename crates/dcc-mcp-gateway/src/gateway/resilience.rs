@@ -135,6 +135,17 @@ impl CircuitRegistry {
         Ok(())
     }
 
+    /// Read-only check returning `true` when the circuit for this backend is currently open.
+    #[must_use]
+    pub fn is_open(&self, backend_base: &str) -> bool {
+        let k = Self::key(backend_base);
+        let Some(entry) = self.inner.get(&k) else {
+            return false;
+        };
+        let guard = entry.open_until.lock();
+        guard.is_some_and(|until| Instant::now() < until)
+    }
+
     pub fn on_success(&self, backend_base: &str) {
         let k = Self::key(backend_base);
         if let Some(entry) = self.inner.get(&k) {

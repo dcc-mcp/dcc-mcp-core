@@ -11,6 +11,9 @@ use crate::domain::gateway_admin_audit::GatewayAdminAuditPersistedJson;
 use crate::domain::gateway_admin_deregistered::GatewayDeregisteredInstanceJson;
 use crate::domain::script_promotion::ScriptPromotionBumpJson;
 use crate::infra::feedback_report_sqlite::{insert_feedback_report, prune_feedback_reports};
+use crate::infra::gateway_admin_rollup_sqlite::{
+    migrate_tool_calls_token_columns, prune_old_rollups, upsert_audit_rollups,
+};
 use crate::infra::gateway_admin_schema::GATEWAY_ADMIN_SQLITE_DDL;
 use crate::infra::script_promotion_sqlite::bump_script_promotion_counter;
 
@@ -59,6 +62,7 @@ pub(super) fn writer_main(path: PathBuf, retention_days: u32, rx: Receiver<Persi
     };
     let _ = conn.busy_timeout(Duration::from_millis(WRITER_BUSY_TIMEOUT_MS));
     let _ = conn.execute_batch(GATEWAY_ADMIN_SQLITE_DDL);
+    migrate_tool_calls_token_columns(&conn);
 
     let mut last_prune = Instant::now();
     let mut batch = Vec::with_capacity(WRITER_BATCH_LIMIT);
@@ -127,13 +131,22 @@ fn apply_persist_msg(conn: &mut Connection, msg: PersistMsg) {
             }
         }
         PersistMsg::AuditJson(json) => {
-            if let Ok(p) = serde_json::from_str::<GatewayAdminAuditPersistedJson>(&json)
-                && let Err(e) = conn.execute(
+            if let Ok(p) = serde_json::from_str::<GatewayAdminAuditPersistedJson>(&json) {
+                let already_exists = conn
+                    .query_row(
+                        "SELECT 1 FROM audits WHERE request_id = ?1",
+                        params![p.request_id],
+                        |_| Ok(()),
+                    )
+                    .is_ok();
+                if let Err(e) = conn.execute(
                     "INSERT OR REPLACE INTO audits (request_id, ts_ms, audit_json) VALUES (?1, ?2, ?3)",
                     params![p.request_id, p.timestamp_ms as i64, json],
-                )
-            {
-                tracing::debug!(error = %e, request_id = %p.request_id, "admin sqlite: audit insert failed");
+                ) {
+                    tracing::debug!(error = %e, request_id = %p.request_id, "admin sqlite: audit insert failed");
+                } else if !already_exists {
+                    upsert_audit_rollups(conn, &p);
+                }
             }
         }
         PersistMsg::DeregisteredInstanceJson(json) => {
@@ -190,8 +203,10 @@ fn apply_persist_msg(conn: &mut Connection, msg: PersistMsg) {
                     "INSERT OR REPLACE INTO tool_calls \
                      (request_id, session_id, parent_request_id, batch_id, tool_name, skill_name, \
                       dcc_type, instance_id, agent_id, transport, via_gateway, started_at_ms, \
-                      duration_ms, success, error_message, error_kind, mcp_method, trace_id, span_id) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                      duration_ms, success, error_message, error_kind, mcp_method, trace_id, span_id, \
+                      input_tokens, output_tokens, saved_tokens, schema_tokens_saved, \
+                      llm_prompt_tokens, llm_completion_tokens, estimated_cost_micro_usd) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
                     params![
                         event.request_id,
                         event.session_id,
@@ -212,6 +227,13 @@ fn apply_persist_msg(conn: &mut Connection, msg: PersistMsg) {
                         event.mcp_method,
                         event.trace_id,
                         event.span_id,
+                        event.input_tokens.map(|v| v.min(i64::MAX as u64) as i64),
+                        event.output_tokens.map(|v| v.min(i64::MAX as u64) as i64),
+                        event.saved_tokens.map(|v| v.min(i64::MAX as u64) as i64),
+                        event.schema_tokens_saved.map(|v| v.min(i64::MAX as u64) as i64),
+                        event.llm_prompt_tokens.map(|v| v.min(i64::MAX as u64) as i64),
+                        event.llm_completion_tokens.map(|v| v.min(i64::MAX as u64) as i64),
+                        event.estimated_cost_micro_usd.map(|v| v.min(i64::MAX as u64) as i64),
                     ],
                 )
             {
@@ -313,6 +335,7 @@ pub(super) fn prune_old_rows(conn: &mut Connection, retention_days: u32) {
         params![cutoff],
     );
     let _ = prune_feedback_reports(conn, cutoff);
+    prune_old_rollups(conn, retention_days);
 
     if let Ok(count) = conn.query_row("SELECT COUNT(*) FROM feedback_findings", [], |r| {
         r.get::<_, i64>(0)

@@ -96,7 +96,7 @@ export function ReliabilityPanel({
 
   const skillsQuery = useQuery({
     queryKey: adminKeys.skills(),
-    queryFn: () => apiJson<SkillPayload>(`/skills`),
+    queryFn: () => apiJson<SkillPayload>(`/skills?refresh=false`),
     enabled: active,
     refetchInterval: active ? PANEL_POLL_INTERVAL_MS : false,
   });

@@ -132,7 +132,10 @@ pub use trace::{DispatchTrace, TraceContext, TraceLog, TracePayload, TraceSpan};
 #[cfg(feature = "admin")]
 pub use application::workers::build_workers_payload;
 #[cfg(feature = "admin")]
-pub use application::workflows::{WorkflowDiscoverySummary, WorkflowStep, WorkflowView};
+pub use application::workflows::{
+    WorkflowDag, WorkflowDagEdge, WorkflowDagNode, WorkflowDiscoverySummary, WorkflowStep,
+    WorkflowView,
+};
 
 #[cfg(feature = "admin")]
 pub use application::router::{build_admin_router, build_v1_debug_router};

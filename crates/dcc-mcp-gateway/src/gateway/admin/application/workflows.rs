@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use super::super::domain::trace::{AgentContext, DispatchTrace};
 use super::super::infra::activity::{collect_audits, collect_traces};
 use super::super::state::{AdminAuditRecord, AdminState};
+use super::workflows_dag::build_workflow_dag;
+pub use super::workflows_dag::{WorkflowDag, WorkflowDagEdge, WorkflowDagNode};
 use crate::gateway::search_telemetry::{
     SearchFollowupTelemetry, SearchTelemetryHit, SearchTelemetryRecord,
 };
@@ -131,7 +133,7 @@ pub struct WorkflowStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub links: Option<Value>,
     #[serde(skip)]
-    sort_ms: u64,
+    pub(super) sort_ms: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -164,6 +166,7 @@ pub struct WorkflowView {
     pub correlation: WorkflowCorrelation,
     pub discovery: WorkflowDiscoverySummary,
     pub steps: Vec<WorkflowStep>,
+    pub dag: WorkflowDag,
     pub links: Value,
     #[serde(skip)]
     sort_ms: u64,
@@ -449,6 +452,8 @@ impl WorkflowBuilder {
             .map(|request_id| links.request_links(request_id))
             .unwrap_or_else(|| links.workflow_links());
 
+        let dag = build_workflow_dag(&self.steps);
+
         WorkflowView {
             workflow_id: self.workflow_id,
             group_kind: self.group_kind,
@@ -463,6 +468,7 @@ impl WorkflowBuilder {
             correlation,
             discovery,
             steps: self.steps,
+            dag,
             links: workflow_links,
             sort_ms: finished_ms,
         }

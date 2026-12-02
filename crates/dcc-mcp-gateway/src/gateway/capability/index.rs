@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use dashmap::DashMap;
 use parking_lot::RwLock;
@@ -73,6 +73,8 @@ pub struct CapabilityIndex {
     /// targeted query can reuse its own backend snapshot without waiting for
     /// unrelated DCCs.
     search_refresh_completed: RwLock<HashMap<Uuid, Instant>>,
+    /// Timestamp (epoch ms) of the last completed admin capability/skill-path refresh.
+    last_admin_refresh: RwLock<Option<u64>>,
 }
 
 impl CapabilityIndex {
@@ -85,6 +87,7 @@ impl CapabilityIndex {
             refresh_checkpoint: Mutex::new(None),
             refresh_gates: DashMap::new(),
             search_refresh_completed: RwLock::new(HashMap::new()),
+            last_admin_refresh: RwLock::new(None),
         }
     }
 
@@ -227,6 +230,34 @@ impl CapabilityIndex {
     /// Return the current opaque generation without cloning index records.
     pub fn generation(&self) -> String {
         self.generation_string(self.revision.load(Ordering::Acquire))
+    }
+
+    /// Return the current monotonic index revision number.
+    #[must_use]
+    pub fn current_revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    /// Record that an admin-initiated or bootstrap capability refresh completed now.
+    pub fn mark_admin_refreshed(&self) -> u64 {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0);
+        *self.last_admin_refresh.write() = Some(now_ms);
+        now_ms
+    }
+
+    /// Epoch milliseconds of the last completed admin capability refresh, if any.
+    #[must_use]
+    pub fn last_admin_refresh_ms(&self) -> Option<u64> {
+        *self.last_admin_refresh.read()
+    }
+
+    /// Whether an admin bootstrap or explicit refresh has already completed.
+    #[must_use]
+    pub fn has_admin_refreshed(&self) -> bool {
+        self.last_admin_refresh.read().is_some()
     }
 
     fn bump_revision(&self) {

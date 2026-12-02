@@ -12,14 +12,12 @@ use dcc_mcp_gateway_core::capability_naming::instance_short;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::capability_refresh::ensure_admin_capabilities_synced;
 use super::debug_response::{DebugListQuery, debug_response};
 use super::events::contend_event_to_admin_row;
 use super::issue_report::{IssueReportMode, issue_report_filename, issue_report_json};
-use super::skill_reload::reload_skill_paths_and_refresh_backends;
 use crate::gateway::admin::state::{AdminAuditRecord, AdminState};
 use crate::gateway::admin::trace::{AgentContext, DispatchTrace};
-use crate::gateway::capability::RefreshReason;
-use crate::gateway::capability_service::refresh_all_live_backends;
 use crate::gateway::response_codec::TOKEN_ESTIMATOR;
 use dcc_mcp_db::env::ENV_DCC_MCP_LOG_DIR;
 use dcc_mcp_db::read_gateway_log_dir_rows_recent;
@@ -40,12 +38,18 @@ pub struct AdminInstancesQuery {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub struct AdminCapabilityQuery {
+    pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct AdminSkillDetailQuery {
     pub name: Option<String>,
     pub skill_name: Option<String>,
     pub dcc: Option<String>,
     pub dcc_type: Option<String>,
     pub instance_id: Option<String>,
+    pub refresh: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -120,6 +124,21 @@ pub async fn handle_admin_instances(
         (s.gateway.live_instances_async().await, 0usize)
     };
 
+    let node_store = s.gateway.node_state();
+    node_store.reconcile(
+        &entries,
+        s.gateway.stale_timeout,
+        &s.gateway.instance_diagnostics,
+        &s.gateway.resilience,
+        &s.gateway.capability_index,
+    );
+    let node_snap = node_store.snapshot();
+    let node_by_id: std::collections::HashMap<_, _> = node_snap
+        .nodes
+        .iter()
+        .map(|node| (node.instance_id, node))
+        .collect();
+
     let known_total = entries.len();
     let mut live_count = 0usize;
     let mut stale_count = 0usize;
@@ -142,7 +161,14 @@ pub async fn handle_admin_instances(
             }
             // Alias `instance_id` → `id` for the UI convenience.
             let id = v["instance_id"].clone();
-            v.as_object_mut().map(|m| m.insert("id".into(), id));
+            if let Some(m) = v.as_object_mut() {
+                m.insert("id".into(), id);
+                if let Some(node) = node_by_id.get(&e.instance_id) {
+                    m.insert("lifecycle_state".into(), json!(node.lifecycle.as_str()));
+                    m.insert("state_revision".into(), json!(node.revision));
+                    m.insert("circuit_open".into(), json!(node.circuit_open));
+                }
+            }
             v
         })
         .collect();
@@ -151,6 +177,7 @@ pub async fn handle_admin_instances(
         "total": instances.len(),
         "known_total": known_total,
         "evicted_dead": evicted_dead,
+        "node_state_revision": node_snap.revision,
         "view": if registry_view { "all" } else { "live" },
         "summary": {
             "live": live_count,
@@ -447,9 +474,14 @@ pub async fn handle_admin_deregistered(
 }
 
 /// `GET /admin/api/tools` — list all registered capability records.
-pub async fn handle_admin_tools(State(s): State<AdminState>) -> impl IntoResponse {
-    refresh_all_live_backends(&s.gateway, RefreshReason::Periodic).await;
+pub async fn handle_admin_tools(
+    State(s): State<AdminState>,
+    Query(params): Query<AdminCapabilityQuery>,
+) -> impl IntoResponse {
+    ensure_admin_capabilities_synced(&s, params.refresh, false).await;
     let records = s.gateway.capability_index.snapshot().records;
+    let index_revision = s.gateway.capability_index.current_revision();
+    let last_refresh_at_ms = s.gateway.capability_index.last_admin_refresh_ms();
     let tools: Vec<Value> = records
         .iter()
         .map(|r| {
@@ -465,14 +497,33 @@ pub async fn handle_admin_tools(State(s): State<AdminState>) -> impl IntoRespons
             })
         })
         .collect();
-    Json(json!({ "total": tools.len(), "tools": tools }))
+    Json(json!({
+        "total": tools.len(),
+        "index_revision": index_revision,
+        "last_refresh_at_ms": last_refresh_at_ms,
+        "tools": tools,
+    }))
 }
 
 /// `GET /admin/api/skills` — skills currently indexed by the gateway.
-pub async fn handle_admin_skills(State(s): State<AdminState>) -> impl IntoResponse {
-    reload_skill_paths_and_refresh_backends(&s, RefreshReason::Periodic).await;
+pub async fn handle_admin_skills(
+    State(s): State<AdminState>,
+    Query(params): Query<AdminCapabilityQuery>,
+) -> impl IntoResponse {
+    ensure_admin_capabilities_synced(&s, params.refresh, true).await;
     let records = s.gateway.capability_index.snapshot().records;
-    Json(super::skill_health::build_skill_inventory_payload(&s, records).await)
+    let mut payload = super::skill_health::build_skill_inventory_payload(&s, records).await;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "index_revision".to_string(),
+            json!(s.gateway.capability_index.current_revision()),
+        );
+        obj.insert(
+            "last_refresh_at_ms".to_string(),
+            json!(s.gateway.capability_index.last_admin_refresh_ms()),
+        );
+    }
+    Json(payload)
 }
 
 fn admin_skill_query_name(params: &AdminSkillDetailQuery) -> Option<&str> {
@@ -570,7 +621,7 @@ pub async fn handle_admin_skill_detail(
         );
     };
 
-    reload_skill_paths_and_refresh_backends(&s, RefreshReason::Periodic).await;
+    ensure_admin_capabilities_synced(&s, params.refresh, true).await;
     let mut args = json!({ "skill_name": skill_name });
     if let Some(dcc) = admin_skill_query_dcc(&params)
         && let Some(obj) = args.as_object_mut()
