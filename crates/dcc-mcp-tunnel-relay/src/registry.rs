@@ -98,15 +98,12 @@ impl TunnelRegistry {
 
     /// Look up an entry by id. The returned guard pins the row for the
     /// lifetime of the borrow — keep it short.
-    pub fn get(
-        &self,
-        id: &TunnelId,
-    ) -> Option<dashmap::mapref::one::Ref<'_, TunnelId, TunnelEntry>> {
+    pub fn get(&self, id: &str) -> Option<dashmap::mapref::one::Ref<'_, TunnelId, TunnelEntry>> {
         self.inner.get(id)
     }
 
     /// Remove an entry. Returns the removed row if any.
-    pub fn remove(&self, id: &TunnelId) -> Option<TunnelEntry> {
+    pub fn remove(&self, id: &str) -> Option<TunnelEntry> {
         self.inner.remove(id).map(|(_, v)| v)
     }
 
@@ -142,7 +139,7 @@ impl TunnelRegistry {
 /// constant is a `u16`; this static assertion catches accidental wide-int
 /// rebases that would slip past a normal build.
 const _: () = {
-    assert!(PROTOCOL_VERSION == 2);
+    assert!(PROTOCOL_VERSION == 3);
 };
 
 #[cfg(test)]
@@ -173,8 +170,8 @@ mod tests {
         assert!(reg.insert(entry("t1", "maya")));
         assert!(reg.insert(entry("t2", "houdini")));
         assert_eq!(reg.len(), 2);
-        assert_eq!(reg.get(&"t1".to_string()).unwrap().dcc, "maya");
-        let removed = reg.remove(&"t1".to_string()).unwrap();
+        assert_eq!(reg.get("t1").unwrap().dcc, "maya");
+        let removed = reg.remove("t1").unwrap();
         assert_eq!(removed.tunnel_id, "t1");
         assert_eq!(reg.len(), 1);
     }

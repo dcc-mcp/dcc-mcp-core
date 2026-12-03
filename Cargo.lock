@@ -2106,6 +2106,7 @@ dependencies = [
  "jsonwebtoken",
  "rmp-serde",
  "serde",
+ "serde_bytes",
  "serde_json",
  "thiserror",
  "tokio",
@@ -2129,6 +2130,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -6491,6 +6493,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_bytes"
+version = "0.11.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5d440709e79d88e51ac01c4b72fc6cb7314017bb7da9eeff678aa94c10e3ea8"
+dependencies = [
+ "serde",
+ "serde_core",
+]
+
+[[package]]
 name = "serde_core"
 version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8714,6 +8726,7 @@ dependencies = [
  "getrandom 0.4.2",
  "half",
  "hashbrown 0.16.1",
+ "http",
  "httparse",
  "hyper",
  "hyper-util",
@@ -8750,7 +8763,6 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "reqwest 0.13.4",
- "ring",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
@@ -8779,6 +8791,7 @@ dependencies = [
  "tracing-core",
  "tracing-subscriber",
  "typenum",
+ "ureq 3.3.0",
  "url",
  "winapi",
  "windows",

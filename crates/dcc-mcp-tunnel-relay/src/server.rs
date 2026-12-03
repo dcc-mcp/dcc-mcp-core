@@ -6,17 +6,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use crate::config::RelayConfig;
 use crate::control::handle_agent;
-use crate::data::handle_frontend;
+use crate::data::handle_frontend_with_timeout;
 use crate::eviction::spawn_eviction_loop;
 use crate::registry::TunnelRegistry;
 
 /// Default sweep cadence. Mirrors the `stale_timeout` default so a tunnel
 /// that misses one full heartbeat cycle is evicted on the next pass.
 const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
+const MIN_SWEEP_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Optional bind addresses that toggle the secondary transports on.
 /// Pass via [`RelayServer::start_with`]. The default
@@ -96,38 +98,33 @@ impl RelayServer {
         let frontend_addr = frontend_listener.local_addr()?;
         info!(%agent_addr, %frontend_addr, "tunnel relay listening");
 
+        let conn_semaphore =
+            (config.max_connections > 0).then(|| Arc::new(Semaphore::new(config.max_connections)));
+
         let agent_task = spawn_accept_loop(
             agent_listener,
             "agent",
             Arc::clone(&registry),
             Arc::clone(&config),
+            conn_semaphore.clone(),
             move |s, reg, cfg| Box::pin(handle_agent(s, reg, cfg)),
         );
 
-        let frontend_task = {
-            let registry = Arc::clone(&registry);
-            tokio::spawn(async move {
-                loop {
-                    match frontend_listener.accept().await {
-                        Ok((stream, peer)) => {
-                            tracing::debug!(%peer, "frontend connection accepted");
-                            let registry = Arc::clone(&registry);
-                            tokio::spawn(handle_frontend(stream, registry));
-                        }
-                        Err(e) => {
-                            warn!(error = %e, "frontend accept failed; backing off");
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                        }
-                    }
-                }
-            })
-        };
-
-        let eviction_task = spawn_eviction_loop(
+        let frontend_task = spawn_accept_loop(
+            frontend_listener,
+            "frontend",
             Arc::clone(&registry),
             Arc::clone(&config),
-            DEFAULT_SWEEP_INTERVAL,
+            conn_semaphore,
+            move |s, reg, cfg| {
+                Box::pin(handle_frontend_with_timeout(s, reg, cfg.handshake_timeout))
+            },
         );
+
+        let sweep_interval =
+            (config.stale_timeout / 2).clamp(MIN_SWEEP_INTERVAL, DEFAULT_SWEEP_INTERVAL);
+        let eviction_task =
+            spawn_eviction_loop(Arc::clone(&registry), Arc::clone(&config), sweep_interval);
 
         let (ws_frontend_addr, ws_frontend_task) = match optional.ws_frontend {
             Some(bind) => {
@@ -178,6 +175,7 @@ fn spawn_accept_loop<F>(
     role: &'static str,
     registry: Arc<TunnelRegistry>,
     config: Arc<RelayConfig>,
+    semaphore: Option<Arc<Semaphore>>,
     handler: F,
 ) -> tokio::task::JoinHandle<()>
 where
@@ -194,11 +192,25 @@ where
         loop {
             match listener.accept().await {
                 Ok((stream, peer)) => {
+                    let permit = match &semaphore {
+                        Some(sem) => match Arc::clone(sem).try_acquire_owned() {
+                            Ok(permit) => Some(permit),
+                            Err(_) => {
+                                warn!(role, %peer, "connection cap reached; dropping connection");
+                                drop(stream);
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
                     tracing::debug!(role, %peer, "connection accepted");
                     let registry = Arc::clone(&registry);
                     let config = Arc::clone(&config);
                     let fut = handler(stream, registry, config);
-                    tokio::spawn(fut);
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        fut.await;
+                    });
                 }
                 Err(e) => {
                     warn!(role, error = %e, "accept failed; backing off");

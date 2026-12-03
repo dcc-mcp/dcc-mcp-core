@@ -11,6 +11,7 @@
 //! stack.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::{debug, info, warn};
@@ -19,6 +20,10 @@ use dcc_mcp_tunnel_protocol::{CloseReason, Frame, TunnelId};
 
 use crate::control::SESSION_INBOX_QUEUE;
 use crate::registry::TunnelRegistry;
+
+/// Default handshake timeout used by [`handle_frontend`] when no explicit
+/// [`crate::RelayConfig::handshake_timeout`] is supplied.
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum tunnel-id length accepted in the `select_tunnel` preamble.
 /// Prevents an attacker from forcing a huge allocation by sending a giant
@@ -36,12 +41,33 @@ pub async fn handle_frontend<S>(stream: S, registry: Arc<TunnelRegistry>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    handle_frontend_with_timeout(stream, registry, DEFAULT_HANDSHAKE_TIMEOUT).await;
+}
+
+/// Drive a freshly-accepted frontend connection with an explicit
+/// `handshake_timeout` on the `select_tunnel` preamble.
+pub(crate) async fn handle_frontend_with_timeout<S>(
+    stream: S,
+    registry: Arc<TunnelRegistry>,
+    handshake_timeout: Duration,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (mut reader, writer) = tokio::io::split(stream);
 
-    let tunnel_id = match read_select_tunnel(&mut reader).await {
-        Ok(id) => id,
-        Err(e) => {
+    let preamble = if handshake_timeout.is_zero() {
+        Ok(read_select_tunnel(&mut reader).await)
+    } else {
+        tokio::time::timeout(handshake_timeout, read_select_tunnel(&mut reader)).await
+    };
+    let tunnel_id = match preamble {
+        Ok(Ok(id)) => id,
+        Ok(Err(e)) => {
             debug!(error = %e, "frontend preamble read failed");
+            return;
+        }
+        Err(_) => {
+            warn!("timed out waiting for frontend select_tunnel preamble");
             return;
         }
     };

@@ -150,6 +150,7 @@ async fn main() -> Result<()> {
         base_url: args.base_url,
         stale_timeout: Duration::from_secs(args.stale_timeout_secs),
         max_tunnels: args.max_tunnels,
+        ..RelayConfig::default()
     };
 
     let optional = OptionalBinds {

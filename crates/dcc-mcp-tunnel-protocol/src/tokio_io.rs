@@ -5,7 +5,7 @@
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::{Decoder, Frame, ProtocolError, codec};
+use crate::{Frame, ProtocolError, codec};
 
 /// Read one complete [`Frame`] from `reader`.
 ///
@@ -33,16 +33,7 @@ where
     let mut body = vec![0_u8; len as usize];
     reader.read_exact(&mut body).await?;
 
-    let mut decoder = Decoder::new();
-    decoder.extend(&len_buf);
-    decoder.extend(&body);
-    match decoder.next_frame()? {
-        Some(frame) => Ok(Some(frame)),
-        None => Err(FrameIoError::Protocol(ProtocolError::Incomplete {
-            needed: 4 + len as usize,
-            have: 4 + len as usize,
-        })),
-    }
+    Ok(Some(codec::decode_body(&body)?))
 }
 
 /// Encode `frame`, write it to `writer`, and flush the writer.

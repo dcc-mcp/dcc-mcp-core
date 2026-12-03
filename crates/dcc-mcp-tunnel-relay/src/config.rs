@@ -34,6 +34,18 @@ pub struct RelayConfig {
     /// `Register` requests are rejected with
     /// [`dcc_mcp_tunnel_protocol::frame::ErrorCode::Internal`].
     pub max_tunnels: usize,
+
+    /// Maximum time allowed for an unauthenticated agent or frontend peer
+    /// to complete its initial handshake (`Register` / `RegisterAck` or
+    /// `select_tunnel` preamble). Prevents Slowloris sockets from pinning
+    /// relay tasks indefinitely. `Duration::ZERO` disables the timeout.
+    /// Default: 10 s.
+    pub handshake_timeout: Duration,
+
+    /// Hard cap on concurrently accepted TCP connections shared across
+    /// `agent_listener` and `frontend_listener`. `0` disables the cap.
+    /// Default: 1024.
+    pub max_connections: usize,
 }
 
 impl Default for RelayConfig {
@@ -48,6 +60,8 @@ impl Default for RelayConfig {
             base_url: "ws://localhost:9870".into(),
             stale_timeout: Duration::from_secs(30),
             max_tunnels: 0,
+            handshake_timeout: Duration::from_secs(10),
+            max_connections: 1024,
         }
     }
 }

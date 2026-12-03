@@ -34,3 +34,17 @@ async fn returns_none_for_clean_eof_between_frames() {
 
     assert!(read_frame(&mut reader).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn round_trips_binary_data_frame_with_high_bytes() {
+    let (mut writer, mut reader) = tokio::io::duplex(128 * 1024);
+    let payload: Vec<u8> = (0..65_536).map(|i| (0x80 + (i % 128)) as u8).collect();
+    let frame = Frame::Data {
+        session_id: 77,
+        payload,
+    };
+
+    write_frame(&mut writer, &frame).await.unwrap();
+    let decoded = read_frame(&mut reader).await.unwrap().expect("data frame");
+    assert_eq!(decoded, frame);
+}

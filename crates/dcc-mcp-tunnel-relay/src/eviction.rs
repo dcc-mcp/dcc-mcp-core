@@ -1,14 +1,12 @@
 //! Periodic stale-tunnel sweeper.
 //!
 //! Runs once per `sweep_interval`, walks the [`TunnelRegistry`], and
-//! removes any entry whose `last_heartbeat` is older than
-//! `RelayConfig::stale_timeout`. Removal drops the registry's
-//! `Arc<TunnelHandle>` and (transitively) the `frame_tx` clone, which
-//! closes the agent writer's queue and tears down the per-tunnel tasks.
-//!
-//! The sweeper never reaches into the agent socket directly — that's the
-//! control-plane's job. This keeps eviction lock-free at the per-tunnel
-//! level and avoids needing a writer-side cancellation token.
+//! removes any entry whose `last_heartbeat` (refreshed by `Heartbeat`
+//! and active inbound `Data` / session frames) is older than
+//! `RelayConfig::stale_timeout`. Removal cancels the per-tunnel
+//! [`tokio_util::sync::CancellationToken`] and clears all open session
+//! inboxes so half-open control-plane tasks and attached frontend tasks
+//! tear down immediately.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,22 +39,28 @@ pub fn spawn_eviction_loop(
 /// One sweep pass — exposed for tests so they can drive the eviction
 /// without waiting on a real timer.
 pub fn sweep_once(registry: &TunnelRegistry, config: &RelayConfig) {
-    let cutoff = Instant::now().saturating_duration_since(Instant::now()) + config.stale_timeout; // satisfies clippy::useless_conversion
     let now = Instant::now();
-    let stale: Vec<String> = registry
+    let stale: Vec<(String, Duration)> = registry
         .iter()
         .filter_map(|e| {
             let age = now.saturating_duration_since(e.value().last_seen());
             if age > config.stale_timeout {
-                Some(e.key().clone())
+                Some((e.key().clone(), age))
             } else {
                 None
             }
         })
         .collect();
-    for id in stale {
+    for (id, age) in stale {
         if let Some(entry) = registry.remove(&id) {
-            info!(tunnel_id = %id, age_ms = ?cutoff.as_millis(), "evicting stale tunnel");
+            info!(
+                tunnel_id = %id,
+                age_ms = age.as_millis() as u64,
+                sessions = entry.handle.session_count(),
+                "evicting stale tunnel"
+            );
+            entry.handle.cancel();
+            entry.handle.close_all_sessions();
             drop(entry);
         }
     }
@@ -101,7 +105,7 @@ mod tests {
             ..RelayConfig::default()
         };
         sweep_once(&reg, &cfg);
-        assert!(reg.get(&"fresh".to_string()).is_some());
-        assert!(reg.get(&"stale".to_string()).is_none());
+        assert!(reg.get("fresh").is_some());
+        assert!(reg.get("stale").is_none());
     }
 }

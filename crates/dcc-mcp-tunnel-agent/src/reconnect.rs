@@ -74,13 +74,14 @@ pub async fn run_with_reconnect(
                 warn!(error = %e, delay_ms = current_delay.as_millis() as u64, "agent failed; backing off");
             }
         }
+        let sleep_for = jittered_delay(current_delay);
         tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     return ReconnectExit::Shutdown;
                 }
             }
-            _ = tokio::time::sleep(current_delay) => {}
+            _ = tokio::time::sleep(sleep_for) => {}
         }
         current_delay = next_delay(&config.reconnect, current_delay);
         debug!(
@@ -88,6 +89,25 @@ pub async fn run_with_reconnect(
             "advanced backoff"
         );
     }
+}
+
+/// Apply symmetric ±25% randomized jitter to `base` to prevent
+/// thundering-herd reconnect storms when many agents drop simultaneously.
+#[must_use]
+pub fn jittered_delay(base: Duration) -> Duration {
+    if base.is_zero() {
+        return Duration::ZERO;
+    }
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let sample = RandomState::new().build_hasher().finish();
+    // Map `sample` uniformly into [0.75, 1.25] using integer parts-per-million.
+    let factor_ppm: u128 = 750_000 + u128::from(sample % 500_001);
+    let nanos = base.as_nanos().saturating_mul(factor_ppm) / 1_000_000;
+    let secs = (nanos / 1_000_000_000).min(u128::from(u64::MAX)) as u64;
+    let subsec_nanos = (nanos % 1_000_000_000) as u32;
+    Duration::new(secs, subsec_nanos)
 }
 
 /// Starting delay for the policy. Used both at start-up and after every
@@ -159,5 +179,26 @@ mod tests {
         };
         let d = next_delay(&p, Duration::from_millis(50));
         assert_eq!(d, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn jittered_delay_stays_within_bounds_and_varies() {
+        assert_eq!(jittered_delay(Duration::ZERO), Duration::ZERO);
+        let base = Duration::from_millis(1_000);
+        let min_expected = Duration::from_millis(750);
+        let max_expected = Duration::from_millis(1_250);
+        let mut distinct = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let sample = jittered_delay(base);
+            assert!(
+                sample >= min_expected && sample <= max_expected,
+                "jittered sample {sample:?} outside [750ms, 1250ms]"
+            );
+            distinct.insert(sample);
+        }
+        assert!(
+            distinct.len() > 1,
+            "expected variance across 64 jittered_delay draws, got {distinct:?}"
+        );
     }
 }
