@@ -30,8 +30,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 from pathlib import Path
+import re
 
 REPORT_SCHEMA = "dcc-mcp-skill-audit-report-v2"
 
@@ -70,7 +70,9 @@ ADJUDICATIONS = {
         "verdict": "fixed",
         "fixed_in": _ROUTING_DOC,
         "affected_files": ["skills/dcc-mcp/SKILL.md"],
-        "change": "Made ui_control__* the primary route; legacy app_ui__* identifiers remain only in one compatibility note.",
+        "change": (
+            "Made ui_control__* the primary route; legacy app_ui__* identifiers remain only in one compatibility note."
+        ),
     },
     ("skills/dcc-mcp/SKILL.md", "fixed workflow markers found: 4"): {
         "verdict": "fixed",
@@ -112,7 +114,10 @@ ADJUDICATIONS = {
         "verdict": "fixed",
         "fixed_in": _ROUTING_DOC,
         "affected_files": ["skills/dcc-mcp-skills-creator/SKILL.md"],
-        "change": "Removed the undeclared tools.yaml resource from this package; tool declarations belong to the published @loonghao/dcc-mcp-skills-creator package.",
+        "change": (
+            "Removed the undeclared tools.yaml resource from this package; tool "
+            "declarations belong to the published @loonghao/dcc-mcp-skills-creator package."
+        ),
     },
     ("skills/dcc-mcp-skills-creator/SKILL.md", "local reference does not exist: references/AUTHORING_WORKFLOW.md"): {
         "verdict": "fixed",
@@ -132,11 +137,20 @@ ADJUDICATIONS = {
         "affected_files": ["skills/dcc-mcp-skills-creator/SKILL.md"],
         "change": "Made ui_control__* the primary route; legacy identifiers isolated in compatibility notes.",
     },
-    ("skills/marketplace-create-extension/tools.yaml", "next-tools entry does not resolve to a declared action: dcc_mcp_skills_creator__validate_skill_dir"): {
+    (
+        "skills/marketplace-create-extension/tools.yaml",
+        "next-tools entry does not resolve to a declared action: dcc_mcp_skills_creator__validate_skill_dir",
+    ): {
         "verdict": "fixed",
         "fixed_in": _LIFECYCLE,
-        "affected_files": ["skills/marketplace-create-extension/tools.yaml", "skills/marketplace-create-extension/SKILL.md"],
-        "change": "Removed the follow-up to the non-existent MCP action; SKILL.md points to dcc_mcp_core.validate_skill() / dccmcp lint.",
+        "affected_files": [
+            "skills/marketplace-create-extension/tools.yaml",
+            "skills/marketplace-create-extension/SKILL.md",
+        ],
+        "change": (
+            "Removed the follow-up to the non-existent MCP action; "
+            "SKILL.md points to dcc_mcp_core.validate_skill() / dccmcp lint."
+        ),
     },
     ("python/dcc_mcp_core/skills/verification/tools.yaml", "next-tools entry is not fully qualified: image_stats"): {
         "verdict": "fixed",
@@ -144,29 +158,53 @@ ADJUDICATIONS = {
         "affected_files": ["python/dcc_mcp_core/skills/verification/tools.yaml"],
         "change": "Qualified the follow-up to verification__image_stats and verified it resolves to a declared action.",
     },
-    ("examples/skills/ffmpeg-media/tools.yaml", "source_file does not exist: scripts/extract_frames.py"): {
+    (
+        "examples/skills/ffmpeg-media/tools.yaml",
+        "source_file does not exist: scripts/extract_frames.py",
+    ): {
         "verdict": "fixed",
         "fixed_in": _HERE,
-        "affected_files": ["examples/skills/ffmpeg-media/tools.yaml", "examples/skills/ffmpeg-media/scripts/extract_frames.py"],
-        "change": "Added the missing executable entry point; the production media skill has the same helper but example packages must be self-contained.",
+        "affected_files": [
+            "examples/skills/ffmpeg-media/tools.yaml",
+            "examples/skills/ffmpeg-media/scripts/extract_frames.py",
+        ],
+        "change": (
+            "Added the missing executable entry point; the production media "
+            "skill has the same helper but example packages must be self-contained."
+        ),
     },
     ("examples/skills/git-automation/tools.yaml", "source_file does not exist: scripts/log.py"): {
         "verdict": "fixed",
         "fixed_in": _HERE,
-        "affected_files": ["examples/skills/git-automation/tools.yaml", "examples/skills/git-automation/scripts/log.py"],
+        "affected_files": [
+            "examples/skills/git-automation/tools.yaml",
+            "examples/skills/git-automation/scripts/log.py",
+        ],
         "change": "Added the missing git log entry point matching the declared tool schema.",
     },
     ("examples/skills/git-automation/tools.yaml", "source_file does not exist: scripts/diff.py"): {
         "verdict": "fixed",
         "fixed_in": _HERE,
-        "affected_files": ["examples/skills/git-automation/tools.yaml", "examples/skills/git-automation/scripts/diff.py"],
+        "affected_files": [
+            "examples/skills/git-automation/tools.yaml",
+            "examples/skills/git-automation/scripts/diff.py",
+        ],
         "change": "Added the missing git diff entry point matching the declared tool schema.",
     },
-    ("examples/skills/maya-geometry/tools.yaml", "source_file does not exist: scripts/bevel_edges.py"): {
+    (
+        "examples/skills/maya-geometry/tools.yaml",
+        "source_file does not exist: scripts/bevel_edges.py",
+    ): {
         "verdict": "fixed",
         "fixed_in": _HERE,
-        "affected_files": ["examples/skills/maya-geometry/tools.yaml", "examples/skills/maya-geometry/scripts/bevel_edges.py"],
-        "change": "Added the missing Maya bevel entry point; the create_sphere/create_joint scripts in this package establish the pattern.",
+        "affected_files": [
+            "examples/skills/maya-geometry/tools.yaml",
+            "examples/skills/maya-geometry/scripts/bevel_edges.py",
+        ],
+        "change": (
+            "Added the missing Maya bevel entry point; the create_sphere/"
+            "create_joint scripts in this package establish the pattern."
+        ),
     },
 }
 
@@ -233,10 +271,7 @@ def build_findings(baseline, root):
         result.append(entry)
 
     if unmatched:
-        raise SystemExit(
-            "unadjudicated findings (refusing to emit an incomplete report): "
-            + repr(unmatched)
-        )
+        raise SystemExit("unadjudicated findings (refusing to emit an incomplete report): " + repr(unmatched))
     return result
 
 
@@ -262,11 +297,7 @@ def build_report(baseline, findings, task_chain, discovery, root):
         verdicts[finding["verdict"]] = verdicts.get(finding["verdict"], 0) + 1
 
     static_before = baseline.get("metrics", {})
-    still_broken = sum(
-        1
-        for finding in findings
-        if finding.get("after_state") == "still_missing"
-    )
+    still_broken = sum(1 for finding in findings if finding.get("after_state") == "still_missing")
 
     return {
         "schema": REPORT_SCHEMA,
@@ -274,7 +305,11 @@ def build_report(baseline, findings, task_chain, discovery, root):
         "static": {
             "before": static_before,
             "after": dict(static_before, broken_or_missing_contracts=still_broken),
-            "note": "after.broken_or_missing_contracts is re-derived from finding after_state; the other counters are the baseline scan and are not re-measured here.",
+            "note": (
+                "after.broken_or_missing_contracts is re-derived from finding "
+                "after_state; the other counters are the baseline scan and "
+                "are not re-measured here."
+            ),
         },
         "findings": findings,
         "finding_summary": {
@@ -284,8 +319,12 @@ def build_report(baseline, findings, task_chain, discovery, root):
         },
         "discovery": {
             "source": "skills-bench report" if discovery else "not_measured",
-            "data": discovery if discovery else {
-                "reason": "Discovery report not supplied to the generator; the independent hit-rate gate remains CI-owned."
+            "data": discovery
+            if discovery
+            else {
+                "reason": (
+                    "Discovery report not supplied to the generator; the independent hit-rate gate remains CI-owned."
+                )
             },
         },
         "task_chain": {
@@ -308,13 +347,17 @@ def build_report(baseline, findings, task_chain, discovery, root):
                 "left": "python/dcc_mcp_core/skills/dcc-diagnostics/SKILL.md",
                 "right": "examples/skills/dcc-diagnostics/SKILL.md",
                 "decision": "Keep both",
-                "reason": "Production includes error_report and VRS/benchmark wiring; example is a fixture with a different owner.",
+                "reason": (
+                    "Production includes error_report and VRS/benchmark wiring; "
+                    "example is a fixture with a different owner."
+                ),
             },
         ],
     }
 
 
 def render_markdown(report):
+    """Render the unified report as a readable Markdown document."""
     lines = ["# DCC-MCP Skill Audit Report", ""]
     lines.append(
         "Schema `{}`. {} findings adjudicated, {} unresolved; {} task-chain fixture runs.".format(
@@ -341,9 +384,7 @@ def render_markdown(report):
     lines.append("## Findings")
     lines.append("")
     for finding in report["findings"]:
-        lines.append("### {} — {} ({})".format(
-            finding["verdict"], finding["path"], finding["severity"]
-        ))
+        lines.append("### {} — {} ({})".format(finding["verdict"], finding["path"], finding["severity"]))
         lines.append("")
         lines.append("- **Evidence:** {}".format(finding["evidence"]))
         lines.append("- **Affected:** {}".format(", ".join(finding["affected_files"])))
@@ -359,9 +400,7 @@ def render_markdown(report):
         lines.append("Not measured in this artifact. {}".format(discovery["data"]["reason"]))
     else:
         data = discovery["data"]
-        lines.append("From `{}`, corpus schema `{}`.".format(
-            discovery["source"], data.get("corpus_schema")
-        ))
+        lines.append("From `{}`, corpus schema `{}`.".format(discovery["source"], data.get("corpus_schema")))
         lines.append("")
         lines.append("| scale | group | top-1 | top-5 | MRR@10 |")
         lines.append("|---:|---|---:|---:|---:|")
@@ -369,13 +408,15 @@ def render_markdown(report):
             scale = evaluation.get("scale")
             for group in evaluation.get("hit_rate", []):
                 metrics = group.get("metrics", {})
-                lines.append("| {} | {} | {:.3f} | {:.3f} | {:.3f} |".format(
-                    scale,
-                    group.get("name"),
-                    metrics.get("top1", 0),
-                    metrics.get("top5", 0),
-                    metrics.get("mrr10", 0),
-                ))
+                lines.append(
+                    "| {} | {} | {:.3f} | {:.3f} | {:.3f} |".format(
+                        scale,
+                        group.get("name"),
+                        metrics.get("top1", 0),
+                        metrics.get("top5", 0),
+                        metrics.get("mrr10", 0),
+                    )
+                )
     lines.append("")
 
     lines.append("## Task-chain metrics (before/after)")
@@ -386,14 +427,16 @@ def render_markdown(report):
     lines.append("| group | success | wrong route | false reject | calls/task | valid output |")
     lines.append("|---|---:|---:|---:|---:|---:|")
     for group, metrics in tc["groups"].items():
-        lines.append("| {} | {} | {} | {} | {} | {} |".format(
-            group,
-            metrics["task_success_rate"],
-            metrics["wrong_route_rate"],
-            metrics["false_reject_rate"],
-            metrics["calls_per_task"],
-            metrics["final_output_valid_rate"],
-        ))
+        lines.append(
+            "| {} | {} | {} | {} | {} | {} |".format(
+                group,
+                metrics["task_success_rate"],
+                metrics["wrong_route_rate"],
+                metrics["false_reject_rate"],
+                metrics["calls_per_task"],
+                metrics["final_output_valid_rate"],
+            )
+        )
     lines.append("")
     lines.append("Before/after deltas and `not_measured` reasons are preserved verbatim in the JSON artifact.")
     lines.append("")
@@ -401,6 +444,7 @@ def render_markdown(report):
 
 
 def main():
+    """Parse arguments and write the unified JSON and Markdown reports."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--task-chain", default=None)
@@ -429,9 +473,7 @@ def main():
     with markdown.open("w", encoding="utf-8") as handle:
         handle.write(render_markdown(report))
 
-    print("wrote {} findings to {} and {}".format(
-        len(findings), output.name, markdown.name
-    ))
+    print(f"wrote {len(findings)} findings to {output.name} and {markdown.name}")
 
 
 if __name__ == "__main__":

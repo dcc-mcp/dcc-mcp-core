@@ -27,11 +27,7 @@ def main() -> None:
             sys.exit(1)
 
         diff = result.stdout
-        changed_files = [
-            line[3:]
-            for line in diff.splitlines()
-            if line.startswith("+++ b/")
-        ]
+        changed_files = [line[3:] for line in diff.splitlines() if line.startswith("+++ b/")]
         print(
             json.dumps(
                 {
