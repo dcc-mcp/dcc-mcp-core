@@ -4786,7 +4786,7 @@
       "tools": [
         {
           "name": "capture_review_views",
-          "description": "Emit the deterministic multi-view capture plan (front / side / top / three-quarter, fixed resolution, viewport-only) and, when captures are supplied, validate them against that plan. A capture on a hidden/blocked window or a blank/white/near-black frame fails loudly - never success.",
+          "description": "Emit the deterministic multi-view capture plan (front / side / top / three-quarter, fixed resolution, viewport-only) and, when captures are supplied, validate their metadata against that plan. Check context.passed and context.failures; the envelope may have success=true on failed checks. No captures returns only the plan; this tool does not inspect image pixels.",
           "input_schema": {
             "type": "object",
             "required": [],

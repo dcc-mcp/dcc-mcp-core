@@ -35,8 +35,12 @@ pixels to a model unless a caller explicitly asks for `image`/`both` payloads.
 
 The four tools map to the four legs of the deterministic capture contract:
 
-- `capture_review_views` — the fixed front / side / top / three-quarter view
-  plan, viewport-only, fails loudly on a missing, wrong-size, or blank frame.
+- `capture_review_views` — emits a front / side / top / three-quarter
+  viewport plan. When capture metadata is supplied, it checks the requested
+  views, resolution, target, and supplied hidden, blocked, or blank flags.
+  It does not capture or inspect image pixels. With no captures it returns
+  only the plan; otherwise inspect `context.passed` and `context.failures`.
+  The result envelope can have `success=true` even when `context.passed=false`.
 - `image_stats` — mean luma, stddev, histogram, uniformity, and bad-frame flags
   (white playblast, near-black render, missing display transform).
 - `validate_scene_vs_spec` — hierarchy names, material bindings, per-mesh UV
