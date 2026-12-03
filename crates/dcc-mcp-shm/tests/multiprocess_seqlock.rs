@@ -393,6 +393,7 @@ fn test_gc_orphans_respects_live_process_and_cleans_killed_child() {
     use dcc_mcp_shm::gc_orphans;
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
+    use std::sync::mpsc;
 
     let id = format!("gctest{}", std::process::id());
     let exe = env::current_exe().unwrap();
@@ -406,28 +407,37 @@ fn test_gc_orphans_respects_live_process_and_cleans_killed_child() {
         .stdout(Stdio::piped());
     guard.spawn("hold_live", cmd);
 
-    // Bound the readiness read so a stuck child cannot hang the parent.
-    let start = Instant::now();
+    // Read the READY line on a helper thread so the parent can bound the
+    // handshake with recv_timeout. A child stuck before printing READY can no
+    // longer block the test forever; the guard kills it on panic/timeout.
     let (_, child) = guard
         .children
         .iter_mut()
         .find(|(name, _)| name == "hold_live")
         .unwrap();
     let stdout = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let n = reader.read_line(&mut line).expect("read READY");
-        if n > 0 && line.starts_with("READY:") {
-            break;
-        }
-        assert!(n > 0, "child exited before READY");
-        assert!(
-            start.elapsed() < TEST_TIMEOUT,
-            "child READY handshake timed out"
-        );
-    }
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let result = (|| -> std::io::Result<String> {
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line)? == 0 {
+                    return Ok(line); // EOF: child exited before READY
+                }
+                if line.starts_with("READY:") {
+                    return Ok(line);
+                }
+            }
+        })();
+        let _ = tx.send(result);
+    });
+    let line = match rx.recv_timeout(TEST_TIMEOUT) {
+        Ok(Ok(line)) if line.starts_with("READY:") => line,
+        Ok(Ok(other)) => panic!("child exited before READY (last line: {other:?})"),
+        Ok(Err(e)) => panic!("failed to read child READY: {e}"),
+        Err(e) => panic!("child READY handshake timed out: {e}"),
+    };
     let parts: Vec<&str> = line.trim().split(':').collect();
     let seg_name = parts[1].to_string();
     let seg_id = parts[2].to_string();

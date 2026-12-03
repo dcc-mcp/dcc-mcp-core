@@ -233,11 +233,10 @@ fn acquire_write_seq(header: &RegionHeader, deadline: Instant) -> ShmResult<u64>
                 .compare_exchange_weak(s, s.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
-                // Release here fences all prior (reader-side) observations and
-                // prevents any subsequent relaxed payload/data_len/flags store
-                // from being reordered before the odd-seq CAS. A reader that
-                // observes this odd seq must then wait for the release-published
-                // even seq before reading payload.
+                // Keep all subsequent relaxed payload/data_len/flags stores
+                // strictly after the odd-seq CAS. The reader pairs the final
+                // even-seq release store with its acquire fence before reading
+                // payload; do not remove either side of that handshake.
                 fence(Ordering::Release);
                 header
                     .writer_pid
@@ -299,21 +298,29 @@ fn is_pid_alive(pid: u32) -> bool {
     is_pid_alive_unix(pid)
 }
 
+/// Interpret `OpenProcess` failure conservatively: only `ERROR_INVALID_PARAMETER`
+/// proves the PID does not exist. In particular `ERROR_ACCESS_DENIED` means the
+/// process exists (we just cannot query it), so a live writer must never be
+/// mistaken for a crashed one — that would break seqlock mutual exclusion.
+#[cfg(windows)]
+fn open_process_failure_means_dead(last_error: u32) -> bool {
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    last_error == ERROR_INVALID_PARAMETER
+}
+
 #[cfg(windows)]
 fn is_pid_alive(pid: u32) -> bool {
     // Query the OS process table directly. Raw FFI declarations avoid adding
-    // a `windows-sys` dependency for two calls (same pattern as the gateway
+    // a `windows-sys` dependency for a few calls (same pattern as the gateway
     // process-liveness probe).
     unsafe extern "system" {
         fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
-        fn GetExitCodeProcess(hProcess: isize, lpExitCode: *mut u32) -> i32;
+        fn WaitForSingleObject(hHandle: isize, dwMilliseconds: u32) -> u32;
         fn CloseHandle(hObject: isize) -> i32;
         fn GetLastError() -> u32;
     }
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    const STILL_ACTIVE: u32 = 259;
-    const ERROR_INVALID_PARAMETER: u32 = 87;
-    const ERROR_ACCESS_DENIED: u32 = 5;
+    const WAIT_OBJECT_0: u32 = 0;
 
     if pid == 0 || pid == u32::MAX {
         return false;
@@ -322,15 +329,14 @@ fn is_pid_alive(pid: u32) -> bool {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle == 0 {
-            let err = GetLastError();
-            // Access-denied means the PID exists but cannot be queried; treat
-            // as alive. Only "invalid parameter" proves it does not exist.
-            return err != ERROR_INVALID_PARAMETER && err != ERROR_ACCESS_DENIED;
+            return !open_process_failure_means_dead(GetLastError());
         }
-        let mut exit_code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        // A zero-timeout wait signals (WAIT_OBJECT_0) iff the process has
+        // exited. Unlike GetExitCodeProcess this is not fooled by a real exit
+        // code of 259 (STILL_ACTIVE).
+        let signaled = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
         CloseHandle(handle);
-        ok != 0 && exit_code == STILL_ACTIVE
+        !signaled
     }
 }
 
@@ -579,22 +585,28 @@ impl SharedBuffer {
         let mut shm = match SharedMemory::create(&seg_name, total) {
             Ok(shm) => shm,
             Err(e) => {
+                let msg = e.to_string();
+                let already_exists =
+                    msg.contains("already exists") || msg.contains("AlreadyExists");
                 #[cfg(unix)]
                 {
-                    // Drop the handle to release the exclusive lock, but keep
-                    // the sentinel file: if the failure was "already exists",
-                    // an orphan segment may still be present and the macOS GC
-                    // discovers orphans only via sentinel files.
-                    drop(sentinel_lock);
+                    // Only "already exists" can correspond to a live/orphan
+                    // segment that GC must still be able to discover via the
+                    // sentinel. On every other failure no segment was created,
+                    // so remove the sentinel we added to avoid leaking an
+                    // ownerless `.lock` file forever.
+                    if let (Some(file), Some(path)) = (sentinel_lock, sentinel_path) {
+                        drop(file);
+                        if !already_exists {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
                 }
-                let msg = e.to_string();
-                return Err(
-                    if msg.contains("already exists") || msg.contains("AlreadyExists") {
-                        ShmError::AlreadyExists { name: id.clone() }
-                    } else {
-                        ShmError::Internal(format!("SharedMemory::create failed: {msg}"))
-                    },
-                );
+                return Err(if already_exists {
+                    ShmError::AlreadyExists { name: id.clone() }
+                } else {
+                    ShmError::Internal(format!("SharedMemory::create failed: {msg}"))
+                });
             }
         };
 

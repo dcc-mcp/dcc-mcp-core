@@ -299,7 +299,9 @@ mod test_seqlock {
     fn test_pid_liveness_detects_dead_and_live_pids() {
         // The current process must be reported alive on every platform.
         assert!(is_pid_alive(std::process::id()));
-        // A PID that no process can hold must be reported dead.
+        // A PID that no process can hold must be reported dead on platforms
+        // with a real liveness probe; unknown platforms stay conservative.
+        #[cfg(any(unix, windows))]
         assert!(!is_pid_alive(u32::MAX));
     }
 
@@ -334,6 +336,19 @@ mod test_seqlock {
         let _ = buf.read_with_timeout(Duration::MAX);
         let _ = buf.write_with_timeout(b"x", Duration::MAX);
         assert_eq!(buf.read().unwrap(), b"x");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_open_process_access_denied_is_not_dead() {
+        // ERROR_ACCESS_DENIED proves the PID exists; treating it as dead would
+        // let a second writer take over while the first still holds the lock.
+        const ERROR_INVALID_PARAMETER: u32 = 87;
+        const ERROR_ACCESS_DENIED: u32 = 5;
+        assert!(!open_process_failure_means_dead(ERROR_ACCESS_DENIED));
+        assert!(open_process_failure_means_dead(ERROR_INVALID_PARAMETER));
+        // Any other failure is likewise not proof of death.
+        assert!(!open_process_failure_means_dead(1));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
