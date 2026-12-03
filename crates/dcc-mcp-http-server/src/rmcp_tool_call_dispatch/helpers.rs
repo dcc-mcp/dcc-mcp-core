@@ -287,6 +287,22 @@ pub(crate) fn dispatch_err_result(tool_name: &str, msg: impl Into<String>) -> Ca
             meta: None,
         };
     }
+    if let Some(detail) = err_msg.strip_prefix("TIMEOUT: ") {
+        let envelope = ToolCallErrorEnvelope::new(
+            "instance",
+            dcc_mcp_protocols::error_envelope::codes::TIMEOUT,
+            detail,
+        );
+        let structured = serde_json::from_str::<Value>(&envelope.to_json()).ok();
+        return CallToolResult {
+            content: vec![ToolContent::Text {
+                text: envelope.to_json(),
+            }],
+            structured_content: structured,
+            is_error: true,
+            meta: None,
+        };
+    }
     if err_msg.contains("no handler registered") {
         let envelope = ToolCallErrorEnvelope::new(
             "instance",

@@ -33,12 +33,16 @@ pub struct SessionEventBuffer {
 }
 
 struct SessionEventBufferInner {
-    ring: RwLock<VecDeque<SessionEvent>>,
+    ring: RwLock<SessionEventRing>,
     capacity: usize,
     max_message_bytes: usize,
-    next_id: AtomicU64,
     dropped_count: AtomicU64,
     instance_id: String,
+}
+
+struct SessionEventRing {
+    events: VecDeque<SessionEvent>,
+    next_id: u64,
 }
 
 impl SessionEventBuffer {
@@ -63,10 +67,12 @@ impl SessionEventBuffer {
         let instance_id = instance_id.into();
         Self {
             inner: Arc::new(SessionEventBufferInner {
-                ring: RwLock::new(VecDeque::with_capacity(capacity)),
+                ring: RwLock::new(SessionEventRing {
+                    events: VecDeque::with_capacity(capacity),
+                    next_id: 1,
+                }),
                 capacity,
                 max_message_bytes,
-                next_id: AtomicU64::new(1),
                 dropped_count: AtomicU64::new(0),
                 instance_id,
             }),
@@ -75,8 +81,6 @@ impl SessionEventBuffer {
 
     /// Append a structured event and return the stored copy.
     pub fn append(&self, mut event: SessionEvent) -> SessionEvent {
-        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        event.id = id;
         if event.instance_id.is_none() {
             event.instance_id = Some(self.inner.instance_id.clone());
         }
@@ -86,9 +90,12 @@ impl SessionEventBuffer {
 
         {
             let mut ring = self.inner.ring.write();
-            ring.push_back(event.clone());
-            while ring.len() > self.inner.capacity {
-                ring.pop_front();
+            let id = ring.next_id;
+            ring.next_id = ring.next_id.saturating_add(1);
+            event.id = id;
+            ring.events.push_back(event.clone());
+            while ring.events.len() > self.inner.capacity {
+                ring.events.pop_front();
                 self.inner.dropped_count.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -112,6 +119,7 @@ impl SessionEventBuffer {
         let limit = normalized_limit(options.limit);
         let mut ring = self.inner.ring.write();
         let events: Vec<SessionEvent> = ring
+            .events
             .iter()
             .filter(|event| event.id > options.cursor)
             .take(limit)
@@ -123,9 +131,9 @@ impl SessionEventBuffer {
             .unwrap_or(options.cursor);
 
         if options.drain && next_cursor > 0 {
-            let before = ring.len();
-            ring.retain(|event| event.id > next_cursor);
-            let removed = before.saturating_sub(ring.len()) as u64;
+            let before = ring.events.len();
+            ring.events.retain(|event| event.id > next_cursor);
+            let removed = before.saturating_sub(ring.events.len()) as u64;
             if removed > 0 {
                 self.inner
                     .dropped_count
@@ -133,14 +141,14 @@ impl SessionEventBuffer {
             }
         }
 
-        let oldest_cursor = ring.front().map(|event| event.id);
-        let newest_cursor = ring.back().map(|event| event.id);
+        let oldest_cursor = ring.events.front().map(|event| event.id);
+        let newest_cursor = ring.events.back().map(|event| event.id);
         SessionEventPage {
             cursor: options.cursor,
             next_cursor,
             oldest_cursor,
             newest_cursor,
-            retained_count: ring.len(),
+            retained_count: ring.events.len(),
             dropped_count: self.inner.dropped_count.load(Ordering::Relaxed),
             events,
         }
@@ -149,7 +157,7 @@ impl SessionEventBuffer {
     /// Number of retained events.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.inner.ring.read().len()
+        self.inner.ring.read().events.len()
     }
 
     /// Whether the buffer is empty.
@@ -386,5 +394,80 @@ mod tests {
         });
         assert_eq!(page.events.len(), 1);
         assert_eq!(buffer.len(), 1);
+    }
+
+    #[test]
+    fn concurrent_appends_preserve_strictly_monotonic_ids_and_no_gaps() {
+        const WRITERS: usize = 16;
+        const PER_WRITER: usize = 400;
+        const TOTAL: usize = WRITERS * PER_WRITER;
+
+        let buffer = SessionEventBuffer::with_limits("maya-stress", TOTAL + 64, 1024);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let reader_buf = buffer.clone();
+        let reader_done = done.clone();
+        let reader = std::thread::spawn(move || {
+            let mut cursor = 0_u64;
+            let mut seen_ids = Vec::with_capacity(TOTAL);
+            loop {
+                let page = reader_buf.read(SessionEventReadOptions {
+                    cursor,
+                    limit: 50,
+                    drain: true,
+                });
+                if let (Some(oldest), Some(newest)) = (page.oldest_cursor, page.newest_cursor) {
+                    assert!(
+                        oldest <= newest,
+                        "ring cursors inverted: oldest={oldest} > newest={newest}"
+                    );
+                }
+                for event in &page.events {
+                    if let Some(&prev) = seen_ids.last() {
+                        assert!(
+                            event.id > prev,
+                            "non-monotonic event id: prev={prev}, curr={}",
+                            event.id
+                        );
+                    }
+                    seen_ids.push(event.id);
+                }
+                cursor = page.next_cursor;
+                if page.events.is_empty() && reader_done.load(Ordering::Acquire) {
+                    break;
+                }
+                if page.events.is_empty() {
+                    std::thread::yield_now();
+                }
+            }
+            seen_ids
+        });
+
+        let mut writers = Vec::with_capacity(WRITERS);
+        for w in 0..WRITERS {
+            let buf = buffer.clone();
+            writers.push(std::thread::spawn(move || {
+                for i in 0..PER_WRITER {
+                    buf.append_text(
+                        "python",
+                        "stdout",
+                        SessionEventLevel::Info,
+                        format!("w{w}-{i}"),
+                    );
+                }
+            }));
+        }
+
+        for w in writers {
+            w.join().unwrap();
+        }
+        done.store(true, Ordering::Release);
+
+        let seen_ids = reader.join().unwrap();
+        assert_eq!(seen_ids.len(), TOTAL);
+        assert_eq!(buffer.len(), 0);
+        for (idx, &id) in seen_ids.iter().enumerate() {
+            assert_eq!(id, (idx + 1) as u64, "gap or reorder at index {idx}");
+        }
     }
 }

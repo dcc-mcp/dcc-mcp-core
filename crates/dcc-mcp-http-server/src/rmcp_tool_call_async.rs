@@ -13,7 +13,9 @@ use dcc_mcp_models::{ThreadAffinity, is_valid_progress_token};
 use crate::job_aware_invoker::attach_job_id_to_meta;
 use crate::server_state::ServerState;
 
-use crate::rmcp_tool_call_dispatch::use_main_thread_route;
+use crate::rmcp_tool_call_dispatch::{
+    format_timeout_error, resolve_dispatch_timeout, use_main_thread_route, wait_timeout,
+};
 
 /// Where a launch's arguments say its outputs will land, if they say at all.
 ///
@@ -30,6 +32,7 @@ pub(super) struct AsyncDispatchConfig {
     pub progress_token: Option<Value>,
     pub thread_affinity: ThreadAffinity,
     pub enforce_thread_affinity: bool,
+    pub timeout_hint_secs: Option<u32>,
 }
 
 struct AsyncExecutionRequest {
@@ -40,6 +43,7 @@ struct AsyncExecutionRequest {
     call_meta: Option<Value>,
     thread_affinity: ThreadAffinity,
     enforce_thread_affinity: bool,
+    timeout_hint_secs: Option<u32>,
 }
 
 fn dispatch_job_context(job_id: &str, cancel_token: &CancellationToken) -> DispatchJobContext {
@@ -70,6 +74,7 @@ pub(super) fn async_dispatch_config(
         progress_token,
         thread_affinity: action_meta.thread_affinity,
         enforce_thread_affinity: action_meta.enforce_thread_affinity,
+        timeout_hint_secs: action_meta.timeout_hint_secs,
     })
 }
 
@@ -132,7 +137,9 @@ async fn run_async_execution_lane(
         call_meta,
         thread_affinity,
         enforce_thread_affinity,
+        timeout_hint_secs,
     } = request;
+    let timeout = resolve_dispatch_timeout(timeout_hint_secs, state.request_timeout_ms);
     let call_meta = attach_job_id_to_meta(call_meta, &job_id);
     let dispatcher = state.dispatcher.as_ref().clone();
     let use_main_thread = use_main_thread_route(thread_affinity, state.executor.is_some());
@@ -174,12 +181,21 @@ async fn run_async_execution_lane(
             }),
         );
 
-        let outcome = match response.await {
-            Ok(Ok(result)) => {
-                crate::split_phase::resolve_output(result.output, Some(cancel_token.clone())).await
+        let result = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => return Err("CANCELLED".to_string()),
+            _ = wait_timeout(timeout) => return Err(format_timeout_error(&resolved_name, timeout)),
+            res = response => match res {
+                Ok(Ok(result)) => Ok(result.output),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("CANCELLED".to_string()),
             }
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(_) => Err("CANCELLED".to_string()),
+        };
+        let outcome = match result {
+            Ok(output) => {
+                crate::split_phase::resolve_output(output, Some(cancel_token.clone())).await
+            }
+            Err(err) => Err(err),
         };
         if cancel_token.is_cancelled() {
             Err("CANCELLED".to_string())
@@ -188,7 +204,7 @@ async fn run_async_execution_lane(
         }
     } else {
         let dispatch = dispatcher;
-        let dispatch_name = resolved_name;
+        let dispatch_name = resolved_name.clone();
         let dispatch_params = call_params;
         let dispatch_cancel = cancel_token.clone();
         let job_context = dispatch_job_context(&job_id, &cancel_token);
@@ -210,10 +226,14 @@ async fn run_async_execution_lane(
                 .map_err(|err| err.to_string())
         });
 
-        let outcome = blocking
-            .await
-            .map_err(|err| err.to_string())
-            .and_then(|inner| inner);
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => return Err("CANCELLED".to_string()),
+            _ = wait_timeout(timeout) => return Err(format_timeout_error(&resolved_name, timeout)),
+            res = blocking => res
+                .map_err(|err| err.to_string())
+                .and_then(|inner| inner),
+        };
         let outcome = match outcome {
             Ok(output) => {
                 crate::split_phase::resolve_output(output, Some(cancel_token.clone())).await
@@ -316,6 +336,7 @@ pub(super) async fn dispatch_async_registry_tool(
             call_meta,
             thread_affinity: cfg.thread_affinity,
             enforce_thread_affinity: cfg.enforce_thread_affinity,
+            timeout_hint_secs: cfg.timeout_hint_secs,
         },
     );
 

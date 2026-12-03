@@ -3,6 +3,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use dcc_mcp_gateway_core::capability_naming::{BareNameInput, resolve_bare_names};
 use dcc_mcp_jsonrpc::{McpTool, TOOLS_LIST_PAGE_SIZE, decode_cursor, encode_cursor};
@@ -13,7 +14,8 @@ use crate::mcp_tool_catalog::{
     SchemaProjection, action_meta_to_mcp_tool, build_group_stub, build_lazy_action_tools,
     build_skill_stub,
 };
-use crate::server_state::ServerState;
+use crate::server_state::{CachedToolList, ServerState, ToolListCacheKey};
+use crate::session::ToolListSnapshot;
 
 /// Build the full tool list: core tools, registry actions, stubs, and session dynamic tools.
 #[must_use]
@@ -103,11 +105,129 @@ pub fn assemble_full_tool_list(
     tools
 }
 
+fn current_tool_list_key(state: &ServerState, include_output_schema: bool) -> ToolListCacheKey {
+    ToolListCacheKey {
+        server_generation: state.current_registry_generation(),
+        registry_generation: state.registry.generation(),
+        catalog_generation: state.catalog.generation(),
+        include_output_schema,
+    }
+}
+
+fn store_cached_tool_list(
+    cache: &parking_lot::RwLock<Option<CachedToolList>>,
+    state: &ServerState,
+    key: ToolListCacheKey,
+    built: Arc<[McpTool]>,
+) -> Arc<[McpTool]> {
+    let mut guard = cache.write();
+    let live_key = current_tool_list_key(state, key.include_output_schema);
+    if key == live_key {
+        if let Some(existing) = guard.as_ref()
+            && existing.key == key
+        {
+            return Arc::clone(&existing.tools);
+        }
+        *guard = Some(CachedToolList {
+            key,
+            tools: Arc::clone(&built),
+        });
+    }
+    built
+}
+
+/// Cached `Arc<[McpTool]>` wrapper around [`assemble_full_tool_list`] (`R1-P1-13`).
+///
+/// When `state.enable_tool_cache` is `true`, reuses the cached slice across
+/// paginated `tools/list` pages until `ServerState`, `ToolRegistry`, or
+/// `SkillCatalog` generation changes. Stateful sessions (`session_id.is_some()`)
+/// also cache per-session dynamic tools inside `ToolListSnapshot`.
+#[must_use]
+pub fn assemble_full_tool_list_arc(
+    state: &ServerState,
+    include_output_schema: bool,
+    session_id: Option<&str>,
+) -> Arc<[McpTool]> {
+    if !state.enable_tool_cache {
+        return Arc::from(assemble_full_tool_list(
+            state,
+            include_output_schema,
+            session_id,
+        ));
+    }
+
+    let key = current_tool_list_key(state, include_output_schema);
+
+    if let Some(sid) = session_id {
+        if let Some(snapshot) = state.sessions.get_tool_list_snapshot(sid)
+            && snapshot.generation == key.server_generation
+            && snapshot.registry_generation == key.registry_generation
+            && snapshot.catalog_generation == key.catalog_generation
+            && snapshot.include_output_schema == key.include_output_schema
+        {
+            return snapshot.tools;
+        }
+        let base = assemble_full_tool_list_arc(state, include_output_schema, None);
+        let dynamic = state.sessions.dynamic_tools_for_list(sid);
+        let tools: Arc<[McpTool]> = if dynamic.is_empty() {
+            base
+        } else {
+            let mut merged = Vec::with_capacity(base.len() + dynamic.len());
+            merged.extend(base.iter().cloned());
+            merged.extend(dynamic.into_iter().filter(tool_name_is_client_safe));
+            Arc::from(merged)
+        };
+        let total = tools.len();
+        let _ = state.sessions.set_tool_list_snapshot(
+            sid,
+            ToolListSnapshot {
+                tools: Arc::clone(&tools),
+                generation: key.server_generation,
+                registry_generation: key.registry_generation,
+                catalog_generation: key.catalog_generation,
+                include_output_schema: key.include_output_schema,
+                total,
+            },
+        );
+        return tools;
+    }
+
+    if let Some(cached) = state.tool_list_cache.read().as_ref()
+        && cached.key == key
+    {
+        return Arc::clone(&cached.tools);
+    }
+
+    let built: Arc<[McpTool]> =
+        Arc::from(assemble_full_tool_list(state, include_output_schema, None));
+    store_cached_tool_list(&state.tool_list_cache, state, key, built)
+}
+
 /// Modern annotations are validated against the actual dispatch winner's
 /// source schema, never against the lossy legacy compatibility projection.
 #[cfg(feature = "mcp-2026-07-28")]
 pub(crate) fn assemble_modern_tool_list(state: &ServerState) -> Vec<McpTool> {
     project_modern_tools(state, assemble_full_tool_list(state, true, None))
+}
+
+/// Cached `Arc<[McpTool]>` wrapper for modern stateless `tools/list` (`R1-P1-13`).
+#[cfg(feature = "mcp-2026-07-28")]
+pub(crate) fn assemble_modern_tool_list_arc(state: &ServerState) -> Arc<[McpTool]> {
+    if !state.enable_tool_cache {
+        return Arc::from(assemble_modern_tool_list(state));
+    }
+
+    let key = current_tool_list_key(state, true);
+
+    if let Some(cached) = state.modern_tool_list_cache.read().as_ref()
+        && cached.key == key
+    {
+        return Arc::clone(&cached.tools);
+    }
+
+    let base = assemble_full_tool_list_arc(state, true, None);
+    let built: Arc<[McpTool]> = Arc::from(project_modern_tools(state, base.to_vec()));
+    store_cached_tool_list(&state.modern_tool_list_cache, state, key, built)
 }
 
 #[cfg(feature = "mcp-2026-07-28")]
@@ -197,6 +317,28 @@ pub fn slice_tools_page(
         tools.drain(cursor..page_end).collect()
     } else {
         Vec::new()
+    };
+    let next_cursor = if page_end < total {
+        Some(encode_cursor(page_end))
+    } else {
+        None
+    };
+    (page, next_cursor)
+}
+
+/// Zero-clone pagination over a borrowed tool slice (`R1-P1-13`).
+#[must_use]
+pub fn slice_tools_slice<'a>(
+    tools: &'a [McpTool],
+    cursor_str: Option<&str>,
+) -> (&'a [McpTool], Option<String>) {
+    let total = tools.len();
+    let cursor: usize = cursor_str.and_then(decode_cursor).unwrap_or(0);
+    let page_end = cursor.saturating_add(TOOLS_LIST_PAGE_SIZE).min(total);
+    let page = if cursor < total {
+        &tools[cursor..page_end]
+    } else {
+        &[]
     };
     let next_cursor = if page_end < total {
         Some(encode_cursor(page_end))
@@ -340,6 +482,253 @@ mod tests {
         assert_eq!(
             parse_group_stub_name("__group__inspection__for_skill__houdini-scene"),
             Some((Some("houdini-scene"), "inspection"))
+        );
+    }
+
+    #[test]
+    fn tools_list_cache_reuses_arc_across_pages_and_invalidates_on_mutations() {
+        use dcc_mcp_actions::{ToolDispatcher, ToolMeta, ToolRegistry};
+        use dcc_mcp_models::SkillMetadata;
+        use dcc_mcp_skills::SkillCatalog;
+
+        let registry = Arc::new(ToolRegistry::new());
+        for i in 0..40 {
+            registry.register_action(ToolMeta {
+                name: format!("maya_tool_{i}"),
+                dcc: "maya".into(),
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(Arc::clone(&registry), dispatcher, Arc::clone(&catalog))
+            .with_tool_cache_enabled(true)
+            .build();
+
+        let first = assemble_full_tool_list_arc(&state, true, None);
+        let second = assemble_full_tool_list_arc(&state, true, None);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "subsequent tools/list calls must reuse cached Arc<[McpTool]>"
+        );
+        let (page0, cursor) = slice_tools_slice(&first, None);
+        assert_eq!(page0.len(), TOOLS_LIST_PAGE_SIZE);
+        assert!(cursor.is_some());
+        let (page1, _) = slice_tools_slice(&second, cursor.as_deref());
+        assert!(!page1.is_empty());
+
+        // Direct ToolRegistry mutation (bypassing ServerState::bump_registry_generation)
+        // must invalidate the cache via ToolRegistry::generation().
+        registry.register_action(ToolMeta {
+            name: "blender_extrude".into(),
+            dcc: "blender".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        let after_reg = assemble_full_tool_list_arc(&state, true, None);
+        assert!(!Arc::ptr_eq(&first, &after_reg));
+        assert!(after_reg.iter().any(|t| t.name == "blender_extrude"));
+
+        // Direct SkillCatalog mutation must also invalidate via SkillCatalog::generation().
+        catalog.add_skill(SkillMetadata {
+            name: "houdini-cache-skill".into(),
+            dcc: "houdini".into(),
+            description: "cache test".into(),
+            ..Default::default()
+        });
+        let after_cat = assemble_full_tool_list_arc(&state, true, None);
+        assert!(!Arc::ptr_eq(&after_reg, &after_cat));
+        assert!(
+            after_cat
+                .iter()
+                .any(|t| t.name.contains("houdini-cache-skill"))
+        );
+
+        // Stateful session snapshot caches across calls too.
+        let sid = state.sessions.create();
+        let sess_a = assemble_full_tool_list_arc(&state, true, Some(&sid));
+        let sess_b = assemble_full_tool_list_arc(&state, true, Some(&sid));
+        assert!(Arc::ptr_eq(&sess_a, &sess_b));
+
+        // Disabling cache bypasses reuse.
+        let mut uncached_state = state;
+        uncached_state.enable_tool_cache = false;
+        let u1 = assemble_full_tool_list_arc(&uncached_state, true, None);
+        let u2 = assemble_full_tool_list_arc(&uncached_state, true, None);
+        assert!(!Arc::ptr_eq(&u1, &u2));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tools_list_concurrent_pagination_under_mutations_stress() {
+        use dcc_mcp_actions::{ToolDispatcher, ToolMeta, ToolRegistry};
+        use dcc_mcp_skills::SkillCatalog;
+
+        let registry = Arc::new(ToolRegistry::new());
+        for i in 0..50 {
+            registry.register_action(ToolMeta {
+                name: format!("base_tool_{i}"),
+                dcc: "maya".into(),
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(Arc::clone(&registry), dispatcher, catalog)
+            .with_tool_cache_enabled(true)
+            .build();
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let st = state.clone();
+            handles.push(tokio::spawn(async move {
+                for _ in 0..60 {
+                    let full = assemble_full_tool_list_arc(&st, true, None);
+                    let mut cursor = None;
+                    let mut total = 0usize;
+                    loop {
+                        let (page, next) = slice_tools_slice(&full, cursor.as_deref());
+                        total += page.len();
+                        if next.is_none() {
+                            break;
+                        }
+                        cursor = next;
+                    }
+                    assert_eq!(total, full.len());
+                    tokio::task::yield_now().await;
+                }
+            }));
+        }
+
+        let reg_writer = Arc::clone(&registry);
+        let writer = tokio::spawn(async move {
+            for i in 0..30 {
+                reg_writer.register_action(ToolMeta {
+                    name: format!("dyn_tool_{i}"),
+                    dcc: "houdini".into(),
+                    enabled: true,
+                    ..Default::default()
+                });
+                tokio::task::yield_now().await;
+            }
+        });
+
+        writer.await.unwrap();
+        for h in handles {
+            h.await.unwrap();
+        }
+        let final_list = assemble_full_tool_list_arc(&state, true, None);
+        assert!(final_list.iter().any(|t| t.name == "dyn_tool_29"));
+    }
+
+    #[test]
+    fn stateful_session_snapshot_invalidates_on_with_dynamic_tools_mut() {
+        use dcc_mcp_actions::{ToolDispatcher, ToolMeta, ToolRegistry};
+        use dcc_mcp_skills::SkillCatalog;
+
+        use crate::dynamic_tools::{DYNAMIC_TOOL_PREFIX, ToolSpec};
+
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register_action(ToolMeta {
+            name: "maya_ping".into(),
+            dcc: "maya".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(registry, dispatcher, catalog)
+            .with_tool_cache_enabled(true)
+            .build();
+
+        let sid = state.sessions.create();
+        let initial = assemble_full_tool_list_arc(&state, true, Some(&sid));
+        let cached = assemble_full_tool_list_arc(&state, true, Some(&sid));
+        assert!(Arc::ptr_eq(&initial, &cached));
+
+        let spec = ToolSpec {
+            name: "session_probe".to_string(),
+            description: "Session-scoped dynamic tool".to_string(),
+            code: "return {'ok': True}".to_string(),
+            language: "python".to_string(),
+            parameters: None,
+            dcc: None,
+            timeout_sec: 30,
+            read_only_hint: true,
+            destructive_hint: false,
+            ttl_secs: None,
+        };
+        let (registered_name, _ttl) = state
+            .sessions
+            .with_dynamic_tools_mut(&sid, |dyn_tools| dyn_tools.register(spec))
+            .expect("session exists")
+            .expect("dynamic tool registration succeeds");
+        assert!(registered_name.starts_with(DYNAMIC_TOOL_PREFIX));
+
+        let after_reg = assemble_full_tool_list_arc(&state, true, Some(&sid));
+        assert!(!Arc::ptr_eq(&initial, &after_reg));
+        assert_eq!(after_reg.len(), initial.len() + 1);
+        assert!(
+            after_reg.iter().any(|t| t.name == registered_name),
+            "newly registered dynamic tool must appear immediately in stateful tools/list"
+        );
+
+        let removed = state
+            .sessions
+            .with_dynamic_tools_mut(&sid, |dyn_tools| dyn_tools.deregister(&registered_name))
+            .expect("session exists");
+        assert!(removed, "dynamic tool should deregister cleanly");
+
+        let after_dereg = assemble_full_tool_list_arc(&state, true, Some(&sid));
+        assert_eq!(after_dereg.len(), initial.len());
+        assert!(
+            !after_dereg.iter().any(|t| t.name == registered_name),
+            "deregistered dynamic tool must disappear immediately from stateful tools/list"
+        );
+    }
+
+    #[test]
+    fn store_cached_tool_list_ignores_stale_generation_overwrite() {
+        use dcc_mcp_actions::{ToolDispatcher, ToolMeta, ToolRegistry};
+        use dcc_mcp_skills::SkillCatalog;
+
+        let registry = Arc::new(ToolRegistry::new());
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(Arc::clone(&registry), dispatcher, catalog)
+            .with_tool_cache_enabled(true)
+            .build();
+
+        let stale_key = current_tool_list_key(&state, true);
+        registry.register_action(ToolMeta {
+            name: "houdini_fresh".into(),
+            dcc: "houdini".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        let fresh = assemble_full_tool_list_arc(&state, true, None);
+        assert!(fresh.iter().any(|t| t.name == "houdini_fresh"));
+
+        let stale_slice: Arc<[McpTool]> = Arc::from(Vec::new());
+        let _ = store_cached_tool_list(&state.tool_list_cache, &state, stale_key, stale_slice);
+
+        let after = assemble_full_tool_list_arc(&state, true, None);
+        assert!(
+            Arc::ptr_eq(&fresh, &after),
+            "stale concurrent builder must not overwrite newer cached snapshot"
         );
     }
 }

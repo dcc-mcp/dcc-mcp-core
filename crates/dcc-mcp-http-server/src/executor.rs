@@ -51,6 +51,13 @@ pub enum ExecutorError {
         /// Suggested delay before retrying.
         retry_after_secs: u64,
     },
+
+    /// Main-thread execution did not complete within the configured timeout.
+    #[error("main-thread execution timed out after {timeout_ms}ms")]
+    Timeout {
+        /// Timeout threshold in milliseconds.
+        timeout_ms: u64,
+    },
 }
 
 /// Backward-compatible name for the shared dispatcher queue snapshot.
@@ -166,6 +173,10 @@ impl DccExecutorHandle {
         }
     }
 
+    pub(crate) fn stats(&self) -> &Arc<ExecutorStats> {
+        &self.stats
+    }
+
     /// Current approximate queue depth (issue #715). Safe to call
     /// from any thread.
     #[must_use]
@@ -224,25 +235,64 @@ impl DccExecutorHandle {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
+        self.execute_typed_with_timeout(None, func).await
+    }
+
+    /// Submit a typed task with an optional overall timeout covering both
+    /// queueing for capacity and main-thread execution wait.
+    pub async fn execute_typed_with_timeout<T, F>(
+        &self,
+        timeout: Option<Duration>,
+        func: F,
+    ) -> Result<T, ExecutorError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        if let Some(limit) = timeout
+            && limit.is_zero()
+        {
+            return Err(ExecutorError::Timeout { timeout_ms: 0 });
+        }
+
         let (result_tx, result_rx) = oneshot::channel::<T>();
         let task = DccTask {
             func: Box::new(move || {
                 let _ = result_tx.send(func());
             }),
         };
-        self.enqueue(task).await?;
-        result_rx.await.map_err(|_| ExecutorError::Closed)
+
+        if let Some(limit) = timeout {
+            let deadline = tokio::time::Instant::now() + limit;
+            let timeout_ms = limit.as_millis().min(u128::from(u64::MAX)) as u64;
+            match tokio::time::timeout_at(deadline, self.enqueue(task)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => return Err(err),
+                Err(_) => {
+                    self.stats.record_reject();
+                    return Err(ExecutorError::Timeout { timeout_ms });
+                }
+            }
+            match tokio::time::timeout_at(deadline, result_rx).await {
+                Ok(Ok(val)) => Ok(val),
+                Ok(Err(_)) => Err(ExecutorError::Closed),
+                Err(_) => Err(ExecutorError::Timeout { timeout_ms }),
+            }
+        } else {
+            self.enqueue(task).await?;
+            result_rx.await.map_err(|_| ExecutorError::Closed)
+        }
     }
 
     async fn enqueue(&self, task: DccTask) -> Result<(), ExecutorError> {
         let submit_attempted_at = Instant::now();
         let timeout = self.stats.send_timeout;
-        let send_res = if timeout.is_zero() {
+        let permit = if timeout.is_zero() {
             // Opt-out of backpressure: caller asked for no bound.
-            self.tx.send(task).await.map_err(|_| ())
+            self.tx.reserve().await.map_err(|_| ())
         } else {
-            match tokio::time::timeout(timeout, self.tx.send(task)).await {
-                Ok(Ok(())) => Ok(()),
+            match tokio::time::timeout(timeout, self.tx.reserve()).await {
+                Ok(Ok(permit)) => Ok(permit),
                 Ok(Err(_)) => Err(()), // channel closed
                 Err(_) => {
                     // Timed out waiting on a full channel. Canonical
@@ -256,17 +306,17 @@ impl DccExecutorHandle {
                 }
             }
         };
-        match send_res {
-            Ok(()) => {
+        match permit {
+            Ok(permit) => {
                 self.stats.record_submit(submit_attempted_at);
+                permit.send(task);
+                Ok(())
             }
             Err(()) => {
                 self.stats.record_reject();
-                return Err(ExecutorError::Closed);
+                Err(ExecutorError::Closed)
             }
         }
-
-        Ok(())
     }
 
     /// Submit a cancellation-aware task to the DCC main thread (issue #332).

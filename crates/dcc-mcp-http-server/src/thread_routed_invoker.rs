@@ -17,14 +17,16 @@ use serde_json::Value;
 
 use crate::executor::DccExecutorHandle;
 use crate::rmcp_tool_call_dispatch::{
-    ThreadRoutingDispatch, dispatch_action_with_thread_routing,
-    dispatch_action_with_thread_routing_cancellable,
+    ThreadRoutingDispatch, dispatch_action_with_thread_routing_cancellable_with_timeout,
+    dispatch_action_with_thread_routing_with_timeout, resolve_dispatch_timeout,
 };
+use crate::server_state::DEFAULT_REQUEST_TIMEOUT_MS;
 
 /// Invoke backend actions with main-thread routing when a host executor is wired.
 pub struct ThreadRoutedInvoker {
     dispatcher: Arc<ToolDispatcher>,
     executor: DccExecutorHandle,
+    request_timeout_ms: u64,
 }
 
 impl ThreadRoutedInvoker {
@@ -33,7 +35,15 @@ impl ThreadRoutedInvoker {
         Self {
             dispatcher,
             executor,
+            request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
         }
+    }
+
+    /// Override the default per-call request timeout in milliseconds (`0` disables).
+    #[must_use]
+    pub fn with_request_timeout_ms(mut self, request_timeout_ms: u64) -> Self {
+        self.request_timeout_ms = request_timeout_ms;
+        self
     }
 
     async fn invoke_inner(
@@ -59,6 +69,8 @@ impl ThreadRoutedInvoker {
         let action = action_name.to_string();
         let affinity = action_meta.thread_affinity;
         let enforce = action_meta.enforce_thread_affinity;
+        let timeout =
+            resolve_dispatch_timeout(action_meta.timeout_hint_secs, self.request_timeout_ms);
 
         let request = ThreadRoutingDispatch {
             dispatcher: dispatcher.as_ref().clone(),
@@ -72,9 +84,14 @@ impl ThreadRoutedInvoker {
         };
         let dispatch_result = match cancellation {
             Some(cancellation) => {
-                dispatch_action_with_thread_routing_cancellable(request, cancellation).await
+                dispatch_action_with_thread_routing_cancellable_with_timeout(
+                    request,
+                    cancellation,
+                    timeout,
+                )
+                .await
             }
-            None => dispatch_action_with_thread_routing(request).await,
+            None => dispatch_action_with_thread_routing_with_timeout(request, timeout).await,
         }
         .map_err(dispatch_error_to_service_error)?;
 

@@ -263,3 +263,71 @@ fn malformed_skill_resource_yaml_is_skipped() {
             .any(|resource| resource.uri.starts_with("bad://"))
     );
 }
+
+#[tokio::test]
+async fn wire_audit_log_survives_broadcast_lag() {
+    use dcc_mcp_sandbox::{AuditEntry, AuditLog, AuditOutcome};
+    use std::time::Duration;
+
+    let reg = ResourceRegistry::new(true, false);
+    let log = Arc::new(AuditLog::new());
+    reg.wire_audit_log(log.clone());
+
+    let mut rx = reg.watch_updates();
+    // AuditLog's broadcast channel has capacity 16; recording 48 entries before
+    // yielding forces RecvError::Lagged in the watcher task.
+    for i in 0..48 {
+        log.record(AuditEntry::new(
+            None,
+            format!("burst_{i}"),
+            "{}",
+            Duration::from_millis(1),
+            AuditOutcome::Success,
+        ));
+    }
+    tokio::task::yield_now().await;
+    while !matches!(
+        rx.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ) {}
+
+    // A subsequent entry must still trigger a notification on `audit://recent`.
+    log.record(AuditEntry::new(
+        None,
+        "after_lag",
+        "{}",
+        Duration::from_millis(1),
+        AuditOutcome::Success,
+    ));
+    let uri = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("watcher remained alive after lag")
+        .expect("recv ok");
+    assert_eq!(uri, "audit://recent");
+}
+
+#[tokio::test]
+async fn wire_audit_log_stops_when_registry_dropped() {
+    use dcc_mcp_sandbox::{AuditEntry, AuditLog, AuditOutcome};
+    use std::time::Duration;
+
+    let log = Arc::new(AuditLog::new());
+    let reg = ResourceRegistry::new(true, false);
+    reg.wire_audit_log(log.clone());
+    let weak = Arc::downgrade(&reg.inner);
+
+    drop(reg);
+    tokio::task::yield_now().await;
+    assert!(
+        weak.upgrade().is_none(),
+        "audit watcher must not retain a strong Arc<ResourceRegistryInner>"
+    );
+
+    log.record(AuditEntry::new(
+        None,
+        "after_drop",
+        "{}",
+        Duration::from_millis(1),
+        AuditOutcome::Success,
+    ));
+}

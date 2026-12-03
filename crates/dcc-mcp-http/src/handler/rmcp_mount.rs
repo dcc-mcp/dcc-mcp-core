@@ -168,12 +168,13 @@ pub(crate) fn build_legacy_service(
     // Allow any host (production should restrict via reverse proxy).
     config.allowed_hosts = vec![];
 
+    let legacy_session_mode = config.legacy_session_mode;
     StreamableHttpService::new(
         move || {
-            Ok(DccMcpHandler::new(
-                server_state.clone(),
-                registry_context.clone(),
-            ))
+            Ok(
+                DccMcpHandler::new(server_state.clone(), registry_context.clone())
+                    .with_stateful_sessions(legacy_session_mode),
+            )
         },
         session_manager,
         config,

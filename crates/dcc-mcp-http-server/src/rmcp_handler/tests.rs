@@ -5,7 +5,9 @@ use dcc_mcp_actions::{ToolDispatcher, ToolRegistry, registry::ToolMeta};
 use dcc_mcp_models::{ExecutionMode, ThreadAffinity};
 use dcc_mcp_skill_rest::StaticReadiness;
 use dcc_mcp_skills::SkillCatalog;
-use rmcp::model::{CallToolRequestParams, Meta, NumberOrString};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, NumberOrString, RequestMetaObject,
+};
 use rmcp::service::{RequestContext, serve_directly};
 use rmcp::{RoleServer, ServerHandler};
 use serde_json::{Value, json};
@@ -39,6 +41,7 @@ fn handler() -> DccMcpHandler {
         ServerState::builder(registry, dispatcher, catalog).build(),
         Arc::new(RegistryContext {
             resource_provider: None,
+            skill_provider: None,
             prompt_provider: None,
             readiness: Arc::new(StaticReadiness::fully_ready()),
             on_skill_catalog_mutated: Arc::new(|| {}),
@@ -46,8 +49,15 @@ fn handler() -> DccMcpHandler {
     )
 }
 
-fn meta(value: Value) -> Meta {
+fn meta(value: Value) -> RequestMetaObject {
     serde_json::from_value(value).expect("metadata object")
+}
+
+fn unwrap_complete(response: CallToolResponse) -> CallToolResult {
+    match response {
+        CallToolResponse::Complete(result) => result,
+        other => panic!("expected Complete CallToolResponse, got {other:?}"),
+    }
 }
 
 async fn invoke(
@@ -68,10 +78,12 @@ async fn invoke(
     let mut request = CallToolRequestParams::new("metadata_probe")
         .with_arguments(arguments.as_object().unwrap().clone());
     request.meta = request_meta.map(meta);
-    let response = handler
-        .call_tool(request, context)
-        .await
-        .expect("tool call");
+    let response = unwrap_complete(
+        handler
+            .call_tool(request, context)
+            .await
+            .expect("tool call"),
+    );
     assert_ne!(response.is_error, Some(true));
     let initial = response.structured_content.expect("structured result");
     let terminal = if let Some(job_id) = initial["job_id"].as_str() {
@@ -85,13 +97,15 @@ async fn invoke(
                         .unwrap()
                         .clone(),
                 );
-                let response = handler
-                    .call_tool(
-                        request,
-                        RequestContext::new(NumberOrString::Number(2), peer.clone()),
-                    )
-                    .await
-                    .expect("job status");
+                let response = unwrap_complete(
+                    handler
+                        .call_tool(
+                            request,
+                            RequestContext::new(NumberOrString::Number(2), peer.clone()),
+                        )
+                        .await
+                        .expect("job status"),
+                );
                 assert_ne!(response.is_error, Some(true));
                 let status = response.structured_content.expect("structured job status");
                 match status["status"].as_str() {
@@ -158,4 +172,54 @@ async fn context_token_and_parent_win_over_request_and_legacy_metadata() {
         terminal.pointer("/meta/dcc/parentJobId"),
         Some(&json!("context-parent"))
     );
+}
+
+#[tokio::test]
+async fn stateless_initialize_does_not_leak_sessions() {
+    use rmcp::model::{ClientCapabilities, CustomRequest, Implementation, InitializeRequestParams};
+
+    let handler = handler();
+    let (stream, _remote) = tokio::io::duplex(1024);
+    let service = serve_directly(ContextPeer, stream, None);
+    let peer = service.peer().clone();
+
+    for i in 0..100 {
+        let context = RequestContext::new(NumberOrString::Number(i), peer.clone());
+        let params = InitializeRequestParams::new(
+            ClientCapabilities::default(),
+            Implementation::new("probe", "1.0"),
+        );
+        let _ = handler
+            .initialize(params, context.clone())
+            .await
+            .expect("stateless initialize succeeds");
+
+        let custom =
+            CustomRequest::new("initialize", Some(json!({"protocolVersion": "2025-03-26"})));
+        let _ = handler
+            .on_custom_request(custom, context)
+            .await
+            .expect("stateless custom initialize succeeds");
+    }
+
+    assert_eq!(
+        handler.state.sessions.count(),
+        0,
+        "stateless initialize must not allocate McpSession entries"
+    );
+
+    // Explicit stateful mode still creates sessions as configured.
+    let stateful_handler = handler.with_stateful_sessions(true);
+    let context = RequestContext::new(NumberOrString::Number(999), peer.clone());
+    let params = InitializeRequestParams::new(
+        ClientCapabilities::default(),
+        Implementation::new("probe", "1.0"),
+    );
+    let _ = stateful_handler
+        .initialize(params, context)
+        .await
+        .expect("stateful initialize succeeds");
+    assert_eq!(stateful_handler.state.sessions.count(), 1);
+
+    service.cancel().await.expect("stop context peer");
 }

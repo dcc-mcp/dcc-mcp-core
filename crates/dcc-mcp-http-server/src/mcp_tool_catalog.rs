@@ -185,9 +185,15 @@ pub fn action_meta_to_mcp_tool(
 /// This projection strips JSON Schema composition/conditional keywords that
 /// several MCP clients reject during tool registration, while preserving the
 /// basic object/property/required shape that helps agents form calls.
+/// Maximum JSON Schema recursion depth accepted by [`simplify_mcp_input_schema`].
+///
+/// Deeper subtrees (for example crafted PyO3 dicts or recursive `anyOf` chains)
+/// are truncated safely to prevent stack overflow (`R2-Rob-36d`).
+const MAX_SCHEMA_SIMPLIFY_DEPTH: usize = 64;
+
 #[must_use]
 pub fn simplify_mcp_input_schema(schema: &Value) -> Value {
-    let simplified = simplify_schema_value(schema, true);
+    let simplified = simplify_schema_value(schema, true, 0);
     let Some(obj) = simplified.as_object() else {
         return json!({"type": "object", "properties": {}});
     };
@@ -204,11 +210,24 @@ pub fn simplify_mcp_input_schema(schema: &Value) -> Value {
     Value::Object(out)
 }
 
-fn simplify_schema_value(schema: &Value, root: bool) -> Value {
+fn simplify_schema_value(schema: &Value, root: bool, depth: usize) -> Value {
+    if depth >= MAX_SCHEMA_SIMPLIFY_DEPTH {
+        tracing::warn!(
+            depth,
+            max_depth = MAX_SCHEMA_SIMPLIFY_DEPTH,
+            "simplify_schema_value reached maximum recursion depth; truncating subtree"
+        );
+        return match schema {
+            Value::Object(_) => Value::Object(Map::new()),
+            Value::Array(_) => Value::Array(Vec::new()),
+            _ => schema.clone(),
+        };
+    }
+
     match schema {
         Value::Object(original) => {
             if let Some(nullable) = simplify_nullable_union(original) {
-                return simplify_schema_value(&nullable, root);
+                return simplify_schema_value(&nullable, root, depth + 1);
             }
 
             let mut out = Map::new();
@@ -231,14 +250,14 @@ fn simplify_schema_value(schema: &Value, root: bool) -> Value {
                     }
                     continue;
                 }
-                out.insert(key.clone(), simplify_schema_value(value, false));
+                out.insert(key.clone(), simplify_schema_value(value, false, depth + 1));
             }
             Value::Object(out)
         }
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|item| simplify_schema_value(item, false))
+                .map(|item| simplify_schema_value(item, false, depth + 1))
                 .collect(),
         ),
         _ => schema.clone(),
@@ -580,5 +599,52 @@ mod tests {
             tool.input_schema,
             json!({"type": "object", "properties": {}})
         );
+    }
+
+    #[test]
+    fn simplify_mcp_input_schema_bounds_deeply_nested_schemas_without_overflow() {
+        // 200-level nested properties chain
+        let mut nested_props = json!({"type": "string"});
+        for _ in 0..200 {
+            nested_props = json!({
+                "type": "object",
+                "properties": {
+                    "inner": nested_props
+                }
+            });
+        }
+        let simplified = simplify_mcp_input_schema(&nested_props);
+        assert_eq!(simplified["type"], "object");
+
+        // Verify truncation happened at MAX_SCHEMA_SIMPLIFY_DEPTH rather than
+        // preserving all 200 levels.
+        let mut cursor = &simplified;
+        let mut depth = 0usize;
+        while let Some(next) = cursor.get("properties").and_then(|p| p.get("inner")) {
+            cursor = next;
+            depth += 1;
+        }
+        assert!(
+            depth <= MAX_SCHEMA_SIMPLIFY_DEPTH,
+            "expected truncation at <= {MAX_SCHEMA_SIMPLIFY_DEPTH}, saw depth {depth}"
+        );
+
+        // 200-level nested nullable anyOf chain (exercises simplify_nullable_union loop)
+        let mut nested_union = json!({"type": "integer"});
+        for _ in 0..200 {
+            nested_union = json!({
+                "anyOf": [
+                    nested_union,
+                    {"type": "null"}
+                ]
+            });
+        }
+        let union_simplified = simplify_mcp_input_schema(&json!({
+            "type": "object",
+            "properties": {
+                "chain": nested_union
+            }
+        }));
+        assert_eq!(union_simplified["type"], "object");
     }
 }

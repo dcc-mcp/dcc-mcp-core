@@ -91,6 +91,24 @@ struct ResourceRegistryInner {
     /// Cache of resources declared by loaded skills via
     /// `metadata.dcc-mcp.resources`.
     skill_resources: Arc<RwLock<SkillResourceState>>,
+    /// Cancellation + abort handle for the background `wire_audit_log` task
+    /// (`R2-Rob-33`). Guarded by a mutex so re-wiring or server shutdown
+    /// cleanly stops any prior watcher.
+    audit_task: parking_lot::Mutex<
+        Option<(
+            tokio_util::sync::CancellationToken,
+            tokio::task::AbortHandle,
+        )>,
+    >,
+}
+
+impl Drop for ResourceRegistryInner {
+    fn drop(&mut self) {
+        if let Some((cancel, abort)) = self.audit_task.get_mut().take() {
+            cancel.cancel();
+            abort.abort();
+        }
+    }
 }
 
 impl ResourceRegistry {
@@ -144,6 +162,7 @@ impl ResourceRegistry {
             artefact_enabled,
             artefact_store: store.clone(),
             skill_resources: skill_resources.clone(),
+            audit_task: parking_lot::Mutex::new(None),
         });
         let registry = Self { inner };
         if enabled {
@@ -253,6 +272,14 @@ impl ResourceRegistry {
         self.notify_updated("scene://delta");
     }
 
+    /// Stop the background `wire_audit_log` watcher task, if one is active.
+    pub(crate) fn stop_audit_watcher(&self) {
+        if let Some((cancel, abort)) = self.inner.audit_task.lock().take() {
+            cancel.cancel();
+            abort.abort();
+        }
+    }
+
     /// Wire an [`dcc_mcp_sandbox::AuditLog`] so that `audit://recent`
     /// reflects its contents and fires `notifications/resources/updated`
     /// on append.
@@ -272,13 +299,35 @@ impl ResourceRegistry {
         // `wire_audit_log` returns — otherwise a `record()` call that
         // fires immediately after wiring can race the spawned task and
         // be dropped on the floor.
+        self.stop_audit_watcher();
         let mut rx = log.watch();
-        let notifier = self.clone();
-        tokio::spawn(async move {
-            while rx.recv().await.is_ok() {
-                notifier.notify_updated("audit://recent");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let cancel_bg = cancel.clone();
+        let weak = Arc::downgrade(&self.inner);
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel_bg.cancelled() => break,
+                    recv = rx.recv() => match recv {
+                        Ok(()) => {
+                            let Some(inner) = weak.upgrade() else { break; };
+                            let _ = inner.updated_tx.send("audit://recent".to_string());
+                        }
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                skipped,
+                                "audit log broadcast lagged; continuing watcher"
+                            );
+                            let Some(inner) = weak.upgrade() else { break; };
+                            let _ = inner.updated_tx.send("audit://recent".to_string());
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
             }
         });
+        *self.inner.audit_task.lock() = Some((cancel, handle.abort_handle()));
     }
 
     /// Enumerate all resources advertised in `resources/list`.

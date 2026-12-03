@@ -12,6 +12,7 @@ use dashmap::DashMap;
 use dcc_mcp_models::registry::{Registry, SearchQuery};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dcc_mcp_naming::validate_tool_name;
 #[cfg(feature = "python-bindings")]
@@ -52,6 +53,8 @@ pub struct ToolRegistry {
     actions: Arc<DashMap<String, ToolMeta>>,
     /// DCC-specific registry: dcc_name → { action_name → ToolMeta }
     dcc_actions: Arc<DashMap<String, DashMap<String, ToolMeta>>>,
+    /// Monotonic generation counter bumped on every mutation (`R1-P1-13`).
+    generation: Arc<AtomicU64>,
 }
 
 impl Default for ToolRegistry {
@@ -66,7 +69,18 @@ impl ToolRegistry {
         Self {
             actions: Arc::new(DashMap::new()),
             dcc_actions: Arc::new(DashMap::new()),
+            generation: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Monotonic mutation generation counter for cache invalidation.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Register an action with metadata.
@@ -94,6 +108,7 @@ impl ToolRegistry {
             .entry(dcc)
             .or_default()
             .insert(name, meta_for_dcc);
+        self.bump_generation();
     }
 
     /// Get action metadata by name.
@@ -297,12 +312,18 @@ impl ToolRegistry {
             if !still_referenced {
                 self.actions.remove(name);
             }
+            if removed_from_dcc {
+                self.bump_generation();
+            }
             removed_from_dcc
         } else {
             // Remove from global registry and ALL per-DCC maps.
             let removed = self.actions.remove(name).is_some();
             for dcc_map in self.dcc_actions.iter() {
                 dcc_map.remove(name);
+            }
+            if removed {
+                self.bump_generation();
             }
             removed
         }
@@ -351,6 +372,7 @@ impl ToolRegistry {
     pub fn reset(&self) {
         self.actions.clear();
         self.dcc_actions.clear();
+        self.bump_generation();
     }
 
     /// Get number of registered actions.
@@ -385,6 +407,9 @@ impl ToolRegistry {
                 }
             }
         }
+        if changed > 0 {
+            self.bump_generation();
+        }
         changed
     }
 
@@ -413,6 +438,9 @@ impl ToolRegistry {
                 }
             }
         }
+        if changed > 0 {
+            self.bump_generation();
+        }
         changed
     }
 
@@ -423,11 +451,15 @@ impl ToolRegistry {
         let Some(mut entry) = self.actions.get_mut(name) else {
             return false;
         };
+        let changed = entry.value().enabled != enabled;
         entry.value_mut().enabled = enabled;
         for dcc_map in self.dcc_actions.iter() {
             if let Some(mut e) = dcc_map.value().get_mut(name) {
                 e.value_mut().enabled = enabled;
             }
+        }
+        if changed {
+            self.bump_generation();
         }
         true
     }

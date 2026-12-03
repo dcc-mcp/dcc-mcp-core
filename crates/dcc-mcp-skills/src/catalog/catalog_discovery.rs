@@ -102,6 +102,7 @@ impl SkillCatalog {
             after_scoped_group_change_hook: RwLock::new(None),
             active_groups: DashSet::new(),
             dcc_shards: DashMap::new(),
+            generation: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -126,7 +127,19 @@ impl SkillCatalog {
             after_scoped_group_change_hook: RwLock::new(None),
             active_groups: DashSet::new(),
             dcc_shards: DashMap::new(),
+            generation: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Monotonic mutation generation counter for cache invalidation.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_generation(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// Attach a dispatcher after construction (builder-style).
@@ -315,6 +328,9 @@ impl SkillCatalog {
             }
         }
         self.refresh_dependency_states();
+        if new_count > 0 {
+            self.bump_generation();
+        }
 
         if !result.skipped.is_empty() {
             self.record_skipped_diagnostics(&result.skipped, SkillScope::Repo);
@@ -445,6 +461,9 @@ impl SkillCatalog {
             removed,
             self.entries.len()
         );
+        if added + updated + removed > 0 {
+            self.bump_generation();
+        }
         Ok(added + updated + removed)
     }
 
@@ -476,6 +495,7 @@ impl SkillCatalog {
             self.shard_insert(&name, &dcc);
         }
         self.refresh_dependency_states();
+        self.bump_generation();
     }
 
     /// Discover skills from paths grouped by [`SkillScope`].
@@ -528,6 +548,9 @@ impl SkillCatalog {
             }
         }
         self.refresh_dependency_states();
+        if total_new > 0 {
+            self.bump_generation();
+        }
         tracing::info!(
             "SkillCatalog::discover_scoped: {} new skill(s) across {} scope(s)",
             total_new,

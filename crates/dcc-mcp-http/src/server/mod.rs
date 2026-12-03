@@ -202,13 +202,34 @@ pub struct McpServerHandle {
     // Keep the GatewayHandle alive so background tasks keep running.
     #[cfg(feature = "auto-gateway")]
     _gateway: Option<dcc_mcp_gateway::GatewayHandle>,
+    /// Shared cancellation token for server-scoped background tasks (`R2-Rob-33`).
+    bg_cancel: tokio_util::sync::CancellationToken,
+    /// JoinHandles for server-scoped background loops (`R2-Rob-33`).
+    bg_tasks: Vec<JoinHandle<()>>,
+    /// Resource registry handle so shutdown can stop the audit watcher (`R2-Rob-33`).
+    resources: crate::resources::ResourceRegistry,
 }
 
 const PERSISTENCE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+const BG_TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
 impl McpServerHandle {
     /// Gracefully shut down the server and wait for it to stop.
     pub async fn shutdown(mut self) {
+        // Stop background maintenance loops and audit watcher first so they
+        // release strong references and stop polling during teardown.
+        self.bg_cancel.cancel();
+        self.resources.stop_audit_watcher();
+        for task in self.bg_tasks.drain(..) {
+            let abort = task.abort_handle();
+            if tokio::time::timeout(BG_TASK_SHUTDOWN_TIMEOUT, task)
+                .await
+                .is_err()
+            {
+                abort.abort();
+            }
+        }
+
         // Stop persistence before dropping the listener. Async job tasks can
         // outlive the HTTP server and must not retain the SQLite ownership
         // lease into the next process incarnation.
@@ -258,7 +279,45 @@ impl McpServerHandle {
 
     /// Signal shutdown without waiting.
     pub fn signal_shutdown(&self) {
+        self.bg_cancel.cancel();
+        self.resources.stop_audit_watcher();
         let _ = self.shutdown_tx.send(true);
+    }
+}
+
+impl Drop for McpServerHandle {
+    fn drop(&mut self) {
+        self.bg_cancel.cancel();
+        self.resources.stop_audit_watcher();
+        for task in self.bg_tasks.drain(..) {
+            task.abort();
+        }
+    }
+}
+
+struct BgStartupGuard {
+    cancel: tokio_util::sync::CancellationToken,
+    tasks: Vec<JoinHandle<()>>,
+    resources: crate::resources::ResourceRegistry,
+    armed: bool,
+}
+
+impl BgStartupGuard {
+    fn disarm(mut self) -> (tokio_util::sync::CancellationToken, Vec<JoinHandle<()>>) {
+        self.armed = false;
+        (self.cancel.clone(), std::mem::take(&mut self.tasks))
+    }
+}
+
+impl Drop for BgStartupGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cancel.cancel();
+            self.resources.stop_audit_watcher();
+            for task in self.tasks.drain(..) {
+                task.abort();
+            }
+        }
     }
 }
 
@@ -570,16 +629,33 @@ impl McpHttpServer {
             .unwrap_or_else(|| Arc::new(SkillCatalog::new(self.registry.clone())));
 
         let sessions = SessionManager::new();
+        let resources = self.resources.clone();
+        let prompts = self.prompts.clone();
 
-        background_impl::spawn_session_eviction_task(
+        let mut bg_guard = BgStartupGuard {
+            cancel: tokio_util::sync::CancellationToken::new(),
+            tasks: Vec::new(),
+            resources: resources.clone(),
+            armed: true,
+        };
+
+        if let Some(handle) = background_impl::spawn_session_eviction_task(
             &sessions,
             self.config.session.session_ttl_secs,
-        );
+            &bg_guard.cancel,
+        ) {
+            bg_guard.tasks.push(handle);
+        }
 
         let cancelled_requests: std::sync::Arc<dashmap::DashMap<String, std::time::Instant>> =
             std::sync::Arc::new(dashmap::DashMap::new());
 
-        background_impl::spawn_cancellation_gc_task(&cancelled_requests);
+        bg_guard
+            .tasks
+            .push(background_impl::spawn_cancellation_gc_task(
+                &cancelled_requests,
+                &bg_guard.cancel,
+            ));
 
         // Periodic gauge updater for Prometheus (issue #331). Driven
         // by the exporter being live so we do not leak a ticker task
@@ -591,14 +667,14 @@ impl McpHttpServer {
             sessions.clone(),
         );
 
-        let resources = self.resources.clone();
-        let prompts = self.prompts.clone();
-
-        background_impl::spawn_resource_update_forwarder(
+        if let Some(handle) = background_impl::spawn_resource_update_forwarder(
             self.config.features.enable_resources,
             &resources,
             &sessions,
-        );
+            &bg_guard.cancel,
+        ) {
+            bg_guard.tasks.push(handle);
+        }
 
         // Build the Prometheus exporter when both the Cargo feature and
         // runtime flag are enabled (issue #331). Kept in an Arc so the
@@ -678,10 +754,10 @@ impl McpHttpServer {
             .executor
             .clone()
         {
-            Some(executor) => std::sync::Arc::new(dcc_mcp_http_server::ThreadRoutedInvoker::new(
-                self.dispatcher.clone(),
-                executor,
-            )),
+            Some(executor) => std::sync::Arc::new(
+                dcc_mcp_http_server::ThreadRoutedInvoker::new(self.dispatcher.clone(), executor)
+                    .with_request_timeout_ms(self.config.server.request_timeout_ms),
+            ),
             None if self.config.features.standalone_main_thread_execution => std::sync::Arc::new(
                 dcc_mcp_skill_rest::DispatcherInvoker::new_standalone_main_thread(
                     self.dispatcher.clone(),
@@ -740,10 +816,12 @@ impl McpHttpServer {
                 .with_declared_capabilities(self.config.instance.declared_capabilities.clone())
                 .with_jobs(jobs.clone())
                 .with_job_notifier(job_notifier)
-                .with_tool_cache_enabled(self.config.session.enable_tool_cache);
+                .with_tool_cache_enabled(self.config.session.enable_tool_cache)
+                .with_request_timeout_ms(self.config.server.request_timeout_ms);
         #[cfg(feature = "prometheus")]
         let server_state = server_state.with_prometheus(prometheus.clone());
 
+        let resources_for_handle = resources.clone();
         let state = AppState {
             server: server_state.build(),
             bridge_registry: crate::BridgeRegistry::new(),
@@ -773,12 +851,17 @@ impl McpHttpServer {
         // own `MetricsState`, independent of the MCP AppState.
         #[cfg(feature = "prometheus")]
         {
-            router = background_impl::attach_metrics_route(
+            let (updated_router, gauge_handle) = background_impl::attach_metrics_route(
                 router,
                 &prometheus,
                 &self.config,
                 prometheus_gauge_ctx.clone(),
+                &bg_guard.cancel,
             );
+            router = updated_router;
+            if let Some(handle) = gauge_handle {
+                bg_guard.tasks.push(handle);
+            }
         }
 
         // MCP endpoint — speaks MCP 2025-11-25 via the official rmcp SDK.
@@ -881,6 +964,8 @@ impl McpHttpServer {
         )
         .await?;
 
+        let (bg_cancel, bg_tasks) = bg_guard.disarm();
+
         Ok(McpServerHandle {
             shutdown_tx,
             jobs,
@@ -892,6 +977,9 @@ impl McpHttpServer {
             instance_id,
             #[cfg(feature = "auto-gateway")]
             _gateway: gateway_handle,
+            bg_cancel,
+            bg_tasks,
+            resources: resources_for_handle,
         })
     }
 }

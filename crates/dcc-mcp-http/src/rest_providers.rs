@@ -112,7 +112,21 @@ impl JobController for JobManagerAdapter {
                             let event = Self::rest_event(&job);
                             return Some((Ok(event), (receiver, terminal)));
                         }
-                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                skipped,
+                                job_id = %target_id,
+                                "job event broadcast lagged; re-checking job state"
+                            );
+                            if let Some(handle) = manager.get(&target_id) {
+                                let job = handle.read();
+                                if job.status.is_terminal() {
+                                    let event = Self::rest_event(&job);
+                                    return Some((Ok(event), (receiver, true)));
+                                }
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                     }
                 }

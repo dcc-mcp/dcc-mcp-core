@@ -154,6 +154,8 @@ pub struct SkillCatalog {
     /// names. Populated on every mutation; `search_skills` with a
     /// `dcc` filter uses this to avoid scanning the full catalog.
     pub(super) dcc_shards: DashMap<String, DashSet<String>>,
+    /// Monotonic generation counter bumped on every catalog mutation (`R1-P1-13`).
+    pub(super) generation: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for SkillCatalog {
@@ -209,6 +211,7 @@ impl Registry<SkillEntry> for SkillCatalog {
         self.entries.insert(key.clone(), entry);
         self.shard_insert(&key, &dcc);
         self.refresh_dependency_states();
+        self.bump_generation();
     }
 
     fn get(&self, key: &str) -> Option<SkillEntry> {
@@ -228,6 +231,7 @@ impl Registry<SkillEntry> for SkillCatalog {
         let removed = self.entries.remove(key).is_some();
         if removed {
             self.refresh_dependency_states();
+            self.bump_generation();
         }
         removed
     }

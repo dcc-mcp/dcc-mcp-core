@@ -36,10 +36,16 @@ const SESSION_LOG_BUFFER_CAP: usize = 200;
 /// does not change between sequential calls.
 #[derive(Debug, Clone)]
 pub struct ToolListSnapshot {
-    /// The cached tool definitions.
-    pub tools: Vec<McpTool>,
-    /// The registry generation at which this snapshot was built.
+    /// The cached tool definitions (immutable slice shared across pages/sessions).
+    pub tools: Arc<[McpTool]>,
+    /// The `ServerState::registry_generation` at which this snapshot was built.
     pub generation: u64,
+    /// The `ToolRegistry::generation()` at which this snapshot was built.
+    pub registry_generation: u64,
+    /// The `SkillCatalog::generation()` at which this snapshot was built.
+    pub catalog_generation: u64,
+    /// Whether output schemas were included in this snapshot.
+    pub include_output_schema: bool,
     /// The total tool count (before pagination) at snapshot time.
     pub total: usize,
 }
@@ -463,15 +469,19 @@ impl SessionManager {
 
     /// Apply `f` to the session's [`SessionDynamicTools`] and return its result.
     ///
+    /// Invalidates the session's cached `tools/list` snapshot so dynamic tool
+    /// registrations/deregistrations are immediately visible.
+    ///
     /// Returns `None` if the session does not exist.
     #[must_use]
     pub fn with_dynamic_tools_mut<F, T>(&self, session_id: &str, f: F) -> Option<T>
     where
         F: FnOnce(&mut crate::dynamic_tools::SessionDynamicTools) -> T,
     {
-        self.sessions
-            .get_mut(session_id)
-            .map(|mut s| f(&mut s.dynamic_tools))
+        self.sessions.get_mut(session_id).map(|mut s| {
+            s.tool_list_snapshot = None;
+            f(&mut s.dynamic_tools)
+        })
     }
 
     /// Build a `Vec<McpTool>` from the session's dynamic tools.
