@@ -296,6 +296,14 @@ mod test_seqlock {
     }
 
     #[test]
+    fn test_pid_liveness_detects_dead_and_live_pids() {
+        // The current process must be reported alive on every platform.
+        assert!(is_pid_alive(std::process::id()));
+        // A PID that no process can hold must be reported dead.
+        assert!(!is_pid_alive(u32::MAX));
+    }
+
+    #[test]
     fn test_dead_writer_pid_recovers_odd_seq() {
         let buf = SharedBuffer::create(128).unwrap();
         buf.write(b"before").unwrap();

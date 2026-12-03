@@ -233,6 +233,12 @@ fn acquire_write_seq(header: &RegionHeader, deadline: Instant) -> ShmResult<u64>
                 .compare_exchange_weak(s, s.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
+                // Release here fences all prior (reader-side) observations and
+                // prevents any subsequent relaxed payload/data_len/flags store
+                // from being reordered before the odd-seq CAS. A reader that
+                // observes this odd seq must then wait for the release-published
+                // even seq before reading payload.
+                fence(Ordering::Release);
                 header
                     .writer_pid
                     .store(std::process::id(), Ordering::Relaxed);
@@ -278,6 +284,9 @@ fn recover_stale_writer(header: &RegionHeader, odd_seq: u64) -> Option<u64> {
             Ordering::Relaxed,
         )
         .ok()?;
+    // Match the successful-acquire path: fence before any relaxed payload or
+    // metadata stores so they cannot be reordered ahead of taking the lock.
+    fence(Ordering::Release);
     // Clear stale metadata while the lock is still held (odd seq).
     header.data_len.store(0, Ordering::Relaxed);
     header.flags.store(0, Ordering::Relaxed);
@@ -290,10 +299,45 @@ fn is_pid_alive(pid: u32) -> bool {
     is_pid_alive_unix(pid)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn is_pid_alive(pid: u32) -> bool {
+    // Query the OS process table directly. Raw FFI declarations avoid adding
+    // a `windows-sys` dependency for two calls (same pattern as the gateway
+    // process-liveness probe).
+    unsafe extern "system" {
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> isize;
+        fn GetExitCodeProcess(hProcess: isize, lpExitCode: *mut u32) -> i32;
+        fn CloseHandle(hObject: isize) -> i32;
+        fn GetLastError() -> u32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+
+    if pid == 0 || pid == u32::MAX {
+        return false;
+    }
+    // SAFETY: every handle is checked before use and closed on all paths.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle == 0 {
+            let err = GetLastError();
+            // Access-denied means the PID exists but cannot be queried; treat
+            // as alive. Only "invalid parameter" proves it does not exist.
+            return err != ERROR_INVALID_PARAMETER && err != ERROR_ACCESS_DENIED;
+        }
+        let mut exit_code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn is_pid_alive(_pid: u32) -> bool {
-    // Windows has no kill(pid, 0); the process cannot be probed portably.
-    // Conservative: assume alive so a crashed writer never causes a split view.
+    // Unknown platform: stay conservative, a crashed writer must never cause
+    // two processes to believe they both hold the seqlock.
     true
 }
 
@@ -537,12 +581,11 @@ impl SharedBuffer {
             Err(e) => {
                 #[cfg(unix)]
                 {
-                    // Release the sentinel on the create failure path so GC can
-                    // still clean up any partial segment.
-                    if let (Some(file), Some(path)) = (sentinel_lock, sentinel_path) {
-                        drop(file);
-                        let _ = std::fs::remove_file(path);
-                    }
+                    // Drop the handle to release the exclusive lock, but keep
+                    // the sentinel file: if the failure was "already exists",
+                    // an orphan segment may still be present and the macOS GC
+                    // discovers orphans only via sentinel files.
+                    drop(sentinel_lock);
                 }
                 let msg = e.to_string();
                 return Err(
@@ -1149,9 +1192,11 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
             }
         }
     }
-    let guard = SentinelGuard {
+    let mut guard = SentinelGuard {
         file: lock_file,
         path: lock_path,
+        // On early return, only remove a sentinel we created; an existing one
+        // may belong to a still-live segment that GC chose not to delete.
         remove_on_drop: sentinel_created,
     };
 
@@ -1197,6 +1242,9 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
     // SAFETY: `c_name` is a valid NUL-terminated C string.
     let rc = unsafe { libc::shm_unlink(c_name.as_ptr()) };
     if rc == 0 {
+        // The segment is gone; the sentinel is now stale even if it existed
+        // before this scan. Remove it under the exclusive lock we still hold.
+        guard.remove_on_drop = true;
         drop(guard);
         true
     } else {

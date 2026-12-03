@@ -80,27 +80,65 @@ fn verify_frame(frame: &[u8]) -> Result<(u32, u64), String> {
     Ok((writer_id, gen_num))
 }
 
-/// Bounded `wait_with_output`: kill and reap the child if it exceeds the test
-/// deadline so a hung process can never stall the parent indefinitely.
-fn wait_bounded(child: Child, label: &str) -> std::process::Output {
-    let start = Instant::now();
-    let mut child = child;
-    loop {
-        if let Some(status) = child.try_wait().expect("try_wait") {
-            return child
-                .wait_with_output()
-                .unwrap_or_else(|_| std::process::Output {
-                    status,
-                    stdout: Vec::new(),
-                    stderr: Vec::new(),
-                });
+/// Owns every spawned child and kills/reaps any that are still running when
+/// it drops — including on an early `panic!` from a wait or an assertion.
+/// This guarantees no orphaned writer/reader survives a failed test.
+struct ChildGuard {
+    children: Vec<(String, Child)>,
+}
+
+impl ChildGuard {
+    fn new() -> Self {
+        Self {
+            children: Vec::new(),
         }
-        if start.elapsed() >= TEST_TIMEOUT {
+    }
+
+    fn spawn(&mut self, label: impl Into<String>, mut cmd: Command) -> &mut Child {
+        let label = label.into();
+        let child = cmd.spawn().unwrap_or_else(|e| panic!("spawn {label}: {e}"));
+        self.children.push((label, child));
+        &mut self.children.last_mut().unwrap().1
+    }
+
+    /// Bounded wait for one child; a timeout kills just that child (the guard
+    /// still cleans up the rest on drop if this call panics).
+    fn wait_bounded(&mut self, label: &str, deadline: Instant) -> std::process::Output {
+        loop {
+            let idx = self
+                .children
+                .iter()
+                .position(|(name, _)| name == label)
+                .unwrap_or_else(|| panic!("child {label} not tracked"));
+            let status = self.children[idx].1.try_wait().expect("try_wait");
+            if let Some(status) = status {
+                let (_, child) = self.children.remove(idx);
+                return child
+                    .wait_with_output()
+                    .unwrap_or_else(|_| std::process::Output {
+                        status,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    });
+            }
+            if Instant::now() >= deadline {
+                let (_, mut child) = self.children.remove(idx);
+                let _ = child.kill();
+                let status = child.wait().expect("wait after kill");
+                panic!("{label} exceeded the test deadline and was killed ({status})");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        for (label, child) in &mut self.children {
             let _ = child.kill();
-            let status = child.wait().expect("wait after kill");
-            panic!("{label} exceeded {TEST_TIMEOUT:?} and was killed ({status})");
+            let _ = child.wait();
+            eprintln!("cleanup: killed/reaped child {label}");
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -204,44 +242,42 @@ fn child_runner() {
     }
 }
 
-fn spawn_reader(
+fn reader_cmd(
     exe: &std::path::Path,
     name: &str,
     id: &str,
     monotonic: bool,
     min_reads: usize,
     expected_writers: &str,
-) -> Child {
-    Command::new(exe)
-        .args(["--exact", "child_runner", "--nocapture"])
+) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(["--exact", "child_runner", "--nocapture"])
         .env(ROLE_ENV, "reader")
         .env(NAME_ENV, name)
         .env(ID_ENV, id)
         .env("DCC_MCP_SHM_MONOTONIC", if monotonic { "1" } else { "0" })
         .env("DCC_MCP_SHM_MIN_READS", min_reads.to_string())
-        .env("DCC_MCP_SHM_EXPECTED_WRITERS", expected_writers)
-        .spawn()
-        .expect("spawn reader")
+        .env("DCC_MCP_SHM_EXPECTED_WRITERS", expected_writers);
+    cmd
 }
 
-fn spawn_writer(
+fn writer_cmd(
     exe: &std::path::Path,
     name: &str,
     id: &str,
     writer_id: u32,
     iters: u64,
     send_done: bool,
-) -> Child {
-    Command::new(exe)
-        .args(["--exact", "child_runner", "--nocapture"])
+) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(["--exact", "child_runner", "--nocapture"])
         .env(ROLE_ENV, "writer")
         .env(NAME_ENV, name)
         .env(ID_ENV, id)
         .env(WRITER_ID_ENV, writer_id.to_string())
         .env(ITERS_ENV, iters.to_string())
-        .env("DCC_MCP_SHM_SEND_DONE", if send_done { "1" } else { "0" })
-        .spawn()
-        .expect("spawn writer")
+        .env("DCC_MCP_SHM_SEND_DONE", if send_done { "1" } else { "0" });
+    cmd
 }
 
 /// Wait until the first writer frame (gen 0, READY) from each expected writer
@@ -271,27 +307,34 @@ fn test_multiprocess_single_writer_three_readers_zero_torn_reads() {
     let buf = SharedBuffer::create(64 * 1024).unwrap();
     let exe = env::current_exe().unwrap();
     let name = buf.name();
+    let deadline = Instant::now() + TEST_TIMEOUT;
 
-    let mut readers = Vec::new();
-    for _ in 0..3 {
-        readers.push(spawn_reader(&exe, &name, &buf.id, true, 10, "1"));
+    // The guard owns every child from spawn until the end of the test, so an
+    // early assertion failure or timeout still kills/reaps all of them.
+    let mut guard = ChildGuard::new();
+    for idx in 0..3 {
+        let label = format!("reader {idx}");
+        let cmd = reader_cmd(&exe, &name, &buf.id, true, 10, "1");
+        guard.spawn(label, cmd);
     }
-    let writer = spawn_writer(&exe, &name, &buf.id, 1, 1500, true);
+    let cmd = writer_cmd(&exe, &name, &buf.id, 1, 1500, true);
+    guard.spawn("writer", cmd);
 
     wait_for_writer_ready(&buf, &[1]);
 
-    let w_out = wait_bounded(writer, "writer");
+    let w_out = guard.wait_bounded("writer", deadline);
     assert!(
         w_out.status.success(),
         "writer failed: {}",
         String::from_utf8_lossy(&w_out.stderr)
     );
 
-    for (idx, r) in readers.into_iter().enumerate() {
-        let out = wait_bounded(r, &format!("reader {idx}"));
+    for idx in 0..3 {
+        let label = format!("reader {idx}");
+        let out = guard.wait_bounded(&label, deadline);
         assert!(
             out.status.success(),
-            "reader {idx} failed: stdout={} stderr={}",
+            "{label} failed: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -303,24 +346,28 @@ fn test_multiprocess_two_writers_two_readers_contention() {
     let buf = SharedBuffer::create(64 * 1024).unwrap();
     let exe = env::current_exe().unwrap();
     let name = buf.name();
+    let deadline = Instant::now() + TEST_TIMEOUT;
 
-    let mut readers = Vec::new();
-    for _ in 0..2 {
-        readers.push(spawn_reader(&exe, &name, &buf.id, false, 10, "1,2"));
+    let mut guard = ChildGuard::new();
+    for idx in 0..2 {
+        let label = format!("reader {idx}");
+        let cmd = reader_cmd(&exe, &name, &buf.id, false, 10, "1,2");
+        guard.spawn(label, cmd);
     }
-
-    let mut writers = Vec::new();
     for wid in 1u32..=2 {
-        writers.push(spawn_writer(&exe, &name, &buf.id, wid, 500, false));
+        let label = format!("writer {wid}");
+        let cmd = writer_cmd(&exe, &name, &buf.id, wid, 500, false);
+        guard.spawn(label, cmd);
     }
 
     wait_for_writer_ready(&buf, &[1, 2]);
 
-    for (idx, w) in writers.into_iter().enumerate() {
-        let out = wait_bounded(w, &format!("writer {idx}"));
+    for wid in 1u32..=2 {
+        let label = format!("writer {wid}");
+        let out = guard.wait_bounded(&label, deadline);
         assert!(
             out.status.success(),
-            "writer {idx} failed: {}",
+            "{label} failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
@@ -328,11 +375,12 @@ fn test_multiprocess_two_writers_two_readers_contention() {
     // Signal both readers to exit once writers finish.
     buf.write(DONE_SENTINEL).unwrap();
 
-    for (idx, r) in readers.into_iter().enumerate() {
-        let out = wait_bounded(r, &format!("reader {idx}"));
+    for idx in 0..2 {
+        let label = format!("reader {idx}");
+        let out = guard.wait_bounded(&label, deadline);
         assert!(
             out.status.success(),
-            "reader {idx} failed: stdout={} stderr={}",
+            "{label} failed: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
@@ -348,18 +396,23 @@ fn test_gc_orphans_respects_live_process_and_cleans_killed_child() {
 
     let id = format!("gctest{}", std::process::id());
     let exe = env::current_exe().unwrap();
-    let mut child = Command::new(&exe)
-        .args(["--exact", "child_runner", "--nocapture"])
+    let mut guard = ChildGuard::new();
+    let mut cmd = Command::new(&exe);
+    cmd.args(["--exact", "child_runner", "--nocapture"])
         .env(ROLE_ENV, "hold_live")
         .env(NAME_ENV, format!("ds_{id}"))
         .env(ID_ENV, &id)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn hold_live child");
+        .stdout(Stdio::piped());
+    guard.spawn("hold_live", cmd);
 
     // Bound the readiness read so a stuck child cannot hang the parent.
     let start = Instant::now();
+    let (_, child) = guard
+        .children
+        .iter_mut()
+        .find(|(name, _)| name == "hold_live")
+        .unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
@@ -386,6 +439,12 @@ fn test_gc_orphans_respects_live_process_and_cleans_killed_child() {
     drop(reopened);
 
     // Kill child abruptly (SIGKILL) so its Drop does not run, then wait.
+    let idx = guard
+        .children
+        .iter()
+        .position(|(name, _)| name == "hold_live")
+        .unwrap();
+    let (_, mut child) = guard.children.remove(idx);
     child.kill().unwrap();
     let _ = child.wait().unwrap();
 
