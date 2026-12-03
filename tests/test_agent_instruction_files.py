@@ -1,10 +1,9 @@
 """Guards for repository agent instruction files.
 
-`AGENTS.md` is the **single hand-written agent contract file** at the repo root
-(plan C, PIP-3736). Vendor-named entry points (`CLAUDE.md`, `GEMINI.md`,
-`COPILOT.md`, `CODEBUDDY.md`, `CURSOR.md`, `ANTHROPIC.md`, `OPENAI.md`) and root
-rule files (`.cursorrules`, `.clinerules`, `.windsurfrules`) are deliberately
-absent so guidance cannot drift across N hand-maintained copies.
+`AGENTS.md` is the shared agent contract at the repo root. The tracked
+`CLAUDE.md`, `GEMINI.md`, `COPILOT.md`, and `CODEBUDDY.md` files are thin
+vendor entry points that delegate to it. Deprecated entry points and root rule
+files remain absent so guidance does not drift across independent copies.
 
 These guards must fail loudly. A guard that silently skips is indistinguishable
 from a guard that passes, so every guard here asserts on a real result instead
@@ -18,9 +17,7 @@ from pathlib import Path
 import subprocess
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# `AGENTS.md` is the single agent contract file at the repository root. Every
-# mainstream agent runtime reads it natively (Claude Code falls back to it when
-# no CLAUDE.md exists), so vendor-specific files must not come back.
+# `AGENTS.md` is the shared contract; these vendor entry points must stay tracked.
 AGENT_ENTRYPOINTS = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "COPILOT.md", "CODEBUDDY.md")
 DEPRECATED_AGENT_ENTRYPOINTS = (
     "CURSOR.md",
@@ -79,7 +76,7 @@ def _tracked_files() -> list[str]:
 def test_agent_entrypoints_do_not_include_multica_runtime_context() -> None:
     tracked = set(_tracked_files())
     for relative_path in AGENT_ENTRYPOINTS:
-        assert relative_path in tracked, f"{relative_path} is the single agent contract file and must stay tracked"
+        assert relative_path in tracked, f"{relative_path} is a required agent entry point and must stay tracked"
         path = REPO_ROOT / relative_path
         assert path.is_file(), (
             f"{relative_path} is tracked but missing from the working tree; restore it so this "
