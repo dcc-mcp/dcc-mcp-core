@@ -105,7 +105,7 @@ sub-crates; the root crate re-exports everything into a single `dcc_mcp_core._co
 extension module. The Python package `dcc_mcp_core` re-exports the supported public APIs from `_core`
 and pure-Python helpers.
 
-**Rust workspace with package membership defined by the root `Cargo.toml`** — **Zero runtime Python dependencies** — install with just `pip install dcc-mcp-core`.
+**Rust workspace with package membership defined by the root `Cargo.toml`** — install with `pip install dcc-mcp-core`. Project metadata declares `dcc-mcp-server>=0.18.17,<1.0.0` as a runtime dependency.
 
 ```
 crates/
@@ -389,9 +389,10 @@ blocking dispatch path and returns a pending envelope immediately. Opt-in
 triggers (ANY of):
 
 1. Client sends `_meta.dcc.async = true` on the request.
-2. Client sends `_meta.progressToken` (MCP 2025-03-26 long-running hint).
+2. Client supplies a valid `_meta.progressToken` (legacy Core accepts strings or numbers; modern ingress may apply stricter validation).
 3. The tool's `ToolMeta` declares `execution: async` (#317).
-4. The tool's `ToolMeta` declares `timeout_hint_secs > 0` (#317).
+
+`timeout_hint_secs` is a latency hint; by itself it does not request a background job.
 
 Response shape (standard `CallToolResult`, spec-compliant):
 
@@ -871,14 +872,14 @@ blender_paths = get_app_skill_paths_from_env("blender")
 
 ### SkillCatalog (Progressive Loading)
 
-`SkillCatalog` wraps a `SkillScanner` with progressive skill loading and thread-safe state.
+`SkillCatalog` uses a `ToolRegistry` with progressive skill loading and thread-safe state.
 
 ```python
-from dcc_mcp_core import SkillCatalog, SkillScanner, SkillSummary
+from dcc_mcp_core import SkillCatalog, SkillSummary, ToolRegistry
 
 # Create catalog (preferred: use create_skill_server for Skills-First)
-scanner = SkillScanner()
-catalog = SkillCatalog(scanner)
+registry = ToolRegistry()
+catalog = SkillCatalog(registry)
 
 # Discover available skills
 catalog.discover(extra_paths=["/my/skills"], dcc_name="maya")
@@ -891,8 +892,8 @@ loaded_skills = catalog.list_skills(status="loaded")
 results = catalog.search_skills(query="geometry", tags=["maya"], dcc="maya")
 
 # Load / unload individual skills
-catalog.load_skill("maya-geometry")      # -> bool
-catalog.unload_skill("maya-geometry")    # -> bool
+catalog.load_skill("maya-geometry")      # -> list of registered action names
+catalog.unload_skill("maya-geometry")    # -> number of removed actions
 catalog.is_loaded("maya-geometry")       # -> bool
 catalog.loaded_count()                   # -> int
 
@@ -900,11 +901,10 @@ catalog.loaded_count()                   # -> int
 meta = catalog.get_skill_info("maya-geometry")  # -> Optional[SkillMetadata]
 
 # Tool groups (progressive exposure) — see next section
-catalog.active_groups("maya-geometry")            # -> List[str]
-catalog.activate_group("maya-geometry", "rigging")   # -> bool
-catalog.deactivate_group("maya-geometry", "rigging") # -> bool
-catalog.list_groups("maya-geometry")               # -> List[SkillGroup]
-catalog.list_tools_catalog("maya-geometry")        # -> {group_name: [tool_names]}
+catalog.active_groups()          # -> List[str]
+catalog.activate_group("rigging")   # -> number of actions enabled
+catalog.deactivate_group("rigging") # -> number of actions disabled
+catalog.list_groups()            # -> (skill_name, group_name, active) tuples
 ```
 
 **SkillSummary fields:** `.name`, `.description`, `.search_hint`, `.version`, `.dcc`, `.tags`, `.tool_count`, `.tool_names`, `.loaded`
@@ -1991,7 +1991,7 @@ cfg = TelemetryConfig("prod").with_json_logs()
 
 ## Shared Memory (`dcc_mcp_core`)
 
-Zero-copy data exchange for large DCC scene data (mesh geometry, animation caches, screenshots).
+Shared-memory data exchange for large DCC scene data (mesh geometry, animation caches, screenshots). Buffer writes and reads copy data; scene buffers may also copy or compress it.
 
 ### PySharedBuffer
 
@@ -3061,7 +3061,7 @@ for entry in ctx.audit_log.entries():
     print(f"{entry.action}: {entry.outcome} ({entry.duration_ms}ms)")
 ```
 
-### Pattern 4: Zero-copy scene data transfer
+### Pattern 4: Shared-memory scene data transfer
 
 ```python
 import json
@@ -3111,8 +3111,8 @@ print(config.server_version) # "1.0.0"
 
 ```python
 
-# Opt-in: lazy-actions fast-path — tools/list surfaces only 3 meta-tools
-# (list_actions, describe_action, call_action) instead of all tools
+# Opt-in: add list_actions, describe_action, and call_action.
+# The rmcp tools/list also includes core tools, enabled actions, and eligible stubs.
 config.lazy_actions = True  # default: False
 
 # Gateway/admin participation (Python defaults: gateway_port=9765, admin on)
@@ -3484,7 +3484,7 @@ No new top-level SKILL.md field → `skills-ref validate` stays green.
 
 ## Remote-Server Extensions (issues #404–#411)
 
-Pure-Python modules that extend the MCP HTTP server towards cloud-hosted agents (Claude.ai, Cursor, ChatGPT, VS Code). All symbols re-exported from `dcc_mcp_core`. Per-module API reference lives in `docs/api/{auth,batch,elicitation,rich-content,plugin-manifest,dcc-api-executor}.md`; end-to-end deployment guide in `docs/guide/remote-server.md`.
+Pure-Python helpers for remote-server integrations. All symbols are re-exported from `dcc_mcp_core`. Authentication helpers do not configure server auth; for remote access use an authenticated TLS reverse proxy. Per-module API reference lives in `docs/api/{auth,batch,elicitation,rich-content,plugin-manifest,dcc-api-executor}.md`; deployment guidance is in `docs/guide/remote-server.md`.
 
 ### `dcc_mcp_core.auth` (issue #408)
 
@@ -3499,7 +3499,7 @@ Declarative auth configuration + Bearer-token validation.
 - `verify_hub_signature_256(secret, payload, signature) -> bool` — constant-time verification of HMAC-SHA256 signatures (e.g., webhook / hub callbacks).
 - `TokenValidationError` — exception type (reserved; `validate_bearer_token` returns bool).
 
-Status: API key path ships today via `McpHttpConfig.api_key`. OAuth Rust-side enforcement (serving CIMD well-known + enforcing `/mcp` Bearer) tracked in #408.
+Status: These helpers do not configure authentication on `McpHttpConfig`. Use an authenticated TLS reverse proxy for remote access; see `docs/guide/remote-server.md`.
 
 ### `dcc_mcp_core.batch` (issue #406)
 
@@ -3528,9 +3528,9 @@ Pause a tool mid-call to ask the user for input (MCP 2025-11-25 Elicitation spec
 - `ElicitationResponse(accepted, data=None, message=None)` — returned by the helpers
 - `await elicit_form(message, schema, *, title=None) -> ElicitationResponse` — async form
 - `await elicit_url(message, url, *, description=None) -> ElicitationResponse` — async URL flow
-- `elicit_form_sync(message, schema, *, title=None, fallback_values=None) -> ElicitationResponse` — blocking wrapper for DCC main-thread handlers; `fallback_values` (if provided) returns `accepted=True, message="fallback_values_used"`
+- `elicit_form_sync(message, schema, *, title=None, fallback_values=None) -> ElicitationResponse` — synchronous helper for DCC main-thread handlers; a non-`None` fallback returns `accepted=True, message="fallback_values_used"`
 
-Status: Rust-side `notifications/elicitation/request` + `notifications/elicitation/response` wiring tracked in #407. Until then, helpers log a warning and return `accepted=False, message="elicitation_not_supported"` — safe fallback lets handlers written today upgrade automatically.
+Status: Rust-side elicitation wiring is tracked in #407. The async helpers return `accepted=False, message="elicitation_not_supported"`. The sync helper returns that response when `fallback_values` is `None`; any supplied dictionary, including `{}`, returns `accepted=True` with `message="fallback_values_used"`. Fallback values are not user confirmation and must not authorize a destructive action.
 
 ### `dcc_mcp_core.rich_content` (issue #409, MCP Apps)
 
@@ -3589,14 +3589,13 @@ Rust-level built-in `dcc_search` / `dcc_execute` tools tracked in #411 — they 
 ### Minimum `McpHttpConfig` for remote access
 
 ```python
-cfg = McpHttpConfig(
-    port=8765,
-    host="0.0.0.0",              # bind to all interfaces (default "127.0.0.1")
-    enable_cors=True,            # required for browser / Claude.ai / Cursor
-    allowed_origins=["https://claude.ai", "https://cursor.sh"],
-    spawn_mode="dedicated",      # always for PyO3-embedded DCC hosts
-)
-cfg.api_key = os.environ["DCC_MCP_API_KEY"]   # Bearer token
+from dcc_mcp_core import McpHttpConfig, create_skill_server
+
+cfg = McpHttpConfig(port=8765, enable_cors=True)
+# host is configured as a property, not a constructor keyword.
+cfg.host = "127.0.0.1"  # loopback default
+# The Python config defaults to dedicated spawn.
+# Configure authentication, TLS, and origin restrictions at the reverse proxy.
 server = create_skill_server("maya", cfg)
 handle = server.start()
 ```
