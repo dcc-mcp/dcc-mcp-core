@@ -101,23 +101,40 @@ jobs:
       # real search -> load -> describe -> call chain against the production
       # catalog and dispatcher, including the load/unload/reload contract from
       # the progressive-loading lane. The gate is independent of hit rate.
-      - name: Run the task-chain gate
+      #
+      # Report generation is a SEPARATE step with `if: always()`: when the
+      # assertion test fails, the evidence still has to reach the job summary,
+      # otherwise the one run that needs the before/after data is the one that
+      # loses it. Both steps report their own status; a failed assertion still
+      # fails the job.
+      - name: Run the task-chain assertions
+        id: task_chain_assertions
         run: |
           set -euo pipefail
           cargo test --locked --release -p dcc-mcp-skills-bench --test task_chain_gate
+        shell: bash
+
+      - name: Generate the task-chain evidence report
+        if: always()
+        run: |
+          set -euo pipefail
           cargo run --locked --release -q -p dcc-mcp-skills-bench --bin skills-bench -- \
             task-chain \
             --baseline benchmarks/skills/task-chain-baseline.json \
             --output skill-task-chain.json \
-            --markdown skill-task-chain.md
+            --markdown skill-task-chain.md \
+            || echo "::warning::task-chain gate FAILED in the evidence run; see the report"
           test -s skill-task-chain.json
           test -s skill-task-chain.md
         shell: bash
 
+      # The Markdown includes the gate thresholds and the before/after table
+      # from the baseline, so a reader sees the verdict without opening a JSON
+      # artifact. Runs only when the evidence was actually written.
       - name: Publish the task-chain evidence to the job summary
         if: always()
         run: |
-          if [ -f skill-task-chain.md ]; then
+          if [ -s skill-task-chain.md ]; then
             cat skill-task-chain.md >> "$GITHUB_STEP_SUMMARY"
           fi
         shell: bash

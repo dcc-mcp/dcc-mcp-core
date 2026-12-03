@@ -104,17 +104,30 @@ automation). Missing data is the string `"not_measured"`, never `0`.
 Fixtures cover the two merged audit contracts that are easy to regress:
 
 - `verification` follows up with the qualified `verification__image_stats`;
-- `marketplace-create-extension` validates through lint, not a non-existent
-  `validate_skill_dir` MCP action;
+- `marketplace-create-extension` scaffolds a package and lints it with the
+  production `validate_skill_dir` — there is no `validate_skill_dir` MCP
+  action. The lint step is a real filesystem + validator call, so an invalid
+  scaffold fails the task; it is never a deterministic `ok`;
 - a borrowed inline builtin (`dcc_diagnostics__audit_log`) stays callable
   across unload/reload.
 
 Each fixture runs under both `dcc_filtered` and `unfiltered` discovery, in a
-clean and a hard-negative (near-name twin) condition. Clean fixtures are
-gated on task success, wrong-route rate and final-output validity; hard
-negative and builtin-borrow runs are reported as stress shapes, not gates.
-Retrieval passing never substitutes for this gate — `skills-bench.yml` runs
-both and publishes the Markdown summary to the job summary.
+clean and a hard-negative (near-name twin) condition. The twin lives in a
+different DCC shard, so the filtered route excludes it while the unfiltered
+route sees it — the two routes measure genuinely different catalogues.
+Clean fixtures are gated on task success, wrong-route rate, final-output
+validity and lint validity; hard-negative and builtin-borrow runs are
+reported as stress shapes, not gates. Retrieval passing never substitutes for
+this gate — `skills-bench.yml` runs both and publishes the Markdown summary
+(with thresholds and before/after deltas) to the job summary, including when
+an assertion fails.
+
+Failure accounting is deliberately conservative: wrong-route and
+false-reject flags are sticky for a run, a retry only counts as a recovery
+when it actually succeeds, every recovery call (unload, reload, retry) is
+counted individually, and final-output validity requires every action in the
+chain to return its marker. Unavailable measurements stay `"not_measured"`,
+never `0`.
 
 ## Trend series
 
