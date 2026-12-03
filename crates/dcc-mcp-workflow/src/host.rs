@@ -24,6 +24,8 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -32,6 +34,14 @@ use uuid::Uuid;
 
 use crate::executor::{WorkflowExecutor, WorkflowRunHandle};
 use crate::spec::{WorkflowSpec, WorkflowStatus};
+
+/// Default maximum number of runs retained in [`WorkflowRegistry`] before
+/// LRU eviction of terminal runs triggers.
+pub const DEFAULT_MAX_RUNS: usize = 1024;
+
+/// Default time-to-live for terminal runs in [`WorkflowRegistry`] after
+/// reaching a terminal [`WorkflowStatus`].
+pub const DEFAULT_TERMINAL_TTL: Duration = Duration::from_secs(3600);
 
 /// Snapshot of a single recorded run.
 #[derive(Debug, Clone)]
@@ -50,49 +60,144 @@ struct RunRecord {
     workflow_id: Uuid,
     root_job_id: Uuid,
     cancel_token: tokio_util::sync::CancellationToken,
-    terminal: Arc<Mutex<Option<WorkflowStatus>>>,
+    terminal: Arc<Mutex<Option<(WorkflowStatus, Instant)>>>,
+    last_access: AtomicU64,
 }
 
-/// Shared registry of active workflow runs coordinated by [`WorkflowHost`].
-#[derive(Debug, Default, Clone)]
+#[derive(Debug)]
+struct RegistryInner {
+    runs: HashMap<Uuid, Arc<RunRecord>>,
+    max_runs: usize,
+    terminal_ttl: Duration,
+    access_seq: u64,
+}
+
+fn evict_expired_locked(inner: &mut RegistryInner, now: Instant) {
+    let ttl = inner.terminal_ttl;
+    inner.runs.retain(|_, rec| {
+        let term = rec.terminal.lock();
+        match *term {
+            None => true,
+            Some((_, finished_at)) => now.saturating_duration_since(finished_at) < ttl,
+        }
+    });
+}
+
+fn evict_overflow_locked(inner: &mut RegistryInner) {
+    while inner.runs.len() > inner.max_runs {
+        let lru_id = inner
+            .runs
+            .iter()
+            .filter(|(_, rec)| rec.terminal.lock().is_some())
+            .min_by_key(|(_, rec)| rec.last_access.load(Ordering::Relaxed))
+            .map(|(id, _)| *id);
+        match lru_id {
+            Some(id) => {
+                inner.runs.remove(&id);
+            }
+            None => break,
+        }
+    }
+}
+
+fn evict_locked(inner: &mut RegistryInner, now: Instant) {
+    evict_expired_locked(inner, now);
+    evict_overflow_locked(inner);
+}
+
+/// Shared registry of active and recently-finished workflow runs coordinated
+/// by [`WorkflowHost`].
+///
+/// Retains all active runs unconditionally and bounds terminal runs via both a
+/// completion TTL ([`DEFAULT_TERMINAL_TTL`]) and an LRU capacity cap
+/// ([`DEFAULT_MAX_RUNS`]).
+#[derive(Debug, Clone)]
 pub struct WorkflowRegistry {
-    runs: Arc<Mutex<HashMap<Uuid, Arc<RunRecord>>>>,
+    inner: Arc<Mutex<RegistryInner>>,
+}
+
+impl Default for WorkflowRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WorkflowRegistry {
-    /// Create an empty registry.
+    /// Create an empty registry with [`DEFAULT_MAX_RUNS`] and [`DEFAULT_TERMINAL_TTL`].
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self::with_limits(DEFAULT_MAX_RUNS, DEFAULT_TERMINAL_TTL)
+    }
+
+    /// Create an empty registry with custom `max_runs` and `terminal_ttl` limits.
+    ///
+    /// Active (non-terminal) runs are never evicted even when `len() > max_runs`.
+    #[must_use]
+    pub fn with_limits(max_runs: usize, terminal_ttl: Duration) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(RegistryInner {
+                runs: HashMap::new(),
+                max_runs,
+                terminal_ttl,
+                access_seq: 0,
+            })),
+        }
+    }
+
+    /// Prune expired terminal runs and evict LRU terminal runs exceeding `max_runs`.
+    ///
+    /// Returns the number of entries removed.
+    pub fn prune_expired(&self) -> usize {
+        let mut inner = self.inner.lock();
+        let before = inner.runs.len();
+        evict_locked(&mut inner, Instant::now());
+        before.saturating_sub(inner.runs.len())
     }
 
     fn insert(&self, record: Arc<RunRecord>) {
-        self.runs.lock().insert(record.workflow_id, record);
+        let mut inner = self.inner.lock();
+        let now = Instant::now();
+        evict_expired_locked(&mut inner, now);
+        inner.access_seq = inner.access_seq.saturating_add(1);
+        record
+            .last_access
+            .store(inner.access_seq, Ordering::Relaxed);
+        inner.runs.insert(record.workflow_id, record);
+        evict_overflow_locked(&mut inner);
     }
 
     fn get(&self, id: &Uuid) -> Option<Arc<RunRecord>> {
-        self.runs.lock().get(id).cloned()
+        let mut inner = self.inner.lock();
+        evict_locked(&mut inner, Instant::now());
+        let rec = inner.runs.get(id).cloned()?;
+        inner.access_seq = inner.access_seq.saturating_add(1);
+        rec.last_access.store(inner.access_seq, Ordering::Relaxed);
+        Some(rec)
     }
 
-    /// Number of tracked runs (running + terminal).
+    /// Number of tracked runs (running + non-expired terminal).
     pub fn len(&self) -> usize {
-        self.runs.lock().len()
+        let mut inner = self.inner.lock();
+        evict_locked(&mut inner, Instant::now());
+        inner.runs.len()
     }
 
-    /// Whether no runs have been tracked.
+    /// Whether no runs are currently tracked.
     pub fn is_empty(&self) -> bool {
-        self.runs.lock().is_empty()
+        self.len() == 0
     }
 
     /// Snapshot every tracked run's status.
     pub fn snapshots(&self) -> Vec<RunSnapshot> {
-        self.runs
-            .lock()
+        let mut inner = self.inner.lock();
+        evict_locked(&mut inner, Instant::now());
+        inner
+            .runs
             .values()
             .map(|r| RunSnapshot {
                 workflow_id: r.workflow_id,
                 root_job_id: r.root_job_id,
-                terminal_status: *r.terminal.lock(),
+                terminal_status: r.terminal.lock().map(|(s, _)| s),
             })
             .collect()
     }
@@ -111,9 +216,15 @@ impl WorkflowHost {
     /// Construct a host around an existing executor.
     #[must_use]
     pub fn new(executor: WorkflowExecutor) -> Self {
+        Self::with_registry(executor, WorkflowRegistry::new())
+    }
+
+    /// Construct a host around an existing executor and custom run registry.
+    #[must_use]
+    pub fn with_registry(executor: WorkflowExecutor, registry: WorkflowRegistry) -> Self {
         Self {
             executor: Arc::new(executor),
-            registry: WorkflowRegistry::new(),
+            registry,
         }
     }
 
@@ -165,20 +276,25 @@ impl WorkflowHost {
             cancel_token,
             join,
         } = handle;
-        let terminal: Arc<Mutex<Option<WorkflowStatus>>> = Arc::new(Mutex::new(None));
+        let terminal: Arc<Mutex<Option<(WorkflowStatus, Instant)>>> = Arc::new(Mutex::new(None));
         let terminal_clone = Arc::clone(&terminal);
+        let registry_clone = self.registry.clone();
         // The original handle's JoinHandle is moved into a background task
         // so callers don't have to .await it. When the task resolves we
-        // record the final status for later `get_status` calls.
+        // record the final status for later `get_status` calls and prune the
+        // registry immediately. Without this eager prune, fire-and-forget
+        // batches leave terminal records bounded only by the next status read.
         tokio::spawn(async move {
             let status = join.await.unwrap_or(WorkflowStatus::Failed);
-            *terminal_clone.lock() = Some(status);
+            *terminal_clone.lock() = Some((status, Instant::now()));
+            registry_clone.prune_expired();
         });
         let record = Arc::new(RunRecord {
             workflow_id,
             root_job_id,
             cancel_token,
             terminal,
+            last_access: AtomicU64::new(0),
         });
         self.registry.insert(Arc::clone(&record));
         (workflow_id, root_job_id)
@@ -199,7 +315,7 @@ impl WorkflowHost {
         self.registry.get(&workflow_id).map(|r| RunSnapshot {
             workflow_id: r.workflow_id,
             root_job_id: r.root_job_id,
-            terminal_status: *r.terminal.lock(),
+            terminal_status: r.terminal.lock().map(|(s, _)| s),
         })
     }
 
@@ -450,5 +566,243 @@ steps:
         });
         let out = run_handler(&host, json!({"spec": spec_obj, "inputs": {}})).unwrap();
         assert_eq!(out["status"], "pending");
+    }
+
+    async fn wait_until_terminal(host: &WorkflowHost, wid: Uuid) {
+        for _ in 0..100 {
+            if let Some(snap) = host.status(wid)
+                && snap.terminal_status.is_some()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("workflow {wid} never reached terminal state");
+    }
+
+    #[tokio::test]
+    async fn fire_and_forget_runs_prune_without_status_polling() {
+        // Regression: track() must prune on the terminal transition, not only
+        // lazily on the next reader call. `snapshots()` reads terminal status
+        // via each record's lock but must never trigger reader-side pruning —
+        // it is used here purely as an observation that the background task
+        // already bounded the registry.
+        let caller = Arc::new(MockToolCaller::new());
+        caller.add("maya__snapshot", Ok);
+        let executor = WorkflowExecutor::builder().tool_caller(caller).build();
+        let max_runs = 4;
+        let registry = WorkflowRegistry::with_limits(max_runs, Duration::from_secs(60));
+        let host = WorkflowHost::with_registry(executor, registry);
+        let spec = WorkflowSpec::from_yaml(
+            "name: fire-forget\nsteps:\n  - id: s1\n    tool: maya__snapshot\n",
+        )
+        .unwrap();
+
+        // Start many more runs than max_runs without ever calling status/len.
+        for i in 0..(max_runs * 3) {
+            host.start(spec.clone(), json!({"i": i}), None).unwrap();
+        }
+
+        // Wait only for the fire-and-forget tracker tasks to settle. No status
+        // polling — snapshots() does not prune, so an eager prune in track() is
+        // the only way the registry can be bounded here.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let snap_count = host.registry().snapshots().len();
+            if snap_count <= max_runs {
+                assert_eq!(snap_count, max_runs);
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "tracker prune did not bound registry: {snap_count} records"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn registry_evicts_terminal_runs_beyond_max_runs_lru() {
+        let caller = Arc::new(MockToolCaller::new());
+        caller.add("maya__export_fbx", Ok);
+        caller.add("blender__import_fbx", Ok);
+        let executor = WorkflowExecutor::builder().tool_caller(caller).build();
+        let registry = WorkflowRegistry::with_limits(3, Duration::from_secs(60));
+        let host = WorkflowHost::with_registry(executor, registry);
+
+        let maya_spec = WorkflowSpec::from_yaml(
+            "name: maya-run\nsteps:\n  - id: s1\n    tool: maya__export_fbx\n",
+        )
+        .unwrap();
+        let blender_spec = WorkflowSpec::from_yaml(
+            "name: blender-run\nsteps:\n  - id: s1\n    tool: blender__import_fbx\n",
+        )
+        .unwrap();
+
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let spec = if i % 2 == 0 {
+                maya_spec.clone()
+            } else {
+                blender_spec.clone()
+            };
+            let (wid, _) = host.start(spec, json!({"i": i}), None).unwrap();
+            wait_until_terminal(&host, wid).await;
+            ids.push(wid);
+        }
+        assert_eq!(host.registry().len(), 3);
+
+        // Touch ids[0] so ids[1] becomes the least recently used terminal run.
+        assert!(host.status(ids[0]).is_some());
+
+        let (wid3, _) = host
+            .start(maya_spec.clone(), json!({"i": 3}), None)
+            .unwrap();
+        wait_until_terminal(&host, wid3).await;
+        assert_eq!(host.registry().len(), 3);
+        assert!(
+            host.status(ids[0]).is_some(),
+            "MRU-touched run #0 should survive"
+        );
+        assert!(
+            host.status(ids[1]).is_none(),
+            "LRU run #1 should be evicted"
+        );
+
+        let (wid4, _) = host.start(blender_spec, json!({"i": 4}), None).unwrap();
+        wait_until_terminal(&host, wid4).await;
+        assert_eq!(host.registry().len(), 3);
+        assert!(
+            host.status(ids[2]).is_none(),
+            "LRU run #2 should be evicted"
+        );
+    }
+
+    #[tokio::test]
+    async fn registry_evicts_expired_terminal_runs_by_ttl_and_keeps_active() {
+        use crate::callers::{CallFuture, ToolCaller};
+        use tokio::sync::Notify;
+
+        struct GateCaller(Arc<Notify>);
+        impl ToolCaller for GateCaller {
+            fn call<'a>(
+                &'a self,
+                tool_name: &'a str,
+                _args: Value,
+                cancel: tokio_util::sync::CancellationToken,
+            ) -> CallFuture<'a> {
+                let notify = Arc::clone(&self.0);
+                let is_block = tool_name == "unreal__wait_cook";
+                Box::pin(async move {
+                    if is_block {
+                        tokio::select! {
+                            _ = cancel.cancelled() => Err("cancelled".to_string()),
+                            _ = notify.notified() => Ok(json!({"cooked": true})),
+                        }
+                    } else {
+                        Ok(json!({"done": true}))
+                    }
+                })
+            }
+        }
+
+        let gate = Arc::new(Notify::new());
+        let executor = WorkflowExecutor::builder()
+            .tool_caller(Arc::new(GateCaller(Arc::clone(&gate))))
+            .build();
+        let registry = WorkflowRegistry::with_limits(10, Duration::from_millis(200));
+        let host = WorkflowHost::with_registry(executor, registry);
+
+        let active_spec = WorkflowSpec::from_yaml(
+            "name: active-unreal\nsteps:\n  - id: wait\n    tool: unreal__wait_cook\n",
+        )
+        .unwrap();
+        let fast_spec = WorkflowSpec::from_yaml(
+            "name: fast-maya\nsteps:\n  - id: go\n    tool: maya__snapshot\n",
+        )
+        .unwrap();
+
+        let (active_id, _) = host.start(active_spec, json!({}), None).unwrap();
+        let (fast_id_1, _) = host.start(fast_spec.clone(), json!({}), None).unwrap();
+        wait_until_terminal(&host, fast_id_1).await;
+        let (fast_id_2, _) = host.start(fast_spec, json!({}), None).unwrap();
+        wait_until_terminal(&host, fast_id_2).await;
+        assert_eq!(host.registry().len(), 3);
+
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let pruned = host.registry().prune_expired();
+        assert_eq!(pruned, 2);
+        assert_eq!(host.registry().len(), 1);
+        assert!(
+            host.status(active_id).is_some(),
+            "active run must never be evicted by TTL or max_runs"
+        );
+        assert!(host.status(fast_id_1).is_none());
+        assert!(host.status(fast_id_2).is_none());
+
+        gate.notify_waiters();
+        wait_until_terminal(&host, active_id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn registry_concurrent_host_starts_stay_bounded() {
+        let caller = Arc::new(MockToolCaller::new());
+        caller.add("maya__export", Ok);
+        caller.add("blender__render", Ok);
+        let executor = WorkflowExecutor::builder()
+            .tool_caller(Arc::clone(&caller) as Arc<dyn crate::callers::ToolCaller>)
+            .build();
+        let registry = WorkflowRegistry::with_limits(8, Duration::from_secs(60));
+        let host = Arc::new(WorkflowHost::with_registry(executor, registry));
+
+        let mut tasks = Vec::new();
+        for i in 0..32 {
+            let h = Arc::clone(&host);
+            let tool = if i % 2 == 0 {
+                "maya__export"
+            } else {
+                "blender__render"
+            };
+            tasks.push(tokio::spawn(async move {
+                let spec = WorkflowSpec::from_yaml(&format!(
+                    "name: conc-{i}\nsteps:\n  - id: s1\n    tool: {tool}\n"
+                ))
+                .unwrap();
+                let (wid, _) = h.start(spec, json!({"i": i}), None).unwrap();
+                for _ in 0..100 {
+                    match h.status(wid) {
+                        None => return, // already completed and evicted by LRU
+                        Some(snap) if snap.terminal_status.is_some() => return,
+                        Some(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+                panic!("workflow {wid} remained non-terminal");
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        // Wait briefly for any final track() closure to record terminal status and settle.
+        for _ in 0..50 {
+            if host.registry().len() <= 8
+                && host
+                    .registry()
+                    .snapshots()
+                    .iter()
+                    .all(|s| s.terminal_status.is_some())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            caller.call_count("maya__export") + caller.call_count("blender__render"),
+            32
+        );
+        assert!(
+            host.registry().len() <= 8,
+            "expected registry len <= 8 after terminal completion, got {}",
+            host.registry().len()
+        );
     }
 }

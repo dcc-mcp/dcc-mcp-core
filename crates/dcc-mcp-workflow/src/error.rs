@@ -76,6 +76,15 @@ pub enum ValidationError {
         /// The unresolved root identifier.
         var: String,
     },
+
+    /// Step nesting depth exceeds the permitted maximum.
+    #[error("step {step_id:?}: nesting depth exceeds maximum ({max_depth})")]
+    MaxDepthExceeded {
+        /// Step that exceeded the depth limit.
+        step_id: String,
+        /// Configured maximum nesting depth.
+        max_depth: usize,
+    },
 }
 
 /// Top-level error type returned by workflow operations.

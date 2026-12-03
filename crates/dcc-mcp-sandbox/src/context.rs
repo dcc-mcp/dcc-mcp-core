@@ -4,8 +4,10 @@
 //! mutable action counter.  It is the single entry point that higher-level
 //! code (MCP server, test harness, Python bindings) should interact with.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::RwLock;
 use serde_json::Value;
 use tracing::{debug, warn};
 
@@ -53,8 +55,79 @@ pub type ActionHandler =
 pub struct SandboxContext {
     policy: SandboxPolicy,
     audit_log: AuditLog,
-    action_count: u32,
-    actor: Option<String>,
+    /// Lower 32 bits = completed action count; upper 32 bits = in-flight reservations.
+    counts: AtomicU64,
+    actor: RwLock<Option<String>>,
+}
+
+struct InFlightGuard<'a> {
+    counts: &'a AtomicU64,
+    reserved: bool,
+    committed: bool,
+}
+
+impl<'a> InFlightGuard<'a> {
+    fn acquire(counts: &'a AtomicU64, max_actions: Option<u32>) -> Result<Self, (u32, u32)> {
+        if let Some(max) = max_actions {
+            loop {
+                let cur = counts.load(Ordering::Acquire);
+                let done = (cur & 0xffff_ffff) as u32;
+                let inflight = (cur >> 32) as u32;
+                let attempted = done.saturating_add(inflight).saturating_add(1);
+                if attempted > max {
+                    return Err((max, attempted));
+                }
+                let next = (u64::from(inflight.saturating_add(1)) << 32) | u64::from(done);
+                if counts
+                    .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Ok(Self {
+                        counts,
+                        reserved: true,
+                        committed: false,
+                    });
+                }
+            }
+        } else {
+            Ok(Self {
+                counts,
+                reserved: false,
+                committed: false,
+            })
+        }
+    }
+
+    fn commit(mut self) {
+        self.committed = true;
+        loop {
+            let cur = self.counts.load(Ordering::Acquire);
+            let done = (cur & 0xffff_ffff) as u32;
+            let inflight = (cur >> 32) as u32;
+            let next_inflight = if self.reserved {
+                inflight.saturating_sub(1)
+            } else {
+                inflight
+            };
+            let next_done = done.saturating_add(1);
+            let next = (u64::from(next_inflight) << 32) | u64::from(next_done);
+            if self
+                .counts
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                break;
+            }
+        }
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.reserved && !self.committed {
+            self.counts.fetch_sub(1u64 << 32, Ordering::AcqRel);
+        }
+    }
 }
 
 impl SandboxContext {
@@ -63,15 +136,21 @@ impl SandboxContext {
         Self {
             policy,
             audit_log: AuditLog::new(),
-            action_count: 0,
-            actor: None,
+            counts: AtomicU64::new(0),
+            actor: RwLock::new(None),
         }
     }
 
     /// Attach a caller identity to all subsequent audit entries.
-    pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
-        self.actor = Some(actor.into());
+    pub fn with_actor(self, actor: impl Into<String>) -> Self {
+        self.set_actor(actor);
         self
+    }
+
+    /// Update the caller identity attached to subsequent audit entries without
+    /// resetting `action_count` or clearing `audit_log`.
+    pub fn set_actor(&self, actor: impl Into<String>) {
+        *self.actor.write() = Some(actor.into());
     }
 
     /// Return a reference to the audit log.
@@ -86,12 +165,28 @@ impl SandboxContext {
 
     /// Return the number of actions executed in this session.
     pub fn action_count(&self) -> u32 {
-        self.action_count
+        (self.counts.load(Ordering::Acquire) & 0xffff_ffff) as u32
     }
 
     // ── Core execution ────────────────────────────────────────────────────────
 
-    /// Execute `action` with `params` through the full sandbox pipeline:
+    /// Execute `action` with `params` through the full sandbox pipeline.
+    ///
+    /// Delegates to [`Self::execute_shared`] and requires `&mut self` only for
+    /// backwards compatibility with older Rust callers.
+    pub fn execute(
+        &mut self,
+        action: &str,
+        params: &Value,
+        validator: Option<&InputValidator>,
+        handler: Option<&ActionHandler>,
+    ) -> Result<ExecutionResult, SandboxError> {
+        self.execute_shared(action, params, validator, handler)
+    }
+
+    /// Execute `action` with `params` through the full sandbox pipeline using
+    /// shared (`&self`) access so re-entrant and concurrent callers can invoke
+    /// handlers with zero locks held across `handler(params_map)`.
     ///
     /// 1. Policy check (whitelist, deny list, read-only, action limit)
     /// 2. Optional input validation via `validator`
@@ -102,24 +197,27 @@ impl SandboxContext {
     /// When `handler` is `None` the sandbox only performs policy+validation
     /// checks and returns an empty success result (useful for pre-flight
     /// checks in tests).
-    pub fn execute(
-        &mut self,
+    pub fn execute_shared(
+        &self,
         action: &str,
         params: &Value,
         validator: Option<&InputValidator>,
         handler: Option<&ActionHandler>,
     ) -> Result<ExecutionResult, SandboxError> {
         let start = Instant::now();
+        // Snapshot the actor once, before any handler runs. Handlers may call
+        // set_actor() (now &self) synchronously or re-entrantly while the GIL
+        // is detached; reading the global actor after the handler returns
+        // would audit the *next* caller's identity against this invocation.
+        let actor = self.actor.read().clone();
 
         // ── 1. Action limit check ─────────────────────────────────────────────
-        if let Some(max) = self.policy.max_actions {
-            let attempted = self.action_count + 1;
-            if attempted > max {
-                let err = SandboxError::ActionLimitExceeded {
-                    limit: max,
-                    attempted,
-                };
+        let guard = match InFlightGuard::acquire(&self.counts, self.policy.max_actions) {
+            Ok(g) => g,
+            Err((limit, attempted)) => {
+                let err = SandboxError::ActionLimitExceeded { limit, attempted };
                 self.emit_audit(
+                    actor,
                     action,
                     params,
                     start.elapsed(),
@@ -129,12 +227,13 @@ impl SandboxContext {
                 );
                 return Err(err);
             }
-        }
+        };
 
         // ── 2. Policy: action whitelist / deny list ───────────────────────────
         if let Err(e) = self.policy.check_action(action) {
             warn!(action, error = %e, "sandbox: action denied by policy");
             self.emit_audit(
+                actor,
                 action,
                 params,
                 start.elapsed(),
@@ -151,6 +250,7 @@ impl SandboxContext {
         {
             warn!(action, error = %e, "sandbox: input validation failed");
             self.emit_audit(
+                actor,
                 action,
                 params,
                 start.elapsed(),
@@ -174,6 +274,7 @@ impl SandboxContext {
                         reason: "params must be a JSON object".to_owned(),
                     };
                     self.emit_audit(
+                        actor,
                         action,
                         params,
                         start.elapsed(),
@@ -194,7 +295,13 @@ impl SandboxContext {
                 let err = SandboxError::Timeout {
                     timeout_ms: timeout.as_millis() as u64,
                 };
-                self.emit_audit(action, params, start.elapsed(), AuditOutcome::Timeout);
+                self.emit_audit(
+                    actor,
+                    action,
+                    params,
+                    start.elapsed(),
+                    AuditOutcome::Timeout,
+                );
                 return Err(err);
             }
 
@@ -202,6 +309,7 @@ impl SandboxContext {
                 Ok(v) => v,
                 Err(e) => {
                     self.emit_audit(
+                        actor,
                         action,
                         params,
                         start.elapsed(),
@@ -217,13 +325,13 @@ impl SandboxContext {
         };
 
         let duration = start.elapsed();
-        self.action_count += 1;
+        guard.commit();
         debug!(
             action,
             duration_ms = duration.as_millis(),
             "sandbox: action executed"
         );
-        self.emit_audit(action, params, duration, AuditOutcome::Success);
+        self.emit_audit(actor, action, params, duration, AuditOutcome::Success);
 
         Ok(ExecutionResult {
             value: Some(result),
@@ -233,9 +341,16 @@ impl SandboxContext {
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
-    fn emit_audit(&self, action: &str, params: &Value, duration: Duration, outcome: AuditOutcome) {
+    fn emit_audit(
+        &self,
+        actor: Option<String>,
+        action: &str,
+        params: &Value,
+        duration: Duration,
+        outcome: AuditOutcome,
+    ) {
         let params_json = serde_json::to_string(params).unwrap_or_else(|_| "{}".to_owned());
-        let entry = AuditEntry::new(self.actor.clone(), action, params_json, duration, outcome);
+        let entry = AuditEntry::new(actor, action, params_json, duration, outcome);
         self.audit_log.record(entry);
     }
 }
@@ -247,6 +362,7 @@ mod tests {
     use super::*;
     use crate::policy::ExecutionMode;
     use serde_json::json;
+    use std::sync::Arc;
 
     fn echo_handler() -> ActionHandler {
         Box::new(|params| Ok(Value::Object(params.clone())))
@@ -293,6 +409,29 @@ mod tests {
             ctx.execute("op", &json!({}), None, None).unwrap();
             let entries = ctx.audit_log().entries();
             assert_eq!(entries[0].actor.as_deref(), Some("agent-007"));
+        }
+
+        #[test]
+        fn actor_change_during_handler_does_not_reassign_callers_audit_entry() {
+            // Regression: the actor must be snapshotted at execution start.
+            // `set_actor` is &self and handlers can call it re-entrantly; the
+            // entry for THIS call must keep the caller that started it.
+            let policy = SandboxPolicy::builder().build();
+            let ctx = Arc::new(SandboxContext::new(policy).with_actor("caller-a"));
+            let ctx_for_handler = Arc::clone(&ctx);
+            let handler: ActionHandler = Box::new(move |_| {
+                ctx_for_handler.set_actor("caller-b");
+                Ok(Value::Null)
+            });
+            ctx.execute_shared("op", &json!({}), None, Some(&handler))
+                .unwrap();
+            let entries = ctx.audit_log().entries();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                entries[0].actor.as_deref(),
+                Some("caller-a"),
+                "audit must use the actor captured at execution start"
+            );
         }
     }
 
@@ -401,6 +540,81 @@ mod tests {
                 Some(&echo_handler()),
             );
             assert!(result.is_ok());
+        }
+    }
+
+    mod test_shared_concurrency {
+        use super::*;
+        use std::sync::Arc;
+
+        #[test]
+        fn execute_shared_concurrent_threads_and_actor_updates() {
+            let policy = SandboxPolicy::builder()
+                .allow_actions(["maya__create_sphere", "blender__render", "unreal__cook"])
+                .build();
+            let ctx = Arc::new(SandboxContext::new(policy).with_actor("initial-agent"));
+
+            let mut handles = Vec::new();
+            for tid in 0..8 {
+                let c = Arc::clone(&ctx);
+                handles.push(std::thread::spawn(move || {
+                    let handler: ActionHandler =
+                        Box::new(|params| Ok(Value::Object(params.clone())));
+                    for i in 0..50 {
+                        if i == 25 {
+                            c.set_actor(format!("agent-{tid}"));
+                        }
+                        let action = match (tid + i) % 3 {
+                            0 => "maya__create_sphere",
+                            1 => "blender__render",
+                            _ => "unreal__cook",
+                        };
+                        let res = c
+                            .execute_shared(
+                                action,
+                                &json!({"tid": tid, "i": i}),
+                                None,
+                                Some(&handler),
+                            )
+                            .unwrap();
+                        assert!(res.value.is_some());
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            assert_eq!(ctx.action_count(), 400);
+            assert_eq!(ctx.audit_log().len(), 400);
+        }
+
+        #[test]
+        fn execute_shared_enforces_max_actions_under_concurrent_load() {
+            let policy = SandboxPolicy::builder()
+                .allow_actions(["maya__export"])
+                .max_actions(10)
+                .build();
+            let ctx = Arc::new(SandboxContext::new(policy));
+            let handler: Arc<ActionHandler> = Arc::new(Box::new(|_| {
+                std::thread::sleep(Duration::from_millis(2));
+                Ok(json!({"ok": true}))
+            }));
+
+            let mut handles = Vec::new();
+            for _ in 0..16 {
+                let c = Arc::clone(&ctx);
+                let h = Arc::clone(&handler);
+                handles.push(std::thread::spawn(move || {
+                    c.execute_shared("maya__export", &json!({}), None, Some(h.as_ref()))
+                        .is_ok()
+                }));
+            }
+            let successes: usize = handles
+                .into_iter()
+                .map(|h| usize::from(h.join().unwrap()))
+                .sum();
+            assert_eq!(successes, 10);
+            assert_eq!(ctx.action_count(), 10);
         }
     }
 }

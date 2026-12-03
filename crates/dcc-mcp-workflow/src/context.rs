@@ -18,6 +18,7 @@
 //! `steps.foo.output.items[0].path`, `inputs.date`, `item.name`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use dcc_mcp_artefact::FileRef;
 use parking_lot::RwLock;
@@ -25,11 +26,14 @@ use serde_json::Value;
 
 use crate::spec::StepId;
 
+/// Maximum JSON nesting depth permitted during template rendering.
+pub const MAX_TEMPLATE_DEPTH: usize = 64;
+
 /// Output recorded by the executor after a step completes successfully.
 #[derive(Debug, Clone)]
 pub struct StepOutput {
     /// Raw tool output (whatever the dispatcher / remote returned).
-    pub output: Value,
+    pub output: Arc<Value>,
     /// File references attached to this step's output, if any.
     /// Populated from `output.file_refs` (array of FileRef objects) or
     /// from `output.context.file_refs`.
@@ -37,10 +41,21 @@ pub struct StepOutput {
 }
 
 impl StepOutput {
-    /// Construct with the raw output and no file refs.
+    /// Construct with the raw output and extracted file refs.
     pub fn from_value(output: Value) -> Self {
+        Self::from_arc(Arc::new(output))
+    }
+
+    /// Construct from a shared JSON output value and extract file refs.
+    pub fn from_arc(output: Arc<Value>) -> Self {
         let file_refs = extract_file_refs(&output);
         Self { output, file_refs }
+    }
+
+    /// Borrow the underlying JSON output value.
+    #[must_use]
+    pub fn output_value(&self) -> &Value {
+        &self.output
     }
 }
 
@@ -112,6 +127,18 @@ impl WorkflowContext {
         self.inner.read().steps.clone()
     }
 
+    /// Snapshot only the outputs of the specified step IDs.
+    pub fn step_outputs_for(&self, ids: &[String]) -> HashMap<String, Arc<Value>> {
+        let g = self.inner.read();
+        let mut out = HashMap::with_capacity(ids.len());
+        for id in ids {
+            if let Some(step_out) = g.steps.get(id) {
+                out.insert(id.clone(), Arc::clone(&step_out.output));
+            }
+        }
+        out
+    }
+
     /// Push a foreach item binding. Returns a guard that pops on drop.
     pub fn push_item(&self, name: &str, value: Value) -> ItemGuard {
         self.inner
@@ -154,7 +181,7 @@ impl WorkflowContext {
             steps_obj.insert(
                 id.clone(),
                 serde_json::json!({
-                    "output": out.output,
+                    "output": out.output.as_ref(),
                     "file_refs": fr_json,
                 }),
             );
@@ -181,7 +208,7 @@ impl WorkflowContext {
     /// unchanged.
     pub fn render(&self, args: &Value) -> Result<Value, TemplateError> {
         let root = self.as_json();
-        render_value(args, &root, self)
+        render_value(args, &root, self, 0)
     }
 }
 
@@ -224,22 +251,38 @@ pub enum TemplateError {
         /// Human-readable reason.
         reason: String,
     },
+    /// Argument JSON nesting depth exceeded [`MAX_TEMPLATE_DEPTH`].
+    #[error("template argument nesting depth exceeds maximum ({max_depth})")]
+    MaxDepthExceeded {
+        /// Configured maximum nesting depth.
+        max_depth: usize,
+    },
 }
 
-fn render_value(v: &Value, root: &Value, ctx: &WorkflowContext) -> Result<Value, TemplateError> {
+fn render_value(
+    v: &Value,
+    root: &Value,
+    ctx: &WorkflowContext,
+    depth: usize,
+) -> Result<Value, TemplateError> {
+    if depth >= MAX_TEMPLATE_DEPTH {
+        return Err(TemplateError::MaxDepthExceeded {
+            max_depth: MAX_TEMPLATE_DEPTH,
+        });
+    }
     match v {
         Value::String(s) => render_string(s, root, ctx),
         Value::Array(arr) => {
             let mut out = Vec::with_capacity(arr.len());
             for item in arr {
-                out.push(render_value(item, root, ctx)?);
+                out.push(render_value(item, root, ctx, depth + 1)?);
             }
             Ok(Value::Array(out))
         }
         Value::Object(obj) => {
             let mut out = serde_json::Map::with_capacity(obj.len());
             for (k, v) in obj {
-                out.insert(k.clone(), render_value(v, root, ctx)?);
+                out.insert(k.clone(), render_value(v, root, ctx, depth + 1)?);
             }
             Ok(Value::Object(out))
         }
@@ -479,5 +522,43 @@ mod tests {
             rendered,
             json!({"date": "2024-01-01", "nested": {"x": "2024-01-01"}})
         );
+    }
+
+    #[test]
+    fn render_depth_limit_allows_max_minus_one_and_rejects_max() {
+        let ctx = WorkflowContext::new(json!({"dcc": "maya"}));
+
+        // 63 object wrappers -> leaf string sits at depth 63 (< MAX_TEMPLATE_DEPTH = 64).
+        let mut ok_obj = json!("{{inputs.dcc}}");
+        for _ in 0..(MAX_TEMPLATE_DEPTH - 1) {
+            ok_obj = json!({ "n": ok_obj });
+        }
+        assert!(ctx.render(&ok_obj).is_ok());
+
+        // 64 object wrappers -> leaf sits at depth 64 (>= MAX_TEMPLATE_DEPTH).
+        let mut deep_obj = json!("{{inputs.dcc}}");
+        for _ in 0..MAX_TEMPLATE_DEPTH {
+            deep_obj = json!({ "n": deep_obj });
+        }
+        let err_obj = ctx.render(&deep_obj).unwrap_err();
+        assert!(matches!(
+            err_obj,
+            TemplateError::MaxDepthExceeded {
+                max_depth: MAX_TEMPLATE_DEPTH
+            }
+        ));
+
+        // 64 array wrappers -> leaf sits at depth 64 (>= MAX_TEMPLATE_DEPTH).
+        let mut deep_arr = json!("{{inputs.dcc}}");
+        for _ in 0..MAX_TEMPLATE_DEPTH {
+            deep_arr = Value::Array(vec![deep_arr]);
+        }
+        let err_arr = ctx.render(&deep_arr).unwrap_err();
+        assert!(matches!(
+            err_arr,
+            TemplateError::MaxDepthExceeded {
+                max_depth: MAX_TEMPLATE_DEPTH
+            }
+        ));
     }
 }

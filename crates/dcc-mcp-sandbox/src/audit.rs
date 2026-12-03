@@ -5,12 +5,16 @@
 //! in-memory and allows filtering / export.  For production use the caller
 //! can flush entries to a persistent store at any time.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
+
+/// Default maximum number of audit entries retained in [`AuditLog`].
+pub const DEFAULT_MAX_ENTRIES: usize = 4096;
 
 // ── Outcome ───────────────────────────────────────────────────────────────────
 
@@ -89,7 +93,13 @@ impl AuditEntry {
 
 // ── AuditLog ──────────────────────────────────────────────────────────────────
 
-/// Thread-safe in-memory audit log.
+#[derive(Debug)]
+struct AuditLogInner {
+    entries: VecDeque<AuditEntry>,
+    max_entries: usize,
+}
+
+/// Thread-safe bounded in-memory audit log.
 ///
 /// Wrap with `Arc<AuditLog>` to share across threads / tasks.
 ///
@@ -99,7 +109,7 @@ impl AuditEntry {
 /// appends an entry.
 #[derive(Debug, Clone)]
 pub struct AuditLog {
-    entries: Arc<Mutex<Vec<AuditEntry>>>,
+    inner: Arc<Mutex<AuditLogInner>>,
     append_tx: broadcast::Sender<()>,
 }
 
@@ -110,24 +120,44 @@ impl Default for AuditLog {
 }
 
 impl AuditLog {
-    /// Create an empty audit log.
+    /// Create an empty audit log with [`DEFAULT_MAX_ENTRIES`] capacity.
     pub fn new() -> Self {
+        Self::with_capacity(DEFAULT_MAX_ENTRIES)
+    }
+
+    /// Create an empty audit log bounded to `max_entries` (FIFO eviction).
+    pub fn with_capacity(max_entries: usize) -> Self {
         let (append_tx, _) = broadcast::channel(16);
         Self {
-            entries: Arc::new(Mutex::new(Vec::new())),
+            inner: Arc::new(Mutex::new(AuditLogInner {
+                entries: VecDeque::with_capacity(max_entries.min(DEFAULT_MAX_ENTRIES)),
+                max_entries,
+            })),
             append_tx,
         }
     }
 
-    /// Append a new audit entry.
+    /// Return the configured maximum number of entries retained in this log.
+    pub fn max_entries(&self) -> usize {
+        self.inner.lock().max_entries
+    }
+
+    /// Append a new audit entry, evicting the oldest entries if full.
     ///
     /// Fires a notification on the broadcast channel returned by
     /// [`AuditLog::watch`] (best-effort — dropped when there are no
     /// subscribers).
     pub fn record(&self, entry: AuditEntry) {
-        let mut guard = self.entries.lock();
-        guard.push(entry);
-        drop(guard);
+        {
+            let mut guard = self.inner.lock();
+            if guard.max_entries == 0 {
+                return;
+            }
+            while guard.entries.len() >= guard.max_entries {
+                guard.entries.pop_front();
+            }
+            guard.entries.push_back(entry);
+        }
         // Best-effort: ignore send error when no subscribers are attached.
         let _ = self.append_tx.send(());
     }
@@ -145,12 +175,19 @@ impl AuditLog {
 
     /// Return all recorded entries (cloned).
     pub fn entries(&self) -> Vec<AuditEntry> {
-        self.entries.lock().clone()
+        self.inner.lock().entries.iter().cloned().collect()
+    }
+
+    /// Return the most recent `limit` entries (cloned in chronological order).
+    pub fn recent(&self, limit: usize) -> Vec<AuditEntry> {
+        let guard = self.inner.lock();
+        let skip = guard.entries.len().saturating_sub(limit);
+        guard.entries.iter().skip(skip).cloned().collect()
     }
 
     /// Return the total number of recorded entries.
     pub fn len(&self) -> usize {
-        self.entries.lock().len()
+        self.inner.lock().entries.len()
     }
 
     /// Return `true` when no entries have been recorded.
@@ -160,37 +197,47 @@ impl AuditLog {
 
     /// Drain and return all entries, leaving the log empty.
     pub fn drain(&self) -> Vec<AuditEntry> {
-        let mut guard = self.entries.lock();
-        std::mem::take(&mut *guard)
+        let mut guard = self.inner.lock();
+        std::mem::take(&mut guard.entries).into_iter().collect()
     }
 
     /// Return only the entries whose outcome is [`AuditOutcome::Success`].
     pub fn successes(&self) -> Vec<AuditEntry> {
-        self.entries()
-            .into_iter()
+        self.inner
+            .lock()
+            .entries
+            .iter()
             .filter(|e| e.is_success())
+            .cloned()
             .collect()
     }
 
     /// Return only the entries whose outcome is [`AuditOutcome::Denied`].
     pub fn denials(&self) -> Vec<AuditEntry> {
-        self.entries()
-            .into_iter()
+        self.inner
+            .lock()
+            .entries
+            .iter()
             .filter(|e| e.is_denied())
+            .cloned()
             .collect()
     }
 
     /// Return entries for a specific action name.
     pub fn entries_for_action(&self, action: &str) -> Vec<AuditEntry> {
-        self.entries()
-            .into_iter()
+        self.inner
+            .lock()
+            .entries
+            .iter()
             .filter(|e| e.action == action)
+            .cloned()
             .collect()
     }
 
     /// Serialise all entries to a JSON array string.
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(&self.entries())
+        let guard = self.inner.lock();
+        serde_json::to_string(&guard.entries)
     }
 }
 
@@ -318,6 +365,79 @@ mod tests {
             log.record(make_entry("op", AuditOutcome::Success));
             // Both the original and the clone reference the same Arc
             assert_eq!(cloned.len(), 1);
+        }
+
+        #[test]
+        fn with_capacity_evicts_oldest_entries_fifo() {
+            let log = AuditLog::with_capacity(3);
+            assert_eq!(log.max_entries(), 3);
+            for action in [
+                "maya__open",
+                "blender__export",
+                "unreal__cook",
+                "houdini__sim",
+                "nuke__render",
+            ] {
+                log.record(make_entry(action, AuditOutcome::Success));
+            }
+            assert_eq!(log.len(), 3);
+            let names: Vec<String> = log.entries().into_iter().map(|e| e.action).collect();
+            assert_eq!(names, vec!["unreal__cook", "houdini__sim", "nuke__render"]);
+
+            let tail = log.recent(2);
+            assert_eq!(
+                tail.into_iter().map(|e| e.action).collect::<Vec<_>>(),
+                vec!["houdini__sim", "nuke__render"]
+            );
+
+            let parsed: Vec<serde_json::Value> =
+                serde_json::from_str(&log.to_json().unwrap()).unwrap();
+            assert_eq!(parsed.len(), 3);
+        }
+
+        #[test]
+        fn bounded_log_concurrent_writers_and_readers_stress() {
+            let log = Arc::new(AuditLog::with_capacity(128));
+            let mut handles = Vec::new();
+            for tid in 0..8 {
+                let l = Arc::clone(&log);
+                handles.push(std::thread::spawn(move || {
+                    for i in 0..1000 {
+                        let action = match (tid + i) % 3 {
+                            0 => "maya__export_fbx",
+                            1 => "blender__render_frame",
+                            _ => "unreal__import_usd",
+                        };
+                        let outcome = if i % 5 == 0 {
+                            AuditOutcome::Denied {
+                                reason: "policy".to_string(),
+                            }
+                        } else {
+                            AuditOutcome::Success
+                        };
+                        l.record(make_entry(action, outcome));
+                    }
+                }));
+            }
+            for _ in 0..2 {
+                let l = Arc::clone(&log);
+                handles.push(std::thread::spawn(move || {
+                    for _ in 0..200 {
+                        assert!(l.len() <= 128);
+                        let _ = l.successes();
+                        let _ = l.denials();
+                        let _ = l.entries_for_action("maya__export_fbx");
+                        let _ = l.recent(16);
+                        let raw = l.to_json().unwrap();
+                        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                        assert!(parsed.as_array().unwrap().len() <= 128);
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            assert_eq!(log.len(), 128);
         }
     }
 }

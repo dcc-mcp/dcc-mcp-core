@@ -2022,6 +2022,7 @@ dependencies = [
 name = "dcc-mcp-telemetry"
 version = "0.22.2"
 dependencies = [
+ "dashmap",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-stdout",
@@ -8714,6 +8715,7 @@ dependencies = [
  "getrandom 0.4.2",
  "half",
  "hashbrown 0.16.1",
+ "http",
  "httparse",
  "hyper",
  "hyper-util",
@@ -8750,7 +8752,6 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "reqwest 0.13.4",
- "ring",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
@@ -8779,6 +8780,7 @@ dependencies = [
  "tracing-core",
  "tracing-subscriber",
  "typenum",
+ "ureq 3.3.0",
  "url",
  "winapi",
  "windows",

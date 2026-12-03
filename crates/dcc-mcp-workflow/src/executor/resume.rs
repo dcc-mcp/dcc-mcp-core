@@ -88,12 +88,16 @@ impl WorkflowExecutor {
 
         // Build context with completed step outputs already in place.
         let context = WorkflowContext::new(inputs.clone());
+        let mut snapshot_map: HashMap<String, Arc<Value>> =
+            HashMap::with_capacity(snap.completed_steps.len());
         for (id, output) in &snap.completed_steps {
+            let out_arc = Arc::new(output.clone());
+            snapshot_map.insert(id.clone(), Arc::clone(&out_arc));
             if force.contains(id) {
                 continue;
             }
             let step_id = StepId::from(id.clone());
-            context.record_step(&step_id, StepOutput::from_value(output.clone()));
+            context.record_step(&step_id, StepOutput::from_arc(out_arc));
         }
 
         let cancel_token = CancellationToken::new();
@@ -114,9 +118,7 @@ impl WorkflowExecutor {
             storage: self.storage.clone(),
             total_steps,
             completed: Arc::new(parking_lot::Mutex::new(0)),
-            outputs_snapshot: Arc::new(parking_lot::RwLock::new(
-                snap.completed_steps.iter().cloned().collect(),
-            )),
+            outputs_snapshot: Arc::new(parking_lot::RwLock::new(snapshot_map)),
             preloaded_steps: Arc::new(preloaded),
             forced_steps: Arc::new(force),
         };

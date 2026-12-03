@@ -525,3 +525,100 @@ class TestAuditMiddleware:
         pipeline.dispatch("test_action", "{}")
         record = audit.records()[0]
         assert "action" in record or "success" in record or isinstance(record, dict)
+
+
+# ── Re-entrancy, actor preservation, concurrency, and bounded AuditLog ───────
+
+
+class TestSandboxContextConcurrencyAndReentrancy:
+    def test_execute_with_handler_allows_reentrant_ctx_calls(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["maya__export_fbx", "blender__render"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        ctx.set_actor("pipeline-agent")
+
+        observed = {}
+
+        def handler(params: dict) -> dict:
+            observed["allowed_maya"] = ctx.is_allowed("maya__export_fbx")
+            observed["path_ok"] = ctx.is_path_allowed("/tmp/shot.ma")
+            observed["count_during"] = ctx.action_count
+            observed["log_len_during"] = len(ctx.audit_log)
+            observed["repr_during"] = repr(ctx)
+            nested_res = ctx.execute_json("blender__render", "{}")
+            observed["nested_res"] = nested_res
+            return {"echo": params, "nested": True}
+
+        result = ctx.execute_with_handler("maya__export_fbx", '{"frame": 24}', handler)
+        assert result["nested"] is True
+        assert result["echo"] == {"frame": 24}
+        assert observed["allowed_maya"] is True
+        assert observed["path_ok"] is True
+        assert observed["count_during"] == 0
+        assert observed["log_len_during"] == 0
+        assert "SandboxContext" in observed["repr_during"]
+        assert observed["nested_res"] == "null"
+        assert ctx.action_count == 2
+        assert len(ctx.audit_log) == 2
+
+    def test_set_actor_preserves_action_count_and_audit_log(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["maya__open", "unreal__cook"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        ctx.set_actor("agent-alpha")
+        ctx.execute_json("maya__open", "{}")
+        ctx.execute_json("unreal__cook", "{}")
+        assert ctx.action_count == 2
+        assert len(ctx.audit_log) == 2
+
+        ctx.set_actor("agent-beta")
+        assert ctx.action_count == 2
+        assert len(ctx.audit_log) == 2
+
+        ctx.execute_json("maya__open", "{}")
+        assert ctx.action_count == 3
+        actors = [e.actor for e in ctx.audit_log.entries()]
+        assert actors == ["agent-alpha", "agent-alpha", "agent-beta"]
+
+    def test_multithread_execute_with_handler_stress(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["maya__create_sphere", "blender__render_frame"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+
+        def worker(tid: int) -> int:
+            completed = 0
+            for i in range(40):
+                action = "maya__create_sphere" if (tid + i) % 2 == 0 else "blender__render_frame"
+                if i % 2 == 0:
+                    res = ctx.execute_with_handler(
+                        action,
+                        json.dumps({"tid": tid, "i": i}),
+                        lambda p: {"ok": True, "i": p["i"]},
+                    )
+                    assert res["ok"] is True
+                else:
+                    ctx.execute_json(action, json.dumps({"tid": tid, "i": i}))
+                _ = ctx.audit_log.to_json()
+                completed += 1
+            return completed
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            totals = list(pool.map(worker, range(8)))
+
+        assert sum(totals) == 320
+        assert ctx.action_count == 320
+        assert len(ctx.audit_log) == 320
+
+    def test_audit_log_is_bounded_to_default_max_entries(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        for i in range(4300):
+            ctx.execute_json("maya__ping", f'{{"seq": {i}}}')
+        assert ctx.action_count == 4300
+        assert len(ctx.audit_log) == 4096
+        entries = ctx.audit_log.entries()
+        assert len(entries) == 4096
+        assert json.loads(entries[0].params_json)["seq"] == 204
+        assert json.loads(entries[-1].params_json)["seq"] == 4299

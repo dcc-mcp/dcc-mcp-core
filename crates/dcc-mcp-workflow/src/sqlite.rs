@@ -121,10 +121,10 @@ impl WorkflowStorage {
     /// Open (or create) a database at `path`. Parent dirs are created.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, WorkflowStorageError> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
         }
         let conn = Connection::open(path)?;
         conn.execute_batch(

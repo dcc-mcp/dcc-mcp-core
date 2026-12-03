@@ -54,23 +54,34 @@ pub fn classify_error(e: &str) -> String {
     }
 }
 
-/// Recursively count the total number of steps in a [`WorkflowSpec`], including nested steps.
+/// Iteratively count the total number of steps in a [`WorkflowSpec`], including nested steps.
 pub fn count_steps(spec: &WorkflowSpec) -> u32 {
-    fn count(steps: &[Step]) -> u32 {
-        steps
-            .iter()
-            .map(|s| {
-                1 + match &s.kind {
-                    StepKind::Foreach { steps, .. } | StepKind::Parallel { steps } => count(steps),
-                    StepKind::Branch {
-                        then, else_steps, ..
-                    } => count(then) + count(else_steps),
-                    _ => 0,
+    let mut total: u32 = 0;
+    let mut stack: Vec<&[Step]> = vec![&spec.steps];
+    while let Some(slice) = stack.pop() {
+        for s in slice {
+            total = total.saturating_add(1);
+            match &s.kind {
+                StepKind::Foreach { steps, .. } | StepKind::Parallel { steps }
+                    if !steps.is_empty() =>
+                {
+                    stack.push(steps);
                 }
-            })
-            .sum()
+                StepKind::Branch {
+                    then, else_steps, ..
+                } => {
+                    if !then.is_empty() {
+                        stack.push(then);
+                    }
+                    if !else_steps.is_empty() {
+                        stack.push(else_steps);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
-    count(&spec.steps)
+    total
 }
 
 // Squash unused in non-sqlite builds.

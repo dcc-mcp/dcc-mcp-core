@@ -284,35 +284,20 @@ impl PySandboxContext {
     }
 
     /// Set the actor identity attached to audit entries.
-    fn set_actor(&mut self, actor: &str) {
-        // SandboxContext::with_actor consumes self; use direct field access via
-        // a re-create approach by storing actor in a helper.
-        // Since with_actor requires ownership, rebuild manually here.
-        let policy = self.inner.policy().clone();
-        let log = self.inner.audit_log().clone();
-        let count = self.inner.action_count();
-        let new_ctx = SandboxContext::new(policy).with_actor(actor);
-        // Restore audit log entries by draining and re-recording
-        for entry in log.entries() {
-            new_ctx.audit_log().record(entry);
-        }
-        // Restore action count via execute calls is not feasible; we accept
-        // that set_actor resets session state (document this limitation).
-        let _ = count; // count is not directly settable from outside; acceptable limitation
-        self.inner = new_ctx;
+    fn set_actor(&self, actor: &str) {
+        self.inner.set_actor(actor);
     }
 
     /// Execute an action with parameters provided as a JSON string.
     ///
     /// Returns the handler result as a JSON string, or raises RuntimeError.
-    fn execute_json(&mut self, action: &str, params_json: &str) -> PyResult<String> {
+    fn execute_json(&self, py: Python<'_>, action: &str, params_json: &str) -> PyResult<String> {
         let params: Value = serde_json::from_str(params_json)
             .map_err(|e| PyRuntimeError::new_err(format!("invalid JSON params: {e}")))?;
 
         // No custom handler — policy + validation check only, returns Null
-        let result = self
-            .inner
-            .execute(action, &params, None, None)
+        let result = py
+            .detach(|| self.inner.execute_shared(action, &params, None, None))
             .map_err(sandbox_err_to_py)?;
 
         let val = result.value.unwrap_or(Value::Null);
@@ -326,7 +311,7 @@ impl PySandboxContext {
     /// JSON-serialisable object. Policy denials and validation failures raise
     /// :class:`RuntimeError` with the sandbox error message (issue #1001).
     fn execute_with_handler(
-        &mut self,
+        &self,
         py: Python<'_>,
         action: &str,
         params_json: &str,
@@ -347,13 +332,15 @@ impl PySandboxContext {
                     .call1(py, (py_params,))
                     .map_err(|e| SandboxError::Internal(e.to_string()))?;
                 let bound = result.bind(py);
-                py_any_to_json_value(&bound).map_err(|e| SandboxError::Internal(e.to_string()))
+                py_any_to_json_value(bound).map_err(|e| SandboxError::Internal(e.to_string()))
             })
         });
 
-        let exec_result = self
-            .inner
-            .execute(action, &params, None, Some(&rust_handler))
+        let exec_result = py
+            .detach(|| {
+                self.inner
+                    .execute_shared(action, &params, None, Some(&rust_handler))
+            })
             .map_err(sandbox_err_to_py)?;
 
         let val = exec_result.value.unwrap_or(Value::Null);

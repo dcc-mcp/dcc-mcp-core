@@ -175,6 +175,9 @@ struct Inner {
     /// attached). Not a hard dependency — the exporter works fine with
     /// it unset, and `ToolRecorder` works fine without the exporter.
     recorder: Mutex<Option<ToolRecorder>>,
+    /// Serialises recorder reconciliation so concurrent scrapes cannot both
+    /// observe the same un-reconciled count and double-increment the counter.
+    reconcile_lock: Mutex<()>,
 }
 
 impl PrometheusExporter {
@@ -742,6 +745,7 @@ impl PrometheusExporter {
                 response_compression_ratio,
                 build_info,
                 recorder: Mutex::new(None),
+                reconcile_lock: Mutex::new(()),
             }),
         }
     }
@@ -1111,10 +1115,19 @@ impl PrometheusExporter {
         // If no recorder has been attached, nothing to reconcile. The
         // exporter is driven solely by `record_tool_call` invocations
         // in that case.
-        let guard = self.inner.recorder.lock();
-        let Some(recorder) = guard.as_ref() else {
-            return;
+        let recorder = {
+            let guard = self.inner.recorder.lock();
+            let Some(recorder) = guard.as_ref() else {
+                return;
+            };
+            recorder.clone()
         };
+        // Hold the reconcile lock across the entire read-compare-increment
+        // sequence. Two concurrent scrapes must not both see the same
+        // (un-reconciled) counter value and each add the missing delta — that
+        // double-counts tool calls. The lock is per-exporter and covers only
+        // reconciliation, not the metric gathering itself.
+        let _reconcile_guard = self.inner.reconcile_lock.lock();
         // Reconcile the tool_calls counter only for *newly seen* tools.
         // We cannot retroactively increment a Prometheus counter without
         // breaking monotonicity, so we publish a gauge-like snapshot by
@@ -1123,8 +1136,8 @@ impl PrometheusExporter {
         // flow (the expected path) this is a no-op. This exists as a
         // safety net for the "I forgot to wire record_tool_call at one
         // of the dispatch sites" case, so metrics still show up.
-        for metrics in recorder.all_metrics() {
-            let tool = metrics.action_name.as_str();
+        for counts in recorder.action_counts() {
+            let tool = counts.action_name.as_str();
             let current_success = self
                 .inner
                 .tool_calls_total
@@ -1135,17 +1148,17 @@ impl PrometheusExporter {
                 .tool_calls_total
                 .with_label_values(&[tool, "error"])
                 .get();
-            if metrics.success_count > current_success {
+            if counts.success_count > current_success {
                 self.inner
                     .tool_calls_total
                     .with_label_values(&[tool, "success"])
-                    .inc_by(metrics.success_count - current_success);
+                    .inc_by(counts.success_count - current_success);
             }
-            if metrics.failure_count > current_failure {
+            if counts.failure_count > current_failure {
                 self.inner
                     .tool_calls_total
                     .with_label_values(&[tool, "error"])
-                    .inc_by(metrics.failure_count - current_failure);
+                    .inc_by(counts.failure_count - current_failure);
             }
         }
     }

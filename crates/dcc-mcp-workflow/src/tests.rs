@@ -322,3 +322,112 @@ fn catalog_comma_separated_globs() {
     let cat = WorkflowCatalog::from_skill(&meta, root).unwrap();
     assert_eq!(cat.entries().len(), 2);
 }
+
+#[test]
+fn workflow_spec_validate_enforces_max_step_depth_without_stack_overflow() {
+    use crate::policy::StepPolicy;
+    use crate::spec::{MAX_STEP_DEPTH, Step, StepId, StepKind, WorkflowSpec};
+
+    fn build_nested_foreach_spec(levels: usize) -> WorkflowSpec {
+        let mut inner = Step {
+            id: StepId(format!("leaf_{levels}")),
+            kind: StepKind::Tool {
+                tool: "maya__ping".to_string(),
+                args: serde_json::json!({}),
+            },
+            policy: StepPolicy::default(),
+        };
+        for lvl in (0..levels).rev() {
+            inner = Step {
+                id: StepId(format!("loop_{lvl}")),
+                kind: StepKind::Foreach {
+                    items: "$.inputs.items".to_string(),
+                    r#as: "item".to_string(),
+                    steps: vec![inner],
+                },
+                policy: StepPolicy::default(),
+            };
+        }
+        WorkflowSpec {
+            name: "deep-spec".to_string(),
+            description: String::new(),
+            inputs: serde_json::Value::Null,
+            steps: vec![inner],
+        }
+    }
+
+    // MAX_STEP_DEPTH - 1 wrappers plus a leaf validates cleanly.
+    let ok_spec = build_nested_foreach_spec(MAX_STEP_DEPTH - 1);
+    assert!(ok_spec.validate().is_ok());
+
+    // One level past the limit is rejected by validate().
+    let too_deep = build_nested_foreach_spec(MAX_STEP_DEPTH);
+    let err = too_deep.validate().unwrap_err();
+    assert!(matches!(
+        err,
+        ValidationError::MaxDepthExceeded {
+            max_depth: MAX_STEP_DEPTH,
+            ..
+        }
+    ));
+
+    // 500 levels deep must return Err cleanly without overflowing the stack.
+    let extreme = build_nested_foreach_spec(500);
+    assert_eq!(crate::executor::helpers::count_steps(&extreme), 501);
+    assert!(matches!(
+        extreme.validate().unwrap_err(),
+        ValidationError::MaxDepthExceeded {
+            max_depth: MAX_STEP_DEPTH,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn yaml_nested_workflow_depth_error_is_reachable_from_yaml() {
+    use crate::spec::MAX_STEP_DEPTH;
+
+    // Regression: serde_yaml_ng hardcodes a 128-level recursion budget and
+    // rejects deeply nested YAML before validate() can run. MAX_STEP_DEPTH is
+    // deliberately set below that budget so a spec one level past the limit
+    // still parses and reaches the MaxDepthExceeded validation branch.
+    fn build_yaml(depth: usize) -> String {
+        let mut lines = vec!["name: deep-yaml".to_string(), "steps:".to_string()];
+        for i in 0..depth {
+            let indent = "  ".repeat(i + 1);
+            lines.push(format!("{indent}- id: loop_{i}"));
+            lines.push(format!("{indent}  kind: foreach"));
+            lines.push(format!("{indent}  items: \"$.inputs.items\""));
+            lines.push(format!("{indent}  as: item"));
+            lines.push(format!("{indent}  steps:"));
+        }
+        let leaf = "  ".repeat(depth + 1);
+        lines.push(format!("{leaf}- id: leaf"));
+        lines.push(format!("{leaf}  tool: maya__ping"));
+        lines.join("\n")
+    }
+
+    // A spec just under the limit must parse AND validate.
+    let ok_spec = crate::spec::WorkflowSpec::from_yaml(&build_yaml(MAX_STEP_DEPTH - 1))
+        .expect("spec under depth limit must parse");
+    assert!(ok_spec.validate().is_ok());
+
+    // A spec one past the limit still parses; validate() is the rejecting step.
+    let too_deep = crate::spec::WorkflowSpec::from_yaml(&build_yaml(MAX_STEP_DEPTH + 1))
+        .expect("spec past depth limit must still parse");
+    let err = too_deep.validate().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ValidationError::MaxDepthExceeded {
+                max_depth: MAX_STEP_DEPTH,
+                ..
+            }
+        ),
+        "expected MaxDepthExceeded from validate(), got {err}"
+    );
+    assert!(
+        err.to_string().contains("nesting depth exceeds maximum"),
+        "error text must be stable for callers: {err}"
+    );
+}

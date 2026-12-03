@@ -341,3 +341,49 @@ class TestToolRecorderAdvanced:
         recorder.reset()
         assert recorder.metrics("act") is None
         assert recorder.all_metrics() == []
+
+
+# ── ToolRecorder multi-thread stress ──────────────────────────────────────────
+
+
+class TestToolRecorderStress:
+    def test_multithread_recording_and_concurrent_reads(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        recorder = dcc_mcp_core.ToolRecorder("stress-scope")
+        actions = [
+            ("maya__create_sphere", "maya"),
+            ("blender__export_fbx", "blender"),
+            ("unreal__cook_assets", "unreal"),
+        ]
+
+        def writer(tid: int) -> int:
+            for i in range(180):
+                action, dcc = actions[(tid + i) % len(actions)]
+                guard = recorder.start(action, dcc)
+                guard.finish((tid + i) % 9 != 0)
+            return 180
+
+        def reader(_: int) -> None:
+            for _ in range(40):
+                all_m = recorder.all_metrics()
+                for m in all_m:
+                    assert m.invocation_count >= m.success_count + m.failure_count
+                    assert m.p95_duration_ms <= m.p99_duration_ms
+                _ = recorder.metrics("maya__create_sphere")
+
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            writer_futs = [pool.submit(writer, t) for t in range(8)]
+            reader_futs = [pool.submit(reader, r) for r in range(2)]
+            total = sum(f.result() for f in writer_futs)
+            for f in reader_futs:
+                f.result()
+
+        assert total == 1440
+        all_m = recorder.all_metrics()
+        assert len(all_m) == len(actions)
+        assert sum(m.invocation_count for m in all_m) == 1440
+        for m in all_m:
+            assert m.invocation_count == m.success_count + m.failure_count
+            assert 0.0 <= m.success_rate() <= 1.0
+            assert 0.0 <= m.p95_duration_ms <= m.p99_duration_ms
