@@ -1,0 +1,43 @@
+[package]
+name = "dcc-mcp-node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Node-API (N-API) native bindings for embedding DCC-MCP runtimes, control planes, and in-process gateways in Node.js and Electron"
+keywords = ["dcc", "mcp", "nodejs", "napi", "electron"]
+build = "build.rs"
+
+[lib]
+name = "dcc_mcp_node"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+dcc-mcp-sdk = { workspace = true, features = ["gateway-inproc"] }
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+napi = { version = "2.16", default-features = false, features = [
+    "napi8",
+    "tokio_rt",
+    "serde-json",
+], optional = true }
+napi-derive = { version = "2.16", optional = true }
+
+[build-dependencies]
+napi-build = { version = "2.1", optional = true }
+
+[features]
+default = []
+napi-addon = ["dep:napi", "dep:napi-derive", "dep:napi-build"]
+gateway-admin = ["dcc-mcp-sdk/gateway-admin"]
+
+[dev-dependencies]
+rstest = "0.26"
+tempfile.workspace = true

@@ -4,6 +4,7 @@ __pycache__/
 *.so
 *.dll
 *.dylib
+*.node
 
 # Rust / Cargo
 /target/
@@ -28,6 +29,8 @@ docs/.vitepress/cache
 docs/node_modules
 admin-ui/node_modules
 admin-ui/node_modules/
+packages/*/node_modules
+packages/*/node_modules/
 admin-ui/playwright-report/
 admin-ui/test-results/
 crates/dcc-mcp-gateway-admin/src/generated/

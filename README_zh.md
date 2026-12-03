@@ -89,7 +89,7 @@ dccmcp lint examples/rez-skills/commercial_2d_layers/skills
 rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 ~~~
 
-这份[适配器目录](dcc-mcp-catalog.yml)中共有 **49 条适配器记录**。要让工作室自研的软件接入网关，可以从[适配器接入指南](docs/guide/new-adapter-onboarding.md)开始。
+这份[适配器目录](dcc-mcp-catalog.yml)中共有 **49 条适配器记录**。要让工作室自研的软件接入网关，可以从[适配器接入指南](docs/guide/new-adapter-onboarding.md)开始；若需在 Tauri 桌面端、Unreal / Maya C++ 插件或 Node.js / Electron 宿主内免子进程直接内嵌，请参阅[原生多语言 SDK 指南（Rust / C++ ABI / Node.js）](docs/zh/guide/native-sdks.md)。
 
 ## 参与开发
 

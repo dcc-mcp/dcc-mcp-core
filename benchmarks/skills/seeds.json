@@ -701,6 +701,7 @@
         "dcc-mcp.tags": "adapter-development, host-runtime, dispatcher, gateway, nuke, blender, 3dsmax, unreal, zbrush",
         "dcc-mcp.skill-reference-docs": [
           "../../docs/guide/adapter-*.md",
+          "../../docs/guide/native-sdks.md",
           "../../docs/guide/new-adapter-onboarding.md"
         ]
       },

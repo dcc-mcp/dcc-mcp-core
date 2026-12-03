@@ -78,6 +78,9 @@ dcc-mcp-core (workspace 根目录)
 ├── dcc-mcp-paths        # 平台路径辅助
 ├── dcc-mcp-pybridge*    # PyO3 helper crates
 ├── dcc-mcp-host         # Host execution bridge 契约
+├── dcc-mcp-sdk          # 纯 Rust 统一 SDK（EmbeddedDccRuntime、DccControlPlane、进程内网关）
+├── dcc-mcp-ffi          # 稳定 C ABI 动态库 + dcc_mcp_abi.h（面向 Unreal / Maya C++ 等原生插件）
+├── dcc-mcp-node         # Node-API v8 原生插件（@dcc-mcp/node，面向 Electron / Node.js）
 ├── dcc-mcp-tunnel-*     # Remote MCP tunnel protocol、relay、agent
 ├── dcc-mcp-catalog      # 公开适配器目录 search/describe
 └── workspace-hack       # cargo-hakari feature 统一
