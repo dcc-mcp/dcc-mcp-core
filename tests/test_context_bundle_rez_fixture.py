@@ -291,10 +291,28 @@ def test_rez_context_bundle_fixture_exposes_distinct_instance_metadata(tmp_path:
 
         gateway_url = f"http://127.0.0.1:{gateway_port}/mcp"
         # #813 phase 1: list_dcc_instances was replaced by the gateway://instances resource.
-        # Retry with backoff — rez fixture backends may still be registering on slow runners.
-        resp = _post_mcp_retry(gateway_url, "resources/read", {"uri": "gateway://instances?verbose=true"})
-        instances = json.loads(resp["result"]["contents"][0]["text"])["instances"]
-        by_task = {item["metadata"]["task"]: item for item in instances}
+        # Each backend publishes its FileRegistry row from its own runtime, so a single
+        # read can observe a partially-registered set on a slow runner. Retry until every
+        # expected task is visible; the retry helper alone only waits for a response
+        # envelope, which is already present while registrations are still landing.
+        expected_tasks = {"animation", "fx", "motion-2d", "level-layout"}
+        deadline = time.monotonic() + 15.0
+        by_task: dict[str, dict] = {}
+        while True:
+            resp = _post_mcp_retry(
+                gateway_url,
+                "resources/read",
+                {"uri": "gateway://instances?verbose=true"},
+            )
+            instances = json.loads(resp["result"]["contents"][0]["text"])["instances"]
+            by_task = {item["metadata"]["task"]: item for item in instances if "task" in item.get("metadata", {})}
+            if expected_tasks <= by_task.keys():
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(
+                    f"timed out waiting for instance tasks {sorted(expected_tasks)}; observed {sorted(by_task)}"
+                )
+            time.sleep(0.25)
 
         assert by_task["animation"]["metadata"]["context_bundle"] == "show-a.seq010.shot020.animation"
         assert by_task["fx"]["metadata"]["production_domain"] == "film"
