@@ -79,6 +79,56 @@ it: before PIP-3701 the loader dropped the key, so coverage was 0% even on
 skills that declared all four fields. Measuring the field and parsing it had to
 land together.
 
+## Task-chain evidence
+
+Hit rate and context growth measure *discovery*; neither proves that an agent
+can finish a task. The `task-chain` command runs real fixtures through the
+production catalog → load → describe → dispatcher call chain and reports the
+result as a separate, independent gate:
+
+```bash
+cargo run --release -p dcc-mcp-skills-bench --bin skills-bench -- \
+  task-chain \
+  --baseline benchmarks/skills/task-chain-baseline.json \
+  --output skill-task-chain.json \
+  --markdown skill-task-chain.md
+```
+
+`task-chain-baseline.json` records the pre-audit state: the original audit
+reported `fixture_count: 0` with no task-chain metrics, so every task-chain
+metric in that baseline is `not_measured`. The JSON report carries an explicit
+`before_after` comparison and a `not_measured` map with reasons for the things
+this harness cannot prove (licensed host, gateway REST round trip, desktop
+automation). Missing data is the string `"not_measured"`, never `0`.
+
+Fixtures cover the two merged audit contracts that are easy to regress:
+
+- `verification` follows up with the qualified `verification__image_stats`;
+- `marketplace-create-extension` scaffolds a package and lints it with the
+  production `validate_skill_dir` — there is no `validate_skill_dir` MCP
+  action. The lint step is a real filesystem + validator call, so an invalid
+  scaffold fails the task; it is never a deterministic `ok`;
+- a borrowed inline builtin (`dcc_diagnostics__audit_log`) stays callable
+  across unload/reload.
+
+Each fixture runs under both `dcc_filtered` and `unfiltered` discovery, in a
+clean and a hard-negative (near-name twin) condition. The twin lives in a
+different DCC shard, so the filtered route excludes it while the unfiltered
+route sees it — the two routes measure genuinely different catalogues.
+Clean fixtures are gated on task success, wrong-route rate, final-output
+validity and lint validity; hard-negative and builtin-borrow runs are
+reported as stress shapes, not gates. Retrieval passing never substitutes for
+this gate — `skills-bench.yml` runs both and publishes the Markdown summary
+(with thresholds and before/after deltas) to the job summary, including when
+an assertion fails.
+
+Failure accounting is deliberately conservative: wrong-route and
+false-reject flags are sticky for a run, a retry only counts as a recovery
+when it actually succeeds, every recovery call (unload, reload, retry) is
+counted individually, and final-output validity requires every action in the
+chain to return its marker. Unavailable measurements stay `"not_measured"`,
+never `0`.
+
 ## Trend series
 
 The weekly **schedule** records one point per run across all three dimensions
