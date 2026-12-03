@@ -29,26 +29,26 @@ impl SkillCatalog {
     ///
     /// Returns the number of actions whose ``enabled`` flag changed.
     #[pyo3(name = "activate_group")]
-    fn py_activate_group(&self, group_name: &str) -> usize {
-        self.activate_group(group_name)
+    fn py_activate_group(&self, py: Python<'_>, group_name: &str) -> usize {
+        py.detach(|| self.activate_group(group_name))
     }
 
     /// Deactivate a tool group.
     #[pyo3(name = "deactivate_group")]
-    fn py_deactivate_group(&self, group_name: &str) -> usize {
-        self.deactivate_group(group_name)
+    fn py_deactivate_group(&self, py: Python<'_>, group_name: &str) -> usize {
+        py.detach(|| self.deactivate_group(group_name))
     }
 
     /// Return the list of currently-active tool groups.
     #[pyo3(name = "active_groups")]
-    fn py_active_groups(&self) -> Vec<String> {
-        self.active_groups()
+    fn py_active_groups(&self, py: Python<'_>) -> Vec<String> {
+        py.detach(|| self.active_groups())
     }
 
     /// List all declared groups as ``(skill_name, group_name, active)`` tuples.
     #[pyo3(name = "list_groups")]
-    fn py_list_groups(&self) -> Vec<(String, String, bool)> {
-        self.list_groups()
+    fn py_list_groups(&self, py: Python<'_>) -> Vec<(String, String, bool)> {
+        py.detach(|| self.list_groups())
     }
 
     /// Discover skills from standard scan paths.
@@ -60,8 +60,13 @@ impl SkillCatalog {
     /// Returns the number of newly discovered skills.
     #[pyo3(name = "discover")]
     #[pyo3(signature = (extra_paths=None, dcc_name=None))]
-    fn py_discover(&self, extra_paths: Option<Vec<String>>, dcc_name: Option<&str>) -> usize {
-        self.discover(extra_paths.as_deref(), dcc_name)
+    fn py_discover(
+        &self,
+        py: Python<'_>,
+        extra_paths: Option<Vec<String>>,
+        dcc_name: Option<&str>,
+    ) -> usize {
+        py.detach(|| self.discover(extra_paths.as_deref(), dcc_name))
     }
 
     /// Re-scan search paths, replace changed skill metadata, and refresh any
@@ -77,10 +82,17 @@ impl SkillCatalog {
     #[pyo3(signature = (extra_paths=None, dcc_name=None))]
     fn py_rediscover(
         &self,
+        py: Python<'_>,
         extra_paths: Option<Vec<String>>,
         dcc_name: Option<&str>,
     ) -> Option<usize> {
-        self.rediscover(extra_paths.as_deref(), dcc_name).ok()
+        py.detach(|| self.rediscover(extra_paths.as_deref(), dcc_name).ok())
+    }
+
+    /// Recompute cached optional runtime probes for all skills in the catalog.
+    #[pyo3(name = "refresh_runtime_states")]
+    fn py_refresh_runtime_states(&self, py: Python<'_>) {
+        py.detach(|| self.refresh_runtime_states());
     }
 
     /// Register a Python callable as the in-process script executor.
@@ -406,26 +418,28 @@ impl SkillCatalog {
     /// conversion dependency.
     #[pyo3(name = "replay_loaded")]
     #[pyo3(signature = (state_json, policy = "skip_on_drift"))]
-    fn py_replay_loaded(&self, state_json: &str, policy: &str) -> PyResult<String> {
-        let parsed_state: crate::catalog::persistence::PersistedCatalogState =
-            serde_json::from_str(state_json).map_err(|e| {
-                pyo3::exceptions::PyValueError::new_err(format!("invalid state JSON: {e}"))
-            })?;
-        let parsed_policy: crate::catalog::persistence::LoadReplayPolicy = match policy {
-            "skip_on_drift" => crate::catalog::persistence::LoadReplayPolicy::SkipOnDrift,
-            "require_exact_version" => {
-                crate::catalog::persistence::LoadReplayPolicy::RequireExactVersion
+    fn py_replay_loaded(&self, py: Python<'_>, state_json: &str, policy: &str) -> PyResult<String> {
+        let out: Result<String, (bool, String)> = py.detach(|| {
+            let parsed_state: crate::catalog::persistence::PersistedCatalogState =
+                serde_json::from_str(state_json)
+                    .map_err(|e| (true, format!("invalid state JSON: {e}")))?;
+            let parsed_policy: crate::catalog::persistence::LoadReplayPolicy = match policy {
+                "skip_on_drift" => crate::catalog::persistence::LoadReplayPolicy::SkipOnDrift,
+                "require_exact_version" => {
+                    crate::catalog::persistence::LoadReplayPolicy::RequireExactVersion
+                }
+                "ignore_version" => crate::catalog::persistence::LoadReplayPolicy::IgnoreVersion,
+                other => return Err((true, format!("unknown LoadReplayPolicy: {other}"))),
+            };
+            let report = self.replay_loaded(&parsed_state, parsed_policy);
+            serde_json::to_string(&report).map_err(|e| (false, format!("serialise report: {e}")))
+        });
+        out.map_err(|(is_value_err, msg)| {
+            if is_value_err {
+                pyo3::exceptions::PyValueError::new_err(msg)
+            } else {
+                pyo3::exceptions::PyRuntimeError::new_err(msg)
             }
-            "ignore_version" => crate::catalog::persistence::LoadReplayPolicy::IgnoreVersion,
-            other => {
-                return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                    "unknown LoadReplayPolicy: {other}"
-                )));
-            }
-        };
-        let report = self.replay_loaded(&parsed_state, parsed_policy);
-        serde_json::to_string(&report).map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("serialise report: {e}"))
         })
     }
 
@@ -434,8 +448,8 @@ impl SkillCatalog {
     /// Returns a list of registered action names.
     /// Raises ValueError if the skill is not found.
     #[pyo3(name = "load_skill")]
-    fn py_load_skill(&self, skill_name: &str) -> PyResult<Vec<String>> {
-        self.load_skill(skill_name)
+    fn py_load_skill(&self, py: Python<'_>, skill_name: &str) -> PyResult<Vec<String>> {
+        py.detach(|| self.load_skill(skill_name))
             .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
@@ -444,8 +458,8 @@ impl SkillCatalog {
     /// Mutating the returned object does not affect catalog state until it is
     /// passed back to ``load_skill_object``.
     #[pyo3(name = "get_skill")]
-    fn py_get_skill(&self, skill_name: &str) -> Option<SkillMetadata> {
-        self.get_skill(skill_name)
+    fn py_get_skill(&self, py: Python<'_>, skill_name: &str) -> Option<SkillMetadata> {
+        py.detach(|| self.get_skill(skill_name))
     }
 
     /// Load a caller-supplied skill metadata object through core registration.
@@ -453,8 +467,12 @@ impl SkillCatalog {
     /// This lets adapters adjust tool declarations at runtime without parsing
     /// or rewriting ``SKILL.md`` / ``tools.yaml`` sidecar files.
     #[pyo3(name = "load_skill_object")]
-    fn py_load_skill_object(&self, metadata: SkillMetadata) -> PyResult<Vec<String>> {
-        self.load_skill_object(metadata)
+    fn py_load_skill_object(
+        &self,
+        py: Python<'_>,
+        metadata: SkillMetadata,
+    ) -> PyResult<Vec<String>> {
+        py.detach(|| self.load_skill_object(metadata))
             .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
@@ -463,8 +481,8 @@ impl SkillCatalog {
     /// Returns the number of actions removed.
     /// Raises ValueError if the skill is not loaded.
     #[pyo3(name = "unload_skill")]
-    fn py_unload_skill(&self, skill_name: &str) -> PyResult<usize> {
-        self.unload_skill(skill_name)
+    fn py_unload_skill(&self, py: Python<'_>, skill_name: &str) -> PyResult<usize> {
+        py.detach(|| self.unload_skill(skill_name))
             .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
@@ -478,42 +496,54 @@ impl SkillCatalog {
     #[pyo3(signature = (query=None, tags=vec![], dcc=None, scope=None, limit=None))]
     fn py_search_skills(
         &self,
+        py: Python<'_>,
         query: Option<&str>,
         tags: Vec<String>,
         dcc: Option<&str>,
         scope: Option<&str>,
         limit: Option<usize>,
     ) -> PyResult<Vec<SkillSummary>> {
-        let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
-        let scope_enum = match scope {
-            None => None,
-            Some(s) => {
-                Some(helpers::parse_scope_str(s).map_err(pyo3::exceptions::PyValueError::new_err)?)
-            }
-        };
-        Ok(self.search_skills(query, &tag_refs, dcc, scope_enum, limit))
+        py.detach(|| -> Result<Vec<SkillSummary>, String> {
+            let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
+            let scope_enum = match scope {
+                None => None,
+                Some(s) => Some(helpers::parse_scope_str(s)?),
+            };
+            Ok(self.search_skills(query, &tag_refs, dcc, scope_enum, limit))
+        })
+        .map_err(pyo3::exceptions::PyValueError::new_err)
     }
 
     /// List all skills with their load status.
     #[pyo3(name = "list_skills")]
     #[pyo3(signature = (status=None))]
-    fn py_list_skills(&self, status: Option<&str>) -> Vec<SkillSummary> {
-        self.list_skills(status)
+    fn py_list_skills(&self, py: Python<'_>, status: Option<&str>) -> Vec<SkillSummary> {
+        py.detach(|| self.list_skills(status))
     }
 
     /// Get detailed info about a specific skill.
     ///
     /// Returns None if the skill is not found. The detail is returned as a
-    /// Python dict (serialized via serde_json).
+    /// Python dict (serialized via serde_json). Pass ``include_markdown=False``
+    /// to skip reading ``SKILL.md`` from disk when only metadata is needed.
     #[pyo3(name = "get_skill_info")]
-    fn py_get_skill_info(&self, py: Python<'_>, skill_name: &str) -> PyResult<Option<Py<PyAny>>> {
+    #[pyo3(signature = (skill_name, include_markdown=true))]
+    fn py_get_skill_info(
+        &self,
+        py: Python<'_>,
+        skill_name: &str,
+        include_markdown: bool,
+    ) -> PyResult<Option<Py<PyAny>>> {
         use dcc_mcp_pybridge::py_json::json_value_to_pyobject;
-        match self.get_skill_info(skill_name) {
-            Some(info) => {
-                let val = serde_json::to_value(&info)
-                    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-                Ok(Some(json_value_to_pyobject(py, &val)?))
-            }
+        let val = py
+            .detach(|| {
+                self.get_skill_info_with_options(skill_name, include_markdown)
+                    .map(|info| serde_json::to_value(&info))
+                    .transpose()
+            })
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        match val {
+            Some(val) => Ok(Some(json_value_to_pyobject(py, &val)?)),
             None => Ok(None),
         }
     }

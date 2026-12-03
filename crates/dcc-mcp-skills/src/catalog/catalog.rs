@@ -10,7 +10,7 @@ struct SkillSearchRecord<'a> {
     metadata: &'a SkillMetadata,
     scope: SkillScope,
     path_source: scoring::SkillPathSource,
-    search_tokens: Vec<String>,
+    search_tokens: &'a [String],
 }
 
 impl SearchRecord for SkillSearchRecord<'_> {
@@ -35,7 +35,7 @@ impl SearchRecord for SkillSearchRecord<'_> {
     }
 
     fn search_tokens(&self) -> &[String] {
-        &self.search_tokens
+        self.search_tokens
     }
 
     fn search_aliases(&self) -> &[String] {
@@ -72,18 +72,6 @@ impl SearchRecord for SkillSearchRecord<'_> {
         // which is exactly the case the `dcc-cua` fallback exists for.
         Some(self.metadata.tools.len())
     }
-}
-
-fn ranking_tokens(metadata: &SkillMetadata, fields: &scoring::FieldTokens) -> Vec<String> {
-    fields
-        .hint
-        .iter()
-        .chain(&fields.tool_names)
-        .chain(&fields.tool_aliases)
-        .chain(&fields.tool_descriptions)
-        .cloned()
-        .chain(std::iter::once(metadata.dcc.clone()))
-        .collect()
 }
 
 #[path = "catalog_discovery.rs"]
@@ -156,80 +144,86 @@ impl SkillCatalog {
     ) -> SkillSearchResult {
         // ── 0. dcc shard fast-path (PIP-2470) ──
         //
-        // When `dcc` is specified, use the per-dcc shard to narrow the
-        // entry scan to only skills in the matching shard.  If the shard
-        // doesn't exist (no skills for that dcc), return early.
+        // Snapshot matching names from `dcc_shards`, drop the shard guard, and
+        // then fetch only those keys from `self.entries` (O(|shard|)) so no two
+        // DashMap guards are ever held simultaneously.
         let dcc_key = dcc
             .filter(|d| !d.is_empty())
             .map(|d| d.to_ascii_lowercase());
 
         let q_trim = query.map(str::trim).unwrap_or("");
-        let shard = match &dcc_key {
-            Some(key) => match self.dcc_shards.get(key) {
-                Some(shard) => Some(shard),
-                // No skills exist for this DCC at all. That is the outcome of
-                // the caller's own filter, not an unanswered request, so the
-                // fallback stays silent.
-                None => return SkillSearchResult::default(),
-            },
-            None => None,
-        };
-
-        let matches_filters = |name: &str, meta: &SkillMetadata| {
-            if shard.as_ref().is_some_and(|names| !names.contains(name)) {
-                return false;
-            }
-            !tags.iter().any(|tag| {
-                !meta
-                    .tags
+        let candidates: Vec<Arc<SkillEntry>> = match &dcc_key {
+            Some(key) => {
+                let shard_names: Vec<String> = match self.dcc_shards.get(key) {
+                    Some(shard) => shard.iter().map(|n| n.key().clone()).collect(),
+                    // No skills exist for this DCC at all. That is the outcome of
+                    // the caller's own filter, not an unanswered request, so the
+                    // fallback stays silent.
+                    None => return SkillSearchResult::default(),
+                };
+                if shard_names.is_empty() {
+                    return SkillSearchResult::default();
+                }
+                shard_names
                     .iter()
-                    .any(|value| value.eq_ignore_ascii_case(tag))
-            })
+                    .filter_map(|name| {
+                        self.entries
+                            .get(name)
+                            .map(|e| Arc::clone(e.value()))
+                            .filter(|entry| entry.metadata.dcc.eq_ignore_ascii_case(key))
+                    })
+                    .collect()
+            }
+            None => self.entries.iter().map(|e| Arc::clone(e.value())).collect(),
         };
 
-        // ── 1. No query → project summaries directly, then sort ──
+        // ── 1. No query → filter, sort, limit, then project summaries ──
         if q_trim.is_empty() {
-            let mut summaries: Vec<_> = self
-                .entries
-                .iter()
-                .filter(|entry| matches_filters(entry.key(), &entry.value().metadata))
-                .filter(|entry| scope.is_none_or(|value| value == entry.value().scope))
-                .map(|entry| {
-                    (
-                        entry.value().scope,
-                        helpers::skill_entry_to_summary(entry.value()),
-                    )
+            let mut matching: Vec<Arc<SkillEntry>> = candidates
+                .into_iter()
+                .filter(|entry| {
+                    !tags.iter().any(|tag| {
+                        !entry
+                            .metadata
+                            .tags
+                            .iter()
+                            .any(|value| value.eq_ignore_ascii_case(tag))
+                    })
                 })
+                .filter(|entry| scope.is_none_or(|value| value == entry.scope))
                 .collect();
-            summaries.sort_by(|(scope_a, summary_a), (scope_b, summary_b)| {
-                scope_b
-                    .cmp(scope_a)
-                    .then_with(|| summary_a.name.cmp(&summary_b.name))
+            matching.sort_by(|a, b| {
+                b.scope
+                    .cmp(&a.scope)
+                    .then_with(|| a.metadata.name.cmp(&b.metadata.name))
             });
             // Discovery mode: an empty query is a browse request, never an
             // unanswered one, so no fallback advice is attached.
             return SkillSearchResult::from_hits(
-                summaries
+                matching
                     .into_iter()
-                    .map(|(_, summary)| summary)
                     .take(limit.unwrap_or(usize::MAX))
+                    .map(|entry| helpers::skill_entry_to_summary(&entry))
                     .collect(),
             );
         }
 
-        // ── 2. Pre-filter by tags/dcc ──
+        // ── 2. Pre-filter by tags ──
         // Fuzzy matching cannot safely use the exact-token inverted index:
         // pruning first would discard the typo/prefix candidates that the
         // shared scorer is specifically responsible for recalling.
-        let mut prefiltered = Vec::new();
-        for entry in self.entries.iter() {
-            let meta = &entry.value().metadata;
-            if !matches_filters(entry.key(), meta) {
-                continue;
-            }
-            // Retain the DashMap guard instead of deep-cloning SkillEntry.
-            prefiltered.push(entry);
-        }
+        let prefiltered: Vec<Arc<SkillEntry>> = candidates
+            .into_iter()
+            .filter(|entry| {
+                !tags.iter().any(|tag| {
+                    !entry
+                        .metadata
+                        .tags
+                        .iter()
+                        .any(|value| value.eq_ignore_ascii_case(tag))
+                })
+            })
+            .collect();
 
         // ── 3. Shared scoring (with central rank policy, #1398/#2184) ──
         //
@@ -254,10 +248,10 @@ impl SkillCatalog {
             .enumerate()
             .map(|(index, entry)| SkillSearchRecord {
                 index,
-                metadata: &entry.value().metadata,
-                scope: entry.value().scope,
-                path_source: entry.value().path_source,
-                search_tokens: ranking_tokens(&entry.value().metadata, &entry.value().field_tokens),
+                metadata: &entry.metadata,
+                scope: entry.scope,
+                path_source: entry.path_source,
+                search_tokens: &entry.ranking_tokens,
             })
             .collect();
         let ranked_hits = rank_all(
@@ -298,7 +292,6 @@ impl SkillCatalog {
                             .iter()
                             .filter(|hit| {
                                 prefiltered[hit.record.index]
-                                    .value()
                                     .scope
                                     .label()
                                     .eq_ignore_ascii_case(label)
@@ -316,40 +309,34 @@ impl SkillCatalog {
                     let label = scope_filter.label();
                     prefiltered
                         .iter()
-                        .filter(|entry| entry.value().scope.label().eq_ignore_ascii_case(label))
+                        .filter(|entry| entry.scope.label().eq_ignore_ascii_case(label))
                         .count()
                 }
             };
             resolve_fallback_among(&in_scope, q_trim, candidates, probe)
         });
-        let ranked: Vec<SkillSummary> = ranked_hits
+
+        // ── 4. Scope filter (post-ranking) + Limit + Summary projection ──
+        let hits: Vec<SkillSummary> = ranked_hits
             .into_iter()
-            .map(|hit| helpers::skill_entry_to_summary(prefiltered[hit.record.index].value()))
+            .filter(|hit| {
+                scope.is_none_or(|scope_filter| {
+                    prefiltered[hit.record.index]
+                        .scope
+                        .label()
+                        .eq_ignore_ascii_case(scope_filter.label())
+                })
+            })
+            .take(limit.unwrap_or(usize::MAX))
+            .map(|hit| helpers::skill_entry_to_summary(&prefiltered[hit.record.index]))
             .collect();
-
-        // ── 4. Scope filter (post-ranking) ──
-        let filtered: Vec<SkillSummary> = match scope {
-            None => ranked,
-            Some(scope_filter) => {
-                let label = scope_filter.label();
-                ranked
-                    .into_iter()
-                    .filter(|s| s.scope.eq_ignore_ascii_case(label))
-                    .collect()
-            }
-        };
-
-        // ── 5. Limit ──
-        let hits = match limit {
-            None => filtered,
-            Some(n) => filtered.into_iter().take(n).collect(),
-        };
         SkillSearchResult { hits, fallback }
     }
 
     /// List all skills with their load status.
     pub fn list_skills(&self, status: Option<&str>) -> Vec<SkillSummary> {
-        self.entries
+        let snapshot: Vec<Arc<SkillEntry>> = self
+            .entries
             .iter()
             .filter(|entry| {
                 let state = &entry.value().state;
@@ -362,7 +349,11 @@ impl SkillCatalog {
                     _ => true, // "all" or None
                 }
             })
-            .map(|entry| helpers::skill_entry_to_summary(entry.value()))
+            .map(|entry| Arc::clone(entry.value()))
+            .collect();
+        snapshot
+            .iter()
+            .map(|entry| helpers::skill_entry_to_summary(entry))
             .collect()
     }
 
@@ -404,54 +395,65 @@ impl SkillCatalog {
         self.skipped.len()
     }
 
+    /// Get detailed information about a specific skill, optionally reading `SKILL.md`.
+    pub fn get_skill_info_with_options(
+        &self,
+        skill_name: &str,
+        include_markdown: bool,
+    ) -> Option<SkillDetail> {
+        let entry = self
+            .entries
+            .get(skill_name)
+            .map(|e| Arc::clone(e.value()))?;
+        let skill_md_path = (!entry.metadata.skill_path.is_empty()).then(|| {
+            std::path::Path::new(&entry.metadata.skill_path)
+                .join(crate::constants::SKILL_METADATA_FILE)
+        });
+        let markdown = if include_markdown {
+            skill_md_path
+                .as_ref()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+        } else {
+            None
+        };
+        Some(SkillDetail {
+            name: entry.metadata.name.clone(),
+            description: entry.metadata.description.clone(),
+            tags: entry.metadata.tags.clone(),
+            search_aliases: entry.metadata.search_aliases.clone(),
+            dcc: entry.metadata.dcc.clone(),
+            version: entry.metadata.version.clone(),
+            depends: entry.metadata.depends.clone(),
+            skill_path: entry.metadata.skill_path.clone(),
+            skill_md_path: skill_md_path.map(|path| path.to_string_lossy().to_string()),
+            markdown,
+            scripts: entry.metadata.scripts.clone(),
+            tools: entry.metadata.tools.clone(),
+            groups: entry.metadata.groups.clone(),
+            state: entry.state.to_string(),
+            missing_dependencies: entry.state.missing_dependencies(),
+            registered_tools: entry.registered_tools.clone(),
+            scope: entry.scope.label().to_string(),
+            implicit_invocation: entry
+                .metadata
+                .policy
+                .as_ref()
+                .map(|p| p.is_implicit_invocation_allowed())
+                .unwrap_or(true),
+            dependency_count: entry
+                .metadata
+                .external_deps
+                .as_ref()
+                .map(|d| d.tools.len())
+                .unwrap_or(0),
+            runtimes: entry.runtime_reports.clone(),
+            runtime: entry.runtime_summary.clone(),
+        })
+    }
+
     /// Get detailed information about a specific skill.
     pub fn get_skill_info(&self, skill_name: &str) -> Option<SkillDetail> {
-        self.entries.get(skill_name).map(|entry| {
-            let e = entry.value();
-            let runtimes = dcc_mcp_models::resolve_runtime_reports(&e.metadata.runtimes);
-            let runtime = (!runtimes.is_empty())
-                .then(|| dcc_mcp_models::summarize_runtime_reports(&runtimes));
-            let skill_md_path = (!e.metadata.skill_path.is_empty()).then(|| {
-                std::path::Path::new(&e.metadata.skill_path)
-                    .join(crate::constants::SKILL_METADATA_FILE)
-            });
-            let markdown = skill_md_path
-                .as_ref()
-                .and_then(|path| std::fs::read_to_string(path).ok());
-            SkillDetail {
-                name: e.metadata.name.clone(),
-                description: e.metadata.description.clone(),
-                tags: e.metadata.tags.clone(),
-                search_aliases: e.metadata.search_aliases.clone(),
-                dcc: e.metadata.dcc.clone(),
-                version: e.metadata.version.clone(),
-                depends: e.metadata.depends.clone(),
-                skill_path: e.metadata.skill_path.clone(),
-                skill_md_path: skill_md_path.map(|path| path.to_string_lossy().to_string()),
-                markdown,
-                scripts: e.metadata.scripts.clone(),
-                tools: e.metadata.tools.clone(),
-                groups: e.metadata.groups.clone(),
-                state: e.state.to_string(),
-                missing_dependencies: e.state.missing_dependencies(),
-                registered_tools: e.registered_tools.clone(),
-                scope: e.scope.label().to_string(),
-                implicit_invocation: e
-                    .metadata
-                    .policy
-                    .as_ref()
-                    .map(|p| p.is_implicit_invocation_allowed())
-                    .unwrap_or(true),
-                dependency_count: e
-                    .metadata
-                    .external_deps
-                    .as_ref()
-                    .map(|d| d.tools.len())
-                    .unwrap_or(0),
-                runtimes,
-                runtime,
-            }
-        })
+        self.get_skill_info_with_options(skill_name, true)
     }
 
     /// Get a mutable-by-copy skill metadata object for adapter-side policy changes.
@@ -493,16 +495,18 @@ impl SkillCatalog {
     ///
     /// Used by the MCP prompts primitive (issues #351, #355) to walk the
     /// currently-loaded skills and lazily parse their sibling
-    /// `prompts.yaml` files on `prompts/list`. The closure is invoked
-    /// while a read guard on the underlying `DashMap` shard is held, so
-    /// it must not call back into the catalog (no `load_skill` /
-    /// `unload_skill`) or deadlock is possible.
+    /// `prompts.yaml` files on `prompts/list`. Snapshots loaded `Arc<SkillEntry>`
+    /// references and drops all `DashMap` guards before invoking `f`, so `f`
+    /// may safely perform disk I/O or call back into the catalog.
     pub fn for_each_loaded_metadata<F: FnMut(&dcc_mcp_models::SkillMetadata)>(&self, mut f: F) {
-        for entry in self.entries.iter() {
-            let e = entry.value();
-            if e.state == SkillState::Loaded {
-                f(&e.metadata);
-            }
+        let loaded_entries: Vec<Arc<SkillEntry>> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.value().state == SkillState::Loaded)
+            .map(|entry| Arc::clone(entry.value()))
+            .collect();
+        for entry in loaded_entries {
+            f(&entry.metadata);
         }
     }
 

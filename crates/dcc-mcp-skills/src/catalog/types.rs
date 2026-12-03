@@ -93,6 +93,16 @@ pub struct SkillEntry {
     /// Pre-computed document length (total token count across all fields).
     #[serde(default)]
     pub doc_len: usize,
+    /// Pre-computed flattened ranking tokens passed to `dcc-mcp-gateway-search`.
+    /// Computed once at discovery/load time, avoiding per-search clones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranking_tokens: Vec<String>,
+    /// Pre-computed optional runtime reports derived outside catalog locks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_reports: Vec<SkillRuntimeReport>,
+    /// Pre-computed compact runtime summary derived from `runtime_reports`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_summary: Option<SkillRuntimeSummary>,
 }
 
 // ── Summary / Detail types ──
@@ -221,8 +231,40 @@ pub struct SkillDetail {
 }
 
 impl SkillEntry {
-    /// Create a new [`SkillEntry`] with pre-computed `field_tokens` and
-    /// `doc_len` derived from the metadata.
+    /// Compute flattened ranking tokens from metadata and field tokens.
+    pub fn compute_ranking_tokens(
+        metadata: &SkillMetadata,
+        fields: &crate::catalog::scoring::FieldTokens,
+    ) -> Vec<String> {
+        fields
+            .hint
+            .iter()
+            .chain(&fields.tool_names)
+            .chain(&fields.tool_aliases)
+            .chain(&fields.tool_descriptions)
+            .cloned()
+            .chain(std::iter::once(metadata.dcc.clone()))
+            .collect()
+    }
+
+    /// Resolve optional runtime reports and compact summary outside any catalog lock.
+    pub fn compute_runtime_state(
+        runtimes: &[dcc_mcp_models::SkillRuntimeDescriptor],
+    ) -> (Vec<SkillRuntimeReport>, Option<SkillRuntimeSummary>) {
+        if runtimes.is_empty() {
+            return (Vec::new(), None);
+        }
+        let reports = dcc_mcp_models::resolve_runtime_reports(runtimes);
+        let summary =
+            (!reports.is_empty()).then(|| dcc_mcp_models::summarize_runtime_reports(&reports));
+        (reports, summary)
+    }
+
+    /// Create a new [`SkillEntry`] with pre-computed `field_tokens`,
+    /// `doc_len`, `ranking_tokens`, and runtime state derived from metadata.
+    ///
+    /// Must be called **outside** any `DashMap` / `RwLock` guard because
+    /// runtime probing may briefly attach to Python or scan `PATH`.
     pub fn new(
         metadata: SkillMetadata,
         state: SkillState,
@@ -232,6 +274,8 @@ impl SkillEntry {
     ) -> Self {
         let field_tokens = crate::catalog::scoring::FieldTokens::from_metadata(&metadata);
         let doc_len = field_tokens.doc_len();
+        let ranking_tokens = Self::compute_ranking_tokens(&metadata, &field_tokens);
+        let (runtime_reports, runtime_summary) = Self::compute_runtime_state(&metadata.runtimes);
         Self {
             metadata,
             state,
@@ -240,15 +284,19 @@ impl SkillEntry {
             path_source,
             field_tokens,
             doc_len,
+            ranking_tokens,
+            runtime_reports,
+            runtime_summary,
         }
     }
 
-    /// Re-compute `field_tokens` and `doc_len` from the current
-    /// `metadata`. Call after any mutation that changes the skill's
+    /// Re-compute `field_tokens`, `doc_len`, and `ranking_tokens` from the
+    /// current `metadata`. Call after any mutation that changes the skill's
     /// searchable text (description, tags, tools, search_aliases, etc.).
     pub fn refresh_tokens(&mut self) {
         self.field_tokens = crate::catalog::scoring::FieldTokens::from_metadata(&self.metadata);
         self.doc_len = self.field_tokens.doc_len();
+        self.ranking_tokens = Self::compute_ranking_tokens(&self.metadata, &self.field_tokens);
     }
 }
 

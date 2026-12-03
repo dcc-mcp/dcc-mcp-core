@@ -2,11 +2,13 @@ use super::*;
 
 pub(super) mod fixtures;
 mod test_catalog_crud;
+mod test_concurrency;
 mod test_dcc_shards;
 mod test_dispatcher;
 mod test_execute_script;
 mod test_execute_script_env;
 mod test_execute_script_real;
+mod test_execute_script_timeout;
 mod test_replay_loaded;
 mod test_resolve_tool_script;
 mod test_search_fallback;

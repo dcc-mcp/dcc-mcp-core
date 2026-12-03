@@ -24,7 +24,7 @@
 //! subprocess path is taken.
 
 use dcc_mcp_models::{ExecutionMode, JobStrategy, ThreadAffinity, ToolDeclaration};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -833,12 +833,193 @@ fn attached_python_executable() -> Option<String> {
     None
 }
 
+/// Default timeout for subprocess skill scripts when neither `timeout_hint_secs`
+/// nor `DCC_MCP_SCRIPT_TIMEOUT_SECS` is configured.
+pub(crate) const DEFAULT_SCRIPT_TIMEOUT_SECS: u64 = 120;
+
+/// Upper bound applied to subprocess script timeouts (1 hour).
+pub(crate) const MAX_SCRIPT_TIMEOUT_SECS: u64 = 3600;
+
+/// Default maximum number of concurrent subprocess skill executions.
+pub(crate) const DEFAULT_MAX_CONCURRENT_SCRIPTS: usize = 16;
+
+/// Bounded counting semaphore gating concurrent subprocess script spawns.
+pub(crate) struct SubprocessSemaphore {
+    limit: usize,
+    active: Mutex<usize>,
+    cvar: Condvar,
+}
+
+impl SubprocessSemaphore {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit: limit.max(1),
+            active: Mutex::new(0),
+            cvar: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn from_env() -> Self {
+        let limit = std::env::var("DCC_MCP_MAX_CONCURRENT_SCRIPTS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_MAX_CONCURRENT_SCRIPTS);
+        Self::new(limit)
+    }
+
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub(crate) fn acquire_until(&self, deadline: Instant) -> Option<SemaphorePermit<'_>> {
+        let mut active = self.active.lock();
+        loop {
+            if *active < self.limit {
+                *active += 1;
+                return Some(SemaphorePermit { sem: self });
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let wait_res = self.cvar.wait_until(&mut active, deadline);
+            if *active < self.limit {
+                *active += 1;
+                return Some(SemaphorePermit { sem: self });
+            }
+            if wait_res.timed_out() {
+                return None;
+            }
+        }
+    }
+}
+
+pub(crate) struct SemaphorePermit<'a> {
+    sem: &'a SubprocessSemaphore,
+}
+
+impl Drop for SemaphorePermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.sem.active.lock();
+        *active = active.saturating_sub(1);
+        self.sem.cvar.notify_one();
+    }
+}
+
+static SUBPROCESS_SEMAPHORE: OnceLock<SubprocessSemaphore> = OnceLock::new();
+
+fn global_subprocess_semaphore() -> &'static SubprocessSemaphore {
+    SUBPROCESS_SEMAPHORE.get_or_init(SubprocessSemaphore::from_env)
+}
+
+pub(crate) fn resolve_script_timeout(timeout_hint_secs: Option<u32>) -> Duration {
+    if let Some(secs) = timeout_hint_secs.filter(|&s| s > 0) {
+        return Duration::from_secs(u64::from(secs).min(MAX_SCRIPT_TIMEOUT_SECS));
+    }
+    if let Some(secs) = std::env::var("DCC_MCP_SCRIPT_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+    {
+        return Duration::from_secs(secs.min(MAX_SCRIPT_TIMEOUT_SECS));
+    }
+    Duration::from_secs(DEFAULT_SCRIPT_TIMEOUT_SECS)
+}
+
+#[cfg(windows)]
+struct ScriptJobHandle {
+    _handle: std::os::windows::io::OwnedHandle,
+}
+
+#[cfg(windows)]
+fn assign_kill_on_close_job(child: &std::process::Child) -> std::io::Result<ScriptJobHandle> {
+    use std::mem::size_of;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let configured = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    let process = child.as_raw_handle();
+    let assigned =
+        configured != 0 && unsafe { AssignProcessToJobObject(job, process as HANDLE) } != 0;
+    if !assigned {
+        let error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(job) };
+        return Err(error);
+    }
+    Ok(ScriptJobHandle {
+        _handle: unsafe { OwnedHandle::from_raw_handle(job as _) },
+    })
+}
+
+fn kill_process_tree(
+    child: &mut std::process::Child,
+    #[cfg(windows)] job: Option<ScriptJobHandle>,
+) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::pid_t;
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    #[cfg(windows)]
+    drop(job);
+    let _ = child.wait();
+}
+
 pub(crate) fn execute_script(
+    script_path: &str,
+    params: serde_json::Value,
+    skill_dcc: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    execute_script_with_timeout(script_path, params, skill_dcc, None)
+}
+
+pub(crate) fn execute_script_with_timeout(
+    script_path: &str,
+    params: serde_json::Value,
+    skill_dcc: Option<&str>,
+    timeout_hint_secs: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let timeout = resolve_script_timeout(timeout_hint_secs);
+    execute_script_with_options(
+        script_path,
+        params,
+        skill_dcc,
+        timeout,
+        global_subprocess_semaphore(),
+    )
+}
+
+pub(crate) fn execute_script_with_options(
     script_path: &str,
     mut params: serde_json::Value,
     skill_dcc: Option<&str>,
+    timeout: Duration,
+    semaphore: &SubprocessSemaphore,
 ) -> Result<serde_json::Value, String> {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
 
     if let Some(object) = params.as_object_mut() {
@@ -1015,12 +1196,32 @@ pub(crate) fn execute_script(
     // Append CLI flags after the script path (or after the -c "..." snippet)
     args.extend(cli_extra);
 
+    let deadline = Instant::now() + timeout;
+    let _permit = semaphore.acquire_until(deadline).ok_or_else(|| {
+        format!(
+            "Subprocess concurrency limit ({}) saturated while waiting to run '{script_path}'",
+            semaphore.limit()
+        )
+    })?;
+
     let mut command = Command::new(&program);
     command
         .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     // Force UTF-8 on Python child processes regardless of the host locale.
     // Windows defaults Python's stdio to the legacy ANSI code page (e.g.
     // cp1252), which silently corrupts non-ASCII params we ship as UTF-8
@@ -1042,21 +1243,114 @@ pub(crate) fn execute_script(
         .spawn()
         .map_err(|e| format!("Failed to spawn '{script_path}': {e}"))?;
 
-    // Write full params JSON to stdin so scripts can also do json.load(sys.stdin)
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(params_json.as_bytes());
-        // stdin closes when dropped, signalling EOF to the script
-    }
+    #[cfg(windows)]
+    let job = match assign_kill_on_close_job(&child) {
+        Ok(job) => Some(job),
+        Err(err) => {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                None
+            } else {
+                tracing::debug!(
+                    target: "dcc_mcp_skills::execute",
+                    error = %err,
+                    "unable to assign script subprocess to kill-on-close job object"
+                );
+                None
+            }
+        }
+    };
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Script '{script_path}' execution failed: {e}"))?;
+    // Spawn 3 detached OS threads to stream stdin and drain stdout/stderr
+    // concurrently so large payloads never deadlock pipes and hung grandchildren
+    // cannot block timeout return.
+    let stdin_handle = child.stdin.take();
+    let stdout_handle = child.stdout.take();
+    let stderr_handle = child.stderr.take();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdin_bytes = params_json.into_bytes();
+    let _stdin_thread = stdin_handle.and_then(|mut stdin| {
+        std::thread::Builder::new()
+            .name("dcc-script-stdin".into())
+            .spawn(move || {
+                let _ = stdin.write_all(&stdin_bytes);
+                // Dropping stdin closes the write end, sending EOF to the child.
+            })
+            .ok()
+    });
 
-    if !output.status.success() {
-        let code = output.status.code().unwrap_or(-1);
+    let stdout_thread = stdout_handle
+        .map(|mut stdout| {
+            std::thread::Builder::new()
+                .name("dcc-script-stdout".into())
+                .spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = stdout.read_to_end(&mut buf);
+                    buf
+                })
+                .map_err(|e| format!("Failed to spawn stdout reader for '{script_path}': {e}"))
+        })
+        .transpose()?;
+
+    let stderr_thread = stderr_handle
+        .map(|mut stderr| {
+            std::thread::Builder::new()
+                .name("dcc-script-stderr".into())
+                .spawn(move || {
+                    let mut buf = Vec::new();
+                    let _ = stderr.read_to_end(&mut buf);
+                    buf
+                })
+                .map_err(|e| format!("Failed to spawn stderr reader for '{script_path}': {e}"))
+        })
+        .transpose()?;
+
+    let mut sleep_ms = 1u64;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    kill_process_tree(
+                        &mut child,
+                        #[cfg(windows)]
+                        job,
+                    );
+                    return Err(format!(
+                        "Script '{script_path}' timed out after {:.1}s and was terminated",
+                        timeout.as_secs_f64()
+                    ));
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                std::thread::sleep(remaining.min(Duration::from_millis(sleep_ms)));
+                sleep_ms = (sleep_ms * 2).min(25);
+            }
+            Err(e) => {
+                kill_process_tree(
+                    &mut child,
+                    #[cfg(windows)]
+                    job,
+                );
+                return Err(format!("Script '{script_path}' execution failed: {e}"));
+            }
+        }
+    };
+
+    #[cfg(windows)]
+    drop(job);
+
+    let stdout_bytes = stdout_thread
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_thread
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
+
+    if !status.success() {
+        let code = status.code().unwrap_or(-1);
         let detail = if stderr.is_empty() {
             stdout.trim().to_string()
         } else {

@@ -68,6 +68,11 @@ impl SkillScanner {
             .collect()
     }
 
+    /// Scan a single root directory without pulling in global env/platform search paths.
+    pub(crate) fn scan_root(&mut self, root: &Path, force_refresh: bool) -> Vec<String> {
+        self.scan_directory(&path_to_string(root), force_refresh)
+    }
+
     /// Variant of [`Self::scan`] that returns each discovered skill
     /// directory paired with the [`SkillPathSource`] of the search root it
     /// was found under. Used by [`crate::catalog::SkillCatalog`] to tag

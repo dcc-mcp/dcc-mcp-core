@@ -958,15 +958,26 @@ impl PyMcpHttpServer {
 
     /// Get detailed info about a specific skill as a Python dict.
     ///
-    /// Returns ``None`` if the skill is not found.
-    fn get_skill_info(&self, py: Python<'_>, skill_name: &str) -> PyResult<Option<Py<PyAny>>> {
+    /// Returns ``None`` if the skill is not found. Pass ``include_markdown=False``
+    /// to skip reading ``SKILL.md`` from disk when only metadata is needed.
+    #[pyo3(signature = (skill_name, include_markdown=true))]
+    fn get_skill_info(
+        &self,
+        py: Python<'_>,
+        skill_name: &str,
+        include_markdown: bool,
+    ) -> PyResult<Option<Py<PyAny>>> {
         use dcc_mcp_pybridge::py_json::json_value_to_pyobject;
-        match self.catalog.get_skill_info(skill_name) {
-            Some(info) => {
-                let val = serde_json::to_value(&info)
-                    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-                Ok(Some(json_value_to_pyobject(py, &val)?))
-            }
+        let val = py
+            .detach(|| {
+                self.catalog
+                    .get_skill_info_with_options(skill_name, include_markdown)
+                    .map(|info| serde_json::to_value(&info))
+                    .transpose()
+            })
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        match val {
+            Some(val) => Ok(Some(json_value_to_pyobject(py, &val)?)),
             None => Ok(None),
         }
     }

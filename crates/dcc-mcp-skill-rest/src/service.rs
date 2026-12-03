@@ -783,7 +783,7 @@ impl SkillCatalogSource for CatalogSource {
         let mut groups_by_skill: std::collections::HashMap<String, Vec<SkillGroupState>> =
             std::collections::HashMap::new();
         for s in &summaries {
-            let Some(detail) = self.catalog.get_skill_info(&s.name) else {
+            let Some(detail) = self.catalog.get_skill_info_with_options(&s.name, false) else {
                 continue;
             };
             let groups = detail
@@ -830,13 +830,16 @@ impl SkillCatalogSource for CatalogSource {
                 });
             seen.insert(meta.name.clone());
             let search_tokens = schema_search_tokens(&meta.input_schema);
-            let call_examples = self.catalog.get_skill_info(&skill_name).and_then(|detail| {
-                detail
-                    .tools
-                    .iter()
-                    .find(|t| t.name == meta.name)
-                    .and_then(|t| t.call_examples.clone())
-            });
+            let call_examples = self
+                .catalog
+                .get_skill_info_with_options(&skill_name, false)
+                .and_then(|detail| {
+                    detail
+                        .tools
+                        .iter()
+                        .find(|t| t.name == meta.name)
+                        .and_then(|t| t.call_examples.clone())
+                });
             out.push(CatalogAction {
                 action_name: meta.name,
                 skill_name: skill_name.clone(),
@@ -874,7 +877,10 @@ impl SkillCatalogSource for CatalogSource {
             if self.catalog.is_loaded(&summary.name) {
                 continue;
             }
-            let Some(detail) = self.catalog.get_skill_info(&summary.name) else {
+            let Some(detail) = self
+                .catalog
+                .get_skill_info_with_options(&summary.name, false)
+            else {
                 continue;
             };
             for tool_decl in &detail.tools {

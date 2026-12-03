@@ -48,7 +48,7 @@ pub use persistence::{
 pub use types::{SkillDetail, SkillEntry, SkillSearchResult, SkillState, SkillSummary};
 
 pub use execute::resolve_tool_script;
-use execute::{ScriptExecutorFn, execute_script};
+use execute::{ScriptExecutorFn, execute_script, execute_script_with_timeout};
 
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen_derive::gen_stub_pyclass;
@@ -60,7 +60,7 @@ use dcc_mcp_actions::{
 };
 use dcc_mcp_models::registry::{Registry, SearchQuery};
 use dcc_mcp_models::{RegistryEntry as _, SkillGroup, SkillMetadata, SkillScope};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::sync::Arc;
 
 use crate::loader;
@@ -118,7 +118,7 @@ pub type AfterScopedGroupChangeFn = dyn Fn(&str, bool) -> Result<(), String> + S
 #[cfg_attr(feature = "python-bindings", pyo3::pyclass(name = "SkillCatalog"))]
 pub struct SkillCatalog {
     /// All discovered skill entries, keyed by skill name.
-    pub(super) entries: DashMap<String, SkillEntry>,
+    pub(super) entries: DashMap<String, Arc<SkillEntry>>,
     /// Skill directories that were scanned but rejected by the loader, keyed
     /// by best-effort skill name. Values are safe to surface through MCP.
     pub(super) skipped: DashMap<String, SkippedSkillDiagnostic>,
@@ -156,6 +156,11 @@ pub struct SkillCatalog {
     pub(super) dcc_shards: DashMap<String, DashSet<String>>,
     /// Monotonic generation counter bumped on every catalog mutation (`R1-P1-13`).
     pub(super) generation: std::sync::atomic::AtomicU64,
+    /// Serialises pure-Rust load / unload / remove state transitions so
+    /// `self.loaded`, `entry.state`, `self.registry`, and `self.active_groups`
+    /// cannot diverge under concurrent calls. Never held across hooks, event
+    /// bus notifications, runtime probes, or Python GIL re-attachment.
+    pub(super) load_state_lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for SkillCatalog {
@@ -203,37 +208,48 @@ impl Registry<SkillEntry> for SkillCatalog {
     fn register(&self, entry: SkillEntry) {
         let key = entry.key();
         let dcc = entry.metadata.dcc.clone();
-        // Remove old shard entry if present (dcc may have changed).
-        if let Some(old) = self.entries.get(&key) {
-            self.shard_remove(&key, &old.metadata.dcc);
+        let new_entry = Arc::new(entry);
+        {
+            let _state_guard = self.load_state_lock.lock();
+            self.skipped.remove(&key);
+            let old_dcc = self
+                .entries
+                .insert(key.clone(), new_entry)
+                .map(|old| old.metadata.dcc.clone());
+            match old_dcc {
+                Some(old) => self.shard_move(&key, &old, &dcc),
+                None => self.shard_insert(&key, &dcc),
+            }
         }
-        self.skipped.remove(&key);
-        self.entries.insert(key.clone(), entry);
-        self.shard_insert(&key, &dcc);
         self.refresh_dependency_states();
         self.bump_generation();
     }
 
     fn get(&self, key: &str) -> Option<SkillEntry> {
-        self.entries.get(key).map(|e| e.value().clone())
+        self.entries.get(key).map(|e| (**e.value()).clone())
     }
 
     fn list(&self) -> Vec<SkillEntry> {
-        self.entries.iter().map(|e| e.value().clone()).collect()
+        self.entries.iter().map(|e| (**e.value()).clone()).collect()
     }
 
     fn remove(&self, key: &str) -> bool {
-        self.skipped.remove(key);
-        // Remove from shard before removing from entries.
-        if let Some(entry) = self.entries.get(key) {
-            self.shard_remove(key, &entry.metadata.dcc);
-        }
-        let removed = self.entries.remove(key).is_some();
-        if removed {
+        let removed = {
+            let _state_guard = self.load_state_lock.lock();
+            self.skipped.remove(key);
+            let removed = self.entries.remove(key);
+            if let Some((_, ref entry)) = removed {
+                self.shard_remove(key, &entry.metadata.dcc);
+            }
+            removed
+        };
+        if removed.is_some() {
             self.refresh_dependency_states();
             self.bump_generation();
+            true
+        } else {
+            false
         }
-        removed
     }
 
     fn count(&self) -> usize {
@@ -242,16 +258,16 @@ impl Registry<SkillEntry> for SkillCatalog {
 
     fn search(&self, query: &SearchQuery) -> Vec<SkillEntry> {
         let q = query.query.to_ascii_lowercase();
-        let mut results: Vec<SkillEntry> = self
-            .entries
-            .iter()
+        let snapshot: Vec<Arc<SkillEntry>> =
+            self.entries.iter().map(|e| Arc::clone(e.value())).collect();
+        let mut results: Vec<SkillEntry> = snapshot
+            .into_iter()
             .filter(|e| {
-                e.value()
-                    .search_tags()
+                e.search_tags()
                     .iter()
                     .any(|tag| tag.to_ascii_lowercase().contains(&q))
             })
-            .map(|e| e.value().clone())
+            .map(|e| (*e).clone())
             .collect();
         if let Some(limit) = query.limit {
             results.truncate(limit);

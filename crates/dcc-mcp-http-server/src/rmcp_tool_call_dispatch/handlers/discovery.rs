@@ -249,7 +249,9 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_search_tools(
             if summary.loaded {
                 continue;
             }
-            let detail = state.catalog.get_skill_info(&summary.name);
+            let detail = state
+                .catalog
+                .get_skill_info_with_options(&summary.name, false);
             let matching_tools = detail
                 .as_ref()
                 .map(|d| {

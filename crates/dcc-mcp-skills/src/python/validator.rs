@@ -33,9 +33,8 @@ pub struct PySkillValidationReport {
 }
 
 #[pyfunction(name = "validate_skill")]
-pub fn py_validate_skill(skill_dir: &str) -> PyResult<PySkillValidationReport> {
-    let path = Path::new(skill_dir);
-    let report = validate_skill_dir(path);
+pub fn py_validate_skill(py: Python<'_>, skill_dir: &str) -> PyResult<PySkillValidationReport> {
+    let report = py.detach(|| validate_skill_dir(Path::new(skill_dir)));
     Ok(report.into())
 }
 
