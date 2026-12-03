@@ -88,8 +88,8 @@ Built-in handlers
 # JSON envelope; broad ``except`` is the whole point of this dispatcher.
 
 import ast
+from collections import deque
 import contextlib
-import io
 import json
 import sys
 import threading
@@ -97,6 +97,8 @@ import traceback
 import types
 
 DISPATCHER_VERSION = "1"
+DEFAULT_CAPTURE_BUFFER_CHARS = 1024 * 1024
+MAX_CLIENT_BUFFER_BYTES = 16 * 1024 * 1024
 
 __all__ = [
     "DISPATCHER_VERSION",
@@ -187,6 +189,57 @@ def _import_qt():
     raise ImportError(f"no Qt binding available — tried PySide6/PySide2/PyQt6/PyQt5; last error: {last_error}")
 
 
+class _BoundedTextBuffer:
+    """Thread-safe ring buffer of captured output capped by character count."""
+
+    def __init__(self, max_chars=DEFAULT_CAPTURE_BUFFER_CHARS):
+        if max_chars <= 0:
+            raise ValueError("max_chars must be > 0")
+        self._max_chars = int(max_chars)
+        self._chunks = deque()
+        self._size = 0
+        self._lock = threading.Lock()
+
+    def write(self, data):
+        if not data:
+            return 0
+        text = str(data)
+        length = len(text)
+        with self._lock:
+            if length >= self._max_chars:
+                self._chunks.clear()
+                tail = text[-self._max_chars :]
+                self._chunks.append(tail)
+                self._size = len(tail)
+                return length
+            self._chunks.append(text)
+            self._size += length
+            while self._size > self._max_chars and self._chunks:
+                overflow = self._size - self._max_chars
+                head = self._chunks[0]
+                if len(head) <= overflow:
+                    self._chunks.popleft()
+                    self._size -= len(head)
+                else:
+                    self._chunks[0] = head[overflow:]
+                    self._size -= overflow
+        return length
+
+    def flush(self):
+        return None
+
+    def getvalue(self):
+        with self._lock:
+            return "".join(self._chunks)
+
+    def drain(self):
+        with self._lock:
+            text = "".join(self._chunks)
+            self._chunks.clear()
+            self._size = 0
+            return text
+
+
 class _Tee:
     """Tee a write stream to many sinks.
 
@@ -225,6 +278,7 @@ class _DispatchRegistry:
         session_info_provider=None,
         stream_capture=None,
         logger=None,
+        max_capture_chars=DEFAULT_CAPTURE_BUFFER_CHARS,
     ):
         self._dispatch_handler = dispatch_handler
         self._session_info_provider = session_info_provider
@@ -240,10 +294,12 @@ class _DispatchRegistry:
             "create_module": self._create_module,
         }
         self._exec_globals: dict = {"__name__": "__dcc_qt_dispatcher__"}
-        self._captured = io.StringIO()
+        self._captured = _BoundedTextBuffer(max_chars=max_capture_chars)
         self._capture_active = False
         self._stdout_orig = sys.stdout
         self._stderr_orig = sys.stderr
+        self._stdout_tee = None
+        self._stderr_tee = None
 
     def register(self, method, handler):
         """Install an extension handler.
@@ -307,7 +363,7 @@ class _DispatchRegistry:
             raise RuntimeError("no dispatch_handler registered")
         return self._dispatch_handler(params or {})
 
-    def _execute(self, params):
+    def _execute_core(self, params):
         code = params.get("code", "")
         if not isinstance(code, str):
             raise TypeError("`code` must be a string")
@@ -322,13 +378,21 @@ class _DispatchRegistry:
             self._exec_globals,
         )
         if last_expr is None:
-            return {"value": None, "result_type": "void"}
+            return None, "void", True
         value = eval(
             compile(ast.Expression(body=last_expr), "<dcc-execute>", "eval"),
             self._exec_globals,
         )
+        return value, result_type, False
+
+    def _execute(self, params):
+        value, result_type, is_void = self._execute_core(params)
+        if is_void:
+            return {"value": None, "result_type": "void"}
         if result_type == "repr":
             return {"value": repr(value), "result_type": "repr"}
+        if isinstance(value, (type(None), bool, int, float, str)):
+            return {"value": value, "result_type": "value"}
         # default "value": be liberal — fall back to repr for objects
         # that aren't JSON-serialisable so the gateway never sees a
         # serialisation error from this surface.
@@ -338,6 +402,43 @@ class _DispatchRegistry:
         except (TypeError, ValueError):
             serialised = repr(value)
         return {"value": serialised, "result_type": "value"}
+
+    def dispatch_wire_bytes(self, request_id, method, params):
+        """Dispatch *method* and return a single-encoded JSON-line ``bytes`` frame."""
+        if method == "execute" and self._handlers.get("execute") == self._execute:
+            try:
+                value, result_type, is_void = self._execute_core(params or {})
+                if is_void:
+                    payload = {"id": request_id, "result": {"value": None, "result_type": "void"}}
+                    return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
+                if result_type == "repr":
+                    payload = {"id": request_id, "result": {"value": repr(value), "result_type": "repr"}}
+                    return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
+                if isinstance(value, (type(None), bool, int, float, str)):
+                    payload = {"id": request_id, "result": {"value": value, "result_type": "value"}}
+                    return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
+                try:
+                    value_json = json.dumps(value, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    value_json = json.dumps(repr(value), ensure_ascii=False)
+                id_json = json.dumps(request_id, ensure_ascii=False)
+                envelope = '{"id":' + id_json + ',"result":{"value":' + value_json + ',"result_type":"value"}}'
+                return envelope.encode("utf-8") + b"\n"
+            except Exception as exc:
+                outcome = {
+                    "error": {
+                        "code": "handler-exception",
+                        "message": f"{exc.__class__.__name__}: {exc}",
+                        "traceback": traceback.format_exc(),
+                    }
+                }
+                payload = {"id": request_id}
+                payload.update(outcome)
+                return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
+        outcome = self.dispatch(method, params)
+        payload = {"id": request_id}
+        payload.update(outcome)
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
 
     def _get_session_info(self, _params):
         info = {
@@ -361,11 +462,28 @@ class _DispatchRegistry:
             return installer()
         if self._capture_active:
             return {"installed": False, "reused": True}
-        self._captured = io.StringIO()
-        sys.stdout = _Tee(self._stdout_orig, self._captured)
-        sys.stderr = _Tee(self._stderr_orig, self._captured)
+        self._stdout_orig = sys.stdout
+        self._stderr_orig = sys.stderr
+        self._captured.drain()
+        self._stdout_tee = _Tee(self._stdout_orig, self._captured)
+        self._stderr_tee = _Tee(self._stderr_orig, self._captured)
+        sys.stdout = self._stdout_tee
+        sys.stderr = self._stderr_tee
         self._capture_active = True
         return {"installed": True}
+
+    def restore_stream_capture(self):
+        """Restore ``sys.stdout`` / ``sys.stderr`` if installed by this registry."""
+        if not self._capture_active:
+            return False
+        if sys.stdout is self._stdout_tee:
+            sys.stdout = self._stdout_orig
+        if sys.stderr is self._stderr_tee:
+            sys.stderr = self._stderr_orig
+        self._stdout_tee = None
+        self._stderr_tee = None
+        self._capture_active = False
+        return True
 
     def _get_buffered_output(self, params):
         if self._stream_capture is not None:
@@ -373,12 +491,7 @@ class _DispatchRegistry:
             if getter is None:
                 raise TypeError("stream_capture must expose get_buffered_output(params)")
             return getter(params or {})
-        text = self._captured.getvalue()
-        if params.get("drain", True):
-            self._captured = io.StringIO()
-            if self._capture_active:
-                sys.stdout = _Tee(self._stdout_orig, self._captured)
-                sys.stderr = _Tee(self._stderr_orig, self._captured)
+        text = self._captured.drain() if params.get("drain", True) else self._captured.getvalue()
         return {"output": text}
 
     def _create_module(self, params):
@@ -420,12 +533,16 @@ class QtCommandServer:
         session_info_provider=None,
         stream_capture=None,
         logger=None,
+        max_client_buffer_bytes=MAX_CLIENT_BUFFER_BYTES,
     ):
+        if max_client_buffer_bytes <= 0:
+            raise ValueError("max_client_buffer_bytes must be > 0")
         qt_core, qt_network, binding = _import_qt()
         self._QtCore = qt_core
         self._QtNetwork = qt_network
         self._qt_binding = binding
         self._logger = logger
+        self._max_client_buffer_bytes = int(max_client_buffer_bytes)
         self._server = qt_network.QTcpServer()
         addr = qt_network.QHostAddress(host)
         if not self._server.listen(addr, port):
@@ -467,6 +584,8 @@ class QtCommandServer:
     def stop(self):
         with contextlib.suppress(Exception):
             self._timer.stop()
+        with contextlib.suppress(Exception):
+            self._registry.restore_stream_capture()
         for sock in list(self._clients):
             with contextlib.suppress(Exception):
                 sock.disconnectFromHost()
@@ -496,6 +615,24 @@ class QtCommandServer:
         if not chunk:
             return
         buffer = self._clients[sock]
+        if len(buffer) + len(chunk) > self._max_client_buffer_bytes:
+            buffer.clear()
+            self._send(
+                sock,
+                {
+                    "id": None,
+                    "error": {
+                        "code": "buffer-overflow",
+                        "message": (
+                            f"client read buffer exceeded {self._max_client_buffer_bytes} bytes "
+                            "without a newline delimiter"
+                        ),
+                    },
+                },
+            )
+            with contextlib.suppress(Exception):
+                sock.disconnectFromHost()
+            return
         buffer.extend(chunk)
         while True:
             try:
@@ -534,10 +671,31 @@ class QtCommandServer:
         request_id = request.get("id")
         method = request.get("method", "")
         params = request.get("params") or {}
-        outcome = self._registry.dispatch(method, params)
-        payload = {"id": request_id}
-        payload.update(outcome)
-        self._send(sock, payload)
+        try:
+            encoded = self._registry.dispatch_wire_bytes(request_id, method, params)
+        except (TypeError, ValueError) as exc:
+            self._send(
+                sock,
+                {
+                    "id": request_id,
+                    "error": {
+                        "code": "encode-error",
+                        "message": f"{exc.__class__.__name__}: {exc}",
+                    },
+                },
+            )
+            return
+        self._send_bytes(sock, encoded)
+
+    def _send_bytes(self, sock, encoded):
+        try:
+            sock.write(encoded)
+            sock.flush()
+        except Exception:
+            # Best-effort write — a closed socket is removed by the
+            # ``disconnected`` signal handler and we should not poison
+            # the dispatcher with a console traceback.
+            pass
 
     def _send(self, sock, payload):
         try:
@@ -557,14 +715,7 @@ class QtCommandServer:
                 ).encode("utf-8")
                 + b"\n"
             )
-        try:
-            sock.write(encoded)
-            sock.flush()
-        except Exception:
-            # Best-effort write — a closed socket is removed by the
-            # ``disconnected`` signal handler and we should not poison
-            # the dispatcher with a console traceback.
-            pass
+        self._send_bytes(sock, encoded)
 
 
 def start_qt_server(

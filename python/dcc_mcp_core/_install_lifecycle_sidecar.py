@@ -426,20 +426,40 @@ def launch_sidecar(
         result["early_exit"] = early_exit
         return result
     if wait_ready_timeout_secs is not None:
-        result["readiness"] = _check_launch_readiness(
-            registry_dir=contract["registry_dir"],
-            dcc_type=contract["dcc_type"],
-            instance_id=contract.get("readiness_selector", {}).get("instance_id"),
-            host_rpc=contract["host_rpc"],
-            timeout_secs=wait_ready_timeout_secs,
-            poll_interval_secs=poll_interval_secs,
-            probe_tool=probe_tool,
-            probe_arguments=probe_arguments,
-            probe_timeout_secs=probe_timeout_secs,
-        )
+        try:
+            result["readiness"] = _check_launch_readiness(
+                registry_dir=contract["registry_dir"],
+                dcc_type=contract["dcc_type"],
+                instance_id=contract.get("readiness_selector", {}).get("instance_id"),
+                host_rpc=contract["host_rpc"],
+                timeout_secs=wait_ready_timeout_secs,
+                poll_interval_secs=poll_interval_secs,
+                probe_tool=probe_tool,
+                probe_arguments=probe_arguments,
+                probe_timeout_secs=probe_timeout_secs,
+            )
+        except Exception:
+            _terminate_spawned_process(proc)
+            raise
         result["ready"] = bool(result["readiness"].get("ready"))
         result["readiness_checked"] = True
     return result
+
+
+def _terminate_spawned_process(proc: Any) -> None:
+    if proc is None:
+        return
+    with contextlib.suppress(Exception):
+        proc.terminate()
+        wait = getattr(proc, "wait", None)
+        if callable(wait):
+            try:
+                wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                kill = getattr(proc, "kill", None)
+                if callable(kill):
+                    kill()
+                    wait(timeout=2.0)
 
 
 def _merged_env(env: Optional[Dict[str, str]]) -> Dict[str, str]:

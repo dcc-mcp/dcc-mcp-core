@@ -265,3 +265,83 @@ def test_host_ui_outcome_shape():
     payload = host_ui_outcome("id", "main", success=True, output=1, job_id="jid")
     assert payload["request_id"] == "id"
     assert payload["job_id"] == "jid"
+
+
+def test_main_timeout_cancels_and_prevents_late_execution():
+    disp = _NoopPumpDispatcher()
+    executed = []
+
+    out = disp.submit_callable("timed-out", lambda: executed.append("ran"), affinity="main", timeout_ms=5)
+    assert out["success"] is False
+    assert "Timeout" in (out["error"] or "")
+    assert disp.queue_size() == 0
+
+    drained, pending = disp.drain_queue(budget_ms=100)
+    assert drained == 0
+    assert pending == 0
+    assert executed == []
+
+
+def test_cancel_does_not_leak_unknown_or_active_ids():
+    disp = _NoopPumpDispatcher()
+    for idx in range(1000):
+        assert disp.cancel(f"unknown-{idx}") is False
+    assert len(disp._cancelled) == 0
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def _active_task():
+        started.set()
+        release.wait(timeout=2.0)
+        return "done"
+
+    disp.submit_async_callable("active-1", _active_task, affinity="main")
+    pump_thread = threading.Thread(target=lambda: disp.drain_queue(budget_ms=5000), daemon=True)
+    pump_thread.start()
+    assert started.wait(timeout=2.0)
+
+    assert disp.cancel("active-1") is True
+    assert len(disp._cancelled) == 0
+    release.set()
+    pump_thread.join(timeout=2.0)
+    assert len(disp._cancelled) == 0
+
+
+def test_async_any_affinity_uses_bounded_thread_pool():
+    disp = _SyncPumpDispatcher(max_any_thread_workers=4)
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    completed = 0
+    all_done = threading.Event()
+    total_jobs = 32
+
+    def _work():
+        nonlocal active, peak, completed
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.01)
+        with lock:
+            active -= 1
+        return 1
+
+    def _on_complete(_outcome):
+        nonlocal completed
+        with lock:
+            completed += 1
+            if completed == total_jobs:
+                all_done.set()
+
+    for idx in range(total_jobs):
+        res = disp.submit_async_callable(f"any-{idx}", _work, affinity="any", on_complete=_on_complete)
+        assert res["success"] is True
+
+    assert all_done.wait(timeout=5.0)
+    assert 1 <= peak <= 4
+
+    disp.shutdown("Interrupted")
+    rejected = disp.submit_async_callable("after-shutdown", lambda: 1, affinity="any")
+    assert rejected["success"] is False
+    assert rejected["status"] == "interrupted"

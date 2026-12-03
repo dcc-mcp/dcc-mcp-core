@@ -261,3 +261,160 @@ def test_catalog_replay_records_missing_skill(tmp_path: Path, isolated_admin_env
     report = json.loads(catalog.replay_loaded(json.dumps(state.to_json()), "skip_on_drift"))
     assert report["loaded"] == ["maya-render"]
     assert report["missing"] == ["vanished-skill"]
+
+
+def test_admin_sqlite_lane_closes_handles_for_immediate_unlink(tmp_path: Path) -> None:
+    import sqlite3
+
+    from dcc_mcp_core.admin_sqlite_lane import _reset_ddl_cache_for_tests
+    from dcc_mcp_core.admin_sqlite_lane import mirror_active_group
+    from dcc_mcp_core.admin_sqlite_lane import mirror_loaded_skill
+    from dcc_mcp_core.admin_sqlite_lane import mirror_unloaded_skill
+    from dcc_mcp_core.admin_sqlite_lane import read_custom_skill_paths
+
+    _reset_ddl_cache_for_tests()
+    db_path = tmp_path / "gateway_admin.sqlite"
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            "CREATE TABLE skill_paths_custom (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, created_ms INTEGER NOT NULL)"
+        )
+        conn.execute("INSERT INTO skill_paths_custom (path, created_ms) VALUES (?, ?)", (str(tmp_path), 1))
+    conn.close()
+
+    assert read_custom_skill_paths(db_path=db_path) == [str(tmp_path)]
+    assert mirror_loaded_skill("maya", "s1", skill_version="1.0.0", skill_path=None, loaded_at_ms=1, db_path=db_path)
+    assert mirror_unloaded_skill("maya", "s1", db_path=db_path)
+    assert mirror_active_group("blender", "grp", activated=True, activated_at_ms=2, db_path=db_path)
+
+    # On Windows, any unclosed sqlite3 handle would raise PermissionError here.
+    db_path.unlink()
+    assert not db_path.exists()
+
+
+def test_admin_sqlite_lane_closes_connection_on_ddl_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sqlite3
+
+    from dcc_mcp_core.admin_sqlite_lane import _open_rw
+    from dcc_mcp_core.admin_sqlite_lane import _reset_ddl_cache_for_tests
+
+    _reset_ddl_cache_for_tests()
+    closed = []
+
+    class _FakeConn:
+        def executescript(self, _sql: str) -> None:
+            raise sqlite3.OperationalError("disk I/O error")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr("dcc_mcp_core.admin_sqlite_lane.sqlite3.connect", lambda *_a, **_kw: _FakeConn())
+    assert _open_rw(tmp_path / "broken.sqlite") is None
+    assert closed == [True]
+
+
+def test_admin_sqlite_lane_ddl_cache_hits_and_invalidates_on_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from dcc_mcp_core import admin_sqlite_lane
+
+    admin_sqlite_lane._reset_ddl_cache_for_tests()
+    db_path = tmp_path / "cached_admin.sqlite"
+    ddl_calls = 0
+    real_connect = sqlite3.connect
+
+    class _CountingConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def executescript(self, sql: str) -> sqlite3.Cursor:
+            nonlocal ddl_calls
+            ddl_calls += 1
+            return self._inner.executescript(sql)
+
+        def __getattr__(self, name: str):
+            return getattr(self._inner, name)
+
+        def __enter__(self):
+            return self._inner.__enter__()
+
+        def __exit__(self, exc_type, exc, tb):
+            return self._inner.__exit__(exc_type, exc, tb)
+
+    monkeypatch.setattr(
+        admin_sqlite_lane.sqlite3,
+        "connect",
+        lambda *a, **kw: _CountingConn(real_connect(*a, **kw)),
+    )
+
+    assert admin_sqlite_lane.mirror_loaded_skill(
+        "maya", "s1", skill_version="1.0", skill_path=None, loaded_at_ms=1, db_path=db_path
+    )
+    assert ddl_calls == 1
+
+    # Second/third writes reuse the DDL cache -> no additional executescript.
+    assert admin_sqlite_lane.mirror_unloaded_skill("maya", "s1", db_path=db_path)
+    assert admin_sqlite_lane.mirror_active_group("blender", "g1", activated=True, activated_at_ms=2, db_path=db_path)
+    assert ddl_calls == 1
+
+    # Replacing DB externally with a non-empty sqlite lacking mirror tables triggers retry + DDL.
+    db_path.unlink()
+    raw = real_connect(str(db_path))
+    raw.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+    raw.commit()
+    raw.close()
+
+    assert admin_sqlite_lane.mirror_loaded_skill(
+        "houdini", "s2", skill_version="2.0", skill_path=None, loaded_at_ms=3, db_path=db_path
+    )
+    assert ddl_calls == 2
+
+
+def test_admin_sqlite_lane_multithread_concurrency(tmp_path: Path) -> None:
+    import sqlite3
+    import threading
+
+    from dcc_mcp_core.admin_sqlite_lane import _reset_ddl_cache_for_tests
+    from dcc_mcp_core.admin_sqlite_lane import mirror_active_group
+    from dcc_mcp_core.admin_sqlite_lane import mirror_loaded_skill
+    from dcc_mcp_core.admin_sqlite_lane import mirror_unloaded_skill
+    from dcc_mcp_core.admin_sqlite_lane import read_custom_skill_paths
+
+    _reset_ddl_cache_for_tests()
+    db_path = tmp_path / "concurrent_admin.sqlite"
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            "CREATE TABLE skill_paths_custom (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, created_ms INTEGER NOT NULL)"
+        )
+        conn.execute("INSERT INTO skill_paths_custom (path, created_ms) VALUES (?, ?)", (str(tmp_path), 1))
+    conn.close()
+
+    errors: list[BaseException] = []
+
+    def _worker(dcc: str, idx: int) -> None:
+        try:
+            for step in range(10):
+                mirror_loaded_skill(
+                    dcc,
+                    f"skill-{idx}-{step}",
+                    skill_version="1.0.0",
+                    skill_path=str(tmp_path),
+                    loaded_at_ms=step,
+                    db_path=db_path,
+                )
+                mirror_active_group(dcc, f"grp-{idx}", activated=True, activated_at_ms=step, db_path=db_path)
+                mirror_unloaded_skill(dcc, f"skill-{idx}-{step}", db_path=db_path)
+                rows = read_custom_skill_paths(db_path=db_path)
+                assert rows == [str(tmp_path)]
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=("maya", i)) for i in range(2)] + [
+        threading.Thread(target=_worker, args=("blender", i)) for i in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+    assert errors == []

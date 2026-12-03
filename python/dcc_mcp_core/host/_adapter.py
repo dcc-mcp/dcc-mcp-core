@@ -119,8 +119,11 @@ class HostAdapter:
         adapter = BlenderHost(dispatcher)
         adapter.run_headless()       # blocks; tick_blocking in a loop
 
-    Either mode supports the context-manager form, which picks the
-    right path based on :meth:`is_background`.
+    Interactive hosts can use the ``with adapter:`` context manager (which
+    calls :meth:`start` / :meth:`stop`). In background mode, :meth:`start`
+    raises :class:`RuntimeError` by default so headless hosts call
+    :meth:`run_headless` on the main thread rather than executing DCC APIs
+    on a background daemon thread.
     """
 
     def __init__(
@@ -157,10 +160,10 @@ class HostAdapter:
         """Return ``True`` when the DCC is running headless.
 
         The base default is the *safe* answer (``True``) — in headless
-        mode :meth:`start` redirects to :meth:`run_headless` instead
-        of trying to attach a timer that would never fire. Subclasses
-        should override to probe the real state, e.g. Blender returns
-        ``bpy.app.background``.
+        mode :meth:`start` refuses to attach a timer that would never
+        fire and directs callers to :meth:`run_headless` on the main
+        thread. Subclasses should override to probe the real state,
+        e.g. Blender returns ``bpy.app.background``.
         """
         return True
 
@@ -197,18 +200,32 @@ class HostAdapter:
     # callers rely on ``with`` / ``start`` / ``stop`` behaving
     # consistently across every subclass.
 
-    def start(self) -> None:
+    def start(self, *, allow_background_thread: bool = False) -> None:
         """Begin driving the dispatcher on the DCC's main thread.
 
-        In background mode this starts :meth:`run_headless` on a
-        daemon thread. In interactive mode it calls
-        :meth:`attach_tick` with :meth:`_tick` so the DCC's native
-        idle primitive will drain the queue.
+        In interactive mode it calls :meth:`attach_tick` with
+        :meth:`_tick` so the DCC's native idle primitive will drain
+        the queue.
 
-        Raises :class:`RuntimeError` if already running.
+        In background mode (:meth:`is_background` is ``True``), this
+        raises :class:`RuntimeError` by default directing callers to
+        invoke :meth:`run_headless` on the main thread, because
+        running DCC APIs from a background daemon thread is unsafe.
+        Pass ``allow_background_thread=True`` only when the host
+        dispatcher is known to be thread-safe.
+
+        Raises :class:`RuntimeError` if already running or if called in
+        background mode without ``allow_background_thread=True``.
         """
         if self.is_running:
             raise RuntimeError(f"HostAdapter {self._name!r} is already running")
+        if self.is_background() and not allow_background_thread:
+            raise RuntimeError(
+                f"HostAdapter {self._name!r} cannot start() in background/headless mode "
+                "(is_background() returned True): running dispatcher.tick() on a background "
+                "daemon thread is unsafe for DCC APIs that require the main thread. "
+                "Call run_headless() on the main thread instead."
+            )
         self._stop_event.clear()
         if self.is_background():
             t = threading.Thread(

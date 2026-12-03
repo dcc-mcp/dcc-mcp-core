@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import threading
@@ -20,6 +21,48 @@ _RETRY_COUNT = 2
 _RETRY_INTERVAL_SECS = 2.0
 
 _WATCHDOG_INTERVAL_ENV = ENV_GUARDIAN_WATCHDOG_INTERVAL
+_LIFECYCLE_LOCK_INIT = threading.Lock()
+
+
+def _owner_lock(owner: Any) -> threading.RLock:
+    """Return the per-owner lifecycle RLock stored directly in ``owner.__dict__``."""
+    try:
+        owner_dict = owner.__dict__
+    except AttributeError:
+        with _LIFECYCLE_LOCK_INIT:
+            lock = getattr(owner, "_lifecycle_lock", None)
+            if lock is None:
+                lock = threading.RLock()
+                with contextlib.suppress(Exception):
+                    owner._lifecycle_lock = lock
+            return lock
+    lock = owner_dict.get("_lifecycle_lock")
+    if lock is not None:
+        return lock
+    with _LIFECYCLE_LOCK_INIT:
+        lock = owner_dict.get("_lifecycle_lock")
+        if lock is None:
+            lock = threading.RLock()
+            owner_dict["_lifecycle_lock"] = lock
+        return lock
+
+
+def _is_stopping(owner: Any) -> bool:
+    """Read ``_stopping`` from ``owner.__dict__`` safely (works with MagicMock)."""
+    try:
+        owner_dict = owner.__dict__
+    except AttributeError:
+        return bool(getattr(owner, "_stopping", False))
+    return bool(owner_dict.get("_stopping", False))
+
+
+def _set_stopping(owner: Any, value: bool) -> None:
+    """Write ``_stopping`` to ``owner.__dict__`` safely."""
+    try:
+        owner.__dict__["_stopping"] = bool(value)
+    except AttributeError:
+        with contextlib.suppress(Exception):
+            owner._stopping = bool(value)
 
 
 def _resolve_watchdog_interval() -> float:
@@ -87,6 +130,8 @@ class ServerRuntimeController:
 
         # Attempts 2..(_RETRY_COUNT+1): retry with backoff
         for attempt in range(1, _RETRY_COUNT + 1):
+            if _is_stopping(owner):
+                return False
             logger.warning(
                 "[%s] Gateway daemon ensure failed (%s), retry %d/%d in %ss",
                 dcc_name,
@@ -96,6 +141,8 @@ class ServerRuntimeController:
                 _RETRY_INTERVAL_SECS,
             )
             time.sleep(_RETRY_INTERVAL_SECS)
+            if _is_stopping(owner):
+                return False
             retry_result = ensure_gateway_daemon(
                 gateway_host="127.0.0.1",
                 gateway_port=gateway_port,
@@ -145,65 +192,71 @@ class ServerRuntimeController:
 
     def start_gateway_guardian_if_needed(self) -> None:
         owner = self._owner
-        gateway_port = int(getattr(owner._config, "gateway_port", 0) or 0)
-        if gateway_port <= 0:
-            return
-        if not bool(getattr(owner, "_enable_gateway_failover", False)):
-            return
-        if getattr(owner, "_gateway_runtime_mode", "") != "daemon-backed":
-            return
+        with _owner_lock(owner):
+            if _is_stopping(owner):
+                return
+            gateway_port = int(getattr(owner._config, "gateway_port", 0) or 0)
+            if gateway_port <= 0:
+                return
+            if not bool(getattr(owner, "_enable_gateway_failover", False)):
+                return
+            if getattr(owner, "_gateway_runtime_mode", "") != "daemon-backed":
+                return
 
-        existing = getattr(owner, "_gateway_guardian", None)
-        if existing is not None:
-            if existing.status().get("guardian_running", False):
-                return  # Already healthy
-            logger.warning(
-                "[%s] Gateway guardian thread is dead, replacing...",
-                owner._dcc_name,
+            existing = getattr(owner, "_gateway_guardian", None)
+            if existing is not None:
+                if existing.status().get("guardian_running", False):
+                    return  # Already healthy
+                logger.warning(
+                    "[%s] Gateway guardian thread is dead, replacing...",
+                    owner._dcc_name,
+                )
+                owner._gateway_guardian = None
+
+            def _record_status(status: dict[str, Any]) -> None:
+                owner._gateway_daemon_status = dict(status)
+
+            guardian = GatewayDaemonGuardian(
+                gateway_host="127.0.0.1",
+                gateway_port=gateway_port,
+                registry_dir=getattr(owner._config, "registry_dir", None),
+                dcc_type=str(getattr(owner, "_dcc_name", "dcc")),
+                gateway_remote_host=getattr(owner._config, "gateway_remote_host", "127.0.0.1"),
+                gateway_remote_port=getattr(owner._config, "gateway_remote_port", 0),
+                status_callback=_record_status,
             )
-            owner._gateway_guardian = None
-
-        def _record_status(status: dict[str, Any]) -> None:
-            owner._gateway_daemon_status = dict(status)
-
-        guardian = GatewayDaemonGuardian(
-            gateway_host="127.0.0.1",
-            gateway_port=gateway_port,
-            registry_dir=getattr(owner._config, "registry_dir", None),
-            dcc_type=str(getattr(owner, "_dcc_name", "dcc")),
-            gateway_remote_host=getattr(owner._config, "gateway_remote_host", "127.0.0.1"),
-            gateway_remote_port=getattr(owner._config, "gateway_remote_port", 0),
-            status_callback=_record_status,
-        )
-        if guardian.start():
-            owner._gateway_guardian = guardian
-            owner._gateway_daemon_status = guardian.status()
-            owner._publish_gateway_runtime_metadata()
-            logger.info("[%s] Gateway daemon guardian enabled", owner._dcc_name)
-            self._start_guardian_watchdog()
+            if guardian.start():
+                owner._gateway_guardian = guardian
+                owner._gateway_daemon_status = guardian.status()
+                owner._publish_gateway_runtime_metadata()
+                logger.info("[%s] Gateway daemon guardian enabled", owner._dcc_name)
+                self._start_guardian_watchdog()
 
     def start_gateway_election_if_needed(self) -> None:
         owner = self._owner
-        gateway_port = getattr(owner._config, "gateway_port", 0)
-        if not (owner._enable_gateway_failover and gateway_port and gateway_port > 0):
-            return
-        if getattr(owner, "_gateway_runtime_mode", "") == "daemon-backed":
-            return
-        if owner._gateway_election is not None:
-            return
-        election = None
-        try:
-            election = DccGatewayElection(
-                dcc_name=owner._dcc_name,
-                server=owner,
-                gateway_port=gateway_port,
-            )
-            election.start()
-            owner._gateway_election = election
-            logger.info("[%s] Gateway failover election enabled", owner._dcc_name)
-        except Exception as exc:
-            owner._gateway_election = None
-            logger.warning("[%s] Failed to start gateway election: %s", owner._dcc_name, exc)
+        with _owner_lock(owner):
+            if _is_stopping(owner):
+                return
+            gateway_port = getattr(owner._config, "gateway_port", 0)
+            if not (owner._enable_gateway_failover and gateway_port and gateway_port > 0):
+                return
+            if getattr(owner, "_gateway_runtime_mode", "") == "daemon-backed":
+                return
+            if owner._gateway_election is not None:
+                return
+            election = None
+            try:
+                election = DccGatewayElection(
+                    dcc_name=owner._dcc_name,
+                    server=owner,
+                    gateway_port=gateway_port,
+                )
+                election.start()
+                owner._gateway_election = election
+                logger.info("[%s] Gateway failover election enabled", owner._dcc_name)
+            except Exception as exc:
+                owner._gateway_election = None
+                logger.warning("[%s] Failed to start gateway election: %s", owner._dcc_name, exc)
 
     def stop_gateway_election(self) -> None:
         owner = self._owner
@@ -240,21 +293,28 @@ class ServerRuntimeController:
         while not self._guardian_watchdog_stop.wait(self._WATCHDOG_INTERVAL_SECS):
             try:
                 owner = self._owner
-                guardian = getattr(owner, "_gateway_guardian", None)
-                if guardian is None:
-                    continue
-                status = guardian.status()
-                if not status.get("guardian_running", False):
-                    logger.warning(
-                        "[%s] Guardian watchdog detected dead guardian, restarting...",
-                        owner._dcc_name,
-                    )
-                    self.start_gateway_guardian_if_needed()
-                    # Immediate retry: probe the new guardian once to confirm
-                    # it is alive instead of waiting for the next cycle.
-                    new_guardian = getattr(owner, "_gateway_guardian", None)
-                    if new_guardian is not None:
-                        new_guardian.probe_once()
+                if _is_stopping(owner):
+                    break
+                with _owner_lock(owner):
+                    if _is_stopping(owner):
+                        break
+                    guardian = getattr(owner, "_gateway_guardian", None)
+                    if guardian is None:
+                        continue
+                    status = guardian.status()
+                    if not status.get("guardian_running", False):
+                        logger.warning(
+                            "[%s] Guardian watchdog detected dead guardian, restarting...",
+                            owner._dcc_name,
+                        )
+                        self.start_gateway_guardian_if_needed()
+                        # Immediate retry: probe the new guardian once to confirm
+                        # it is alive instead of waiting for the next cycle.
+                        new_guardian = getattr(owner, "_gateway_guardian", None)
+                    else:
+                        new_guardian = None
+                if new_guardian is not None and not _is_stopping(owner):
+                    new_guardian.probe_once()
             except Exception:
                 logger.exception("[%s] Guardian watchdog check failed", owner._dcc_name)
 
@@ -271,9 +331,11 @@ class ServerRuntimeController:
 
     def _stop_guardian_watchdog(self) -> None:
         self._guardian_watchdog_stop.set()
-        if self._guardian_watchdog_thread is not None:
-            self._guardian_watchdog_thread.join(timeout=1.0)
-            self._guardian_watchdog_thread = None
+        thread = self._guardian_watchdog_thread
+        if thread is not None:
+            thread.join(timeout=1.0)
+            if not thread.is_alive():
+                self._guardian_watchdog_thread = None
 
     def shutdown_server_handle(self) -> None:
         owner = self._owner

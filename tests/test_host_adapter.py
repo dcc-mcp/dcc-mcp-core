@@ -232,14 +232,23 @@ def test_run_headless_exits_on_stop_event() -> None:
     assert not t.is_alive()
 
 
-def test_background_start_runs_headless_thread() -> None:
-    """In background mode, ``start()`` spins a daemon thread instead
-    of calling attach_tick — which would raise here since our fake
-    is configured as background.
-    """
+def test_background_start_rejects_headless_thread_by_default() -> None:
+    """In background mode, ``start()`` raises RuntimeError directing callers to ``run_headless()``."""
     dispatcher = QueueDispatcher()
     host = _TimerHost(dispatcher, background=True, tick_interval_idle=0.01)
-    host.start()
+    with pytest.raises(RuntimeError, match="run_headless"):
+        host.start()
+    with pytest.raises(RuntimeError, match="run_headless"):
+        with host:
+            pass
+    assert not host.is_running
+
+
+def test_background_start_with_allow_background_thread_opt_in() -> None:
+    """Explicit ``allow_background_thread=True`` permits daemon-thread execution."""
+    dispatcher = QueueDispatcher()
+    host = _TimerHost(dispatcher, background=True, tick_interval_idle=0.01)
+    host.start(allow_background_thread=True)
     try:
         assert host.is_running
         result = dispatcher.post(lambda: "headless").wait(timeout=2.0)
@@ -274,7 +283,7 @@ def test_background_stop_joins_tick_loop_before_dispatcher_shutdown() -> None:
 
     dispatcher = _BlockingTickDispatcher()
     host = _TimerHost(dispatcher, background=True)
-    host.start()
+    host.start(allow_background_thread=True)
     assert dispatcher.tick_started.wait(timeout=1.0)
 
     stop_errors = []

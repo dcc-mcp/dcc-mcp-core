@@ -23,11 +23,15 @@ Resolution order (matches `crates/dcc-mcp-db/src/application/gateway_admin.rs`):
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import contextlib
 import logging
 import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
+from typing import Callable
 from typing import Sequence
 
 from dcc_mcp_core.constants import ENV_GATEWAY_ADMIN_DB
@@ -96,7 +100,7 @@ def read_custom_skill_paths(
     uri = f"file:{resolved.as_posix()}?mode=ro"
     rows: list[str] = []
     try:
-        with sqlite3.connect(uri, uri=True, timeout=0.5) as conn:
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0.5)) as conn:
             cur = conn.execute("SELECT path FROM skill_paths_custom ORDER BY id ASC")
             rows = [str(row[0]) for row in cur.fetchall()]
     except sqlite3.Error as exc:
@@ -146,24 +150,123 @@ CREATE INDEX IF NOT EXISTS idx_skill_active_groups_dcc ON skill_active_groups(dc
 """
 
 
-def _open_rw(db_path: Path) -> sqlite3.Connection | None:
+_MAX_DDL_CACHE_ENTRIES = 256
+_DDL_CACHE_LOCK = threading.Lock()
+_DDL_INITIALIZED: OrderedDict[str, tuple[int, int]] = OrderedDict()
+
+
+def _is_memory_db(db_path: Path) -> bool:
+    raw = str(db_path)
+    return raw == ":memory:" or raw.startswith("file::memory:")
+
+
+def _ddl_cache_key(db_path: Path) -> str:
+    return os.path.normcase(str(db_path.resolve()))
+
+
+def _path_needs_ddl(db_path: Path, cache_key: str) -> bool:
+    with _DDL_CACHE_LOCK:
+        cached = _DDL_INITIALIZED.get(cache_key)
+        if cached is None:
+            return True
+        try:
+            st = db_path.stat()
+        except OSError:
+            _DDL_INITIALIZED.pop(cache_key, None)
+            return True
+        if st.st_size == 0:
+            _DDL_INITIALIZED.pop(cache_key, None)
+            return True
+        identity = (int(st.st_dev), int(st.st_ino))
+        if identity[1] != 0 and identity != cached:
+            _DDL_INITIALIZED.pop(cache_key, None)
+            return True
+        _DDL_INITIALIZED.move_to_end(cache_key)
+        return False
+
+
+def _record_ddl_initialized(db_path: Path, cache_key: str) -> None:
+    try:
+        st = db_path.stat()
+    except OSError:
+        return
+    if st.st_size == 0:
+        return
+    identity = (int(st.st_dev), int(st.st_ino))
+    with _DDL_CACHE_LOCK:
+        _DDL_INITIALIZED[cache_key] = identity
+        _DDL_INITIALIZED.move_to_end(cache_key)
+        while len(_DDL_INITIALIZED) > _MAX_DDL_CACHE_ENTRIES:
+            _DDL_INITIALIZED.popitem(last=False)
+
+
+def _invalidate_ddl_cache(cache_key: str) -> None:
+    with _DDL_CACHE_LOCK:
+        _DDL_INITIALIZED.pop(cache_key, None)
+
+
+def _reset_ddl_cache_for_tests() -> None:
+    """Clear the per-path DDL initialization cache (for unit tests)."""
+    with _DDL_CACHE_LOCK:
+        _DDL_INITIALIZED.clear()
+
+
+def _open_rw(db_path: Path, *, force_ddl: bool = False) -> sqlite3.Connection | None:
     """Open the admin sqlite read/write; create the directory if needed.
 
     Returns ``None`` on failure (e.g. read-only filesystem). The mirror
     layer is best-effort; failures here must not break the catalog hooks.
     """
-    try:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        logger.debug("[admin_sqlite_lane] mkdir failed: %s", exc)
-        return None
+    is_memory = _is_memory_db(db_path)
+    if not is_memory:
+        try:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.debug("[admin_sqlite_lane] mkdir failed: %s", exc)
+            return None
+    cache_key = "" if is_memory else _ddl_cache_key(db_path)
+    needs_ddl = is_memory or force_ddl or _path_needs_ddl(db_path, cache_key)
+    conn: sqlite3.Connection | None = None
     try:
         conn = sqlite3.connect(str(db_path), timeout=0.5)
-        conn.executescript(_LOADED_STATE_DDL)
+        if needs_ddl:
+            conn.executescript(_LOADED_STATE_DDL)
+            if not is_memory:
+                _record_ddl_initialized(db_path, cache_key)
         return conn
     except sqlite3.Error as exc:
         logger.debug("[admin_sqlite_lane] open rw failed: %s", exc)
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+        if cache_key:
+            _invalidate_ddl_cache(cache_key)
         return None
+
+
+def _run_mirror_write(
+    resolved: Path,
+    fn: Callable[[sqlite3.Connection], None],
+    op_name: str,
+) -> bool:
+    for attempt in range(2):
+        conn = _open_rw(resolved, force_ddl=attempt > 0)
+        if conn is None:
+            return False
+        try:
+            with contextlib.closing(conn), conn:
+                fn(conn)
+            return True
+        except sqlite3.OperationalError as exc:
+            if attempt == 0 and "no such table" in str(exc).lower() and not _is_memory_db(resolved):
+                _invalidate_ddl_cache(_ddl_cache_key(resolved))
+                continue
+            logger.debug("[admin_sqlite_lane] %s failed: %s", op_name, exc)
+            return False
+        except sqlite3.Error as exc:
+            logger.debug("[admin_sqlite_lane] %s failed: %s", op_name, exc)
+            return False
+    return False
 
 
 def mirror_loaded_skill(
@@ -178,23 +281,16 @@ def mirror_loaded_skill(
 ) -> bool:
     """Mirror a `load_skill` into ``skill_loaded_state``. Best-effort."""
     resolved = resolve_admin_db_path(db_path, registry_dir)
-    conn = _open_rw(resolved)
-    if conn is None:
-        return False
-    try:
-        with conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO skill_loaded_state "
-                "(dcc_type, skill_name, skill_version, skill_path, loaded_at_ms) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (dcc_type, skill_name, skill_version, skill_path, int(loaded_at_ms)),
-            )
-        return True
-    except sqlite3.Error as exc:
-        logger.debug("[admin_sqlite_lane] mirror_loaded_skill failed: %s", exc)
-        return False
-    finally:
-        conn.close()
+
+    def _write(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "INSERT OR REPLACE INTO skill_loaded_state "
+            "(dcc_type, skill_name, skill_version, skill_path, loaded_at_ms) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (dcc_type, skill_name, skill_version, skill_path, int(loaded_at_ms)),
+        )
+
+    return _run_mirror_write(resolved, _write, "mirror_loaded_skill")
 
 
 def mirror_unloaded_skill(
@@ -206,21 +302,14 @@ def mirror_unloaded_skill(
 ) -> bool:
     """Mirror an ``unload_skill`` by deleting the row. Best-effort."""
     resolved = resolve_admin_db_path(db_path, registry_dir)
-    conn = _open_rw(resolved)
-    if conn is None:
-        return False
-    try:
-        with conn:
-            conn.execute(
-                "DELETE FROM skill_loaded_state WHERE dcc_type = ? AND skill_name = ?",
-                (dcc_type, skill_name),
-            )
-        return True
-    except sqlite3.Error as exc:
-        logger.debug("[admin_sqlite_lane] mirror_unloaded_skill failed: %s", exc)
-        return False
-    finally:
-        conn.close()
+
+    def _write(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "DELETE FROM skill_loaded_state WHERE dcc_type = ? AND skill_name = ?",
+            (dcc_type, skill_name),
+        )
+
+    return _run_mirror_write(resolved, _write, "mirror_unloaded_skill")
 
 
 def mirror_active_group(
@@ -234,28 +323,20 @@ def mirror_active_group(
 ) -> bool:
     """Mirror an active-group change into ``skill_active_groups``."""
     resolved = resolve_admin_db_path(db_path, registry_dir)
-    conn = _open_rw(resolved)
-    if conn is None:
-        return False
-    try:
-        with conn:
-            if activated:
-                conn.execute(
-                    "INSERT OR REPLACE INTO skill_active_groups "
-                    "(dcc_type, group_name, activated_at_ms) VALUES (?, ?, ?)",
-                    (dcc_type, group_name, int(activated_at_ms)),
-                )
-            else:
-                conn.execute(
-                    "DELETE FROM skill_active_groups WHERE dcc_type = ? AND group_name = ?",
-                    (dcc_type, group_name),
-                )
-        return True
-    except sqlite3.Error as exc:
-        logger.debug("[admin_sqlite_lane] mirror_active_group failed: %s", exc)
-        return False
-    finally:
-        conn.close()
+
+    def _write(conn: sqlite3.Connection) -> None:
+        if activated:
+            conn.execute(
+                "INSERT OR REPLACE INTO skill_active_groups (dcc_type, group_name, activated_at_ms) VALUES (?, ?, ?)",
+                (dcc_type, group_name, int(activated_at_ms)),
+            )
+        else:
+            conn.execute(
+                "DELETE FROM skill_active_groups WHERE dcc_type = ? AND group_name = ?",
+                (dcc_type, group_name),
+            )
+
+    return _run_mirror_write(resolved, _write, "mirror_active_group")
 
 
 __all__ = [

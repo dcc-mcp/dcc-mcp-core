@@ -18,6 +18,8 @@ Type annotations use ``typing.Optional`` / ``Dict`` / … for Python 3.7
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import contextvars
 import logging
 import threading
@@ -50,6 +52,8 @@ __all__ = [
 
 #: Default soft timeout when callers omit ``timeout_ms`` (milliseconds).
 DEFAULT_UI_JOB_TIMEOUT_MS = 30_000
+#: Default max worker threads for ``affinity="any"`` async callables.
+DEFAULT_ANY_THREAD_WORKERS = 8
 
 
 class DispatcherErrorCode:
@@ -239,7 +243,10 @@ class HostUiDispatcherBase:
         *,
         fail_fast_on_main_queue_busy: bool = False,
         label: Optional[str] = None,
+        max_any_thread_workers: int = DEFAULT_ANY_THREAD_WORKERS,
     ) -> None:
+        if max_any_thread_workers <= 0:
+            raise ValueError("max_any_thread_workers must be > 0")
         self._main_queue: Deque[HostUiJobEntry] = deque()
         self._chunked_queue: Deque[_ChunkedSubmission] = deque()
         self._lock = threading.Lock()
@@ -252,6 +259,8 @@ class HostUiDispatcherBase:
         self._fail_fast_on_main_queue_busy = fail_fast_on_main_queue_busy
         self._label = label or type(self).__name__
         self._pre_flight_check: Optional[Callable[[], bool]] = None
+        self._max_any_thread_workers = int(max_any_thread_workers)
+        self._any_executor: Optional[ThreadPoolExecutor] = None
 
     # ── Host hook ─────────────────────────────────────────────────────────
 
@@ -374,15 +383,38 @@ class HostUiDispatcherBase:
         if affinity_norm == "any":
 
             def _bg() -> None:
-                result = self.run_on_any_thread(request_id, task, affinity_norm)
-                result["job_id"] = job_id
+                if self._shutdown:
+                    result = host_ui_outcome(
+                        request_id,
+                        affinity_norm,
+                        success=False,
+                        error=DispatcherErrorCode.INTERRUPTED,
+                        job_id=job_id,
+                    )
+                else:
+                    result = self.run_on_any_thread(request_id, task, affinity_norm)
+                    result["job_id"] = job_id
                 if on_complete is not None:
                     try:
                         on_complete(result)
                     except Exception as exc:  # pragma: no cover
                         logger.warning("submit_async_callable on_complete raised: %s", exc)
 
-            threading.Thread(target=_bg, daemon=True, name=f"host-ui-async-{request_id}").start()
+            with self._lock:
+                if self._shutdown:
+                    return {
+                        "request_id": request_id,
+                        "job_id": job_id,
+                        "status": "interrupted",
+                        "success": False,
+                        "error": DispatcherErrorCode.INTERRUPTED,
+                    }
+                if self._any_executor is None:
+                    self._any_executor = ThreadPoolExecutor(
+                        max_workers=self._max_any_thread_workers,
+                        thread_name_prefix=f"{self._label}-any",
+                    )
+                self._any_executor.submit(_bg)
         else:
             job = HostUiJobEntry(
                 request_id,
@@ -471,18 +503,20 @@ class HostUiDispatcherBase:
             if active_chunked is not None:
                 active_chunked.runner.cancel()
                 return True
-            self._cancelled.add(request_id)
             for job in self._main_queue:
                 if job.request_id == request_id:
                     job.cancel()
-                    job.outcome = host_ui_outcome(
-                        request_id,
-                        job.affinity,
-                        success=False,
-                        error=DispatcherErrorCode.CANCELLED,
-                        job_id=job.job_id,
-                    )
+                    if job.outcome is None:
+                        job.outcome = host_ui_outcome(
+                            request_id,
+                            job.affinity,
+                            success=False,
+                            error=DispatcherErrorCode.CANCELLED,
+                            job_id=job.job_id,
+                        )
                     job.event.set()
+                    with contextlib.suppress(ValueError):
+                        self._main_queue.remove(job)
                     return True
             active_job = self._active.get(request_id)
             if active_job is not None:
@@ -514,6 +548,9 @@ class HostUiDispatcherBase:
         signalled = 0
         with self._lock:
             self._shutdown = True
+            self._cancelled.clear()
+            executor = self._any_executor
+            self._any_executor = None
             chunked = list(self._chunked_queue)
             self._chunked_queue.clear()
             while self._main_queue:
@@ -535,6 +572,8 @@ class HostUiDispatcherBase:
             for submission in list(self._active_chunked.values()):
                 submission.runner.cancel()
                 signalled += 1
+        if executor is not None:
+            executor.shutdown(wait=False)
         for submission in chunked:
             submission.runner.cancel()
             submission.runner.step()
@@ -583,26 +622,27 @@ class HostUiDispatcherBase:
                 http_executed = int(self._http_dispatcher.tick(1).jobs_executed)
                 executed += http_executed
 
-            job = self._dequeue()
+            with self._lock:
+                job = self._main_queue.popleft() if self._main_queue else None
+                if job is not None:
+                    if job.cancelled or job.request_id in self._cancelled:
+                        self._cancelled.discard(job.request_id)
+                        if not job.event.is_set():
+                            if job.outcome is None:
+                                job.outcome = host_ui_outcome(
+                                    job.request_id,
+                                    job.affinity,
+                                    success=False,
+                                    error=DispatcherErrorCode.CANCELLED,
+                                    job_id=job.job_id,
+                                )
+                            job.event.set()
+                        continue
+                    self._active[job.request_id] = job
             if job is None:
                 if http_executed == 0:
                     break
                 continue
-
-            with self._lock:
-                if job.request_id in self._cancelled:
-                    self._cancelled.discard(job.request_id)
-                    if not job.event.is_set():
-                        job.outcome = host_ui_outcome(
-                            job.request_id,
-                            job.affinity,
-                            success=False,
-                            error=DispatcherErrorCode.CANCELLED,
-                            job_id=job.job_id,
-                        )
-                        job.event.set()
-                    continue
-                self._active[job.request_id] = job
 
             # --- pre-flight validity check ---
             check = self._pre_flight_check
@@ -628,6 +668,7 @@ class HostUiDispatcherBase:
                     job.event.set()
                     with self._lock:
                         self._active.pop(job.request_id, None)
+                        self._cancelled.discard(job.request_id)
                     self._notify_job_finished(job)
                     continue
 
@@ -637,6 +678,7 @@ class HostUiDispatcherBase:
             finally:
                 with self._lock:
                     self._active.pop(job.request_id, None)
+                    self._cancelled.discard(job.request_id)
                 self._notify_job_finished(job)
             executed += 1
 
@@ -698,12 +740,20 @@ class HostUiDispatcherBase:
 
         timeout_sec = (timeout_ms or DEFAULT_UI_JOB_TIMEOUT_MS) / 1000.0
         if not job.event.wait(timeout=timeout_sec):
-            return host_ui_outcome(
+            timeout_outcome = host_ui_outcome(
                 request_id,
                 affinity,
                 success=False,
                 error=self._format_timeout_error(request_id, affinity, timeout_sec),
             )
+            with self._lock:
+                job.cancel()
+                with contextlib.suppress(ValueError):
+                    self._main_queue.remove(job)
+                if job.outcome is None:
+                    job.outcome = timeout_outcome
+                job.event.set()
+            return timeout_outcome
         return job.outcome or host_ui_outcome(
             request_id,
             affinity,

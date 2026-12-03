@@ -464,3 +464,64 @@ def test_capture_tolerates_set_paused_raising() -> None:
         print("still works")
 
     assert cap.stdout == "still works\n"
+
+
+def test_script_execution_context_lru_eviction_and_dunder_filtering() -> None:
+    from dcc_mcp_core.dcc_api_executor import DccApiExecutor
+    from dcc_mcp_core.script_execution import ScriptExecutionContext
+
+    ctx = ScriptExecutionContext(max_namespace_entries=3)
+    ctx.update_script_namespace({"a": 1, "b": 2, "c": 3, "__secret__": 99})
+    assert "__secret__" not in ctx.script_namespace()
+    assert list(ctx.script_namespace().keys()) == ["a", "b", "c"]
+
+    # Touch "a" via execute() -> becomes MRU; inserting "d" evicts "b".
+    ctx.execute("a = 10\nd = 4\n__builtins_leak__ = 123")
+    ns = ctx.script_namespace()
+    assert "__builtins_leak__" not in ns
+    assert list(ns.keys()) == ["c", "a", "d"]
+    assert ns["a"] == 10
+
+    # DccApiExecutor reports surviving variables post-eviction.
+    bounded_ctx = ScriptExecutionContext(max_namespace_entries=2)
+    executor = DccApiExecutor("maya", persistent_namespace=True, script_execution_context=bounded_ctx)
+    assert executor.execute_params({"code": "x = 1\ny = 2"})["context"]["persistent_namespace"]["variables"] == [
+        "x",
+        "y",
+    ]
+    res = executor.execute_params({"code": "z = 3"})
+    assert res["context"]["persistent_namespace"]["variables"] == ["y", "z"]
+
+
+def test_script_execution_context_multithread_bounded_stress() -> None:
+    import threading
+
+    from dcc_mcp_core.script_execution import ScriptExecutionContext
+
+    maya_ctx = ScriptExecutionContext(max_namespace_entries=16)
+    blender_ctx = ScriptExecutionContext(max_namespace_entries=16)
+    errors: list[BaseException] = []
+
+    def _worker(ctx: ScriptExecutionContext, prefix: str, tid: int) -> None:
+        try:
+            for step in range(40):
+                key = f"{prefix}_{tid}_{step}"
+                ctx.update_script_namespace({key: step, "__skip__": step})
+                ctx.execute(f"v_{tid}_{step % 5} = {step}")
+                _, shared = ctx.run_with_shared_namespace(lambda ns, k=key, s=step: ns.__setitem__(k, s + 1))
+                assert len(shared) <= 16
+                assert "__skip__" not in ctx.script_namespace()
+                assert len(ctx.script_namespace()) <= 16
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(maya_ctx, "maya", i)) for i in range(4)] + [
+        threading.Thread(target=_worker, args=(blender_ctx, "blender", i)) for i in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert errors == []
+    assert len(maya_ctx.script_namespace()) <= 16
+    assert len(blender_ctx.script_namespace()) <= 16

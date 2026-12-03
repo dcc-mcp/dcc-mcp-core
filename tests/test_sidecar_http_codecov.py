@@ -303,6 +303,174 @@ class TestSidecarSkillServerCoverage:
     def test_port_from_url_returns_zero_on_invalid_url(self) -> None:
         assert _port_from_url("not-a-url") == 0
 
+    def test_start_requests_return_process_and_shutdown_resets_handle(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured: list[dict] = []
+        procs: list[MagicMock] = []
+
+        def _fake_launch(**kwargs):
+            captured.append(kwargs)
+            proc = MagicMock()
+            proc.poll.return_value = None
+            procs.append(proc)
+            return {
+                "success": True,
+                "readiness": {"mcp_url": f"http://127.0.0.1:{9100 + len(procs)}/mcp"},
+                "process": proc,
+            }
+
+        monkeypatch.setattr("dcc_mcp_core._runtime.sidecar_skill_server.launch_sidecar", _fake_launch)
+        server = SidecarBackedSkillServer("maya", PureMcpHttpConfig(), host_rpc="commandport://127.0.0.1:6000")
+
+        h1 = server.start()
+        assert captured[0]["return_process"] is True
+        assert server._handle is h1
+
+        h1.shutdown()
+        h1.shutdown()  # idempotent
+        procs[0].terminate.assert_called_once_with()
+        procs[0].wait.assert_called_once_with(timeout=5.0)
+        assert server._handle is None
+
+        # Restart spawns a new process cleanly.
+        h2 = server.start()
+        assert h2 is not h1
+        assert h2.port == 9102
+        h2.shutdown()
+        procs[1].terminate.assert_called_once_with()
+
+    def test_shutdown_kills_process_on_wait_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import subprocess
+
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="sidecar", timeout=5.0), 0]
+
+        monkeypatch.setattr(
+            "dcc_mcp_core._runtime.sidecar_skill_server.launch_sidecar",
+            lambda **kwargs: {
+                "success": True,
+                "readiness": {"mcp_url": "http://127.0.0.1:9876/mcp"},
+                "process": proc,
+            },
+        )
+        server = SidecarBackedSkillServer("houdini", PureMcpHttpConfig(), host_rpc="commandport://127.0.0.1:6001")
+        handle = server.start()
+        handle.shutdown()
+
+        proc.terminate.assert_called_once_with()
+        proc.kill.assert_called_once_with()
+        assert proc.wait.call_count == 2
+        assert server._handle is None
+
+    def test_failed_launch_terminates_returned_process(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        proc = MagicMock()
+        proc.poll.return_value = None
+        monkeypatch.setattr(
+            "dcc_mcp_core._runtime.sidecar_skill_server.launch_sidecar",
+            lambda **kwargs: {"success": False, "message": "unhealthy", "process": proc},
+        )
+        server = SidecarBackedSkillServer("maya", PureMcpHttpConfig(), host_rpc="commandport://127.0.0.1:6000")
+        with pytest.raises(RuntimeError, match="unhealthy"):
+            server.start()
+        proc.terminate.assert_called_once_with()
+        assert server._handle is None
+
+    def test_launch_sidecar_terminates_process_when_readiness_raises(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        import subprocess
+        import sys
+
+        from dcc_mcp_core._install_lifecycle_sidecar import launch_sidecar
+
+        spawned: list[subprocess.Popen] = []
+        orig_popen = subprocess.Popen
+
+        def _capture_popen(*_args, **kwargs):
+            proc = orig_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+            spawned.append(proc)
+            return proc
+
+        monkeypatch.setattr(
+            "dcc_mcp_core._install_lifecycle_sidecar.build_sidecar_command",
+            lambda **_kwargs: {
+                "success": True,
+                "command": [sys.executable, "-c", "import time; time.sleep(30)"],
+                "environment": {"set": {}},
+                "registry_dir": str(tmp_path),
+                "server_binary": sys.executable,
+                "dcc_type": "maya",
+                "host_rpc": "commandport://127.0.0.1:6000",
+                "readiness_selector": {"instance_id": "inst-1"},
+            },
+        )
+        monkeypatch.setattr("dcc_mcp_core._install_lifecycle_sidecar.subprocess.Popen", _capture_popen)
+        monkeypatch.setattr(
+            "dcc_mcp_core._install_lifecycle_sidecar._check_launch_readiness",
+            lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("readiness probe exploded")),
+        )
+
+        with pytest.raises(RuntimeError, match="readiness probe exploded"):
+            launch_sidecar(
+                dcc_type="maya",
+                host_rpc="commandport://127.0.0.1:6000",
+                registry_dir=tmp_path,
+                wait_ready_timeout_secs=1.0,
+                capture_stdio=False,
+                return_process=True,
+            )
+
+        assert len(spawned) == 1
+        assert spawned[0].poll() is not None
+
+    def test_multithread_sidecar_start_shutdown_across_dccs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import threading
+
+        procs_by_dcc: dict[str, list[MagicMock]] = {"maya": [], "houdini": []}
+        lock = threading.Lock()
+
+        def _fake_launch(**kwargs):
+            proc = MagicMock()
+            proc.poll.return_value = None
+            with lock:
+                procs_by_dcc[kwargs["dcc_type"]].append(proc)
+            return {
+                "success": True,
+                "readiness": {"mcp_url": "http://127.0.0.1:9876/mcp"},
+                "process": proc,
+            }
+
+        monkeypatch.setattr("dcc_mcp_core._runtime.sidecar_skill_server.launch_sidecar", _fake_launch)
+        servers = [
+            SidecarBackedSkillServer("maya", PureMcpHttpConfig(), host_rpc="commandport://127.0.0.1:6000"),
+            SidecarBackedSkillServer("houdini", PureMcpHttpConfig(), host_rpc="commandport://127.0.0.1:6001"),
+        ]
+        errors: list[BaseException] = []
+
+        def _cycle(srv: SidecarBackedSkillServer) -> None:
+            try:
+                for _ in range(15):
+                    h = srv.start()
+                    h.shutdown()
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_cycle, args=(s,)) for s in servers for _ in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+
+        assert errors == []
+        for srv in servers:
+            if srv._handle is not None:
+                srv._handle.shutdown()
+            assert srv._handle is None
+        for dcc, plist in procs_by_dcc.items():
+            assert len(plist) > 0, dcc
+            for proc in plist:
+                proc.terminate.assert_called_once_with()
+
 
 class TestServerBasePackageVersion:
     def test_uses_core_version_when_extension_available(self, monkeypatch: pytest.MonkeyPatch) -> None:
