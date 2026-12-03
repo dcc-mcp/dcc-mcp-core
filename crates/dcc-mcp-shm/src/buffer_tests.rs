@@ -164,3 +164,125 @@ mod test_gc {
         let _ = gc_orphans(Duration::from_secs(60));
     }
 }
+
+mod test_seqlock {
+    use super::*;
+
+    #[test]
+    fn test_header_layout_and_owner_pid() {
+        assert_eq!(std::mem::size_of::<RegionHeader>(), 64);
+        assert_eq!(std::mem::align_of::<RegionHeader>(), 64);
+        assert_eq!(HEADER_SIZE, 64);
+
+        let buf = SharedBuffer::create(256).unwrap();
+        let shm = buf.inner.shm.lock();
+        let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+        assert_eq!(header.owner_pid.load(Ordering::Acquire), std::process::id());
+        assert_eq!(header.seq.load(Ordering::Acquire), 0);
+        assert_eq!(header.compressed.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn test_seq_increments_by_two_on_write_and_clear() {
+        let buf = SharedBuffer::create(256).unwrap();
+        buf.write_with_compression(b"abc", true).unwrap();
+        {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            assert_eq!(header.seq.load(Ordering::Acquire), 2);
+            assert_eq!(header.compressed.load(Ordering::Acquire), 1);
+            assert_eq!(header.data_len.load(Ordering::Acquire), 3);
+        }
+        let (data, compressed) = buf.read_with_compressed().unwrap();
+        assert_eq!(data, b"abc");
+        assert!(compressed);
+
+        buf.clear().unwrap();
+        {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            assert_eq!(header.seq.load(Ordering::Acquire), 4);
+            assert_eq!(header.compressed.load(Ordering::Acquire), 0);
+            assert_eq!(header.data_len.load(Ordering::Acquire), 0);
+        }
+        let (data_after, comp_after) = buf.read_with_compressed().unwrap();
+        assert!(data_after.is_empty());
+        assert!(!comp_after);
+    }
+
+    #[test]
+    fn test_seq_write_guard_recovers_on_panic() {
+        let buf = SharedBuffer::create(256).unwrap();
+        buf.write_with_compression(b"initial", true).unwrap();
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            let seq =
+                acquire_write_seq(&header.seq, Instant::now() + Duration::from_secs(1)).unwrap();
+            let _guard = SeqWriteGuard {
+                header,
+                base_seq: seq,
+                armed: true,
+            };
+            panic!("simulated mid-write panic");
+        }));
+        assert!(res.is_err());
+
+        // Guard must have restored even seq and reset data_len/compressed to 0.
+        let (data, compressed) = buf.read_with_compressed().unwrap();
+        assert!(data.is_empty());
+        assert!(!compressed);
+        buf.write(b"recovered").unwrap();
+        assert_eq!(buf.read().unwrap(), b"recovered");
+    }
+
+    #[test]
+    fn test_stalled_odd_seq_times_out_cleanly() {
+        let buf = SharedBuffer::create(128).unwrap();
+        {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            header.seq.store(1, Ordering::Release);
+        }
+
+        let t0 = Instant::now();
+        let read_err = buf
+            .read_with_timeout(Duration::from_millis(40))
+            .unwrap_err();
+        let write_err = buf
+            .write_with_timeout(b"blocked", Duration::from_millis(40))
+            .unwrap_err();
+        let elapsed = t0.elapsed();
+
+        assert!(read_err.to_string().contains("timed out"));
+        assert!(write_err.to_string().contains("timed out"));
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "timeout took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn test_corrupt_data_len_rejected_cleanly() {
+        let buf = SharedBuffer::create(64).unwrap();
+        {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            header.data_len.store(999_999, Ordering::Release);
+        }
+        let err = buf.read().unwrap_err();
+        assert!(err.to_string().contains("exceeds"));
+    }
+
+    #[test]
+    fn test_unaligned_and_tail_byte_roundtrips() {
+        let buf = SharedBuffer::create(128).unwrap();
+        for len in [0usize, 1, 3, 7, 8, 9, 15, 16, 17, 63, 64, 65, 128] {
+            let payload: Vec<u8> = (0..len).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+            buf.write(&payload).unwrap();
+            assert_eq!(buf.data_len().unwrap(), len);
+            assert_eq!(buf.read().unwrap(), payload);
+        }
+    }
+}

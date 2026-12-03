@@ -217,6 +217,49 @@ class TestPySharedSceneBufferCompression:
         buf = PySharedSceneBuffer.write(data, use_compression=True)
         assert buf.read() == data
 
+    def test_descriptor_json_and_compressed_property(self):
+        compressible = bytes(range(32)) * 32
+        buf_comp = PySharedSceneBuffer.write(compressible, source_dcc="Maya", use_compression=True)
+        assert buf_comp.compressed is True
+        assert json.loads(buf_comp.descriptor_json())["meta"]["compressed"] is True
+
+        buf_empty = PySharedSceneBuffer.write(b"", use_compression=True)
+        assert buf_empty.compressed is False
+        assert json.loads(buf_empty.descriptor_json())["meta"]["compressed"] is False
+
+        buf_uncomp = PySharedSceneBuffer.write(compressible, use_compression=False)
+        assert buf_uncomp.compressed is False
+        assert json.loads(buf_uncomp.descriptor_json())["meta"]["compressed"] is False
+
+    def test_uncompressed_precompressed_lz4_returned_verbatim(self):
+        from dcc_mcp_core import _core
+
+        precompressed = _core.lz4_compress(b"A" * 1024)
+        buf = PySharedSceneBuffer.write(precompressed, use_compression=False)
+        assert buf.compressed is False
+        assert buf.read() == precompressed
+
+    def test_corrupt_and_oversized_lz4_in_backing_buffer_raises(self):
+        from dcc_mcp_core import PySharedBuffer
+        from dcc_mcp_core import _core
+
+        payload = bytes(range(32)) * 32
+        buf = PySharedSceneBuffer.write(payload, use_compression=True)
+        assert buf.compressed is True
+
+        dj = json.loads(buf.descriptor_json())
+        backing = PySharedBuffer.open(dj["storage"]["name"], dj["storage"]["id"])
+
+        backing.write(b"not-valid-lz4")
+        with pytest.raises(RuntimeError):
+            buf.read()
+
+        bomb = _core.lz4_compress(b"\x00" * (buf.total_bytes + 4096))
+        assert len(bomb) <= dj["storage"]["capacity"]
+        backing.write(bomb)
+        with pytest.raises(RuntimeError):
+            buf.read()
+
 
 class TestPySharedSceneBufferDescriptorJson:
     """Tests for PySharedSceneBuffer.descriptor_json structure."""
