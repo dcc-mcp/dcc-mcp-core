@@ -14,44 +14,34 @@ via `blender-import-to-scene`.
 ## Architecture
 
 ```
-[Agent]
-  │
-  ├─ search_skills("asset import")
-  │   └─ returns [asset-source, blender-import-to-scene]
-  │
-  ├─ load_skill("asset-source")
-  │   └─ call("search_assets", {query: "table"})
-  │       └─ returns AssetDescriptor[]
-  │
-  ├─ load_skill("blender-import-to-scene")
-  │   └─ call("import_to_scene", {descriptor: <AssetDescriptor>, target_collection: "Furniture"})
-  │       └─ returns ImportToSceneResult
-  │
-  └─ load_skill("blender-scene")
-      └─ call("list_objects")
-          └─ verify imported nodes in scene
+[Agent] → gateway search(query="search_assets")
+        → follow next_step (load_skill / describe as needed)
+        → call(tool_slug=<returned asset search slug>, arguments={query: "table"})
+        → choose and validate an AssetDescriptor; verify the local file exists
+        → gateway search(query="import_to_scene", dcc_type="blender")
+        → follow next_step and call the returned import tool slug
+        → discover and call a Blender scene tool to verify imported nodes
 ```
+
+Gateway `search` is the advertised discovery tool. Its `kind` defaults to
+`tool`; use `kind="skill"` to search skills. Follow each result's `next_step`
+and use its instance-qualified `tool_slug`, rather than guessing a route.
+Direct per-DCC connections may use their own `search_skills` workflow.
+The static demo catalog does not validate descriptors or check that its
+example local paths exist; validate and supply accessible assets before import.
 
 ## Step-by-Step Walkthrough
 
 ### 1. Search for an asset
 
 ```
-search_skills("asset import")
-→ [asset-source, blender-import-to-scene]
+search(query="search_assets")
+→ follow the returned next_step, then call the returned tool_slug
+  with arguments={"query": "table"}
 ```
 
-Load the source skill:
-
-```
-load_skill("asset-source")
-```
-
-Call the search tool:
-
-```
-call("search_assets", {query: "table"})
-```
+Results depend on available instances and skills. The following response is
+illustrative; its local path is not guaranteed to exist.
 
 Expected result:
 
@@ -93,17 +83,13 @@ Expected result:
 ### 2. Import into Blender
 
 ```
-load_skill("blender-import-to-scene")
+search(query="import_to_scene", dcc_type="blender")
+→ follow the returned next_step, then call the returned tool_slug
+  with arguments={"descriptor": <validated AssetDescriptor>,
+                  "target_collection": "Furniture"}
 ```
 
-Call the import tool with the descriptor from step 1:
-
-```
-call("import_to_scene", {
-  descriptor: <AssetDescriptor from search>,
-  target_collection: "Furniture"
-})
-```
+Validate the descriptor and check its asset path before attempting import.
 
 Expected result:
 
@@ -123,8 +109,8 @@ Expected result:
 ### 3. Verify
 
 ```
-load_skill("blender-scene")
-call("list_objects")
+search(query="list_objects", dcc_type="blender")
+→ follow the returned next_step and call the returned tool_slug
 ```
 
 ## Demo Catalog
@@ -142,7 +128,7 @@ The `asset-source` demo catalog includes:
 ## Constraints
 
 - No Maya adapter — Blender-only demo per PIP-1832 decision
-- No new gateway architecture — uses existing `search_skills` → `load_skill` → `call` flow
+- No new gateway architecture — uses existing `search` → returned next step → `call` flow
 - No native MCP OAuth
 - `AssetDescriptor` contract lives in `dcc_mcp_core.asset_import` (#1708)
 
