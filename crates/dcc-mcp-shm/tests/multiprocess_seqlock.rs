@@ -1,10 +1,11 @@
 //! True multi-process concurrent seqlock and orphan-GC stress tests for
 //! `dcc_mcp_shm::SharedBuffer`.
 //!
-//! Writers publish a distinct READY frame before their numbered frames and a
-//! DONE frame when finished. Readers require frames from every expected
-//! writer and a minimum number of verified numbered frames, so the test can
-//! no longer pass by counting the parent's seed frame.
+//! Writers signal readiness with a dedicated file (never the overwritable
+//! shared payload) before emitting numbered frames starting at generation 1,
+//! then a DONE frame when finished. Readers require verified numbered frames
+//! from every expected writer, so neither the parent's seed frame nor a READY
+//! frame can satisfy the frame-count assertions.
 
 use std::env;
 use std::process::{Child, Command};
@@ -17,6 +18,7 @@ const NAME_ENV: &str = "DCC_MCP_SHM_NAME";
 const ID_ENV: &str = "DCC_MCP_SHM_ID";
 const WRITER_ID_ENV: &str = "DCC_MCP_SHM_WRITER_ID";
 const ITERS_ENV: &str = "DCC_MCP_SHM_ITERS";
+const READY_DIR_ENV: &str = "DCC_MCP_SHM_READY_DIR";
 const DONE_SENTINEL: &[u8] = b"__DCC_SHM_DONE__";
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -160,10 +162,13 @@ fn child_runner() {
                 .unwrap();
             let send_done = env::var("DCC_MCP_SHM_SEND_DONE").as_deref() == Ok("1");
             let buf = SharedBuffer::open(&name, &id).expect("writer open");
-            // READY frame (generation 0) lets readers confirm this writer is
-            // actually producing frames before they start counting.
-            buf.write(&encode_frame(writer_id, 0, 17))
-                .expect("writer ready");
+            // Signal readiness with a dedicated file that the shared payload
+            // cannot overwrite: the parent polls for this marker before it
+            // starts waiting for frames.
+            if let Ok(dir) = env::var(READY_DIR_ENV) {
+                let marker = std::path::Path::new(&dir).join(format!("writer-{writer_id}.ready"));
+                std::fs::write(&marker, b"1").expect("write ready marker");
+            }
             let sizes = [17usize, 512, 4096, 32768, 65500];
             for g in 1..=iters {
                 let sz = sizes[(g as usize) % sizes.len()];
@@ -208,6 +213,11 @@ fn child_runner() {
                         "non-monotonic generation: {gen_num} < {last_gen}"
                     );
                     last_gen = gen_num;
+                }
+                // Generation 0 is the parent's seed/READY frame; only numbered
+                // frames from child writers count toward the assertions.
+                if gen_num == 0 {
+                    continue;
                 }
                 seen_writers.insert(writer_id);
                 verified += 1;
@@ -268,6 +278,7 @@ fn writer_cmd(
     writer_id: u32,
     iters: u64,
     send_done: bool,
+    ready_dir: &std::path::Path,
 ) -> Command {
     let mut cmd = Command::new(exe);
     cmd.args(["--exact", "child_runner", "--nocapture"])
@@ -276,30 +287,47 @@ fn writer_cmd(
         .env(ID_ENV, id)
         .env(WRITER_ID_ENV, writer_id.to_string())
         .env(ITERS_ENV, iters.to_string())
-        .env("DCC_MCP_SHM_SEND_DONE", if send_done { "1" } else { "0" });
+        .env("DCC_MCP_SHM_SEND_DONE", if send_done { "1" } else { "0" })
+        .env(READY_DIR_ENV, ready_dir);
     cmd
 }
 
-/// Wait until the first writer frame (gen 0, READY) from each expected writer
-/// is visible, so readers cannot count only the parent's seed frame.
-fn wait_for_writer_ready(buf: &SharedBuffer, expected_writers: &[u32]) {
+/// A unique temporary directory for per-writer readiness markers. Removed on
+/// drop so parallel tests cannot collide or leave files behind.
+struct ReadyDir(std::path::PathBuf);
+impl ReadyDir {
+    fn new(test: &str) -> Self {
+        let path =
+            env::temp_dir().join(format!("dcc-mcp-shm-ready-{}-{}", test, std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create ready dir");
+        Self(path)
+    }
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for ReadyDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Wait until every expected writer has created its dedicated readiness file.
+/// Unlike the shared payload, these markers cannot be overwritten by later
+/// frames, so readiness cannot be missed or satisfied by a seed frame.
+fn wait_for_writer_ready(ready_dir: &std::path::Path, expected_writers: &[u32]) {
     let deadline = Instant::now() + TEST_TIMEOUT;
-    let mut seen = std::collections::HashSet::new();
     while Instant::now() < deadline {
-        if let Ok(data) = buf.read()
-            && let Ok((writer, _gen)) = verify_frame(&data)
-        {
-            seen.insert(writer);
-            if expected_writers.iter().all(|w| seen.contains(w)) {
-                return;
-            }
+        let all_ready = expected_writers
+            .iter()
+            .all(|w| ready_dir.join(format!("writer-{w}.ready")).exists());
+        if all_ready {
+            return;
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    panic!(
-        "writers {:?} never published a READY frame",
-        expected_writers
-    );
+    panic!("writers {expected_writers:?} never created READY markers");
 }
 
 #[test]
@@ -308,6 +336,7 @@ fn test_multiprocess_single_writer_three_readers_zero_torn_reads() {
     let exe = env::current_exe().unwrap();
     let name = buf.name();
     let deadline = Instant::now() + TEST_TIMEOUT;
+    let ready = ReadyDir::new("single-writer");
 
     // The guard owns every child from spawn until the end of the test, so an
     // early assertion failure or timeout still kills/reaps all of them.
@@ -317,10 +346,10 @@ fn test_multiprocess_single_writer_three_readers_zero_torn_reads() {
         let cmd = reader_cmd(&exe, &name, &buf.id, true, 10, "1");
         guard.spawn(label, cmd);
     }
-    let cmd = writer_cmd(&exe, &name, &buf.id, 1, 1500, true);
+    let cmd = writer_cmd(&exe, &name, &buf.id, 1, 1500, true, ready.path());
     guard.spawn("writer", cmd);
 
-    wait_for_writer_ready(&buf, &[1]);
+    wait_for_writer_ready(ready.path(), &[1]);
 
     let w_out = guard.wait_bounded("writer", deadline);
     assert!(
@@ -347,6 +376,7 @@ fn test_multiprocess_two_writers_two_readers_contention() {
     let exe = env::current_exe().unwrap();
     let name = buf.name();
     let deadline = Instant::now() + TEST_TIMEOUT;
+    let ready = ReadyDir::new("two-writers");
 
     let mut guard = ChildGuard::new();
     for idx in 0..2 {
@@ -356,11 +386,11 @@ fn test_multiprocess_two_writers_two_readers_contention() {
     }
     for wid in 1u32..=2 {
         let label = format!("writer {wid}");
-        let cmd = writer_cmd(&exe, &name, &buf.id, wid, 500, false);
+        let cmd = writer_cmd(&exe, &name, &buf.id, wid, 500, false, ready.path());
         guard.spawn(label, cmd);
     }
 
-    wait_for_writer_ready(&buf, &[1, 2]);
+    wait_for_writer_ready(ready.path(), &[1, 2]);
 
     for wid in 1u32..=2 {
         let label = format!("writer {wid}");

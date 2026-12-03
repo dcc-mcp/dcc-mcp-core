@@ -121,6 +121,16 @@ fn segment_name(id: &str) -> String {
     }
 }
 
+/// Normalize an externally supplied segment name to the bare form used for
+/// sentinel paths. ipckit treats `/ds_x` and `ds_x` as the same POSIX name, but
+/// `PathBuf::join` would interpret a leading `/` as absolute and write the
+/// sentinel outside our fixed directory. Callers hand us `SharedBuffer::name()`
+/// (bare), but accept the slash-prefixed form defensively.
+#[cfg(unix)]
+fn normalize_segment_name(name: &str) -> &str {
+    name.strip_prefix('/').unwrap_or(name)
+}
+
 /// Generate a short random id suitable for use as a segment name component.
 ///
 /// Returns the first 16 hex characters of a UUID v4 (64 bits of randomness),
@@ -265,32 +275,39 @@ fn acquire_write_seq(header: &RegionHeader, deadline: Instant) -> ShmResult<u64>
 /// stays ODD: publishing an even value here would expose a "stable" snapshot
 /// whose payload belongs to the dead writer, which a concurrent reader could
 /// observe before the recovering writer finishes its own commit.
-fn recover_stale_writer(header: &RegionHeader, odd_seq: u64) -> Option<u64> {
-    debug_assert!(odd_seq & 1 == 1);
+fn recover_stale_writer(header: &RegionHeader, observed_seq: u64) -> Option<u64> {
+    debug_assert!(observed_seq & 1 == 1);
     let writer_pid = header.writer_pid.load(Ordering::Acquire);
     // `0` means no writer was recorded (legacy/initial state).
     if writer_pid == 0 || is_pid_alive(writer_pid) {
         return None;
     }
-    // Take over the slot by replacing the dead writer PID. `seq` stays odd, so
-    // readers keep waiting; CAS ensures only one process can take ownership.
+    // Claim the slot with a CAS on `seq` itself, not just on `writer_pid`.
+    // Requiring the seq to still equal the odd value we observed means this
+    // recovery cannot succeed after another writer advanced the generation —
+    // that would otherwise let a stale observation commit an older seq.
+    //
+    // We publish `observed_seq + 2` (the next odd value). `seq` stays odd, so
+    // readers keep waiting; the caller will commit `base + 2` which equals
+    // `observed_seq + 3`, strictly greater than any seq we replaced.
+    let claimed = observed_seq.wrapping_add(2);
+    if header
+        .seq
+        .compare_exchange(observed_seq, claimed, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return None;
+    }
+    // We now own the slot at `claimed`; record ourselves before any relaxed
+    // stores (fence pairs with the reader's acquire fence on final even seq).
+    fence(Ordering::Release);
     header
         .writer_pid
-        .compare_exchange(
-            writer_pid,
-            std::process::id(),
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        )
-        .ok()?;
-    // Match the successful-acquire path: fence before any relaxed payload or
-    // metadata stores so they cannot be reordered ahead of taking the lock.
-    fence(Ordering::Release);
-    // Clear stale metadata while the lock is still held (odd seq).
+        .store(std::process::id(), Ordering::Relaxed);
     header.data_len.store(0, Ordering::Relaxed);
     header.flags.store(0, Ordering::Relaxed);
-    // Caller commits `base_seq + 2` (== odd_seq + 1) after writing new data.
-    Some(odd_seq.wrapping_sub(1))
+    // Caller commits `base + 2` == `claimed + 1` == `observed_seq + 3`.
+    Some(claimed.wrapping_sub(1))
 }
 
 #[cfg(unix)]
@@ -320,6 +337,7 @@ fn is_pid_alive(pid: u32) -> bool {
         fn GetLastError() -> u32;
     }
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
     const WAIT_OBJECT_0: u32 = 0;
 
     if pid == 0 || pid == u32::MAX {
@@ -327,16 +345,19 @@ fn is_pid_alive(pid: u32) -> bool {
     }
     // SAFETY: every handle is checked before use and closed on all paths.
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        // `SYNCHRONIZE` is required for the handle to be waitable; without it
+        // WaitForSingleObject returns WAIT_FAILED even for a live process,
+        // which would make a dead writer look alive and block recovery.
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
         if handle == 0 {
             return !open_process_failure_means_dead(GetLastError());
         }
-        // A zero-timeout wait signals (WAIT_OBJECT_0) iff the process has
-        // exited. Unlike GetExitCodeProcess this is not fooled by a real exit
-        // code of 259 (STILL_ACTIVE).
-        let signaled = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        // WAIT_OBJECT_0 -> exited; WAIT_TIMEOUT -> still running. Any other
+        // result (e.g. WAIT_FAILED) is indeterminate: stay conservative and
+        // treat the writer as alive rather than risk a false takeover.
+        let wait = WaitForSingleObject(handle, 0);
         CloseHandle(handle);
-        !signaled
+        wait != WAIT_OBJECT_0
     }
 }
 
@@ -383,30 +404,28 @@ fn sentinel_lock_path(seg_name: &str) -> std::path::PathBuf {
     sentinel_dir().join(format!("{seg_name}.lock"))
 }
 
-/// Acquire the sentinel lock file, optionally in exclusive mode.
+/// Acquire the sentinel lock file with the given `flock` operation.
 ///
-/// Creation uses `exclusive = true` so it cannot race a GC unlink; the handle
-/// then downgrades to a shared lock for its lifetime. `open` uses a shared
-/// lock (GC takes `LOCK_EX | LOCK_NB` and skips in-use segments).
+/// `LOCK_EX | LOCK_NB` is used by creation: failing it means a live buffer
+/// already holds a shared lock, so a duplicate create can return
+/// `AlreadyExists` instead of blocking forever. `LOCK_SH` is used by `open`
+/// (brief blocking is fine while GC holds the exclusive lock).
+///
+/// After every acquisition the locked descriptor's inode is verified against
+/// the path: a racing GC may have unlinked the file between `open` and `flock`,
+/// and locking that stale inode must not authorize unlinking a replacement.
 #[cfg(unix)]
 fn acquire_sentinel_lock(
     seg_name: &str,
-    exclusive: bool,
+    operation: i32,
 ) -> (Option<std::fs::File>, Option<std::path::PathBuf>) {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
 
-    let dir = sentinel_dir();
-    if std::fs::create_dir_all(&dir).is_err() {
+    if std::fs::create_dir_all(sentinel_dir()).is_err() {
         return (None, None);
     }
     let path = sentinel_lock_path(seg_name);
-    let operation = if exclusive {
-        libc::LOCK_EX
-    } else {
-        libc::LOCK_SH
-    };
-
     for _ in 0..4 {
         let file = match std::fs::OpenOptions::new()
             .create(true)
@@ -431,8 +450,7 @@ fn acquire_sentinel_lock(
             return (None, None);
         }
 
-        // Verify the file we locked was not unlinked by a racing GC pass before
-        // `flock` completed.
+        // Confirm the locked inode still matches the path (see function docs).
         if let (Ok(fd_meta), Ok(path_meta)) = (file.metadata(), std::fs::metadata(&path))
             && fd_meta.dev() == path_meta.dev()
             && fd_meta.ino() == path_meta.ino()
@@ -440,7 +458,6 @@ fn acquire_sentinel_lock(
             return (Some(file), Some(path));
         }
     }
-
     (None, None)
 }
 
@@ -571,13 +588,12 @@ impl SharedBuffer {
         // window where the mapping exists with magic == 0 and no lock.
         #[cfg(unix)]
         let (sentinel_lock, sentinel_path) = {
-            let acquired = acquire_sentinel_lock(&seg_name, true);
+            // Non-blocking exclusive acquisition: a live buffer of the same
+            // name holds LOCK_SH, so a duplicate create fails fast with
+            // AlreadyExists instead of waiting forever behind a live segment.
+            let acquired = acquire_sentinel_lock(&seg_name, libc::LOCK_EX | libc::LOCK_NB);
             if acquired.0.is_none() {
-                // Without the sentinel, GC has no way to tell this live segment
-                // from an orphan. Fail closed instead of exposing an unsafe buffer.
-                return Err(ShmError::Internal(
-                    "unable to acquire shared-memory sentinel lock".into(),
-                ));
+                return Err(ShmError::AlreadyExists { name: id.clone() });
             }
             acquired
         };
@@ -593,13 +609,24 @@ impl SharedBuffer {
                     // Only "already exists" can correspond to a live/orphan
                     // segment that GC must still be able to discover via the
                     // sentinel. On every other failure no segment was created,
-                    // so remove the sentinel we added to avoid leaking an
-                    // ownerless `.lock` file forever.
+                    // so remove the sentinel while we STILL hold its exclusive
+                    // lock, verifying the inode first so a waiting creator
+                    // cannot attach to a replaced file.
                     if let (Some(file), Some(path)) = (sentinel_lock, sentinel_path) {
-                        drop(file);
                         if !already_exists {
-                            let _ = std::fs::remove_file(path);
+                            use std::os::unix::fs::MetadataExt;
+                            let same_inode = file
+                                .metadata()
+                                .ok()
+                                .zip(std::fs::metadata(&path).ok())
+                                .map(|(fd, at)| fd.dev() == at.dev() && fd.ino() == at.ino())
+                                .unwrap_or(false);
+                            if same_inode {
+                                let _ = std::fs::remove_file(&path);
+                            }
                         }
+                        // Dropping the file releases the lock last.
+                        drop(file);
                     }
                 }
                 return Err(if already_exists {
@@ -676,12 +703,16 @@ impl SharedBuffer {
     pub fn open(name: impl AsRef<str>, id: impl Into<String>) -> ShmResult<Self> {
         let name = name.as_ref().to_string();
         let id = id.into();
+        // Use the bare name for the sentinel path so a leading `/` cannot
+        // escape the fixed sentinel directory (POSIX name normalization).
+        #[cfg(unix)]
+        let sentinel_name = normalize_segment_name(&name);
 
         // Acquire the shared sentinel BEFORE mapping/validating so GC cannot
         // unlink the segment between a successful open and lock registration.
         #[cfg(unix)]
         let (sentinel_lock, sentinel_path) = {
-            let acquired = acquire_sentinel_lock(&name, false);
+            let acquired = acquire_sentinel_lock(sentinel_name, libc::LOCK_SH);
             if acquired.0.is_none() {
                 return Err(ShmError::Internal(
                     "unable to acquire shared-memory sentinel lock".into(),
@@ -726,7 +757,13 @@ impl SharedBuffer {
 
         let capacity = usize::try_from(header.capacity)
             .map_err(|_| ShmError::Internal("header capacity overflows usize".into()))?;
-        if capacity == 0 || HEADER_SIZE.saturating_add(capacity) > total {
+        // Payload accessors round the logical length up to a whole 8-byte
+        // word, so the mapping must hold the padded payload, not just
+        // `HEADER_SIZE + capacity`.
+        let padded = capacity
+            .checked_add(7)
+            .and_then(|n| HEADER_SIZE.checked_add(n & !7));
+        if capacity == 0 || padded.is_none_or(|needed| needed > total) {
             return Err(ShmError::Internal(
                 "invalid capacity in SharedBuffer header".into(),
             ));
@@ -1098,28 +1135,40 @@ enum SentinelProbe {
 /// the original had already gone.
 #[cfg(unix)]
 fn probe_sentinel_lock(seg_name: &str) -> SentinelProbe {
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
 
     let path = sentinel_lock_path(seg_name);
     let created = !path.exists();
-    let file = match std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path)
-    {
-        Ok(f) => f,
-        Err(_) => return SentinelProbe::InUse,
-    };
+    // Retry a few times: a racing GC may replace the sentinel file between our
+    // open and flock, in which case the inode check below fails and we re-open.
+    for _ in 0..4 {
+        let file = match std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(f) => f,
+            Err(_) => return SentinelProbe::InUse,
+        };
 
-    // SAFETY: `file` holds a valid open file descriptor.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        SentinelProbe::Acquired(file, path, created)
-    } else {
-        SentinelProbe::InUse
+        // SAFETY: `file` holds a valid open file descriptor.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            return SentinelProbe::InUse;
+        }
+        // Verify the descriptor we locked is still the file at `path`. Without
+        // this, GC could hold a stale inode and unlink a replacement segment.
+        if let (Ok(fd_meta), Ok(path_meta)) = (file.metadata(), std::fs::metadata(&path))
+            && fd_meta.dev() == path_meta.dev()
+            && fd_meta.ino() == path_meta.ino()
+        {
+            return SentinelProbe::Acquired(file, path, created);
+        }
     }
+    SentinelProbe::InUse
 }
 
 // ── Orphan GC ───────────────────────────────────────────────────────────────
@@ -1214,7 +1263,13 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
 
     let shm = match SharedMemory::open(fname) {
         Ok(s) => s,
-        Err(_) => return false,
+        Err(_) => {
+            // No segment exists but we hold the exclusive sentinel: it is a
+            // stale `.lock` and must be reclaimed even if a previous GC created
+            // it (otherwise it stays forever because open never succeeds).
+            guard.remove_on_drop = true;
+            return false;
+        }
     };
 
     // SAFETY: `header_ref` validates `shm.size() >= HEADER_SIZE` and alignment.

@@ -9,8 +9,10 @@ no longer make a test pass without observing real writer output.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zlib
@@ -36,7 +38,10 @@ def frame(wid, g, sz):
     return body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
 
 buf = PySharedBuffer.open(name, buf_id)
-buf.write(frame(writer_id, 0, 17))  # READY frame
+ready_dir = os.environ.get("SHM_READY_DIR")
+if ready_dir:
+    with open(os.path.join(ready_dir, "writer-%d.ready" % writer_id), "wb") as fh:
+        fh.write(b"1")
 sizes = [17, 512, 4096, 32768, 65000]
 for g in range(1, iters + 1):
     buf.write(frame(writer_id, g, sizes[g % len(sizes)]))
@@ -81,6 +86,8 @@ while time.monotonic() < deadline:
     if check_monotonic:
         assert gen_num >= last_gen, f"non-monotonic gen: {gen_num} < {last_gen}"
         last_gen = gen_num
+    if gen_num == 0:
+        continue  # seed/READY frame; only numbered frames count
     seen_writers.add(writer_id)
     verified += 1
     if verified >= min_reads and expected_writers <= seen_writers:
@@ -128,78 +135,76 @@ def _finish(procs: list[tuple[str, subprocess.Popen[bytes]]]) -> None:
                 proc.communicate()
 
 
-def _wait_writer_ready(buf: PySharedBuffer, expected_writers: set[int], timeout: float = 30.0) -> None:
-    import struct
-
+def _wait_writer_ready(ready_dir: str, expected_writers: set[int], timeout: float = 30.0) -> None:
+    """Wait for per-writer READY files; these cannot be overwritten by frames."""
     deadline = time.monotonic() + timeout
-    seen: set[int] = set()
     while time.monotonic() < deadline:
-        raw = buf.read()
-        if len(raw) >= 20:
-            wid, _gen, _sz = struct.unpack("<IQI", raw[:16])
-            seen.add(wid)
-            if expected_writers <= seen:
-                return
+        if all((Path(ready_dir) / f"writer-{wid}.ready").exists() for wid in expected_writers):
+            return
         time.sleep(0.002)
-    raise AssertionError(f"writers {expected_writers - seen} never published a READY frame")
+    raise AssertionError(f"writers {expected_writers} never created READY markers")
 
 
 def test_multiprocess_single_writer_two_readers_zero_torn_reads() -> None:
     buf = PySharedBuffer.create(capacity=64 * 1024)
 
-    base_env = os.environ.copy()
-    base_env["SHM_NAME"] = buf.name()
-    base_env["SHM_ID"] = buf.id
+    with tempfile.TemporaryDirectory(prefix="dcc-mcp-shm-ready-") as ready_dir:
+        base_env = os.environ.copy()
+        base_env["SHM_NAME"] = buf.name()
+        base_env["SHM_ID"] = buf.id
+        base_env["SHM_READY_DIR"] = ready_dir
 
-    readers = []
-    for _ in range(2):
-        r_env = base_env.copy()
-        r_env["SHM_MONOTONIC"] = "1"
-        r_env["SHM_MIN_READS"] = "5"
-        r_env["SHM_EXPECTED_WRITERS"] = "1"
-        readers.append(("reader", _spawn(r_env, _READER_CODE)))
+        readers = []
+        for _ in range(2):
+            r_env = base_env.copy()
+            r_env["SHM_MONOTONIC"] = "1"
+            r_env["SHM_MIN_READS"] = "5"
+            r_env["SHM_EXPECTED_WRITERS"] = "1"
+            readers.append(("reader", _spawn(r_env, _READER_CODE)))
 
-    w_env = base_env.copy()
-    w_env["SHM_WRITER_ID"] = "1"
-    w_env["SHM_ITERS"] = "300"
-    w_env["SHM_SEND_DONE"] = "1"
-    writer = _spawn(w_env, _WRITER_CODE)
+        w_env = base_env.copy()
+        w_env["SHM_WRITER_ID"] = "1"
+        w_env["SHM_ITERS"] = "300"
+        w_env["SHM_SEND_DONE"] = "1"
+        writer = _spawn(w_env, _WRITER_CODE)
 
-    _wait_writer_ready(buf, {1})
+        _wait_writer_ready(ready_dir, {1})
 
-    _finish([("writer", writer), *readers])
+        _finish([("writer", writer), *readers])
 
 
 def test_multiprocess_two_writers_two_readers_contention() -> None:
     buf = PySharedBuffer.create(capacity=64 * 1024)
 
-    base_env = os.environ.copy()
-    base_env["SHM_NAME"] = buf.name()
-    base_env["SHM_ID"] = buf.id
+    with tempfile.TemporaryDirectory(prefix="dcc-mcp-shm-ready-") as ready_dir:
+        base_env = os.environ.copy()
+        base_env["SHM_NAME"] = buf.name()
+        base_env["SHM_ID"] = buf.id
+        base_env["SHM_READY_DIR"] = ready_dir
 
-    readers = []
-    for _ in range(2):
-        r_env = base_env.copy()
-        r_env["SHM_MONOTONIC"] = "0"
-        r_env["SHM_MIN_READS"] = "5"
-        r_env["SHM_EXPECTED_WRITERS"] = "1,2"
-        readers.append(("reader", _spawn(r_env, _READER_CODE)))
+        readers = []
+        for _ in range(2):
+            r_env = base_env.copy()
+            r_env["SHM_MONOTONIC"] = "0"
+            r_env["SHM_MIN_READS"] = "5"
+            r_env["SHM_EXPECTED_WRITERS"] = "1,2"
+            readers.append(("reader", _spawn(r_env, _READER_CODE)))
 
-    writers = []
-    for wid in (1, 2):
-        w_env = base_env.copy()
-        w_env["SHM_WRITER_ID"] = str(wid)
-        w_env["SHM_ITERS"] = "200"
-        w_env["SHM_SEND_DONE"] = "0"
-        writers.append((f"writer {wid}", _spawn(w_env, _WRITER_CODE)))
+        writers = []
+        for wid in (1, 2):
+            w_env = base_env.copy()
+            w_env["SHM_WRITER_ID"] = str(wid)
+            w_env["SHM_ITERS"] = "200"
+            w_env["SHM_SEND_DONE"] = "0"
+            writers.append((f"writer {wid}", _spawn(w_env, _WRITER_CODE)))
 
-    _wait_writer_ready(buf, {1, 2})
+        _wait_writer_ready(ready_dir, {1, 2})
 
-    _finish(writers)
+        _finish(writers)
 
-    buf.write(b"__PY_SHM_DONE__")
+        buf.write(b"__PY_SHM_DONE__")
 
-    _finish(readers)
+        _finish(readers)
 
 
 def test_python_threads_concurrent_shared_and_scene_buffers() -> None:

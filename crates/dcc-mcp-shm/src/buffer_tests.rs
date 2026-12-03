@@ -317,13 +317,16 @@ mod test_seqlock {
             header.seq.store(3, Ordering::Release);
             header.writer_pid.store(u32::MAX, Ordering::Release);
         }
-        // A new write must recover the slot and publish a fresh even seq.
+        // A new write must recover the slot and publish an even seq strictly
+        // greater than the dead writer's odd seq (no generation rollback).
         buf.write(b"after").unwrap();
         assert_eq!(buf.read().unwrap(), b"after");
         {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
-            assert_eq!(header.seq.load(Ordering::Acquire) & 1, 0);
+            let seq = header.seq.load(Ordering::Acquire);
+            assert_eq!(seq & 1, 0);
+            assert!(seq > 3, "recovery must not rewind seq: got {seq}");
             assert_eq!(header.writer_pid.load(Ordering::Acquire), 0);
         }
     }
