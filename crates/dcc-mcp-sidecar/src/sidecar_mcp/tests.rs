@@ -15,6 +15,76 @@ use tokio::sync::oneshot;
 
 use super::*;
 
+/// Host-RPC client that returns a scripted envelope instead of a transport
+/// error, so tests can pin how `tools/call` wraps both success and failure
+/// tool envelopes without depending on a live DCC.
+struct ScriptedHostRpcClient {
+    envelope: Value,
+}
+
+#[async_trait::async_trait]
+impl HostRpcClient for ScriptedHostRpcClient {
+    fn uri_scheme(&self) -> &'static str {
+        "scripted"
+    }
+
+    async fn connect(
+        &mut self,
+        _endpoint: &str,
+        _timeout: Duration,
+    ) -> Result<(), dcc_mcp_host_rpc::HostRpcError> {
+        Ok(())
+    }
+
+    async fn call(
+        &self,
+        _action: &str,
+        _args: Value,
+        _request_id: &str,
+    ) -> Result<Value, dcc_mcp_host_rpc::HostRpcError> {
+        Ok(self.envelope.clone())
+    }
+
+    fn is_alive(&self) -> bool {
+        true
+    }
+
+    async fn close(&self) {}
+}
+
+/// Assert that a JSON-RPC `tools/call` result is a compliant MCP
+/// `CallToolResult`: `content` text, a structured payload, and the expected
+/// `isError` flag.
+fn assert_call_tool_result(result: &Value, expected_envelope: &Value, expected_is_error: bool) {
+    let expected_text = expected_envelope.to_string();
+    assert_eq!(
+        result["content"],
+        json!([{"type": "text", "text": expected_text}]),
+        "content must carry the tool envelope as text: {result}"
+    );
+    assert_eq!(
+        result["structuredContent"], *expected_envelope,
+        "structuredContent must preserve the original payload: {result}"
+    );
+    assert_eq!(result["isError"], expected_is_error, "{result}");
+}
+
+/// Validate a wrapped `CallToolResult` and return the preserved tool
+/// envelope for further domain-specific assertions.
+fn wrapped_envelope(result: &Value) -> Value {
+    let envelope = result["structuredContent"].clone();
+    assert!(
+        envelope.is_object(),
+        "structuredContent must carry the tool envelope: {result}"
+    );
+    assert_call_tool_result(
+        result,
+        &envelope,
+        envelope.get("success").and_then(Value::as_bool) == Some(false),
+    );
+    envelope
+}
+
 #[test]
 fn configured_persistence_is_unavailable_in_dispatch_only_sidecar() {
     let health = sidecar_job_persistence_health(true);
@@ -186,7 +256,8 @@ async fn qtserver_sidecar_skips_late_responses_and_returns_the_fast_call_result(
         fast.get("error").is_none(),
         "fast call must receive its own result, got error: {fast}"
     );
-    assert_eq!(fast["result"]["marker"], "BRAVO", "{fast}");
+    let payload = wrapped_envelope(&fast["result"]);
+    assert_eq!(payload["marker"], "BRAVO", "{fast}");
 
     fake_host.await.expect("fake Qt host task");
     sidecar.shutdown().await;
@@ -454,6 +525,84 @@ async fn ping_echoes_empty_result() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_call_wraps_successful_host_rpc_envelope_as_call_tool_result() {
+    let envelope = json!({
+        "success": true,
+        "message": "ok",
+        "output": {"value": 42},
+        "request_id": "sidecar-success",
+    });
+    let state = SidecarMcpState::new(
+        Box::new(ScriptedHostRpcClient {
+            envelope: envelope.clone(),
+        }),
+        "test",
+    );
+    let handle = spawn_listener(state, "127.0.0.1", 0).await.expect("spawn");
+
+    let body: Value = post_mcp(
+        &handle.mcp_url,
+        json!({
+            "jsonrpc": "2.0", "id": "sidecar-success",
+            "method": "tools/call",
+            "params": {
+                "name": "maya_scripting__execute_python",
+                "arguments": {"code": "1 + 1"}
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .expect("parse JSON");
+
+    assert_eq!(body["id"], "sidecar-success");
+    assert!(body.get("error").is_none(), "no JSON-RPC error: {body}");
+    assert_call_tool_result(&body["result"], &envelope, false);
+    handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_call_wraps_failed_host_rpc_envelope_as_call_tool_result() {
+    // A DCC-side tool failure is a successful host-RPC round-trip whose
+    // envelope has `success: false`. It must stay a JSON-RPC `result` and
+    // be flagged via `isError`, not turned into a JSON-RPC `error`.
+    let envelope = json!({
+        "success": false,
+        "message": "tool rejected the arguments",
+        "error": "invalid_arguments",
+    });
+    let state = SidecarMcpState::new(
+        Box::new(ScriptedHostRpcClient {
+            envelope: envelope.clone(),
+        }),
+        "test",
+    );
+    let handle = spawn_listener(state, "127.0.0.1", 0).await.expect("spawn");
+
+    let body: Value = post_mcp(
+        &handle.mcp_url,
+        json!({
+            "jsonrpc": "2.0", "id": "sidecar-failure",
+            "method": "tools/call",
+            "params": {
+                "name": "maya_scripting__execute_python",
+                "arguments": {"code": "invalid"}
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .expect("parse JSON");
+
+    assert_eq!(body["id"], "sidecar-failure");
+    assert!(body.get("error").is_none(), "no JSON-RPC error: {body}");
+    assert_call_tool_result(&body["result"], &envelope, true);
+    handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tools_call_routes_through_host_rpc_client() {
     // StubHostRpcClient::call always returns transport("stub client")
     // and records the action slug - so we can assert the listener
@@ -545,13 +694,14 @@ async fn feedback_tool_forwards_through_gateway_without_host_rpc() {
         .await
         .expect("parse feedback response");
 
-        assert_eq!(body["result"]["success"], true, "{body}");
+        let payload = wrapped_envelope(&body["result"]);
+        assert_eq!(payload["success"], true, "{body}");
         assert_eq!(
-            body["result"]["context"]["feedback_id"],
+            payload["context"]["feedback_id"],
             "11111111-1111-4111-8111-111111111111"
         );
         assert_eq!(
-            body["result"]["context"]["event_resource_uri"],
+            payload["context"]["event_resource_uri"],
             "resources://gateway/events"
         );
         let reports = gateway.received.lock().expect("feedback capture");
@@ -593,9 +743,10 @@ async fn feedback_tool_fails_closed_when_gateway_is_not_configured() {
     .await
     .expect("parse feedback response");
 
-    assert_eq!(body["result"]["success"], false, "{body}");
+    let payload = wrapped_envelope(&body["result"]);
+    assert_eq!(payload["success"], false, "{body}");
     assert_eq!(
-        body["result"]["error"], "gateway_feedback_unavailable",
+        payload["error"], "gateway_feedback_unavailable",
         "the feedback tool must not fall through to the host RPC stub: {body}"
     );
     handle.shutdown().await;
@@ -634,8 +785,9 @@ async fn feedback_tool_rejects_a_stale_gateway_response() {
     .await
     .expect("parse feedback response");
 
-    assert_eq!(body["result"]["success"], false, "{body}");
-    assert_eq!(body["result"]["error"], "transport_desync");
+    let payload = wrapped_envelope(&body["result"]);
+    assert_eq!(payload["success"], false, "{body}");
+    assert_eq!(payload["error"], "transport_desync");
     handle.shutdown().await;
 }
 
@@ -672,8 +824,9 @@ async fn feedback_tool_rejects_an_invalid_gateway_receipt() {
     .await
     .expect("parse feedback response");
 
-    assert_eq!(body["result"]["success"], false, "{body}");
-    assert_eq!(body["result"]["error"], "gateway_feedback_invalid_receipt");
+    let payload = wrapped_envelope(&body["result"]);
+    assert_eq!(payload["success"], false, "{body}");
+    assert_eq!(payload["error"], "gateway_feedback_invalid_receipt");
     handle.shutdown().await;
 }
 
@@ -710,10 +863,11 @@ async fn feedback_tool_surfaces_a_correlated_gateway_rejection() {
     .await
     .expect("parse feedback response");
 
-    assert_eq!(body["result"]["success"], false, "{body}");
-    assert_eq!(body["result"]["error"], "gateway_feedback_rejected");
-    assert_eq!(body["result"]["message"], "intent must not be empty");
-    assert_eq!(body["result"]["context"]["status_code"], 400);
+    let payload = wrapped_envelope(&body["result"]);
+    assert_eq!(payload["success"], false, "{body}");
+    assert_eq!(payload["error"], "gateway_feedback_rejected");
+    assert_eq!(payload["message"], "intent must not be empty");
+    assert_eq!(payload["context"]["status_code"], 400);
     handle.shutdown().await;
 }
 

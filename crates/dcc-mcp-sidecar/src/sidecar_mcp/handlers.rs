@@ -194,7 +194,7 @@ async fn handle_tools_call(
         };
         return json!({
             "jsonrpc": "2.0", "id": id,
-            "result": payload
+            "result": wrap_call_tool_result(payload)
         });
     }
 
@@ -213,10 +213,34 @@ async fn handle_tools_call(
     match result {
         Ok(payload) => json!({
             "jsonrpc": "2.0", "id": id,
-            "result": payload
+            "result": wrap_call_tool_result(payload)
         }),
         Err(err) => host_rpc_error_to_jsonrpc(id, err),
     }
+}
+
+/// Wrap a raw tool envelope into a compliant MCP `CallToolResult`.
+///
+/// Both the host-RPC dispatcher and the feedback forwarder return the
+/// DCC's bare tool envelope (`success`, `message`, `output`, ...). MCP
+/// clients that talk to the sidecar directly — notably `dccmcp`'s local
+/// route — decode `tools/call` results into `CallToolResult` and reject
+/// a bare envelope for a missing `content` field. The in-process server
+/// already returns the wrapped shape; this brings the sidecar in line.
+///
+/// The original envelope is preserved verbatim in `structuredContent`
+/// and as the JSON text of `content[0]`, so structured consumers lose
+/// nothing. `isError` mirrors the envelope's `success: false` heuristic
+/// used by the in-process server; transport-level failures stay as
+/// JSON-RPC errors (see [`host_rpc_error_to_jsonrpc`]) and are untouched.
+fn wrap_call_tool_result(payload: Value) -> Value {
+    let is_error = payload.get("success").and_then(Value::as_bool) == Some(false);
+    let text = payload.to_string();
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": payload,
+        "isError": is_error,
+    })
 }
 
 fn host_rpc_error_to_jsonrpc(id: Value, err: HostRpcError) -> Value {

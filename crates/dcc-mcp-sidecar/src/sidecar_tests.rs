@@ -976,8 +976,13 @@ async fn commandport_sidecar_dispatches_tools_call_to_fake_server() {
 
     assert_eq!(body["jsonrpc"], "2.0");
     assert_eq!(body["id"], "sidecar-call-1");
-    assert_eq!(body["result"]["success"], true);
-    assert_eq!(body["result"]["object_name"], "pSphere1");
+    // tools/call results are MCP CallToolResult envelopes: the raw tool
+    // payload lives in structuredContent / content[0].text.
+    let payload = &body["result"]["structuredContent"];
+    assert_eq!(body["result"]["isError"], false);
+    assert!(body["result"]["content"][0]["text"].is_string());
+    assert_eq!(payload["success"], true);
+    assert_eq!(payload["object_name"], "pSphere1");
 
     let call_line = tokio::time::timeout(Duration::from_secs(2), call_line_rx)
         .await

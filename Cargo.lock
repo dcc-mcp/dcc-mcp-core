@@ -1831,6 +1831,7 @@ name = "dcc-mcp-sidecar"
 version = "0.22.2"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "clap",
  "dcc-mcp-gateway",
