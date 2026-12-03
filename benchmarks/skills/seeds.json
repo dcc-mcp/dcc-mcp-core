@@ -2120,7 +2120,7 @@
     },
     {
       "name": "maya-pipeline",
-      "description": "Domain skill — Maya asset pipeline orchestration: set up project directory structures, export scenes to USD, and coordinate multi-step DCC workflows. Use when initialising a Maya project or exporting assets for a downstream pipeline. Not for raw geometry editing — use maya-geometry for that. Not for low-level USD file inspection — use usd-tools for that.",
+      "description": "Example skill — demonstrates Maya pipeline skill layout with project directory setup and a simulated USD export. Use as an authoring reference; the example does not export a Maya scene or validate USD output.",
       "license": "MIT",
       "compatibility": "Maya 2022+, Python 3.7+, requires usd-tools and maya-geometry skills",
       "allowed-tools": [
