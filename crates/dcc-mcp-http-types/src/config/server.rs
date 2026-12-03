@@ -87,14 +87,15 @@ mod tests {
 /// + `tokio::join!` layer — never gets its turn.
 ///
 /// `ServerSpawnMode::Dedicated` avoids the failure mode entirely by running
-/// each HTTP listener on its own OS thread that owns a `current_thread`
-/// Tokio runtime. That thread is scheduled by the OS, not by a shared
-/// worker pool, and cannot be starved by a hanging block_on elsewhere.
+/// each HTTP listener on its own OS thread that owns a bounded `multi_thread`
+/// Tokio runtime (2–4 worker threads). That runtime is scheduled by the OS, not
+/// by a shared caller worker pool, and cannot be starved by a hanging
+/// `block_on` elsewhere or by a single slow request handler.
 ///
 /// | Mode | When to use | Behaviour |
 /// |------|-------------|-----------|
 /// | `Ambient`   | Standalone binary (`dcc-mcp-server`, library tests) | Spawns `axum::serve` onto the caller's Tokio runtime via `tokio::spawn`. |
-/// | `Dedicated` | Python bindings (`PyMcpHttpServer`) / embedded DCC hosts | Each listener gets its own OS thread + `current_thread` runtime. Immune to PyO3 worker starvation. |
+/// | `Dedicated` | Python bindings (`PyMcpHttpServer`) / embedded DCC hosts | Each listener gets its own OS thread + bounded `multi_thread` runtime (2–4 workers). Immune to PyO3 worker starvation. |
 ///
 /// Defaults: `Ambient`. The Python bindings override this to `Dedicated`
 /// automatically when constructing `McpHttpServer` via `PyMcpHttpServer`.
@@ -107,9 +108,9 @@ pub enum ServerSpawnMode {
     #[default]
     Ambient,
 
-    /// Spawn each listener on a dedicated OS thread with its own
-    /// `current_thread` runtime. Correct for PyO3-embedded interpreters
-    /// where the parent runtime's worker pool cannot be relied upon after
-    /// `block_on` returns.
+    /// Spawn each listener on a dedicated OS thread with its own bounded
+    /// `multi_thread` runtime (2–4 workers). Correct for PyO3-embedded
+    /// interpreters where the parent runtime's worker pool cannot be relied
+    /// upon after `block_on` returns.
     Dedicated,
 }

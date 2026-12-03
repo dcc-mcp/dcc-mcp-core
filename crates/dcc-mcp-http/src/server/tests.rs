@@ -1196,3 +1196,166 @@ metadata:
 
     handle.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dedicated_dispatcher_invoker_does_not_starve_healthz_or_other_dcc_calls() {
+    let registry = Arc::new(ToolRegistry::new());
+    let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+    let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+        Arc::clone(&registry),
+        Arc::clone(&dispatcher),
+    ));
+
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+
+    catalog.add_skill(dcc_mcp_models::SkillMetadata {
+        name: "maya-lighting".to_string(),
+        dcc: "maya".to_string(),
+        description: "Maya lighting skill".to_string(),
+        tools: vec![dcc_mcp_models::ToolDeclaration {
+            name: "bake".to_string(),
+            description: "Slow lighting bake".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    catalog.add_skill(dcc_mcp_models::SkillMetadata {
+        name: "blender-mesh".to_string(),
+        dcc: "blender".to_string(),
+        description: "Blender mesh skill".to_string(),
+        tools: vec![dcc_mcp_models::ToolDeclaration {
+            name: "subdivide".to_string(),
+            description: "Fast subdivide".to_string(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    catalog.load_skill("maya-lighting").unwrap();
+    catalog.load_skill("blender-mesh").unwrap();
+
+    dispatcher.register_handler("maya_lighting__bake", move |_| {
+        let _ = entered_tx.send(());
+        let _ = release_rx.lock().unwrap().recv();
+        Ok(serde_json::json!({"baked": true}))
+    });
+    dispatcher.register_handler("blender_mesh__subdivide", |params| {
+        Ok(serde_json::json!({"subdivided": true, "params": params}))
+    });
+
+    let mut config = McpHttpConfig::default();
+    config.server.spawn_mode = crate::ServerSpawnMode::Dedicated;
+    config.server.port = 0;
+    config.server.self_probe_timeout_ms = 0;
+    config.gateway.gateway_port = 0;
+
+    let handle = McpHttpServer::with_catalog(registry, catalog, config)
+        .with_dispatcher(dispatcher)
+        .start()
+        .await
+        .unwrap();
+    let port = handle.port;
+
+    let client = reqwest::Client::new();
+    let slow_client = client.clone();
+    let slow_call = tokio::spawn(async move {
+        slow_client
+            .post(format!("http://127.0.0.1:{port}/v1/call"))
+            .json(&serde_json::json!({
+                "tool_slug": "maya.maya-lighting.maya_lighting__bake",
+                "params": {}
+            }))
+            .send()
+            .await
+    });
+
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(2)))
+        .await
+        .unwrap()
+        .expect("maya bake handler did not enter");
+
+    let started = Instant::now();
+    let health = tokio::time::timeout(
+        Duration::from_millis(150),
+        client
+            .get(format!("http://127.0.0.1:{port}/v1/healthz"))
+            .send(),
+    )
+    .await
+    .expect("/v1/healthz stalled while DispatcherInvoker was blocked")
+    .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let fast_blender = tokio::time::timeout(
+        Duration::from_millis(150),
+        client
+            .post(format!("http://127.0.0.1:{port}/v1/call"))
+            .json(&serde_json::json!({
+                "tool_slug": "blender.blender-mesh.blender_mesh__subdivide",
+                "params": {"levels": 2}
+            }))
+            .send(),
+    )
+    .await
+    .expect("blender tool call stalled while maya DispatcherInvoker was blocked")
+    .unwrap();
+    assert_eq!(fast_blender.status(), StatusCode::OK);
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    release_tx.send(()).unwrap();
+    let slow_resp = tokio::time::timeout(Duration::from_secs(2), slow_call)
+        .await
+        .expect("slow maya call did not complete")
+        .unwrap()
+        .unwrap();
+    assert_eq!(slow_resp.status(), StatusCode::OK);
+
+    handle.shutdown().await;
+}
+
+#[test]
+fn probe_bind_addr_normalizes_unspecified_ipv4_and_ipv6() {
+    let mut cfg_v4 = McpHttpConfig::default();
+    cfg_v4.server.host = std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+    assert_eq!(
+        spawn_impl::probe_bind_addr(&cfg_v4, "0.0.0.0:51620", 51620),
+        "127.0.0.1:51620"
+    );
+
+    let mut cfg_v6 = McpHttpConfig::default();
+    cfg_v6.server.host = std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED);
+    assert_eq!(
+        spawn_impl::probe_bind_addr(&cfg_v6, "[::]:51621", 51621),
+        "[::1]:51621"
+    );
+    assert_eq!(
+        spawn_impl::probe_bind_addr(&cfg_v6, "unparseable", 51622),
+        "[::1]:51622"
+    );
+    assert_eq!(
+        spawn_impl::probe_bind_addr(&cfg_v4, "127.0.0.1:51623", 51623),
+        "127.0.0.1:51623"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dedicated_binds_and_self_probes_on_unspecified_ipv4_host() {
+    let mut config = McpHttpConfig::default();
+    config.server.host = std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
+    config.server.port = 0;
+    config.server.spawn_mode = crate::ServerSpawnMode::Dedicated;
+    config.server.self_probe_timeout_ms = 200;
+    config.gateway.gateway_port = 0;
+
+    let handle = McpHttpServer::new(Arc::new(ToolRegistry::new()), config)
+        .start()
+        .await
+        .expect("Dedicated server should bind and self-probe on 0.0.0.0");
+    let port = handle.port;
+    let resp = reqwest::get(format!("http://127.0.0.1:{port}/v1/healthz"))
+        .await
+        .expect("GET /v1/healthz failed");
+    assert_eq!(resp.status(), StatusCode::OK);
+    handle.shutdown().await;
+}

@@ -171,9 +171,10 @@ pub type LiveMeta = Arc<RwLock<LiveMetaInner>>;
 /// Drop or call [`McpServerHandle::shutdown`] to stop the server.
 ///
 /// In [`ServerSpawnMode::Dedicated`] mode the listener runs on a dedicated
-/// OS thread that owns a `current_thread` Tokio runtime — [`Self::serve_thread`]
-/// holds that thread's join handle. This fixes issue #303 by preventing the
-/// listener's accept loop from being starved under PyO3-embedded hosts.
+/// OS thread that owns a bounded `multi_thread` Tokio runtime (2–4 workers)
+/// — [`Self::serve_thread`] holds that thread's join handle. This fixes
+/// issue #303 by preventing the listener's accept loop from being starved
+/// under PyO3-embedded hosts.
 pub struct McpServerHandle {
     shutdown_tx: watch::Sender<bool>,
     jobs: Arc<crate::job::JobManager>,
@@ -181,8 +182,8 @@ pub struct McpServerHandle {
     /// [`ServerSpawnMode::Ambient`] mode.
     join: Option<JoinHandle<()>>,
     /// OS thread JoinHandle when running in [`ServerSpawnMode::Dedicated`]
-    /// mode. The thread owns a `current_thread` runtime and drives the
-    /// serve future directly — guaranteed not to be starved (issue #303).
+    /// mode. The thread owns a bounded `multi_thread` runtime and drives the
+    /// serve future — guaranteed not to be starved (issue #303).
     serve_thread: Option<std::thread::JoinHandle<()>>,
     /// Actual port the server is listening on (useful when port=0).
     pub port: u16,
@@ -1001,11 +1002,12 @@ impl McpHttpServer {
         // `Ambient`   — run `axum::serve` as a tokio::spawn task. Correct for
         //               standalone binaries (`#[tokio::main]`) where a driver
         //               thread is guaranteed to outlive the server.
-        // `Dedicated` — run `axum::serve` inside a `current_thread` runtime on
-        //               its own OS thread. The thread owns the runtime and
-        //               blocks on the serve future, so the accept loop cannot
-        //               be starved even if the parent runtime's workers go
-        //               idle (Maya on Windows / PyO3-embedded hosts).
+        // `Dedicated` — run `axum::serve` inside a bounded `multi_thread`
+        //               runtime (2–4 workers) on its own OS thread. The thread
+        //               owns the runtime and blocks on the serve future, so the
+        //               accept loop cannot be starved even if the parent
+        //               runtime's workers go idle (Maya on Windows /
+        //               PyO3-embedded hosts).
         let (join, serve_thread) = spawn_impl::spawn_http_server(
             listener,
             router,

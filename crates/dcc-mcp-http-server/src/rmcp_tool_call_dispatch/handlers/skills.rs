@@ -10,6 +10,15 @@ use dcc_mcp_skills::PathCuaProbe;
 
 use super::super::helpers::notify_tools_changed;
 use crate::mcp_tool_list_builder::group_stub_name;
+async fn run_skill_blocking<F>(f: F) -> CallToolResult
+where
+    F: FnOnce() -> CallToolResult + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| CallToolResult::error(format!("skill handler task failed: {e}")))
+}
+
 pub(in crate::rmcp_tool_call_dispatch) fn handle_list_roots(
     state: &ServerState,
     session_id: Option<&str>,
@@ -26,10 +35,16 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_list_roots(
     CallToolResult::text(serde_json::to_string_pretty(&payload).unwrap_or_default())
 }
 
-pub(in crate::rmcp_tool_call_dispatch) fn handle_list_skills(
+pub(in crate::rmcp_tool_call_dispatch) async fn handle_list_skills(
     state: &ServerState,
     arguments: &Value,
 ) -> CallToolResult {
+    let state = state.clone();
+    let arguments = arguments.clone();
+    run_skill_blocking(move || handle_list_skills_sync(&state, &arguments)).await
+}
+
+fn handle_list_skills_sync(state: &ServerState, arguments: &Value) -> CallToolResult {
     let status = arguments.get("status").and_then(Value::as_str);
     let include_skipped = arguments
         .get("include_skipped")
@@ -101,10 +116,16 @@ fn build_list_skipped_skills_response(
     })
 }
 
-pub(in crate::rmcp_tool_call_dispatch) fn handle_get_skill_info(
+pub(in crate::rmcp_tool_call_dispatch) async fn handle_get_skill_info(
     state: &ServerState,
     arguments: &Value,
 ) -> CallToolResult {
+    let state = state.clone();
+    let arguments = arguments.clone();
+    run_skill_blocking(move || handle_get_skill_info_sync(&state, &arguments)).await
+}
+
+fn handle_get_skill_info_sync(state: &ServerState, arguments: &Value) -> CallToolResult {
     let skill_name = arguments
         .get("skill_name")
         .and_then(Value::as_str)
@@ -133,7 +154,23 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_get_skill_info(
     }
 }
 
-pub(in crate::rmcp_tool_call_dispatch) fn handle_load_skill(
+pub(in crate::rmcp_tool_call_dispatch) async fn handle_load_skill(
+    state: &ServerState,
+    ctx: &RegistryContext,
+    arguments: &Value,
+    session_id: Option<&str>,
+) -> CallToolResult {
+    let state = state.clone();
+    let ctx = ctx.clone();
+    let arguments = arguments.clone();
+    let session_id = session_id.map(str::to_owned);
+    run_skill_blocking(move || {
+        handle_load_skill_sync(&state, &ctx, &arguments, session_id.as_deref())
+    })
+    .await
+}
+
+fn handle_load_skill_sync(
     state: &ServerState,
     ctx: &RegistryContext,
     arguments: &Value,
@@ -388,7 +425,23 @@ fn group_stub_names(state: &ServerState, skill_name: Option<&str>, group: &str) 
         .collect()
 }
 
-pub(in crate::rmcp_tool_call_dispatch) fn handle_unload_skill(
+pub(in crate::rmcp_tool_call_dispatch) async fn handle_unload_skill(
+    state: &ServerState,
+    ctx: &RegistryContext,
+    arguments: &Value,
+    session_id: Option<&str>,
+) -> CallToolResult {
+    let state = state.clone();
+    let ctx = ctx.clone();
+    let arguments = arguments.clone();
+    let session_id = session_id.map(str::to_owned);
+    run_skill_blocking(move || {
+        handle_unload_skill_sync(&state, &ctx, &arguments, session_id.as_deref())
+    })
+    .await
+}
+
+fn handle_unload_skill_sync(
     state: &ServerState,
     ctx: &RegistryContext,
     arguments: &Value,
@@ -427,10 +480,16 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_unload_skill(
     }
 }
 
-pub(in crate::rmcp_tool_call_dispatch) fn handle_search_skills(
+pub(in crate::rmcp_tool_call_dispatch) async fn handle_search_skills(
     state: &ServerState,
     arguments: &Value,
 ) -> CallToolResult {
+    let state = state.clone();
+    let arguments = arguments.clone();
+    run_skill_blocking(move || handle_search_skills_sync(&state, &arguments)).await
+}
+
+fn handle_search_skills_sync(state: &ServerState, arguments: &Value) -> CallToolResult {
     const DEFAULT_LIMIT: usize = 20;
     const MAX_LIMIT: usize = 100;
 
@@ -610,7 +669,21 @@ fn skipped_diagnostic_matches_filters(
     true
 }
 
-pub(in crate::rmcp_tool_call_dispatch) fn handle_activate_tool_group(
+pub(in crate::rmcp_tool_call_dispatch) async fn handle_activate_tool_group(
+    state: &ServerState,
+    arguments: &Value,
+    session_id: Option<&str>,
+) -> CallToolResult {
+    let state = state.clone();
+    let arguments = arguments.clone();
+    let session_id = session_id.map(str::to_owned);
+    run_skill_blocking(move || {
+        handle_activate_tool_group_sync(&state, &arguments, session_id.as_deref())
+    })
+    .await
+}
+
+fn handle_activate_tool_group_sync(
     state: &ServerState,
     arguments: &Value,
     session_id: Option<&str>,
@@ -655,7 +728,21 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_activate_tool_group(
     )
 }
 
-pub(in crate::rmcp_tool_call_dispatch) fn handle_deactivate_tool_group(
+pub(in crate::rmcp_tool_call_dispatch) async fn handle_deactivate_tool_group(
+    state: &ServerState,
+    arguments: &Value,
+    session_id: Option<&str>,
+) -> CallToolResult {
+    let state = state.clone();
+    let arguments = arguments.clone();
+    let session_id = session_id.map(str::to_owned);
+    run_skill_blocking(move || {
+        handle_deactivate_tool_group_sync(&state, &arguments, session_id.as_deref())
+    })
+    .await
+}
+
+fn handle_deactivate_tool_group_sync(
     state: &ServerState,
     arguments: &Value,
     session_id: Option<&str>,

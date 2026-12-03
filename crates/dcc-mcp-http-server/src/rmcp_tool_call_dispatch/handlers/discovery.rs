@@ -49,10 +49,18 @@ fn matches_phrase(haystack: &str, query: &str, query_words: &[&str]) -> bool {
     }
 }
 
-pub(in crate::rmcp_tool_call_dispatch) fn handle_search_tools(
+pub(in crate::rmcp_tool_call_dispatch) async fn handle_search_tools(
     state: &ServerState,
     arguments: &Value,
 ) -> CallToolResult {
+    let state = state.clone();
+    let arguments = arguments.clone();
+    tokio::task::spawn_blocking(move || handle_search_tools_sync(&state, &arguments))
+        .await
+        .unwrap_or_else(|e| CallToolResult::error(format!("search_tools task failed: {e}")))
+}
+
+fn handle_search_tools_sync(state: &ServerState, arguments: &Value) -> CallToolResult {
     let query_raw = arguments
         .get("query")
         .and_then(Value::as_str)
@@ -347,8 +355,8 @@ mod tests {
         serde_json::from_str(text).expect("handler text should be JSON")
     }
 
-    #[test]
-    fn search_tools_is_stable_and_reports_truncation() {
+    #[tokio::test]
+    async fn search_tools_is_stable_and_reports_truncation() {
         let registry = Arc::new(ToolRegistry::new());
         for name in ["unreal_zeta", "unreal_alpha", "unreal_middle"] {
             registry.register_action(ToolMeta {
@@ -371,8 +379,8 @@ mod tests {
             "include_unloaded_skills": false,
         });
 
-        let first = result_text_json(&handle_search_tools(&state, &arguments));
-        let second = result_text_json(&handle_search_tools(&state, &arguments));
+        let first = result_text_json(&handle_search_tools(&state, &arguments).await);
+        let second = result_text_json(&handle_search_tools(&state, &arguments).await);
 
         assert_eq!(first["tools"], second["tools"]);
         assert_eq!(

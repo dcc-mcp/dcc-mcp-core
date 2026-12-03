@@ -13,4 +13,6 @@ pub(super) use skills::*;
 #[cfg(test)]
 mod search_tools_ranking_tests;
 #[cfg(test)]
+mod skills_blocking_tests;
+#[cfg(test)]
 mod skills_fallback_tests;

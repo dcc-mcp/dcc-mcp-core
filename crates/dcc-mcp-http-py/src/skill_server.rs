@@ -29,7 +29,7 @@ pub struct PyMcpHttpServer {
     pub(crate) dispatcher: Arc<ToolDispatcher>,
     pub(crate) catalog: Arc<SkillCatalog>,
     pub(crate) config: McpHttpConfig,
-    pub(crate) runtime: Arc<Runtime>,
+    pub(crate) runtime: Option<Arc<Runtime>>,
     /// Shared live metadata — written by Python via `update_scene()` /
     /// `update_gateway_metadata()`; propagated to FileRegistry each heartbeat.
     pub(crate) live_meta: Arc<RwLock<LiveMetaInner>>,
@@ -64,6 +64,14 @@ pub struct PyMcpHttpServer {
     pub(crate) prompts: dcc_mcp_http::prompts::PromptRegistry,
     /// Shared generation counter used to invalidate REST [`CatalogSource`](dcc_mcp_skill_rest::CatalogSource) caches.
     pub(crate) catalog_generation: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Drop for PyMcpHttpServer {
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime.take() {
+            crate::server::drop_runtime_safely(rt);
+        }
+    }
 }
 
 #[pymethods]
@@ -111,7 +119,7 @@ impl PyMcpHttpServer {
             dispatcher,
             catalog,
             config: cfg,
-            runtime: Arc::new(runtime),
+            runtime: Some(Arc::new(runtime)),
             live_meta,
             resources,
             prompts,
@@ -181,7 +189,7 @@ impl PyMcpHttpServer {
     /// Start the server and return a :class:`McpServerHandle`.
     ///
     /// This call returns immediately; the server runs in a background thread.
-    fn start(&self) -> PyResult<PyServerHandle> {
+    fn start(&self, py: Python<'_>) -> PyResult<PyServerHandle> {
         let mut server = McpHttpServer::with_catalog(
             self.registry.clone(),
             self.catalog.clone(),
@@ -195,12 +203,15 @@ impl PyMcpHttpServer {
         if let Some(store) = self.resources.artefact_store() {
             dcc_mcp_artefact::python::set_default_store(store);
         }
+        let runtime = self.runtime.as_ref().cloned().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("McpHttpServer runtime has been dropped")
+        })?;
         // Rebuild the host-bridge executor on every start so gateway
         // promotion (second `start()` after `shutdown`) still wires
         // `with_executor` — the previous handle dropped the old bridge task.
         if let Some(dispatcher) = self.attached_dispatcher.lock().as_ref().cloned() {
             let depth = self.config.bridge_queue_depth();
-            let bridge_runtime = self.runtime.handle();
+            let bridge_runtime = runtime.handle();
             let executor = dcc_mcp_http::host_bridge::dispatcher_to_executor_handle_with_capacity(
                 dispatcher,
                 bridge_runtime,
@@ -217,9 +228,23 @@ impl PyMcpHttpServer {
         if let Some(store) = split_phase_store.as_ref() {
             store.resume();
         }
-        let handle = self
-            .runtime
-            .block_on(server.start())
+        let start_runtime = Arc::clone(&runtime);
+        let handle = py
+            .detach(move || {
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    std::thread::scope(|s| {
+                        s.spawn(|| start_runtime.block_on(server.start()))
+                            .join()
+                            .unwrap_or_else(|_| {
+                                Err(dcc_mcp_http::HttpError::Internal(
+                                    "server start helper thread panicked".to_string(),
+                                ))
+                            })
+                    })
+                } else {
+                    start_runtime.block_on(server.start())
+                }
+            })
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
 
         let port = handle.port;
@@ -228,7 +253,7 @@ impl PyMcpHttpServer {
         let instance_id = handle.instance_id.map(|id| id.to_string());
         Ok(PyServerHandle {
             inner: Some(handle),
-            runtime: self.runtime.clone(),
+            runtime: Some(runtime),
             port,
             bind_addr,
             is_gateway,
