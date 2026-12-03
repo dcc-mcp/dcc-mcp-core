@@ -123,10 +123,10 @@ class TestParseSkillMdMayaGeometry:
         meta = parse_skill_md(_MAYA_GEOMETRY_DIR)
         assert meta.dcc == "maya"
 
-    def test_scripts_contains_three_files(self):
+    def test_scripts_contains_four_files(self):
         meta = parse_skill_md(_MAYA_GEOMETRY_DIR)
-        # create_sphere, bevel_edges, create_joint (progressive-exposure demo)
-        assert len(meta.scripts) == 3
+        # create_sphere, batch_rename, create_joint, bevel_edges
+        assert len(meta.scripts) == 4
 
     def test_scripts_contain_create_sphere(self):
         meta = parse_skill_md(_MAYA_GEOMETRY_DIR)
@@ -284,7 +284,7 @@ class TestScanAndLoadScripts:
         skills, _ = scan_and_load(extra_paths=[_EXAMPLES_SKILLS_DIR])
         maya = next((s for s in skills if s.name == "maya-geometry"), None)
         assert maya is not None
-        assert len(maya.scripts) == 3
+        assert len(maya.scripts) == 4
 
     def test_scan_and_load_all_skills_have_skill_path(self):
         skills, _ = scan_and_load(extra_paths=[_EXAMPLES_SKILLS_DIR])

@@ -104,11 +104,12 @@ class TestSkillParsingE2E:
         assert meta.name == "maya-geometry"
         assert meta.dcc == "maya"
         assert "geometry" in meta.tags
-        assert len(meta.scripts) == 3
+        assert len(meta.scripts) == 4
         script_names = [Path(s).name for s in meta.scripts]
         assert "create_sphere.py" in script_names
         assert "batch_rename.py" in script_names
         assert "create_joint.py" in script_names
+        assert "bevel_edges.py" in script_names
 
     def test_parse_multi_script(self, examples_dir: str) -> None:
         skill_dir = str(Path(examples_dir) / "multi-script")
@@ -180,11 +181,12 @@ class TestOpenSourceToolSkills:
         assert meta.name == "ffmpeg-media"
         assert "ffmpeg" in meta.tags
         assert "video" in meta.tags
-        assert len(meta.scripts) == 3
+        assert len(meta.scripts) == 4
         script_names = {Path(s).name for s in meta.scripts}
         assert "probe.py" in script_names
         assert "convert.py" in script_names
         assert "thumbnail.py" in script_names
+        assert "extract_frames.py" in script_names
 
     def test_parse_imagemagick_tools(self, examples_dir: str) -> None:
         skill_dir = str(Path(examples_dir) / "imagemagick-tools")
@@ -200,7 +202,12 @@ class TestOpenSourceToolSkills:
         assert meta is not None
         assert meta.name == "git-automation"
         assert "git" in meta.tags
-        assert len(meta.scripts) == 2
+        assert len(meta.scripts) == 4
+        script_names = {Path(s).name for s in meta.scripts}
+        assert "changelog_gen.py" in script_names
+        assert "repo_stats.py" in script_names
+        assert "log.py" in script_names
+        assert "diff.py" in script_names
 
     def test_parse_usd_tools(self, examples_dir: str) -> None:
         skill_dir = str(Path(examples_dir) / "usd-tools")
