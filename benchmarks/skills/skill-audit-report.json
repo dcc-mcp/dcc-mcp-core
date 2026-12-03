@@ -1,0 +1,1878 @@
+{
+  "schema": "dcc-mcp-skill-audit-report-v2",
+  "baseline": {
+    "algorithm": "sha256",
+    "file_count": 168,
+    "value": "987dad685a6bc2ee1f7424c7c5f490aa89db55e7de3fb3174bfc4cba80760402"
+  },
+  "static": {
+    "before": {
+      "broken_or_missing_contracts": 11,
+      "estimated_tokens": 26360,
+      "example_count": 15,
+      "fixed_flow_findings": 1,
+      "fixture_count": 0,
+      "high_findings": 13,
+      "largest_skill_lines": 632,
+      "legacy_route_mentions": 6,
+      "low_findings": 0,
+      "medium_findings": 7,
+      "production_count": 16,
+      "progressive_loading_findings": 2,
+      "skill_count": 31,
+      "total_lines": 3602,
+      "unknown_next_tools": 1,
+      "unqualified_next_tools": 1
+    },
+    "after": {
+      "broken_or_missing_contracts": 0,
+      "estimated_tokens": 26360,
+      "example_count": 15,
+      "fixed_flow_findings": 1,
+      "fixture_count": 0,
+      "high_findings": 13,
+      "largest_skill_lines": 632,
+      "legacy_route_mentions": 6,
+      "low_findings": 0,
+      "medium_findings": 7,
+      "production_count": 16,
+      "progressive_loading_findings": 2,
+      "skill_count": 31,
+      "total_lines": 3602,
+      "unknown_next_tools": 1,
+      "unqualified_next_tools": 1
+    },
+    "note": "after.broken_or_missing_contracts is re-derived from finding after_state; the other counters are the baseline scan and are not re-measured here."
+  },
+  "findings": [
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 206,
+      "path": "skills/dcc-mcp/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp/SKILL.md"
+      ],
+      "change": "Made ui_control__* the primary route; legacy app_ui__* identifiers remain only in one compatibility note."
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 264,
+      "path": "skills/dcc-mcp/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp/SKILL.md"
+      ],
+      "change": "Made ui_control__* the primary route; legacy app_ui__* identifiers remain only in one compatibility note."
+    },
+    {
+      "category": "instruction-pressure",
+      "evidence": "fixed workflow markers found: 4",
+      "line": 1,
+      "path": "skills/dcc-mcp/SKILL.md",
+      "recommendation": "replace mandatory sequences with result-driven branches where runtime contracts permit it",
+      "severity": "medium",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp/SKILL.md"
+      ],
+      "change": "Replaced mandatory Step 0-5 / MUST sequences with a result-driven conditional decision table."
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/ADAPTER_WORKFLOW.md",
+      "line": 88,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-creator/SKILL.md",
+        "docs/guide/new-adapter-onboarding.md"
+      ],
+      "change": "Repaired to the resolvable docs/guide/new-adapter-onboarding.md target.",
+      "after_state": "resolved_by_rewrite"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/HOST_PATTERN_MATRIX.md",
+      "line": 89,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-creator/SKILL.md",
+        "docs/guide/adapter-compatibility-matrix.md"
+      ],
+      "change": "Repaired to the resolvable docs/guide/adapter-compatibility-matrix.md target.",
+      "after_state": "resolved_by_rewrite"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/CORE_ESCALATION_CHECKLIST.md",
+      "line": 90,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-creator/SKILL.md",
+        "docs/guide/adapter-release-checklist.md"
+      ],
+      "change": "Repaired to the resolvable docs/guide/adapter-release-checklist.md target.",
+      "after_state": "resolved_by_rewrite"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/TESTING_AND_RELEASE.md",
+      "line": 91,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-creator/SKILL.md",
+        "docs/guide/adapter-install-lifecycle.md"
+      ],
+      "change": "Repaired to the resolvable docs/guide/adapter-install-lifecycle.md target.",
+      "after_state": "resolved_by_rewrite"
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 106,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-creator/SKILL.md"
+      ],
+      "change": "Made ui_control__* and DCC_MCP_UI_CONTROL_* the sole names; removed legacy environment variables."
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 127,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-creator/SKILL.md"
+      ],
+      "change": "Made ui_control__* and DCC_MCP_UI_CONTROL_* the sole names; removed legacy environment variables."
+    },
+    {
+      "category": "contract",
+      "evidence": "declared sibling resource is missing: tools.yaml",
+      "line": 5,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "repair the declaration or add the resource to the package",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-skills-creator/SKILL.md"
+      ],
+      "change": "Removed the undeclared tools.yaml resource from this package; tool declarations belong to the published @loonghao/dcc-mcp-skills-creator package."
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/AUTHORING_WORKFLOW.md",
+      "line": 252,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-skills-creator/SKILL.md",
+        "docs/guide/agents-reference.md"
+      ],
+      "change": "Repaired to the resolvable docs/guide/agents-reference.md target.",
+      "after_state": "resolved_by_rewrite"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/DCC_TOOL_CONTRACTS.md",
+      "line": 253,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-skills-creator/SKILL.md",
+        "docs/guide/skills.md"
+      ],
+      "change": "Repaired to the resolvable docs/guide/skills.md target.",
+      "after_state": "resolved_by_rewrite"
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 171,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-skills-creator/SKILL.md"
+      ],
+      "change": "Made ui_control__* the primary route; legacy identifiers isolated in compatibility notes."
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 189,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium",
+      "verdict": "fixed",
+      "fixed_in": "docs-and-routing-contract",
+      "affected_files": [
+        "skills/dcc-mcp-skills-creator/SKILL.md"
+      ],
+      "change": "Made ui_control__* the primary route; legacy identifiers isolated in compatibility notes."
+    },
+    {
+      "category": "progressive-loading",
+      "evidence": "next-tools entry does not resolve to a declared action: dcc_mcp_skills_creator__validate_skill_dir",
+      "line": 85,
+      "path": "skills/marketplace-create-extension/tools.yaml",
+      "recommendation": "declare the action, point to the correct skill__tool name, or remove the follow-up",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "progressive-loading-lifecycle",
+      "affected_files": [
+        "skills/marketplace-create-extension/tools.yaml",
+        "skills/marketplace-create-extension/SKILL.md"
+      ],
+      "change": "Removed the follow-up to the non-existent MCP action; SKILL.md points to dcc_mcp_core.validate_skill() / dccmcp lint."
+    },
+    {
+      "category": "progressive-loading",
+      "evidence": "next-tools entry is not fully qualified: image_stats",
+      "line": 183,
+      "path": "python/dcc_mcp_core/skills/verification/tools.yaml",
+      "recommendation": "use the canonical skill__tool name and validate that it resolves",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "progressive-loading-lifecycle",
+      "affected_files": [
+        "python/dcc_mcp_core/skills/verification/tools.yaml"
+      ],
+      "change": "Qualified the follow-up to verification__image_stats and verified it resolves to a declared action."
+    },
+    {
+      "category": "contract",
+      "evidence": "source_file does not exist: scripts/extract_frames.py",
+      "line": 22,
+      "path": "examples/skills/ffmpeg-media/tools.yaml",
+      "recommendation": "repair the source path or remove the stale declaration",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "skill-audit-evidence",
+      "affected_files": [
+        "examples/skills/ffmpeg-media/tools.yaml",
+        "examples/skills/ffmpeg-media/scripts/extract_frames.py"
+      ],
+      "change": "Added the missing executable entry point; the production media skill has the same helper but example packages must be self-contained.",
+      "after_state": "resolved"
+    },
+    {
+      "category": "contract",
+      "evidence": "source_file does not exist: scripts/log.py",
+      "line": 17,
+      "path": "examples/skills/git-automation/tools.yaml",
+      "recommendation": "repair the source path or remove the stale declaration",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "skill-audit-evidence",
+      "affected_files": [
+        "examples/skills/git-automation/tools.yaml",
+        "examples/skills/git-automation/scripts/log.py"
+      ],
+      "change": "Added the missing git log entry point matching the declared tool schema.",
+      "after_state": "resolved"
+    },
+    {
+      "category": "contract",
+      "evidence": "source_file does not exist: scripts/diff.py",
+      "line": 32,
+      "path": "examples/skills/git-automation/tools.yaml",
+      "recommendation": "repair the source path or remove the stale declaration",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "skill-audit-evidence",
+      "affected_files": [
+        "examples/skills/git-automation/tools.yaml",
+        "examples/skills/git-automation/scripts/diff.py"
+      ],
+      "change": "Added the missing git diff entry point matching the declared tool schema.",
+      "after_state": "resolved"
+    },
+    {
+      "category": "contract",
+      "evidence": "source_file does not exist: scripts/bevel_edges.py",
+      "line": 51,
+      "path": "examples/skills/maya-geometry/tools.yaml",
+      "recommendation": "repair the source path or remove the stale declaration",
+      "severity": "high",
+      "verdict": "fixed",
+      "fixed_in": "skill-audit-evidence",
+      "affected_files": [
+        "examples/skills/maya-geometry/tools.yaml",
+        "examples/skills/maya-geometry/scripts/bevel_edges.py"
+      ],
+      "change": "Added the missing Maya bevel entry point; the create_sphere/create_joint scripts in this package establish the pattern.",
+      "after_state": "resolved"
+    }
+  ],
+  "finding_summary": {
+    "total": 20,
+    "verdicts": {
+      "fixed": 20
+    },
+    "unresolved": 0
+  },
+  "discovery": {
+    "source": "skills-bench report",
+    "data": {
+      "corpus_schema": "skills-corpus-v2",
+      "recall_coverage": {
+        "skills": 200,
+        "with_context": 92,
+        "app_type": 92,
+        "domain": 92,
+        "workflow_stage": 92,
+        "task_category": 92
+      },
+      "token_estimator": "dcc-mcp-byte4-v1",
+      "thresholds": {
+        "min_top1_300": 0.878,
+        "min_top5_300": 0.943,
+        "min_mrr10_300": 0.907,
+        "max_context_tokens": 3000,
+        "max_marginal_context_tokens": 200
+      },
+      "scales": [
+        {
+          "scale": 300,
+          "corpus_size": 300,
+          "seeds": 200,
+          "hard_negatives": 53,
+          "queries": 556,
+          "coverage": {
+            "targets": 90,
+            "literal": 90,
+            "paraphrase": 90,
+            "intent": 88
+          },
+          "hit_rate": [
+            {
+              "name": "dcc_filtered/all",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 556,
+                "top1": 0.8992805755395683,
+                "top5": 0.9586330935251799,
+                "top10": 0.960431654676259,
+                "mrr10": 0.9266037170263788,
+                "misses": 0.039568345323741004
+              }
+            },
+            {
+              "name": "dcc_filtered/hard_negative",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 232,
+                "top1": 0.9094827586206896,
+                "top5": 0.9568965517241379,
+                "top10": 0.9568965517241379,
+                "mrr10": 0.9324712643678161,
+                "misses": 0.04310344827586207
+              }
+            },
+            {
+              "name": "dcc_filtered/clean",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 324,
+                "top1": 0.8919753086419753,
+                "top5": 0.9598765432098766,
+                "top10": 0.9629629629629629,
+                "mrr10": 0.9224022633744856,
+                "misses": 0.037037037037037035
+              }
+            },
+            {
+              "name": "dcc_filtered/literal",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 378,
+                "top1": 0.8835978835978836,
+                "top5": 0.9629629629629629,
+                "top10": 0.9629629629629629,
+                "mrr10": 0.9203703703703702,
+                "misses": 0.037037037037037035
+              }
+            },
+            {
+              "name": "dcc_filtered/paraphrase",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 90,
+                "top1": 0.9444444444444444,
+                "top5": 0.9555555555555556,
+                "top10": 0.9555555555555556,
+                "mrr10": 0.95,
+                "misses": 0.044444444444444446
+              }
+            },
+            {
+              "name": "dcc_filtered/intent",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 88,
+                "top1": 0.9204545454545454,
+                "top5": 0.9431818181818182,
+                "top10": 0.9545454545454546,
+                "mrr10": 0.9294507575757575,
+                "misses": 0.045454545454545456
+              }
+            },
+            {
+              "name": "unfiltered/all",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 556,
+                "top1": 0.841726618705036,
+                "top5": 0.9424460431654677,
+                "top10": 0.9496402877697842,
+                "mrr10": 0.8903327338129495,
+                "misses": 0.050359712230215826
+              }
+            },
+            {
+              "name": "unfiltered/hard_negative",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 232,
+                "top1": 0.8017241379310345,
+                "top5": 0.9396551724137931,
+                "top10": 0.9439655172413793,
+                "mrr10": 0.8705100574712644,
+                "misses": 0.05603448275862069
+              }
+            },
+            {
+              "name": "unfiltered/clean",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 324,
+                "top1": 0.8703703703703703,
+                "top5": 0.9444444444444444,
+                "top10": 0.9537037037037037,
+                "mrr10": 0.9045267489711936,
+                "misses": 0.046296296296296294
+              }
+            },
+            {
+              "name": "unfiltered/literal",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 378,
+                "top1": 0.8544973544973545,
+                "top5": 0.955026455026455,
+                "top10": 0.9603174603174603,
+                "mrr10": 0.9038800705467369,
+                "misses": 0.03968253968253968
+              }
+            },
+            {
+              "name": "unfiltered/paraphrase",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 90,
+                "top1": 0.8444444444444444,
+                "top5": 0.9222222222222223,
+                "top10": 0.9444444444444444,
+                "mrr10": 0.886574074074074,
+                "misses": 0.05555555555555555
+              }
+            },
+            {
+              "name": "unfiltered/intent",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 88,
+                "top1": 0.7840909090909091,
+                "top5": 0.9090909090909091,
+                "top10": 0.9090909090909091,
+                "mrr10": 0.8359848484848484,
+                "misses": 0.09090909090909091
+              }
+            }
+          ],
+          "latency": [
+            {
+              "name": "dcc_filtered/all",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 556,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 6527600
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 75777800
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 896286600
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/hard_negative",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 232,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 8274900
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 89796900
+                },
+                "max": {
+                  "secs": 3,
+                  "nanos": 123808400
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/clean",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 324,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 8894500
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 47100900
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 156358400
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/literal",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 378,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 5156200
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 27316100
+                },
+                "max": {
+                  "secs": 10,
+                  "nanos": 847086300
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/paraphrase",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 90,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 9544500
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 31035700
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 58981400
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/intent",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 88,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 33953300
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 271266500
+                },
+                "max": {
+                  "secs": 2,
+                  "nanos": 973863500
+                }
+              }
+            },
+            {
+              "name": "unfiltered/all",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 556,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 43839300
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 401033600
+                },
+                "max": {
+                  "secs": 2,
+                  "nanos": 882471400
+                }
+              }
+            },
+            {
+              "name": "unfiltered/hard_negative",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 232,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 37383900
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 178198800
+                },
+                "max": {
+                  "secs": 1,
+                  "nanos": 204112700
+                }
+              }
+            },
+            {
+              "name": "unfiltered/clean",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 324,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 28532700
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 40371600
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 52414100
+                }
+              }
+            },
+            {
+              "name": "unfiltered/literal",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 378,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 35264200
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 95268900
+                },
+                "max": {
+                  "secs": 1,
+                  "nanos": 764833900
+                }
+              }
+            },
+            {
+              "name": "unfiltered/paraphrase",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 90,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 42997000
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 125549100
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 191455600
+                }
+              }
+            },
+            {
+              "name": "unfiltered/intent",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 88,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 40440200
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 171164500
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 515305100
+                }
+              }
+            }
+          ],
+          "tokens": [
+            {
+              "name": "dcc_filtered/all",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1747.1888489208634
+              }
+            },
+            {
+              "name": "dcc_filtered/hard_negative",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1653.4956896551723
+              }
+            },
+            {
+              "name": "dcc_filtered/clean",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1814.2777777777778
+              }
+            },
+            {
+              "name": "dcc_filtered/literal",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1723.5343915343915
+              }
+            },
+            {
+              "name": "dcc_filtered/paraphrase",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1557.2
+              }
+            },
+            {
+              "name": "dcc_filtered/intent",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 2043.1022727272727
+              }
+            },
+            {
+              "name": "unfiltered/all",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 2165.69964028777
+              }
+            },
+            {
+              "name": "unfiltered/hard_negative",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 2162.9612068965516
+              }
+            },
+            {
+              "name": "unfiltered/clean",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 2167.6604938271603
+              }
+            },
+            {
+              "name": "unfiltered/literal",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 2104.126984126984
+              }
+            },
+            {
+              "name": "unfiltered/paraphrase",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 2266.711111111111
+              }
+            },
+            {
+              "name": "unfiltered/intent",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 2326.875
+              }
+            }
+          ]
+        },
+        {
+          "scale": 1000,
+          "corpus_size": 1000,
+          "seeds": 200,
+          "hard_negatives": 166,
+          "queries": 1902,
+          "coverage": {
+            "targets": 300,
+            "literal": 300,
+            "paraphrase": 300,
+            "intent": 296
+          },
+          "hit_rate": [
+            {
+              "name": "dcc_filtered/all",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 1902,
+                "top1": 0.8401682439537329,
+                "top5": 0.8948475289169295,
+                "top10": 0.9258675078864353,
+                "mrr10": 0.8652026688698611,
+                "misses": 0.07413249211356467
+              }
+            },
+            {
+              "name": "dcc_filtered/hard_negative",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 746,
+                "top1": 0.8927613941018767,
+                "top5": 0.9369973190348525,
+                "top10": 0.9624664879356568,
+                "mrr10": 0.9151251117068809,
+                "misses": 0.03753351206434316
+              }
+            },
+            {
+              "name": "dcc_filtered/clean",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 1156,
+                "top1": 0.8062283737024222,
+                "top5": 0.8676470588235294,
+                "top10": 0.9022491349480969,
+                "mrr10": 0.8329862827483936,
+                "misses": 0.09775086505190311
+              }
+            },
+            {
+              "name": "dcc_filtered/literal",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 1306,
+                "top1": 0.8147013782542113,
+                "top5": 0.8889739663093414,
+                "top10": 0.9318529862174579,
+                "mrr10": 0.8486454459272228,
+                "misses": 0.0681470137825421
+              }
+            },
+            {
+              "name": "dcc_filtered/paraphrase",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 300,
+                "top1": 0.9033333333333333,
+                "top5": 0.91,
+                "top10": 0.9166666666666666,
+                "mrr10": 0.9075595238095239,
+                "misses": 0.08333333333333333
+              }
+            },
+            {
+              "name": "dcc_filtered/intent",
+              "filter": "dcc",
+              "metrics": {
+                "queries": 296,
+                "top1": 0.8885135135135135,
+                "top5": 0.9054054054054054,
+                "top10": 0.9087837837837838,
+                "mrr10": 0.8953265765765765,
+                "misses": 0.09121621621621621
+              }
+            },
+            {
+              "name": "unfiltered/all",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 1902,
+                "top1": 0.7965299684542587,
+                "top5": 0.8832807570977917,
+                "top10": 0.916403785488959,
+                "mrr10": 0.8381857860564482,
+                "misses": 0.083596214511041
+              }
+            },
+            {
+              "name": "unfiltered/hard_negative",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 746,
+                "top1": 0.806970509383378,
+                "top5": 0.9195710455764075,
+                "top10": 0.9504021447721179,
+                "mrr10": 0.8643357164134643,
+                "misses": 0.049597855227882036
+              }
+            },
+            {
+              "name": "unfiltered/clean",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 1156,
+                "top1": 0.7897923875432526,
+                "top5": 0.8598615916955017,
+                "top10": 0.8944636678200693,
+                "mrr10": 0.8213104849783052,
+                "misses": 0.10553633217993079
+              }
+            },
+            {
+              "name": "unfiltered/literal",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 1306,
+                "top1": 0.7993874425727412,
+                "top5": 0.8828483920367535,
+                "top10": 0.9272588055130169,
+                "mrr10": 0.8387381803155162,
+                "misses": 0.07274119448698316
+              }
+            },
+            {
+              "name": "unfiltered/paraphrase",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 300,
+                "top1": 0.82,
+                "top5": 0.9033333333333333,
+                "top10": 0.9066666666666666,
+                "mrr10": 0.8614814814814815,
+                "misses": 0.09333333333333334
+              }
+            },
+            {
+              "name": "unfiltered/intent",
+              "filter": "unfiltered",
+              "metrics": {
+                "queries": 296,
+                "top1": 0.7601351351351351,
+                "top5": 0.8648648648648649,
+                "top10": 0.8783783783783784,
+                "mrr10": 0.8121380308880309,
+                "misses": 0.12162162162162163
+              }
+            }
+          ],
+          "latency": [
+            {
+              "name": "dcc_filtered/all",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 1902,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 12488700
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 35945400
+                },
+                "max": {
+                  "secs": 1,
+                  "nanos": 530421100
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/hard_negative",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 746,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 9489000
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 28221600
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 96629100
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/clean",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 1156,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 7641900
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 12837700
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 44375500
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/literal",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 1306,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 6614000
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 12250200
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 32070800
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/paraphrase",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 300,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 9352400
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 13165900
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 19155700
+                }
+              }
+            },
+            {
+              "name": "dcc_filtered/intent",
+              "filter": "dcc",
+              "metrics": {
+                "samples": 296,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 10491100
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 14622100
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 18709100
+                }
+              }
+            },
+            {
+              "name": "unfiltered/all",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 1902,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 51734100
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 82326700
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 385516000
+                }
+              }
+            },
+            {
+              "name": "unfiltered/hard_negative",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 746,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 63177400
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 144462800
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 526957500
+                }
+              }
+            },
+            {
+              "name": "unfiltered/clean",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 1156,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 54829100
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 103586700
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 379715300
+                }
+              }
+            },
+            {
+              "name": "unfiltered/literal",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 1306,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 71480000
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 249366500
+                },
+                "max": {
+                  "secs": 6,
+                  "nanos": 73603800
+                }
+              }
+            },
+            {
+              "name": "unfiltered/paraphrase",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 300,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 100699300
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 278270000
+                },
+                "max": {
+                  "secs": 0,
+                  "nanos": 761474800
+                }
+              }
+            },
+            {
+              "name": "unfiltered/intent",
+              "filter": "unfiltered",
+              "metrics": {
+                "samples": 296,
+                "p50": {
+                  "secs": 0,
+                  "nanos": 109029300
+                },
+                "p95": {
+                  "secs": 0,
+                  "nanos": 323297600
+                },
+                "max": {
+                  "secs": 1,
+                  "nanos": 576185100
+                }
+              }
+            }
+          ],
+          "tokens": [
+            {
+              "name": "dcc_filtered/all",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1436.4022082018928
+              }
+            },
+            {
+              "name": "dcc_filtered/hard_negative",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1769.8646112600536
+              }
+            },
+            {
+              "name": "dcc_filtered/clean",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1221.2093425605535
+              }
+            },
+            {
+              "name": "dcc_filtered/literal",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1335.5543644716693
+              }
+            },
+            {
+              "name": "dcc_filtered/paraphrase",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1582.98
+              }
+            },
+            {
+              "name": "dcc_filtered/intent",
+              "filter": "dcc",
+              "metrics": {
+                "mean_tokens_per_query": 1732.8006756756756
+              }
+            },
+            {
+              "name": "unfiltered/all",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 1701.6424815983175
+              }
+            },
+            {
+              "name": "unfiltered/hard_negative",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 2142.770777479893
+              }
+            },
+            {
+              "name": "unfiltered/clean",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 1416.969723183391
+              }
+            },
+            {
+              "name": "unfiltered/literal",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 1618.238897396631
+              }
+            },
+            {
+              "name": "unfiltered/paraphrase",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 1893.18
+              }
+            },
+            {
+              "name": "unfiltered/intent",
+              "filter": "unfiltered",
+              "metrics": {
+                "mean_tokens_per_query": 1875.5067567567567
+              }
+            }
+          ]
+        }
+      ],
+      "context_curve": [
+        {
+          "hosts": 1,
+          "total": 29,
+          "returned": 25,
+          "bytes": 10066,
+          "tokens": 2517,
+          "truncated": true,
+          "marginal_tokens": 2517
+        },
+        {
+          "hosts": 2,
+          "total": 65,
+          "returned": 25,
+          "bytes": 10220,
+          "tokens": 2555,
+          "truncated": true,
+          "marginal_tokens": 38
+        },
+        {
+          "hosts": 3,
+          "total": 108,
+          "returned": 25,
+          "bytes": 10221,
+          "tokens": 2556,
+          "truncated": true,
+          "marginal_tokens": 1
+        },
+        {
+          "hosts": 4,
+          "total": 128,
+          "returned": 25,
+          "bytes": 10163,
+          "tokens": 2541,
+          "truncated": true,
+          "marginal_tokens": -15
+        },
+        {
+          "hosts": 5,
+          "total": 135,
+          "returned": 25,
+          "bytes": 10163,
+          "tokens": 2541,
+          "truncated": true,
+          "marginal_tokens": 0
+        },
+        {
+          "hosts": 6,
+          "total": 145,
+          "returned": 25,
+          "bytes": 10163,
+          "tokens": 2541,
+          "truncated": true,
+          "marginal_tokens": 0
+        },
+        {
+          "hosts": 7,
+          "total": 167,
+          "returned": 25,
+          "bytes": 10163,
+          "tokens": 2541,
+          "truncated": true,
+          "marginal_tokens": 0
+        }
+      ]
+    }
+  },
+  "task_chain": {
+    "source": "skills-bench task-chain",
+    "fixture_runs": 12,
+    "groups": {
+      "dcc_filtered/borrowed_builtin": {
+        "task_success_rate": 1.0,
+        "wrong_route_rate": 0.0,
+        "false_reject_rate": 0.0,
+        "calls_per_task": 8.0,
+        "recovery_calls_per_task": 0.0,
+        "final_output_valid_rate": 1.0,
+        "context_tokens": 101.0,
+        "cold_start_p50_ms": 0.5592,
+        "first_callable_p50_ms": 1.1852
+      },
+      "dcc_filtered/clean": {
+        "task_success_rate": 1.0,
+        "wrong_route_rate": 0.0,
+        "false_reject_rate": 0.0,
+        "calls_per_task": 6.0,
+        "recovery_calls_per_task": 0.0,
+        "final_output_valid_rate": 1.0,
+        "context_tokens": 113.0,
+        "cold_start_p50_ms": 0.1829,
+        "first_callable_p50_ms": 0.47
+      },
+      "dcc_filtered/hard_negative": {
+        "task_success_rate": 1.0,
+        "wrong_route_rate": 0.0,
+        "false_reject_rate": 0.0,
+        "calls_per_task": 6.666666666666667,
+        "recovery_calls_per_task": 0.0,
+        "final_output_valid_rate": 1.0,
+        "context_tokens": 211.0,
+        "cold_start_p50_ms": 0.3008,
+        "first_callable_p50_ms": 0.5506000000000001
+      },
+      "unfiltered/borrowed_builtin": {
+        "task_success_rate": 1.0,
+        "wrong_route_rate": 0.0,
+        "false_reject_rate": 0.0,
+        "calls_per_task": 8.0,
+        "recovery_calls_per_task": 0.0,
+        "final_output_valid_rate": 1.0,
+        "context_tokens": 101.0,
+        "cold_start_p50_ms": 0.1334,
+        "first_callable_p50_ms": 0.2577
+      },
+      "unfiltered/clean": {
+        "task_success_rate": 1.0,
+        "wrong_route_rate": 0.0,
+        "false_reject_rate": 0.0,
+        "calls_per_task": 6.0,
+        "recovery_calls_per_task": 0.0,
+        "final_output_valid_rate": 1.0,
+        "context_tokens": 113.0,
+        "cold_start_p50_ms": 0.21839999999999998,
+        "first_callable_p50_ms": 0.3816
+      },
+      "unfiltered/hard_negative": {
+        "task_success_rate": 1.0,
+        "wrong_route_rate": 0.0,
+        "false_reject_rate": 0.0,
+        "calls_per_task": 6.666666666666667,
+        "recovery_calls_per_task": 0.0,
+        "final_output_valid_rate": 1.0,
+        "context_tokens": 211.0,
+        "cold_start_p50_ms": 0.1831,
+        "first_callable_p50_ms": 0.4535
+      }
+    },
+    "not_measured": {
+      "desktop_automation_success_rate": "Requires a desktop session and a DCC-CUA provider; no host is attached.",
+      "gateway_rest_round_trip_ms": "Requires a running gateway; the in-process dispatcher exercises the same call path without HTTP.",
+      "licensed_host_acceptance": "Not a host acceptance run; see the production acceptance matrix.",
+      "real_host_cold_start_ms": "Requires a licensed DCC host; this harness measures the in-process catalog only."
+    },
+    "before_after": {
+      "baseline_id": "skill-audit-pre-task-chain-v1",
+      "groups": {
+        "dcc_filtered/borrowed_builtin": {
+          "calls_per_task": {
+            "before": "not_measured",
+            "after": 8.0,
+            "delta": "not_measured"
+          },
+          "cold_start_p50_ms": {
+            "before": "not_measured",
+            "after": 0.5592,
+            "delta": "not_measured"
+          },
+          "cold_start_p95_ms": {
+            "before": "not_measured",
+            "after": 0.5592,
+            "delta": "not_measured"
+          },
+          "context_tokens": {
+            "before": "not_measured",
+            "after": 101.0,
+            "delta": "not_measured"
+          },
+          "false_reject_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "final_output_valid_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "first_callable_p50_ms": {
+            "before": "not_measured",
+            "after": 1.1852,
+            "delta": "not_measured"
+          },
+          "first_callable_p95_ms": {
+            "before": "not_measured",
+            "after": 1.1852,
+            "delta": "not_measured"
+          },
+          "recovery_calls_per_task": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "runs": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "task_success_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "wrong_route_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          }
+        },
+        "dcc_filtered/clean": {
+          "calls_per_task": {
+            "before": "not_measured",
+            "after": 6.0,
+            "delta": "not_measured"
+          },
+          "cold_start_p50_ms": {
+            "before": "not_measured",
+            "after": 0.1829,
+            "delta": "not_measured"
+          },
+          "cold_start_p95_ms": {
+            "before": "not_measured",
+            "after": 0.4958,
+            "delta": "not_measured"
+          },
+          "context_tokens": {
+            "before": "not_measured",
+            "after": 113.0,
+            "delta": "not_measured"
+          },
+          "false_reject_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "final_output_valid_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "first_callable_p50_ms": {
+            "before": "not_measured",
+            "after": 0.47,
+            "delta": "not_measured"
+          },
+          "first_callable_p95_ms": {
+            "before": "not_measured",
+            "after": 3.0629,
+            "delta": "not_measured"
+          },
+          "recovery_calls_per_task": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "runs": {
+            "before": "not_measured",
+            "after": 2.0,
+            "delta": "not_measured"
+          },
+          "task_success_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "wrong_route_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          }
+        },
+        "dcc_filtered/hard_negative": {
+          "calls_per_task": {
+            "before": "not_measured",
+            "after": 6.666666666666667,
+            "delta": "not_measured"
+          },
+          "cold_start_p50_ms": {
+            "before": "not_measured",
+            "after": 0.3008,
+            "delta": "not_measured"
+          },
+          "cold_start_p95_ms": {
+            "before": "not_measured",
+            "after": 1.349,
+            "delta": "not_measured"
+          },
+          "context_tokens": {
+            "before": "not_measured",
+            "after": 211.0,
+            "delta": "not_measured"
+          },
+          "false_reject_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "final_output_valid_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "first_callable_p50_ms": {
+            "before": "not_measured",
+            "after": 0.5506000000000001,
+            "delta": "not_measured"
+          },
+          "first_callable_p95_ms": {
+            "before": "not_measured",
+            "after": 1.506,
+            "delta": "not_measured"
+          },
+          "recovery_calls_per_task": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "runs": {
+            "before": "not_measured",
+            "after": 3.0,
+            "delta": "not_measured"
+          },
+          "task_success_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "wrong_route_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          }
+        },
+        "unfiltered/borrowed_builtin": {
+          "calls_per_task": {
+            "before": "not_measured",
+            "after": 8.0,
+            "delta": "not_measured"
+          },
+          "cold_start_p50_ms": {
+            "before": "not_measured",
+            "after": 0.1334,
+            "delta": "not_measured"
+          },
+          "cold_start_p95_ms": {
+            "before": "not_measured",
+            "after": 0.1334,
+            "delta": "not_measured"
+          },
+          "context_tokens": {
+            "before": "not_measured",
+            "after": 101.0,
+            "delta": "not_measured"
+          },
+          "false_reject_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "final_output_valid_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "first_callable_p50_ms": {
+            "before": "not_measured",
+            "after": 0.2577,
+            "delta": "not_measured"
+          },
+          "first_callable_p95_ms": {
+            "before": "not_measured",
+            "after": 0.2577,
+            "delta": "not_measured"
+          },
+          "recovery_calls_per_task": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "runs": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "task_success_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "wrong_route_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          }
+        },
+        "unfiltered/clean": {
+          "calls_per_task": {
+            "before": "not_measured",
+            "after": 6.0,
+            "delta": "not_measured"
+          },
+          "cold_start_p50_ms": {
+            "before": "not_measured",
+            "after": 0.21839999999999998,
+            "delta": "not_measured"
+          },
+          "cold_start_p95_ms": {
+            "before": "not_measured",
+            "after": 0.2208,
+            "delta": "not_measured"
+          },
+          "context_tokens": {
+            "before": "not_measured",
+            "after": 113.0,
+            "delta": "not_measured"
+          },
+          "false_reject_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "final_output_valid_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "first_callable_p50_ms": {
+            "before": "not_measured",
+            "after": 0.3816,
+            "delta": "not_measured"
+          },
+          "first_callable_p95_ms": {
+            "before": "not_measured",
+            "after": 0.6404,
+            "delta": "not_measured"
+          },
+          "recovery_calls_per_task": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "runs": {
+            "before": "not_measured",
+            "after": 2.0,
+            "delta": "not_measured"
+          },
+          "task_success_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "wrong_route_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          }
+        },
+        "unfiltered/hard_negative": {
+          "calls_per_task": {
+            "before": "not_measured",
+            "after": 6.666666666666667,
+            "delta": "not_measured"
+          },
+          "cold_start_p50_ms": {
+            "before": "not_measured",
+            "after": 0.1831,
+            "delta": "not_measured"
+          },
+          "cold_start_p95_ms": {
+            "before": "not_measured",
+            "after": 0.2092,
+            "delta": "not_measured"
+          },
+          "context_tokens": {
+            "before": "not_measured",
+            "after": 211.0,
+            "delta": "not_measured"
+          },
+          "false_reject_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "final_output_valid_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "first_callable_p50_ms": {
+            "before": "not_measured",
+            "after": 0.4535,
+            "delta": "not_measured"
+          },
+          "first_callable_p95_ms": {
+            "before": "not_measured",
+            "after": 0.7492,
+            "delta": "not_measured"
+          },
+          "recovery_calls_per_task": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          },
+          "runs": {
+            "before": "not_measured",
+            "after": 3.0,
+            "delta": "not_measured"
+          },
+          "task_success_rate": {
+            "before": "not_measured",
+            "after": 1.0,
+            "delta": "not_measured"
+          },
+          "wrong_route_rate": {
+            "before": "not_measured",
+            "after": 0.0,
+            "delta": "not_measured"
+          }
+        }
+      }
+    },
+    "baseline_id": "skill-audit-task-chain-v1"
+  },
+  "duplicates": [
+    {
+      "jaccard": 0.637,
+      "left": "python/dcc_mcp_core/skills/workflow/SKILL.md",
+      "right": "examples/skills/workflow/SKILL.md"
+    },
+    {
+      "jaccard": 0.593,
+      "left": "python/dcc_mcp_core/skills/dcc-diagnostics/SKILL.md",
+      "right": "examples/skills/dcc-diagnostics/SKILL.md"
+    }
+  ],
+  "duplicate_decisions": [
+    {
+      "left": "python/dcc_mcp_core/skills/workflow/SKILL.md",
+      "right": "examples/skills/workflow/SKILL.md",
+      "decision": "Split / keep both",
+      "reason": "Bundled runtime skill vs minimal example fixture; no shared caller or lifecycle."
+    },
+    {
+      "left": "python/dcc_mcp_core/skills/dcc-diagnostics/SKILL.md",
+      "right": "examples/skills/dcc-diagnostics/SKILL.md",
+      "decision": "Keep both",
+      "reason": "Production includes error_report and VRS/benchmark wiring; example is a fixture with a different owner."
+    }
+  ]
+}

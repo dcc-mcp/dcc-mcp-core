@@ -1,0 +1,745 @@
+{
+  "schema": 1,
+  "baseline_id": "skill-audit-task-chain-v1",
+  "fixture_runs": 12,
+  "groups": {
+    "dcc_filtered/borrowed_builtin": {
+      "runs": 1,
+      "task_success_rate": 1.0,
+      "false_reject_rate": 0.0,
+      "wrong_route_rate": 0.0,
+      "calls_per_task": 8.0,
+      "recovery_calls_per_task": 0.0,
+      "final_output_valid_rate": 1.0,
+      "context_tokens": 101.0,
+      "cold_start_p50_ms": 0.5592,
+      "cold_start_p95_ms": 0.5592,
+      "first_callable_p50_ms": 1.1852,
+      "first_callable_p95_ms": 1.1852
+    },
+    "dcc_filtered/clean": {
+      "runs": 2,
+      "task_success_rate": 1.0,
+      "false_reject_rate": 0.0,
+      "wrong_route_rate": 0.0,
+      "calls_per_task": 6.0,
+      "recovery_calls_per_task": 0.0,
+      "final_output_valid_rate": 1.0,
+      "context_tokens": 113.0,
+      "cold_start_p50_ms": 0.1829,
+      "cold_start_p95_ms": 0.4958,
+      "first_callable_p50_ms": 0.47,
+      "first_callable_p95_ms": 3.0629
+    },
+    "dcc_filtered/hard_negative": {
+      "runs": 3,
+      "task_success_rate": 1.0,
+      "false_reject_rate": 0.0,
+      "wrong_route_rate": 0.0,
+      "calls_per_task": 6.666666666666667,
+      "recovery_calls_per_task": 0.0,
+      "final_output_valid_rate": 1.0,
+      "context_tokens": 211.0,
+      "cold_start_p50_ms": 0.3008,
+      "cold_start_p95_ms": 1.349,
+      "first_callable_p50_ms": 0.5506000000000001,
+      "first_callable_p95_ms": 1.506
+    },
+    "unfiltered/borrowed_builtin": {
+      "runs": 1,
+      "task_success_rate": 1.0,
+      "false_reject_rate": 0.0,
+      "wrong_route_rate": 0.0,
+      "calls_per_task": 8.0,
+      "recovery_calls_per_task": 0.0,
+      "final_output_valid_rate": 1.0,
+      "context_tokens": 101.0,
+      "cold_start_p50_ms": 0.1334,
+      "cold_start_p95_ms": 0.1334,
+      "first_callable_p50_ms": 0.2577,
+      "first_callable_p95_ms": 0.2577
+    },
+    "unfiltered/clean": {
+      "runs": 2,
+      "task_success_rate": 1.0,
+      "false_reject_rate": 0.0,
+      "wrong_route_rate": 0.0,
+      "calls_per_task": 6.0,
+      "recovery_calls_per_task": 0.0,
+      "final_output_valid_rate": 1.0,
+      "context_tokens": 113.0,
+      "cold_start_p50_ms": 0.21839999999999998,
+      "cold_start_p95_ms": 0.2208,
+      "first_callable_p50_ms": 0.3816,
+      "first_callable_p95_ms": 0.6404
+    },
+    "unfiltered/hard_negative": {
+      "runs": 3,
+      "task_success_rate": 1.0,
+      "false_reject_rate": 0.0,
+      "wrong_route_rate": 0.0,
+      "calls_per_task": 6.666666666666667,
+      "recovery_calls_per_task": 0.0,
+      "final_output_valid_rate": 1.0,
+      "context_tokens": 211.0,
+      "cold_start_p50_ms": 0.1831,
+      "cold_start_p95_ms": 0.2092,
+      "first_callable_p50_ms": 0.4535,
+      "first_callable_p95_ms": 0.7492
+    }
+  },
+  "runs": [
+    {
+      "fixture": "verification-follow-up",
+      "route": "dcc_filtered",
+      "condition": "clean",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": null,
+      "calls": 7,
+      "recovery_calls": 0,
+      "context_tokens": 113,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 495800
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 3062900
+      }
+    },
+    {
+      "fixture": "verification-follow-up",
+      "route": "dcc_filtered",
+      "condition": "hard_negative",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": null,
+      "calls": 7,
+      "recovery_calls": 0,
+      "context_tokens": 214,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 300800
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 550600
+      }
+    },
+    {
+      "fixture": "verification-follow-up",
+      "route": "unfiltered",
+      "condition": "clean",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": null,
+      "calls": 7,
+      "recovery_calls": 0,
+      "context_tokens": 113,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 220800
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 640400
+      }
+    },
+    {
+      "fixture": "verification-follow-up",
+      "route": "unfiltered",
+      "condition": "hard_negative",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": null,
+      "calls": 7,
+      "recovery_calls": 0,
+      "context_tokens": 214,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 209200
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 453500
+      }
+    },
+    {
+      "fixture": "marketplace-create-validate",
+      "route": "dcc_filtered",
+      "condition": "clean",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": null,
+      "calls": 5,
+      "recovery_calls": 0,
+      "context_tokens": 113,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 182900
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 470000
+      }
+    },
+    {
+      "fixture": "marketplace-create-validate",
+      "route": "dcc_filtered",
+      "condition": "hard_negative",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": null,
+      "calls": 5,
+      "recovery_calls": 0,
+      "context_tokens": 220,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 200900
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 418500
+      }
+    },
+    {
+      "fixture": "marketplace-create-validate",
+      "route": "unfiltered",
+      "condition": "clean",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": null,
+      "calls": 5,
+      "recovery_calls": 0,
+      "context_tokens": 113,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 218400
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 381600
+      }
+    },
+    {
+      "fixture": "marketplace-create-validate",
+      "route": "unfiltered",
+      "condition": "hard_negative",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": null,
+      "calls": 5,
+      "recovery_calls": 0,
+      "context_tokens": 220,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 148900
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 307100
+      }
+    },
+    {
+      "fixture": "diagnostics-inline-borrow",
+      "route": "dcc_filtered",
+      "condition": "borrowed_builtin",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": true,
+      "calls": 8,
+      "recovery_calls": 0,
+      "context_tokens": 101,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 559200
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 1185200
+      }
+    },
+    {
+      "fixture": "diagnostics-inline-borrow",
+      "route": "dcc_filtered",
+      "condition": "hard_negative",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": true,
+      "calls": 8,
+      "recovery_calls": 0,
+      "context_tokens": 199,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 1349000
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 1506000
+      }
+    },
+    {
+      "fixture": "diagnostics-inline-borrow",
+      "route": "unfiltered",
+      "condition": "borrowed_builtin",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": true,
+      "calls": 8,
+      "recovery_calls": 0,
+      "context_tokens": 101,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 133400
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 257700
+      }
+    },
+    {
+      "fixture": "diagnostics-inline-borrow",
+      "route": "unfiltered",
+      "condition": "hard_negative",
+      "success": true,
+      "false_reject": false,
+      "wrong_route": false,
+      "describe_valid": true,
+      "final_output_valid": true,
+      "reload_survives": true,
+      "calls": 8,
+      "recovery_calls": 0,
+      "context_tokens": 199,
+      "cold_start": {
+        "secs": 0,
+        "nanos": 183100
+      },
+      "first_callable": {
+        "secs": 0,
+        "nanos": 749200
+      }
+    }
+  ],
+  "not_measured": {
+    "desktop_automation_success_rate": "Requires a desktop session and a DCC-CUA provider; no host is attached.",
+    "gateway_rest_round_trip_ms": "Requires a running gateway; the in-process dispatcher exercises the same call path without HTTP.",
+    "licensed_host_acceptance": "Not a host acceptance run; see the production acceptance matrix.",
+    "real_host_cold_start_ms": "Requires a licensed DCC host; this harness measures the in-process catalog only."
+  },
+  "thresholds": {
+    "min_clean_task_success": 1.0,
+    "max_clean_wrong_route": 0.0,
+    "min_final_output_valid": 1.0
+  },
+  "before_after": {
+    "baseline_id": "skill-audit-pre-task-chain-v1",
+    "groups": {
+      "dcc_filtered/borrowed_builtin": {
+        "calls_per_task": {
+          "before": "not_measured",
+          "after": 8.0,
+          "delta": "not_measured"
+        },
+        "cold_start_p50_ms": {
+          "before": "not_measured",
+          "after": 0.5592,
+          "delta": "not_measured"
+        },
+        "cold_start_p95_ms": {
+          "before": "not_measured",
+          "after": 0.5592,
+          "delta": "not_measured"
+        },
+        "context_tokens": {
+          "before": "not_measured",
+          "after": 101.0,
+          "delta": "not_measured"
+        },
+        "false_reject_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "final_output_valid_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "first_callable_p50_ms": {
+          "before": "not_measured",
+          "after": 1.1852,
+          "delta": "not_measured"
+        },
+        "first_callable_p95_ms": {
+          "before": "not_measured",
+          "after": 1.1852,
+          "delta": "not_measured"
+        },
+        "recovery_calls_per_task": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "runs": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "task_success_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "wrong_route_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        }
+      },
+      "dcc_filtered/clean": {
+        "calls_per_task": {
+          "before": "not_measured",
+          "after": 6.0,
+          "delta": "not_measured"
+        },
+        "cold_start_p50_ms": {
+          "before": "not_measured",
+          "after": 0.1829,
+          "delta": "not_measured"
+        },
+        "cold_start_p95_ms": {
+          "before": "not_measured",
+          "after": 0.4958,
+          "delta": "not_measured"
+        },
+        "context_tokens": {
+          "before": "not_measured",
+          "after": 113.0,
+          "delta": "not_measured"
+        },
+        "false_reject_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "final_output_valid_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "first_callable_p50_ms": {
+          "before": "not_measured",
+          "after": 0.47,
+          "delta": "not_measured"
+        },
+        "first_callable_p95_ms": {
+          "before": "not_measured",
+          "after": 3.0629,
+          "delta": "not_measured"
+        },
+        "recovery_calls_per_task": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "runs": {
+          "before": "not_measured",
+          "after": 2.0,
+          "delta": "not_measured"
+        },
+        "task_success_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "wrong_route_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        }
+      },
+      "dcc_filtered/hard_negative": {
+        "calls_per_task": {
+          "before": "not_measured",
+          "after": 6.666666666666667,
+          "delta": "not_measured"
+        },
+        "cold_start_p50_ms": {
+          "before": "not_measured",
+          "after": 0.3008,
+          "delta": "not_measured"
+        },
+        "cold_start_p95_ms": {
+          "before": "not_measured",
+          "after": 1.349,
+          "delta": "not_measured"
+        },
+        "context_tokens": {
+          "before": "not_measured",
+          "after": 211.0,
+          "delta": "not_measured"
+        },
+        "false_reject_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "final_output_valid_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "first_callable_p50_ms": {
+          "before": "not_measured",
+          "after": 0.5506000000000001,
+          "delta": "not_measured"
+        },
+        "first_callable_p95_ms": {
+          "before": "not_measured",
+          "after": 1.506,
+          "delta": "not_measured"
+        },
+        "recovery_calls_per_task": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "runs": {
+          "before": "not_measured",
+          "after": 3.0,
+          "delta": "not_measured"
+        },
+        "task_success_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "wrong_route_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        }
+      },
+      "unfiltered/borrowed_builtin": {
+        "calls_per_task": {
+          "before": "not_measured",
+          "after": 8.0,
+          "delta": "not_measured"
+        },
+        "cold_start_p50_ms": {
+          "before": "not_measured",
+          "after": 0.1334,
+          "delta": "not_measured"
+        },
+        "cold_start_p95_ms": {
+          "before": "not_measured",
+          "after": 0.1334,
+          "delta": "not_measured"
+        },
+        "context_tokens": {
+          "before": "not_measured",
+          "after": 101.0,
+          "delta": "not_measured"
+        },
+        "false_reject_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "final_output_valid_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "first_callable_p50_ms": {
+          "before": "not_measured",
+          "after": 0.2577,
+          "delta": "not_measured"
+        },
+        "first_callable_p95_ms": {
+          "before": "not_measured",
+          "after": 0.2577,
+          "delta": "not_measured"
+        },
+        "recovery_calls_per_task": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "runs": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "task_success_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "wrong_route_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        }
+      },
+      "unfiltered/clean": {
+        "calls_per_task": {
+          "before": "not_measured",
+          "after": 6.0,
+          "delta": "not_measured"
+        },
+        "cold_start_p50_ms": {
+          "before": "not_measured",
+          "after": 0.21839999999999998,
+          "delta": "not_measured"
+        },
+        "cold_start_p95_ms": {
+          "before": "not_measured",
+          "after": 0.2208,
+          "delta": "not_measured"
+        },
+        "context_tokens": {
+          "before": "not_measured",
+          "after": 113.0,
+          "delta": "not_measured"
+        },
+        "false_reject_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "final_output_valid_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "first_callable_p50_ms": {
+          "before": "not_measured",
+          "after": 0.3816,
+          "delta": "not_measured"
+        },
+        "first_callable_p95_ms": {
+          "before": "not_measured",
+          "after": 0.6404,
+          "delta": "not_measured"
+        },
+        "recovery_calls_per_task": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "runs": {
+          "before": "not_measured",
+          "after": 2.0,
+          "delta": "not_measured"
+        },
+        "task_success_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "wrong_route_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        }
+      },
+      "unfiltered/hard_negative": {
+        "calls_per_task": {
+          "before": "not_measured",
+          "after": 6.666666666666667,
+          "delta": "not_measured"
+        },
+        "cold_start_p50_ms": {
+          "before": "not_measured",
+          "after": 0.1831,
+          "delta": "not_measured"
+        },
+        "cold_start_p95_ms": {
+          "before": "not_measured",
+          "after": 0.2092,
+          "delta": "not_measured"
+        },
+        "context_tokens": {
+          "before": "not_measured",
+          "after": 211.0,
+          "delta": "not_measured"
+        },
+        "false_reject_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "final_output_valid_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "first_callable_p50_ms": {
+          "before": "not_measured",
+          "after": 0.4535,
+          "delta": "not_measured"
+        },
+        "first_callable_p95_ms": {
+          "before": "not_measured",
+          "after": 0.7492,
+          "delta": "not_measured"
+        },
+        "recovery_calls_per_task": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        },
+        "runs": {
+          "before": "not_measured",
+          "after": 3.0,
+          "delta": "not_measured"
+        },
+        "task_success_rate": {
+          "before": "not_measured",
+          "after": 1.0,
+          "delta": "not_measured"
+        },
+        "wrong_route_rate": {
+          "before": "not_measured",
+          "after": 0.0,
+          "delta": "not_measured"
+        }
+      }
+    }
+  }
+}

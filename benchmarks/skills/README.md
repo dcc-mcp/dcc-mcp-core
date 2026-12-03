@@ -8,6 +8,11 @@ Seed corpus for [`crates/dcc-mcp-skills-bench`](../../crates/dcc-mcp-skills-benc
 |---|---|
 | `seeds.json` | real skills harvested from **this** repository |
 | `adapters.json` | real skills harvested from seven pinned DCC adapter repositories |
+| `skill-audit-baseline.json` | original static audit scan (before), schema `dcc-mcp-skill-audit-v1` |
+| `task-chain-baseline.json` | task-chain metrics before the benchmark lane (all `not_measured`) |
+| `skill-task-chain-after.json` / `.md` | measured task-chain evidence from `skills-bench task-chain` |
+| `skill-audit-discovery.json` | retrieval/top-1/MRR evidence from `skills-bench report` |
+| `skill-audit-report.json` / `.md` | unified report: static + per-finding conclusions + task-chain, with before/after |
 
 Both are parsed with the production loader (`dcc_mcp_skills::parse_skill_md`),
 so every entry carries the same fields the ranker sees at runtime: SKILL.md
@@ -128,6 +133,46 @@ when it actually succeeds, every recovery call (unload, reload, retry) is
 counted individually, and final-output validity requires every action in the
 chain to return its marker. Unavailable measurements stay `"not_measured"`,
 never `0`.
+
+## Unified audit report
+
+`skill-audit-report.json` is the single artifact that closes the parent audit.
+The original `skill-audit-baseline.json` scan listed 20 findings but carried
+no per-finding conclusion, and the task-chain numbers lived in a separate
+CI artifact. The unified report merges all three dimensions and preserves
+before/after:
+
+- **static** — baseline counters with the broken-contract count re-derived
+  from the current tree;
+- **findings** — every one of the 20 baseline findings with a confirmed
+  verdict, affected files, and the concrete change (no finding is closed on
+  similarity or keyword evidence alone);
+- **task-chain + discovery** — the measured `skill-task-chain-after.json`
+  payload (including its `before_after` and `not_measured` maps) and the
+  `skill-audit-discovery.json` retrieval table.
+
+Regenerate it after changing any audited skill package (Python 3.7+, stdlib
+only):
+
+```bash
+cargo run --release -p dcc-mcp-skills-bench --bin skills-bench -- \
+  task-chain --baseline benchmarks/skills/task-chain-baseline.json \
+  --output benchmarks/skills/skill-task-chain-after.json \
+  --markdown benchmarks/skills/skill-task-chain-after.md
+cargo run --release -p dcc-mcp-skills-bench --bin skills-bench -- \
+  report --output benchmarks/skills/skill-audit-discovery.json
+python scripts/generate_skill_audit_report.py \
+  --baseline benchmarks/skills/skill-audit-baseline.json \
+  --task-chain benchmarks/skills/skill-task-chain-after.json \
+  --discovery benchmarks/skills/skill-audit-discovery.json \
+  --output benchmarks/skills/skill-audit-report.json \
+  --markdown benchmarks/skills/skill-audit-report.md
+```
+
+The generator fails closed if a baseline finding has no adjudication, and
+`tests/test_skill_audit_report.py` pins the resulting invariants. When a skill
+package under `examples/skills/` changes, also run `regenerate-seeds` so the
+benchmark corpus keeps the new script paths.
 
 ## Trend series
 
