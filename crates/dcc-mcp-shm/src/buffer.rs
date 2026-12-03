@@ -277,6 +277,7 @@ fn acquire_sentinel_lock(seg_name: &str) -> (Option<std::fs::File>, Option<std::
     for _ in 0..4 {
         let file = match std::fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&path)
