@@ -1084,6 +1084,7 @@
       "depends": [],
       "scripts": [
         "examples/skills/ffmpeg-media/scripts/convert.py",
+        "examples/skills/ffmpeg-media/scripts/extract_frames.py",
         "examples/skills/ffmpeg-media/scripts/probe.py",
         "examples/skills/ffmpeg-media/scripts/thumbnail.py"
       ],
@@ -1325,6 +1326,8 @@
       "depends": [],
       "scripts": [
         "examples/skills/git-automation/scripts/changelog_gen.py",
+        "examples/skills/git-automation/scripts/diff.py",
+        "examples/skills/git-automation/scripts/log.py",
         "examples/skills/git-automation/scripts/repo_stats.py"
       ],
       "skill_path": "examples/skills/git-automation",
@@ -2086,6 +2089,7 @@
       "depends": [],
       "scripts": [
         "examples/skills/maya-geometry/scripts/batch_rename.py",
+        "examples/skills/maya-geometry/scripts/bevel_edges.py",
         "examples/skills/maya-geometry/scripts/create_joint.py",
         "examples/skills/maya-geometry/scripts/create_sphere.py"
       ],

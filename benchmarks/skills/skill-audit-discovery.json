@@ -1,0 +1,1036 @@
+{
+  "corpus_schema": "skills-corpus-v2",
+  "recall_coverage": {
+    "skills": 200,
+    "with_context": 92,
+    "app_type": 92,
+    "domain": 92,
+    "workflow_stage": 92,
+    "task_category": 92
+  },
+  "token_estimator": "dcc-mcp-byte4-v1",
+  "thresholds": {
+    "min_top1_300": 0.878,
+    "min_top5_300": 0.943,
+    "min_mrr10_300": 0.907,
+    "max_context_tokens": 3000,
+    "max_marginal_context_tokens": 200
+  },
+  "scales": [
+    {
+      "scale": 300,
+      "corpus_size": 300,
+      "seeds": 200,
+      "hard_negatives": 53,
+      "queries": 556,
+      "coverage": {
+        "targets": 90,
+        "literal": 90,
+        "paraphrase": 90,
+        "intent": 88
+      },
+      "hit_rate": [
+        {
+          "name": "dcc_filtered/all",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 556,
+            "top1": 0.8992805755395683,
+            "top5": 0.9586330935251799,
+            "top10": 0.960431654676259,
+            "mrr10": 0.9266037170263788,
+            "misses": 0.039568345323741004
+          }
+        },
+        {
+          "name": "dcc_filtered/hard_negative",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 232,
+            "top1": 0.9094827586206896,
+            "top5": 0.9568965517241379,
+            "top10": 0.9568965517241379,
+            "mrr10": 0.9324712643678161,
+            "misses": 0.04310344827586207
+          }
+        },
+        {
+          "name": "dcc_filtered/clean",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 324,
+            "top1": 0.8919753086419753,
+            "top5": 0.9598765432098766,
+            "top10": 0.9629629629629629,
+            "mrr10": 0.9224022633744856,
+            "misses": 0.037037037037037035
+          }
+        },
+        {
+          "name": "dcc_filtered/literal",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 378,
+            "top1": 0.8835978835978836,
+            "top5": 0.9629629629629629,
+            "top10": 0.9629629629629629,
+            "mrr10": 0.9203703703703702,
+            "misses": 0.037037037037037035
+          }
+        },
+        {
+          "name": "dcc_filtered/paraphrase",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 90,
+            "top1": 0.9444444444444444,
+            "top5": 0.9555555555555556,
+            "top10": 0.9555555555555556,
+            "mrr10": 0.95,
+            "misses": 0.044444444444444446
+          }
+        },
+        {
+          "name": "dcc_filtered/intent",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 88,
+            "top1": 0.9204545454545454,
+            "top5": 0.9431818181818182,
+            "top10": 0.9545454545454546,
+            "mrr10": 0.9294507575757575,
+            "misses": 0.045454545454545456
+          }
+        },
+        {
+          "name": "unfiltered/all",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 556,
+            "top1": 0.841726618705036,
+            "top5": 0.9424460431654677,
+            "top10": 0.9496402877697842,
+            "mrr10": 0.8903327338129495,
+            "misses": 0.050359712230215826
+          }
+        },
+        {
+          "name": "unfiltered/hard_negative",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 232,
+            "top1": 0.8017241379310345,
+            "top5": 0.9396551724137931,
+            "top10": 0.9439655172413793,
+            "mrr10": 0.8705100574712644,
+            "misses": 0.05603448275862069
+          }
+        },
+        {
+          "name": "unfiltered/clean",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 324,
+            "top1": 0.8703703703703703,
+            "top5": 0.9444444444444444,
+            "top10": 0.9537037037037037,
+            "mrr10": 0.9045267489711936,
+            "misses": 0.046296296296296294
+          }
+        },
+        {
+          "name": "unfiltered/literal",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 378,
+            "top1": 0.8544973544973545,
+            "top5": 0.955026455026455,
+            "top10": 0.9603174603174603,
+            "mrr10": 0.9038800705467369,
+            "misses": 0.03968253968253968
+          }
+        },
+        {
+          "name": "unfiltered/paraphrase",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 90,
+            "top1": 0.8444444444444444,
+            "top5": 0.9222222222222223,
+            "top10": 0.9444444444444444,
+            "mrr10": 0.886574074074074,
+            "misses": 0.05555555555555555
+          }
+        },
+        {
+          "name": "unfiltered/intent",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 88,
+            "top1": 0.7840909090909091,
+            "top5": 0.9090909090909091,
+            "top10": 0.9090909090909091,
+            "mrr10": 0.8359848484848484,
+            "misses": 0.09090909090909091
+          }
+        }
+      ],
+      "latency": [
+        {
+          "name": "dcc_filtered/all",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 556,
+            "p50": {
+              "secs": 0,
+              "nanos": 6527600
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 75777800
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 896286600
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/hard_negative",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 232,
+            "p50": {
+              "secs": 0,
+              "nanos": 8274900
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 89796900
+            },
+            "max": {
+              "secs": 3,
+              "nanos": 123808400
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/clean",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 324,
+            "p50": {
+              "secs": 0,
+              "nanos": 8894500
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 47100900
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 156358400
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/literal",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 378,
+            "p50": {
+              "secs": 0,
+              "nanos": 5156200
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 27316100
+            },
+            "max": {
+              "secs": 10,
+              "nanos": 847086300
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/paraphrase",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 90,
+            "p50": {
+              "secs": 0,
+              "nanos": 9544500
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 31035700
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 58981400
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/intent",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 88,
+            "p50": {
+              "secs": 0,
+              "nanos": 33953300
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 271266500
+            },
+            "max": {
+              "secs": 2,
+              "nanos": 973863500
+            }
+          }
+        },
+        {
+          "name": "unfiltered/all",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 556,
+            "p50": {
+              "secs": 0,
+              "nanos": 43839300
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 401033600
+            },
+            "max": {
+              "secs": 2,
+              "nanos": 882471400
+            }
+          }
+        },
+        {
+          "name": "unfiltered/hard_negative",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 232,
+            "p50": {
+              "secs": 0,
+              "nanos": 37383900
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 178198800
+            },
+            "max": {
+              "secs": 1,
+              "nanos": 204112700
+            }
+          }
+        },
+        {
+          "name": "unfiltered/clean",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 324,
+            "p50": {
+              "secs": 0,
+              "nanos": 28532700
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 40371600
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 52414100
+            }
+          }
+        },
+        {
+          "name": "unfiltered/literal",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 378,
+            "p50": {
+              "secs": 0,
+              "nanos": 35264200
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 95268900
+            },
+            "max": {
+              "secs": 1,
+              "nanos": 764833900
+            }
+          }
+        },
+        {
+          "name": "unfiltered/paraphrase",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 90,
+            "p50": {
+              "secs": 0,
+              "nanos": 42997000
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 125549100
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 191455600
+            }
+          }
+        },
+        {
+          "name": "unfiltered/intent",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 88,
+            "p50": {
+              "secs": 0,
+              "nanos": 40440200
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 171164500
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 515305100
+            }
+          }
+        }
+      ],
+      "tokens": [
+        {
+          "name": "dcc_filtered/all",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1747.1888489208634
+          }
+        },
+        {
+          "name": "dcc_filtered/hard_negative",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1653.4956896551723
+          }
+        },
+        {
+          "name": "dcc_filtered/clean",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1814.2777777777778
+          }
+        },
+        {
+          "name": "dcc_filtered/literal",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1723.5343915343915
+          }
+        },
+        {
+          "name": "dcc_filtered/paraphrase",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1557.2
+          }
+        },
+        {
+          "name": "dcc_filtered/intent",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 2043.1022727272727
+          }
+        },
+        {
+          "name": "unfiltered/all",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 2165.69964028777
+          }
+        },
+        {
+          "name": "unfiltered/hard_negative",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 2162.9612068965516
+          }
+        },
+        {
+          "name": "unfiltered/clean",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 2167.6604938271603
+          }
+        },
+        {
+          "name": "unfiltered/literal",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 2104.126984126984
+          }
+        },
+        {
+          "name": "unfiltered/paraphrase",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 2266.711111111111
+          }
+        },
+        {
+          "name": "unfiltered/intent",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 2326.875
+          }
+        }
+      ]
+    },
+    {
+      "scale": 1000,
+      "corpus_size": 1000,
+      "seeds": 200,
+      "hard_negatives": 166,
+      "queries": 1902,
+      "coverage": {
+        "targets": 300,
+        "literal": 300,
+        "paraphrase": 300,
+        "intent": 296
+      },
+      "hit_rate": [
+        {
+          "name": "dcc_filtered/all",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 1902,
+            "top1": 0.8401682439537329,
+            "top5": 0.8948475289169295,
+            "top10": 0.9258675078864353,
+            "mrr10": 0.8652026688698611,
+            "misses": 0.07413249211356467
+          }
+        },
+        {
+          "name": "dcc_filtered/hard_negative",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 746,
+            "top1": 0.8927613941018767,
+            "top5": 0.9369973190348525,
+            "top10": 0.9624664879356568,
+            "mrr10": 0.9151251117068809,
+            "misses": 0.03753351206434316
+          }
+        },
+        {
+          "name": "dcc_filtered/clean",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 1156,
+            "top1": 0.8062283737024222,
+            "top5": 0.8676470588235294,
+            "top10": 0.9022491349480969,
+            "mrr10": 0.8329862827483936,
+            "misses": 0.09775086505190311
+          }
+        },
+        {
+          "name": "dcc_filtered/literal",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 1306,
+            "top1": 0.8147013782542113,
+            "top5": 0.8889739663093414,
+            "top10": 0.9318529862174579,
+            "mrr10": 0.8486454459272228,
+            "misses": 0.0681470137825421
+          }
+        },
+        {
+          "name": "dcc_filtered/paraphrase",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 300,
+            "top1": 0.9033333333333333,
+            "top5": 0.91,
+            "top10": 0.9166666666666666,
+            "mrr10": 0.9075595238095239,
+            "misses": 0.08333333333333333
+          }
+        },
+        {
+          "name": "dcc_filtered/intent",
+          "filter": "dcc",
+          "metrics": {
+            "queries": 296,
+            "top1": 0.8885135135135135,
+            "top5": 0.9054054054054054,
+            "top10": 0.9087837837837838,
+            "mrr10": 0.8953265765765765,
+            "misses": 0.09121621621621621
+          }
+        },
+        {
+          "name": "unfiltered/all",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 1902,
+            "top1": 0.7965299684542587,
+            "top5": 0.8832807570977917,
+            "top10": 0.916403785488959,
+            "mrr10": 0.8381857860564482,
+            "misses": 0.083596214511041
+          }
+        },
+        {
+          "name": "unfiltered/hard_negative",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 746,
+            "top1": 0.806970509383378,
+            "top5": 0.9195710455764075,
+            "top10": 0.9504021447721179,
+            "mrr10": 0.8643357164134643,
+            "misses": 0.049597855227882036
+          }
+        },
+        {
+          "name": "unfiltered/clean",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 1156,
+            "top1": 0.7897923875432526,
+            "top5": 0.8598615916955017,
+            "top10": 0.8944636678200693,
+            "mrr10": 0.8213104849783052,
+            "misses": 0.10553633217993079
+          }
+        },
+        {
+          "name": "unfiltered/literal",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 1306,
+            "top1": 0.7993874425727412,
+            "top5": 0.8828483920367535,
+            "top10": 0.9272588055130169,
+            "mrr10": 0.8387381803155162,
+            "misses": 0.07274119448698316
+          }
+        },
+        {
+          "name": "unfiltered/paraphrase",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 300,
+            "top1": 0.82,
+            "top5": 0.9033333333333333,
+            "top10": 0.9066666666666666,
+            "mrr10": 0.8614814814814815,
+            "misses": 0.09333333333333334
+          }
+        },
+        {
+          "name": "unfiltered/intent",
+          "filter": "unfiltered",
+          "metrics": {
+            "queries": 296,
+            "top1": 0.7601351351351351,
+            "top5": 0.8648648648648649,
+            "top10": 0.8783783783783784,
+            "mrr10": 0.8121380308880309,
+            "misses": 0.12162162162162163
+          }
+        }
+      ],
+      "latency": [
+        {
+          "name": "dcc_filtered/all",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 1902,
+            "p50": {
+              "secs": 0,
+              "nanos": 12488700
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 35945400
+            },
+            "max": {
+              "secs": 1,
+              "nanos": 530421100
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/hard_negative",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 746,
+            "p50": {
+              "secs": 0,
+              "nanos": 9489000
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 28221600
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 96629100
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/clean",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 1156,
+            "p50": {
+              "secs": 0,
+              "nanos": 7641900
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 12837700
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 44375500
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/literal",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 1306,
+            "p50": {
+              "secs": 0,
+              "nanos": 6614000
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 12250200
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 32070800
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/paraphrase",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 300,
+            "p50": {
+              "secs": 0,
+              "nanos": 9352400
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 13165900
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 19155700
+            }
+          }
+        },
+        {
+          "name": "dcc_filtered/intent",
+          "filter": "dcc",
+          "metrics": {
+            "samples": 296,
+            "p50": {
+              "secs": 0,
+              "nanos": 10491100
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 14622100
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 18709100
+            }
+          }
+        },
+        {
+          "name": "unfiltered/all",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 1902,
+            "p50": {
+              "secs": 0,
+              "nanos": 51734100
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 82326700
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 385516000
+            }
+          }
+        },
+        {
+          "name": "unfiltered/hard_negative",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 746,
+            "p50": {
+              "secs": 0,
+              "nanos": 63177400
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 144462800
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 526957500
+            }
+          }
+        },
+        {
+          "name": "unfiltered/clean",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 1156,
+            "p50": {
+              "secs": 0,
+              "nanos": 54829100
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 103586700
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 379715300
+            }
+          }
+        },
+        {
+          "name": "unfiltered/literal",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 1306,
+            "p50": {
+              "secs": 0,
+              "nanos": 71480000
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 249366500
+            },
+            "max": {
+              "secs": 6,
+              "nanos": 73603800
+            }
+          }
+        },
+        {
+          "name": "unfiltered/paraphrase",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 300,
+            "p50": {
+              "secs": 0,
+              "nanos": 100699300
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 278270000
+            },
+            "max": {
+              "secs": 0,
+              "nanos": 761474800
+            }
+          }
+        },
+        {
+          "name": "unfiltered/intent",
+          "filter": "unfiltered",
+          "metrics": {
+            "samples": 296,
+            "p50": {
+              "secs": 0,
+              "nanos": 109029300
+            },
+            "p95": {
+              "secs": 0,
+              "nanos": 323297600
+            },
+            "max": {
+              "secs": 1,
+              "nanos": 576185100
+            }
+          }
+        }
+      ],
+      "tokens": [
+        {
+          "name": "dcc_filtered/all",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1436.4022082018928
+          }
+        },
+        {
+          "name": "dcc_filtered/hard_negative",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1769.8646112600536
+          }
+        },
+        {
+          "name": "dcc_filtered/clean",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1221.2093425605535
+          }
+        },
+        {
+          "name": "dcc_filtered/literal",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1335.5543644716693
+          }
+        },
+        {
+          "name": "dcc_filtered/paraphrase",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1582.98
+          }
+        },
+        {
+          "name": "dcc_filtered/intent",
+          "filter": "dcc",
+          "metrics": {
+            "mean_tokens_per_query": 1732.8006756756756
+          }
+        },
+        {
+          "name": "unfiltered/all",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 1701.6424815983175
+          }
+        },
+        {
+          "name": "unfiltered/hard_negative",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 2142.770777479893
+          }
+        },
+        {
+          "name": "unfiltered/clean",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 1416.969723183391
+          }
+        },
+        {
+          "name": "unfiltered/literal",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 1618.238897396631
+          }
+        },
+        {
+          "name": "unfiltered/paraphrase",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 1893.18
+          }
+        },
+        {
+          "name": "unfiltered/intent",
+          "filter": "unfiltered",
+          "metrics": {
+            "mean_tokens_per_query": 1875.5067567567567
+          }
+        }
+      ]
+    }
+  ],
+  "context_curve": [
+    {
+      "hosts": 1,
+      "total": 29,
+      "returned": 25,
+      "bytes": 10066,
+      "tokens": 2517,
+      "truncated": true,
+      "marginal_tokens": 2517
+    },
+    {
+      "hosts": 2,
+      "total": 65,
+      "returned": 25,
+      "bytes": 10220,
+      "tokens": 2555,
+      "truncated": true,
+      "marginal_tokens": 38
+    },
+    {
+      "hosts": 3,
+      "total": 108,
+      "returned": 25,
+      "bytes": 10221,
+      "tokens": 2556,
+      "truncated": true,
+      "marginal_tokens": 1
+    },
+    {
+      "hosts": 4,
+      "total": 128,
+      "returned": 25,
+      "bytes": 10163,
+      "tokens": 2541,
+      "truncated": true,
+      "marginal_tokens": -15
+    },
+    {
+      "hosts": 5,
+      "total": 135,
+      "returned": 25,
+      "bytes": 10163,
+      "tokens": 2541,
+      "truncated": true,
+      "marginal_tokens": 0
+    },
+    {
+      "hosts": 6,
+      "total": 145,
+      "returned": 25,
+      "bytes": 10163,
+      "tokens": 2541,
+      "truncated": true,
+      "marginal_tokens": 0
+    },
+    {
+      "hosts": 7,
+      "total": 167,
+      "returned": 25,
+      "bytes": 10163,
+      "tokens": 2541,
+      "truncated": true,
+      "marginal_tokens": 0
+    }
+  ]
+}

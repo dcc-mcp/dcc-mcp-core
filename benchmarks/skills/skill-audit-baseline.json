@@ -1,0 +1,715 @@
+{
+  "baseline": {
+    "algorithm": "sha256",
+    "file_count": 168,
+    "value": "987dad685a6bc2ee1f7424c7c5f490aa89db55e7de3fb3174bfc4cba80760402"
+  },
+  "duplicate_candidates": [
+    {
+      "jaccard": 0.637,
+      "left": "python/dcc_mcp_core/skills/workflow/SKILL.md",
+      "right": "examples/skills/workflow/SKILL.md"
+    },
+    {
+      "jaccard": 0.593,
+      "left": "python/dcc_mcp_core/skills/dcc-diagnostics/SKILL.md",
+      "right": "examples/skills/dcc-diagnostics/SKILL.md"
+    }
+  ],
+  "evidence_requirements": {
+    "discovery": [
+      "top_1",
+      "top_5",
+      "mrr_at_10",
+      "context_tokens",
+      "cold_start_latency_ms",
+      "first_callable_tool_latency_ms"
+    ],
+    "task_chain": [
+      "task_success_rate",
+      "calls_per_task",
+      "false_reject_rate",
+      "wrong_route_rate",
+      "recovery_calls_per_task"
+    ]
+  },
+  "findings": [
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 206,
+      "path": "skills/dcc-mcp/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium"
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 264,
+      "path": "skills/dcc-mcp/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium"
+    },
+    {
+      "category": "instruction-pressure",
+      "evidence": "fixed workflow markers found: 4",
+      "line": 1,
+      "path": "skills/dcc-mcp/SKILL.md",
+      "recommendation": "replace mandatory sequences with result-driven branches where runtime contracts permit it",
+      "severity": "medium"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/ADAPTER_WORKFLOW.md",
+      "line": 88,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/HOST_PATTERN_MATRIX.md",
+      "line": 89,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/CORE_ESCALATION_CHECKLIST.md",
+      "line": 90,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/TESTING_AND_RELEASE.md",
+      "line": 91,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high"
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 106,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium"
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 127,
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium"
+    },
+    {
+      "category": "contract",
+      "evidence": "declared sibling resource is missing: tools.yaml",
+      "line": 5,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "repair the declaration or add the resource to the package",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/AUTHORING_WORKFLOW.md",
+      "line": 252,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "local reference does not exist: references/DCC_TOOL_CONTRACTS.md",
+      "line": 253,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "repair the link or restore the referenced package file",
+      "severity": "high"
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 171,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium"
+    },
+    {
+      "category": "routing",
+      "evidence": "legacy UI route or environment name appears in the primary Skill",
+      "line": 189,
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "recommendation": "make the current ui-control route primary and isolate aliases in compatibility notes",
+      "severity": "medium"
+    },
+    {
+      "category": "progressive-loading",
+      "evidence": "next-tools entry does not resolve to a declared action: dcc_mcp_skills_creator__validate_skill_dir",
+      "line": 85,
+      "path": "skills/marketplace-create-extension/tools.yaml",
+      "recommendation": "declare the action, point to the correct skill__tool name, or remove the follow-up",
+      "severity": "high"
+    },
+    {
+      "category": "progressive-loading",
+      "evidence": "next-tools entry is not fully qualified: image_stats",
+      "line": 183,
+      "path": "python/dcc_mcp_core/skills/verification/tools.yaml",
+      "recommendation": "use the canonical skill__tool name and validate that it resolves",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "source_file does not exist: scripts/extract_frames.py",
+      "line": 22,
+      "path": "examples/skills/ffmpeg-media/tools.yaml",
+      "recommendation": "repair the source path or remove the stale declaration",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "source_file does not exist: scripts/log.py",
+      "line": 17,
+      "path": "examples/skills/git-automation/tools.yaml",
+      "recommendation": "repair the source path or remove the stale declaration",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "source_file does not exist: scripts/diff.py",
+      "line": 32,
+      "path": "examples/skills/git-automation/tools.yaml",
+      "recommendation": "repair the source path or remove the stale declaration",
+      "severity": "high"
+    },
+    {
+      "category": "contract",
+      "evidence": "source_file does not exist: scripts/bevel_edges.py",
+      "line": 51,
+      "path": "examples/skills/maya-geometry/tools.yaml",
+      "recommendation": "repair the source path or remove the stale declaration",
+      "severity": "high"
+    }
+  ],
+  "metrics": {
+    "broken_or_missing_contracts": 11,
+    "estimated_tokens": 26360,
+    "example_count": 15,
+    "fixed_flow_findings": 1,
+    "fixture_count": 0,
+    "high_findings": 13,
+    "largest_skill_lines": 632,
+    "legacy_route_mentions": 6,
+    "low_findings": 0,
+    "medium_findings": 7,
+    "production_count": 16,
+    "progressive_loading_findings": 2,
+    "skill_count": 31,
+    "total_lines": 3602,
+    "unknown_next_tools": 1,
+    "unqualified_next_tools": 1
+  },
+  "monica": {
+    "child_issue_keys": [
+      "skill-and-docs-contract",
+      "runtime-progressive-loading",
+      "benchmark-and-ci-evidence"
+    ],
+    "no_op_when": "baseline hash and acceptance state are unchanged",
+    "parent_title": "Audit and optimize DCC-MCP Skill surface",
+    "scheduled_check": "weekly",
+    "trigger_on": [
+      "SKILL.md",
+      "tools.yaml",
+      "prompts.yaml",
+      "skill loader or catalog changes",
+      "skill benchmark changes"
+    ]
+  },
+  "repo_root": ".",
+  "schema": "dcc-mcp-skill-audit-v1",
+  "skills": [
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 264,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 1,
+      "layer": "example",
+      "lines": 46,
+      "name": "async-render-example",
+      "path": "examples/skills/async-render-example/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [],
+      "estimated_tokens": 320,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 1,
+      "layer": "example",
+      "lines": 58,
+      "name": "cancellable-loop",
+      "path": "examples/skills/cancellable-loop/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [],
+      "estimated_tokens": 447,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 2,
+      "layer": "example",
+      "lines": 81,
+      "name": "clawhub-compat",
+      "path": "examples/skills/clawhub-compat/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 339,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 0,
+      "layer": "infrastructure",
+      "lines": 71,
+      "name": "dcc-diagnostics",
+      "path": "examples/skills/dcc-diagnostics/SKILL.md",
+      "source_file_count": 4
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml",
+        "prompts/system.md"
+      ],
+      "estimated_tokens": 473,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 1,
+      "layer": "example",
+      "lines": 80,
+      "name": "example-layered-skill",
+      "path": "examples/skills/example-layered-skill/SKILL.md",
+      "source_file_count": 3
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 248,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 0,
+      "layer": "infrastructure",
+      "lines": 58,
+      "name": "ffmpeg-media",
+      "path": "examples/skills/ffmpeg-media/SKILL.md",
+      "source_file_count": 2
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 222,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 2,
+      "layer": "infrastructure",
+      "lines": 48,
+      "name": "git-automation",
+      "path": "examples/skills/git-automation/SKILL.md",
+      "source_file_count": 2
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [],
+      "estimated_tokens": 209,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 1,
+      "layer": "example",
+      "lines": 53,
+      "name": "hello-world",
+      "path": "examples/skills/hello-world/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 307,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 0,
+      "layer": "infrastructure",
+      "lines": 71,
+      "name": "imagemagick-tools",
+      "path": "examples/skills/imagemagick-tools/SKILL.md",
+      "source_file_count": 2
+    },
+    {
+      "dcc_scope": "maya",
+      "declared_resources": [
+        "tools.yaml",
+        "groups.yaml"
+      ],
+      "estimated_tokens": 246,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 1,
+      "layer": "domain",
+      "lines": 49,
+      "name": "maya-geometry",
+      "path": "examples/skills/maya-geometry/SKILL.md",
+      "source_file_count": 3
+    },
+    {
+      "dcc_scope": "maya",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 389,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 0,
+      "layer": "domain",
+      "lines": 79,
+      "name": "maya-pipeline",
+      "path": "examples/skills/maya-pipeline/SKILL.md",
+      "source_file_count": 2
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 358,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 1,
+      "layer": "example",
+      "lines": 72,
+      "name": "multi-script",
+      "path": "examples/skills/multi-script/SKILL.md",
+      "source_file_count": 3
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [],
+      "estimated_tokens": 292,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 0,
+      "layer": "example",
+      "lines": 55,
+      "name": "typed-schema-demo",
+      "path": "examples/skills/typed-schema-demo/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 238,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 0,
+      "layer": "infrastructure",
+      "lines": 53,
+      "name": "usd-tools",
+      "path": "examples/skills/usd-tools/SKILL.md",
+      "source_file_count": 2
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 352,
+      "fixed_flow_signal_count": 0,
+      "group": "example",
+      "hard_word_count": 0,
+      "layer": "infrastructure",
+      "lines": 82,
+      "name": "workflow",
+      "path": "examples/skills/workflow/SKILL.md",
+      "source_file_count": 1
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 608,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 2,
+      "layer": "infrastructure",
+      "lines": 104,
+      "name": "dcc-diagnostics",
+      "path": "python/dcc_mcp_core/skills/dcc-diagnostics/SKILL.md",
+      "source_file_count": 5
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 1928,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 32,
+      "layer": "infrastructure",
+      "lines": 186,
+      "name": "media",
+      "path": "python/dcc_mcp_core/skills/media/SKILL.md",
+      "source_file_count": 8
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 273,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 1,
+      "layer": "infrastructure",
+      "lines": 51,
+      "name": "qt-ui-inspector",
+      "path": "python/dcc_mcp_core/skills/qt-ui-inspector/SKILL.md",
+      "source_file_count": 5
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 1810,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 30,
+      "layer": "infrastructure",
+      "lines": 209,
+      "name": "ui-control",
+      "path": "python/dcc_mcp_core/skills/ui-control/SKILL.md",
+      "source_file_count": 10
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 521,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 8,
+      "layer": "infrastructure",
+      "lines": 64,
+      "name": "verification",
+      "path": "python/dcc_mcp_core/skills/verification/SKILL.md",
+      "source_file_count": 4
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 508,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 2,
+      "layer": "infrastructure",
+      "lines": 99,
+      "name": "workflow",
+      "path": "python/dcc_mcp_core/skills/workflow/SKILL.md",
+      "source_file_count": 1
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 326,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 1,
+      "layer": "domain",
+      "lines": 63,
+      "name": "asset-source",
+      "path": "skills/asset-source/SKILL.md",
+      "source_file_count": 1
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [],
+      "estimated_tokens": 1741,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 30,
+      "layer": "infrastructure",
+      "lines": 205,
+      "name": "dcc-cua",
+      "path": "skills/dcc-cua/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [],
+      "estimated_tokens": 2729,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 47,
+      "layer": "infrastructure",
+      "lines": 190,
+      "name": "dcc-mcp-creator",
+      "path": "skills/dcc-mcp-creator/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [],
+      "estimated_tokens": 738,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 5,
+      "layer": "infrastructure",
+      "lines": 90,
+      "name": "dcc-mcp-skill-audit",
+      "path": "skills/dcc-mcp-skill-audit/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml",
+        "prompts.yaml"
+      ],
+      "estimated_tokens": 2794,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 48,
+      "layer": "infrastructure",
+      "lines": 351,
+      "name": "dcc-mcp-skills-creator",
+      "path": "skills/dcc-mcp-skills-creator/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [],
+      "estimated_tokens": 5182,
+      "fixed_flow_signal_count": 4,
+      "group": "production",
+      "hard_word_count": 69,
+      "layer": "infrastructure",
+      "lines": 632,
+      "name": "dcc-mcp",
+      "path": "skills/dcc-mcp/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 417,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 2,
+      "layer": "infrastructure",
+      "lines": 92,
+      "name": "marketplace-create-extension",
+      "path": "skills/marketplace-create-extension/SKILL.md",
+      "source_file_count": 1
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 786,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 11,
+      "layer": "infrastructure",
+      "lines": 111,
+      "name": "marketplace-publish-extension",
+      "path": "skills/marketplace-publish-extension/SKILL.md",
+      "source_file_count": 1
+    },
+    {
+      "dcc_scope": "any",
+      "declared_resources": [
+        "RECIPES.yaml"
+      ],
+      "estimated_tokens": 931,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 8,
+      "layer": "domain",
+      "lines": 135,
+      "name": "mesh-ops",
+      "path": "skills/mesh-ops/SKILL.md",
+      "source_file_count": 0
+    },
+    {
+      "dcc_scope": "python",
+      "declared_resources": [
+        "tools.yaml"
+      ],
+      "estimated_tokens": 364,
+      "fixed_flow_signal_count": 0,
+      "group": "production",
+      "hard_word_count": 2,
+      "layer": "infrastructure",
+      "lines": 64,
+      "name": "spatial-interchange",
+      "path": "skills/spatial-interchange/SKILL.md",
+      "source_file_count": 1
+    }
+  ],
+  "task_split": [
+    {
+      "acceptance": "primary routes and references resolve, hard contracts remain explicit",
+      "depends_on": [],
+      "key": "skill-and-docs-contract",
+      "owner": "Docs/Knowledge",
+      "scope": "routing, references, aliases, instruction pressure"
+    },
+    {
+      "acceptance": "search -> load -> describe -> call works for loaded and unloaded fixtures",
+      "depends_on": [],
+      "key": "runtime-progressive-loading",
+      "owner": "Backend/Core",
+      "scope": "registration ownership, unloaded projections, load/unload/reload"
+    },
+    {
+      "acceptance": "task success, call count, false rejects, first-tool latency, and thresholds are recorded",
+      "depends_on": [
+        "skill-and-docs-contract",
+        "runtime-progressive-loading"
+      ],
+      "key": "benchmark-and-ci-evidence",
+      "owner": "CI/DevOps/Release",
+      "scope": "task fixtures, cold start, context budget, regression summary"
+    }
+  ]
+}
