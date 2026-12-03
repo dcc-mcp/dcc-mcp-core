@@ -327,7 +327,10 @@ Python modules or source stable exports from private packages.
 | Advertise optional adapter runtimes | `metadata.dcc-mcp.runtimes` descriptors (`python_package`, `python_extra`, `binary`, `env_var`, `feature`) → search/detail runtime state (`available` / `degraded` / `missing`) without executing tool scripts |
 | Structured results | `success_result()` / `error_result()` |
 | Rich error with traceback | `skill_error_with_trace()` |
-| Bridge non-Python DCC | `DccBridge` (WebSocket JSON-RPC 2.0) |
+| Bridge non-Python DCC | `DccBridge` (WebSocket JSON-RPC 2.0) or in-process C ABI (`crates/dcc-mcp-ffi` + `include/dcc_mcp_abi.h`) |
+| Embed in Tauri / pure-Rust desktop or host | `crates/dcc-mcp-sdk` (`DccControlPlane`, `EmbeddedDccRuntime`, `ensure_inproc_gateway_or_attach`) — zero `pyo3`/`clap` and zero child processes |
+| Embed in Unreal / Maya C++ / 3ds Max C++ / HDK / ZBrush | `crates/dcc-mcp-ffi` (`dcc_mcp_runtime_create_v1` + `DCC_MCP_AFFINITY_MAIN` + `dcc_mcp_runtime_pump_main_thread_v1`; see `docs/guide/native-sdks.md`) |
+| Embed in Node.js / Electron host | `crates/dcc-mcp-node` / `packages/dcc-mcp-node` (`@dcc-mcp/node`, N-API v8 `DccRuntime`, `DccControlPlane`, `ensureGatewaySession`) |
 | IPC | `IpcChannelAdapter` / `SocketServerAdapter` + `DccLinkFrame` |
 | Hand off files between tools | `FileRef` + `artefact_put_file()` / `artefact_get_bytes()` |
 | Multi-DCC gateway (three-layer default) | Runtime Supervisor (per-backend guardian) → Central Gateway (machine-wide daemon) → Per-DCC FileRegistry registration; auto-launch with single-flight lock; guard patrol |

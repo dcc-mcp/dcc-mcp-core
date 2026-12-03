@@ -1,0 +1,31 @@
+[package]
+name = "dcc-mcp-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Stable C ABI shared library for embedding DCC-MCP in Unreal, Maya C++, 3ds Max, Houdini HDK, and native hosts"
+keywords = ["dcc", "mcp", "ffi", "c-abi", "unreal"]
+
+[lib]
+name = "dcc_mcp_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dcc-mcp-sdk = { path = "../dcc-mcp-sdk", default-features = false, features = ["control-plane", "runtime"] }
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[features]
+default = []
+gateway-inproc = ["dcc-mcp-sdk/gateway-inproc"]
+marketplace = ["dcc-mcp-sdk/marketplace"]
+
+[dev-dependencies]
+rstest = "0.26"
+tempfile = "3"

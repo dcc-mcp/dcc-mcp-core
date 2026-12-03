@@ -1,0 +1,22 @@
+{
+  "name": "@dcc-mcp/node",
+  "version": "0.22.2",
+  "description": "In-process Node-API (N-API) bindings for dcc-mcp-core: embed DCC MCP runtimes, FileRegistry discovery, control planes, and gateways without spawning subprocesses",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "*.node"
+  ],
+  "scripts": {
+    "build": "node scripts/build-addon.mjs --release",
+    "build:debug": "node scripts/build-addon.mjs",
+    "test": "node --test tests/node-addon.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

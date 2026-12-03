@@ -50,6 +50,9 @@ members = [
     "crates/dcc-mcp-semantic",
     "crates/dcc-mcp-updater",
     "crates/dcc-mcp-attestation",
+    "crates/dcc-mcp-sdk",
+    "crates/dcc-mcp-ffi",
+    "crates/dcc-mcp-node",
     "crates/dcc-mcp-test-utils",
     "crates/workspace-hack",
 ]
@@ -112,6 +115,9 @@ dcc-mcp-attestation = { path = "crates/dcc-mcp-attestation" }
 dcc-mcp-gateway-ensure = { path = "crates/dcc-mcp-gateway-ensure" }
 dcc-mcp-gateway-search = { path = "crates/dcc-mcp-gateway-search" }
 dcc-mcp-semantic = { path = "crates/dcc-mcp-semantic" }
+dcc-mcp-sdk = { path = "crates/dcc-mcp-sdk" }
+dcc-mcp-ffi = { path = "crates/dcc-mcp-ffi" }
+dcc-mcp-node = { path = "crates/dcc-mcp-node" }
 dcc-mcp-test-utils = { path = "crates/dcc-mcp-test-utils" }
 
 # Shared dependencies (single version across workspace)

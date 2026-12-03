@@ -96,6 +96,9 @@ dcc-mcp-core (workspace root)
 ├── dcc-mcp-scheduler     # ScheduleSpec, TriggerSpec, scheduler service
 ├── dcc-mcp-artefact      # FileRef and content-addressed handoff
 ├── dcc-mcp-host          # Host execution bridge / adapter-facing contracts
+├── dcc-mcp-sdk           # Unified pure-Rust SDK (EmbeddedDccRuntime, DccControlPlane, in-process gateway)
+├── dcc-mcp-ffi           # Stable C ABI shared library + dcc_mcp_abi.h for C/C++ DCC plugins
+├── dcc-mcp-node          # Node-API v8 native addon (@dcc-mcp/node) for Electron / Node.js hosts
 ├── dcc-mcp-tunnel-protocol # Remote MCP tunnel protocol + auth + optional Tokio frame I/O
 ├── dcc-mcp-tunnel-relay  # RelayServer
 ├── dcc-mcp-tunnel-agent  # Local tunnel sidecar

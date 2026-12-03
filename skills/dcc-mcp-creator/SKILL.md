@@ -26,6 +26,7 @@ metadata:
     tags: "adapter-development, host-runtime, dispatcher, gateway, nuke, blender, 3dsmax, unreal, zbrush"
     skill-reference-docs:
       - "../../docs/guide/adapter-*.md"
+      - "../../docs/guide/native-sdks.md"
       - "../../docs/guide/new-adapter-onboarding.md"
   openclaw:
     homepage: https://github.com/dcc-mcp/dcc-mcp-core/blob/main/skills/dcc-mcp-creator/SKILL.md
@@ -83,6 +84,7 @@ routable.
    and the compatibility matrix in the same core PR.
 2. Classify the host integration:
    - Embedded Python host: Blender, 3ds Max Python, Houdini, Maya, Nuke.
+   - Embedded native C/C++ / Rust / Node host (zero subprocess): Unreal C++, Maya C++ (`OpenMaya`), 3ds Max C++ SDK, Houdini HDK, ZBrush DLL (`dcc-mcp-ffi`), Tauri/Rust (`dcc-mcp-sdk`), or Electron/Node (`@dcc-mcp/node`) — see [native-sdks.md](../../docs/guide/native-sdks.md).
    - External bridge host: ZBrush, Photoshop, Unity, custom tools.
    - Game/editor host with mixed Python or C++ bridge: Unreal, Unity.
 3. Read the relevant reference:

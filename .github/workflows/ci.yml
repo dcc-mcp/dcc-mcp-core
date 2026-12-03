@@ -340,6 +340,14 @@ jobs:
       - name: Shared fixture feature tests
         if: matrix.rust-validation == 'full'
         run: vx cargo test -p dcc-mcp-test-utils --features skill-rest
+      - name: Node-API addon clippy and E2E tests
+        if: matrix.rust-validation == 'full'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          vx cargo clippy --no-deps -p dcc-mcp-node --features napi-addon -- -D warnings
+          vx npm --prefix packages/dcc-mcp-node run build:debug
+          vx npm --prefix packages/dcc-mcp-node test
       - name: Sidecar gateway-auto metadata tests
         if: matrix.rust-validation == 'full'
         run: >-

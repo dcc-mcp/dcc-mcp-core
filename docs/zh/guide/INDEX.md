@@ -88,6 +88,7 @@
 |------|------|
 | [dcc-thread-safety.md](dcc-thread-safety.md) | DCC 主线程分发、协作式取消 |
 | [host-adapter.md](host-adapter.md) | `HostAdapter` 基类，用于每个 DCC 的分发器接线 |
+| [native-sdks.md](native-sdks.md) | 进程内纯 Rust（`dcc-mcp-sdk`）、C ABI（`dcc-mcp-ffi`）与 Node-API（`@dcc-mcp/node`）原生 SDK |
 | [cross-dcc-verification.md](cross-dcc-verification.md) | 生产者→文件→验证者往返的 `SceneStats` 契约 |
 | [py37-lite-architecture.md](../../guide/py37-lite-architecture.md) | **py37-lite**：Rust/Python 解耦、try/except import fallback、纯 Python wheel、维护指南 |
 
