@@ -97,6 +97,41 @@ jobs:
           cargo test --locked --release -p dcc-mcp-skills-bench --test context_gate
         shell: bash
 
+      # Retrieval passing is not task-chain acceptance. These fixtures run the
+      # real search -> load -> describe -> call chain against the production
+      # catalog and dispatcher, including the load/unload/reload contract from
+      # the progressive-loading lane. The gate is independent of hit rate.
+      - name: Run the task-chain gate
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p dcc-mcp-skills-bench --test task_chain_gate
+          cargo run --locked --release -q -p dcc-mcp-skills-bench --bin skills-bench -- \
+            task-chain \
+            --baseline benchmarks/skills/task-chain-baseline.json \
+            --output skill-task-chain.json \
+            --markdown skill-task-chain.md
+          test -s skill-task-chain.json
+          test -s skill-task-chain.md
+        shell: bash
+
+      - name: Publish the task-chain evidence to the job summary
+        if: always()
+        run: |
+          if [ -f skill-task-chain.md ]; then
+            cat skill-task-chain.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+        shell: bash
+
+      - name: Upload the task-chain report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: skill-task-chain-report
+          path: |
+            skill-task-chain.json
+            skill-task-chain.md
+          if-no-files-found: ignore
+
       # The library unit tests hold the corpus invariants (hard-negative shapes,
       # workspace-relative seed paths, the pinned corpus digest). They are cheap
       # enough to run here and keep the ignored staleness check company.

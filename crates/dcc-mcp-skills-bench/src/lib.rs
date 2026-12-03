@@ -52,6 +52,7 @@ pub mod report;
 pub mod run;
 pub mod seeds;
 pub mod synthetic;
+pub mod task_chain;
 pub mod thresholds;
 pub mod trend;
 

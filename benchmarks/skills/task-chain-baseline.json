@@ -1,0 +1,90 @@
+{
+  "baseline_id": "skill-audit-pre-task-chain-v1",
+  "note": "State before the task-chain lane: the audit reported fixture_count=0 and no task-chain metrics. Every task-chain metric was not_measured.",
+  "groups": {
+    "dcc_filtered/borrowed_builtin": {
+      "runs": "not_measured",
+      "task_success_rate": "not_measured",
+      "false_reject_rate": "not_measured",
+      "wrong_route_rate": "not_measured",
+      "calls_per_task": "not_measured",
+      "recovery_calls_per_task": "not_measured",
+      "final_output_valid_rate": "not_measured",
+      "context_tokens": "not_measured",
+      "cold_start_p50_ms": "not_measured",
+      "cold_start_p95_ms": "not_measured",
+      "first_callable_p50_ms": "not_measured",
+      "first_callable_p95_ms": "not_measured"
+    },
+    "dcc_filtered/clean": {
+      "runs": "not_measured",
+      "task_success_rate": "not_measured",
+      "false_reject_rate": "not_measured",
+      "wrong_route_rate": "not_measured",
+      "calls_per_task": "not_measured",
+      "recovery_calls_per_task": "not_measured",
+      "final_output_valid_rate": "not_measured",
+      "context_tokens": "not_measured",
+      "cold_start_p50_ms": "not_measured",
+      "cold_start_p95_ms": "not_measured",
+      "first_callable_p50_ms": "not_measured",
+      "first_callable_p95_ms": "not_measured"
+    },
+    "dcc_filtered/hard_negative": {
+      "runs": "not_measured",
+      "task_success_rate": "not_measured",
+      "false_reject_rate": "not_measured",
+      "wrong_route_rate": "not_measured",
+      "calls_per_task": "not_measured",
+      "recovery_calls_per_task": "not_measured",
+      "final_output_valid_rate": "not_measured",
+      "context_tokens": "not_measured",
+      "cold_start_p50_ms": "not_measured",
+      "cold_start_p95_ms": "not_measured",
+      "first_callable_p50_ms": "not_measured",
+      "first_callable_p95_ms": "not_measured"
+    },
+    "unfiltered/borrowed_builtin": {
+      "runs": "not_measured",
+      "task_success_rate": "not_measured",
+      "false_reject_rate": "not_measured",
+      "wrong_route_rate": "not_measured",
+      "calls_per_task": "not_measured",
+      "recovery_calls_per_task": "not_measured",
+      "final_output_valid_rate": "not_measured",
+      "context_tokens": "not_measured",
+      "cold_start_p50_ms": "not_measured",
+      "cold_start_p95_ms": "not_measured",
+      "first_callable_p50_ms": "not_measured",
+      "first_callable_p95_ms": "not_measured"
+    },
+    "unfiltered/clean": {
+      "runs": "not_measured",
+      "task_success_rate": "not_measured",
+      "false_reject_rate": "not_measured",
+      "wrong_route_rate": "not_measured",
+      "calls_per_task": "not_measured",
+      "recovery_calls_per_task": "not_measured",
+      "final_output_valid_rate": "not_measured",
+      "context_tokens": "not_measured",
+      "cold_start_p50_ms": "not_measured",
+      "cold_start_p95_ms": "not_measured",
+      "first_callable_p50_ms": "not_measured",
+      "first_callable_p95_ms": "not_measured"
+    },
+    "unfiltered/hard_negative": {
+      "runs": "not_measured",
+      "task_success_rate": "not_measured",
+      "false_reject_rate": "not_measured",
+      "wrong_route_rate": "not_measured",
+      "calls_per_task": "not_measured",
+      "recovery_calls_per_task": "not_measured",
+      "final_output_valid_rate": "not_measured",
+      "context_tokens": "not_measured",
+      "cold_start_p50_ms": "not_measured",
+      "cold_start_p95_ms": "not_measured",
+      "first_callable_p50_ms": "not_measured",
+      "first_callable_p95_ms": "not_measured"
+    }
+  }
+}

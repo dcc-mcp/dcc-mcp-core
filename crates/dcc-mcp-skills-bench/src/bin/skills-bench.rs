@@ -3,13 +3,14 @@
 use std::path::PathBuf;
 
 use dcc_mcp_skills_bench::corpus::{SCALE_300, SCALE_1000};
-use dcc_mcp_skills_bench::{Corpus, adapters, context, recall, run, seeds, trend};
+use dcc_mcp_skills_bench::{Corpus, adapters, context, recall, run, seeds, task_chain, trend};
 
 fn main() {
     let Some(command) = std::env::args().nth(1) else {
         eprintln!(
             "usage: skills-bench <report [--json] [--output <path>] \
              [--trend-history <path>] [--trend-report <path>] [--trend-alerts <path>]|\
+             task-chain [--output <path>] [--baseline <path>] [--markdown <path>]|\
              regenerate-seeds|harvest-adapters>"
         );
         std::process::exit(2);
@@ -19,9 +20,10 @@ fn main() {
         "regenerate-seeds" => regenerate_seeds(),
         "harvest-adapters" => harvest_adapters(),
         "report" => report(),
+        "task-chain" => task_chain(),
         other => {
             eprintln!(
-                "unknown command {other}; expected `report`, `regenerate-seeds` or `harvest-adapters`"
+                "unknown command {other}; expected `report`, `task-chain`, `regenerate-seeds` or `harvest-adapters`"
             );
             std::process::exit(2);
         }
@@ -66,6 +68,53 @@ fn harvest_adapters() {
         coverage.field_coverage() * 100.0,
         coverage.context_coverage() * 100.0
     );
+}
+
+/// Run the real task-chain fixtures and emit their evidence.
+///
+/// This is deliberately a separate command from `report`: retrieval hit rate
+/// passing must never be read as task-chain acceptance. The two reports are
+/// consumed by different gates in `skills-bench.yml`.
+fn task_chain() {
+    let args: Vec<String> = std::env::args().collect();
+    let output = flag_value(&args, "--output");
+    let baseline_path = flag_value(&args, "--baseline");
+    let markdown_path = flag_value(&args, "--markdown");
+
+    let report = task_chain::run_all();
+    let report = match baseline_path {
+        Some(path) => match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(baseline) => task_chain::with_baseline(report, &baseline),
+                Err(error) => {
+                    eprintln!("failed to parse baseline {}: {error}", path.display());
+                    std::process::exit(2);
+                }
+            },
+            Err(error) => {
+                eprintln!("failed to read baseline {}: {error}", path.display());
+                std::process::exit(2);
+            }
+        },
+        None => report,
+    };
+
+    let markdown = task_chain::render_markdown(&report);
+    if let Some(path) = &markdown_path {
+        write_text(path, &markdown);
+    } else {
+        print!("{markdown}");
+    }
+
+    if let Some(path) = &output {
+        let text = serde_json::to_string_pretty(&report).expect("report is serialisable");
+        write_text(path, &format!("{text}\n"));
+    }
+
+    if !task_chain::gate_passes(&report) {
+        eprintln!("task-chain gate FAILED");
+        std::process::exit(1);
+    }
 }
 
 fn regenerate_seeds() {
