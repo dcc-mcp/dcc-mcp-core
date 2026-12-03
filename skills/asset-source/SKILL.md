@@ -1,8 +1,8 @@
 ---
 name: asset-source
 description: >-
-  Gateway skill for cross-DCC asset import — search and resolve assets into a
-  validated AssetDescriptor (local path + attribution). Demo source returns
+  Gateway skill for cross-DCC asset import — search a demo catalog for
+  AssetDescriptor entries (local path + attribution). Demo source returns
   static catalog entries; production sources can add download or remote
   resolution without changing the contract.
 license: MIT-0
@@ -20,7 +20,7 @@ metadata:
       search assets, find asset, resolve asset, asset descriptor, asset import source,
       cross-dcc asset
     search-aliases: [asset search, find asset, resolve asset, asset catalog, import source, asset descriptor]
-    intent: "Search and resolve assets into a validated AssetDescriptor (local path + attribution) for cross-DCC import pipelines."
+    intent: "Search a demo catalog for AssetDescriptor entries (local path + attribution) for cross-DCC import pipelines."
     recall-context:
       app_type: python
       domain: asset
@@ -39,10 +39,11 @@ metadata:
 
 # asset-source
 
-Gateway skill for searching and resolving assets into a validated
-`AssetDescriptor` ready for cross-DCC import. The demo source returns static
-catalog entries keyed by asset name. Production sources can layer download
-helpers or remote resolution on top without changing the contract.
+Gateway skill for searching static demo catalog entries and returning
+`AssetDescriptor` data for cross-DCC import. The demo serializes descriptors
+without calling `AssetDescriptor.validate()` or checking that their paths exist.
+Validate the descriptor and verify asset availability before importing.
+Production sources can layer download helpers or remote resolution on top.
 
 ## Tools
 
