@@ -2,8 +2,9 @@
 
 ## Overview
 
-The `maya-pipeline` skill provides end-to-end project setup and USD export
-for Autodesk Maya workflows.
+The `maya-pipeline` skill demonstrates project setup and a simulated USD
+export for an Autodesk Maya pipeline. It is an authoring example, not an
+end-to-end Maya export workflow.
 
 ## Available Scripts
 
@@ -27,20 +28,21 @@ Creates:
 
 ### `export_usd.py`
 
-Export the current scene (or specified file) to USD format:
+Write a fixed USDA sample using the supplied input filename in its metadata:
 
 ```bash
 python scripts/export_usd.py --input scene.ma --output scene.usda --validate
 ```
 
-When `--validate` is passed, this script calls into the `usd-tools` dependency
-to run `usdchecker` on the output.
+The script does not read or export the input scene. When `--validate` is passed,
+it sets `validated` to true and adds a validation note; it does not call
+`usd-tools` or run `usdchecker`.
 
 ## Dependencies
 
 This skill depends on:
 - **maya-geometry** — for geometry operations
-- **usd-tools** — for USD validation
+- **usd-tools** — example dependency for a future validation integration
 
 These dependencies are declared in `SKILL.md` frontmatter and resolved
 automatically by the skill runner.

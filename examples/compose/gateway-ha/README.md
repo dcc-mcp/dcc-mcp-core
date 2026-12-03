@@ -1,13 +1,17 @@
 # Gateway HA — docker-compose
 
-Minimal HA topology for `dcc-mcp-server`:
+Illustrative Compose topology for `dcc-mcp-server`:
 
-- `gateway-a`, `gateway-b` — two gateway candidates sharing one
-  `FileRegistry` volume. On a single host only one wins the well-known
-  port (`9765`); the other is a warm standby that will take over via
-  the election protocol if `gateway-a` dies.
-- `dcc-maya-1`, `dcc-blender-1` — mock DCC instances registered
-  through the same shared volume.
+- `gateway-a` and `gateway-b` share a `FileRegistry` volume. Only
+  `gateway-a` publishes host port `9765`.
+- `dcc-maya-1` and `dcc-blender-1` are intended as mock DCC instances.
+
+This example does **not** demonstrate working failover as shipped. The image
+passes `--dcc generic`, while the current server CLI declares `--app`; the
+default startup is daemon-backed, not the legacy election mode. In addition,
+stopping `gateway-a` removes the only published host-port route to the gateway.
+The configuration and mock registration require correction and validation
+before using the commands below as an operational guide.
 
 For the full conceptual background see
 [`docs/guide/production-deployment.md`](../../../docs/guide/production-deployment.md).
@@ -25,6 +29,8 @@ docker compose ps
 
 ## Smoke test
 
+After correcting and validating the startup configuration, check the gateway:
+
 ```bash
 # Gateway health
 curl -sf http://localhost:9765/health
@@ -40,15 +46,10 @@ curl -sf -X POST http://localhost:9765/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq '.result.tools | length'
 ```
 
-## Failover test
+## Failover
 
-```bash
-# Take the current gateway down; gateway-b takes over within a few seconds.
-docker compose stop gateway-a
-sleep 8
-curl -sf http://localhost:9765/health    # still 200 via gateway-b
-docker compose start gateway-a
-```
+No failover test is provided for this configuration. A working deployment
+needs a validated startup mode and a host-accessible route to each gateway.
 
 ## Tear down
 
@@ -60,7 +61,7 @@ docker compose down -v   # -v removes the registry volume
 
 - This compose file uses the **host port** `9765` for demo convenience.
   Real deployments put nginx or an ALB in front — see the main guide.
-- Reduce `DCC_MCP_HEARTBEAT_INTERVAL` / `DCC_MCP_STALE_TIMEOUT` for
-  faster failover; do not set either below `1s`.
+- `DCC_MCP_HEARTBEAT_INTERVAL` / `DCC_MCP_STALE_TIMEOUT` configure
+  registry timing; they do not establish gateway failover on their own.
 - The `registry` Docker volume must be on a filesystem with working
   `fsync` — local volumes are fine, some bind mounts on Windows are not.
