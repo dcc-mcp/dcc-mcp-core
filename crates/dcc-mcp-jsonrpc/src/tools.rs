@@ -157,6 +157,34 @@ impl CallToolResult {
             meta: None,
         }
     }
+
+    /// Wrap a raw tool/host-RPC JSON payload into an MCP [`CallToolResult`].
+    ///
+    /// - If `payload` already conforms to the MCP `CallToolResult` wire shape
+    ///   (a JSON object with a valid `content` array), it is returned as-is to
+    ///   avoid double-wrapping.
+    /// - Otherwise, the payload is serialised into a single `text` content
+    ///   item, preserved verbatim in `structuredContent`, and `isError` is set
+    ///   when `payload.success == false` or `payload.ok == false`.
+    pub fn from_tool_payload(payload: Value) -> Self {
+        if payload
+            .as_object()
+            .and_then(|obj| obj.get("content"))
+            .is_some_and(Value::is_array)
+            && let Ok(existing) = serde_json::from_value::<Self>(payload.clone())
+        {
+            return existing;
+        }
+        let is_error = payload.get("success").and_then(Value::as_bool) == Some(false)
+            || payload.get("ok").and_then(Value::as_bool) == Some(false);
+        let text = serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string());
+        Self {
+            content: vec![ToolContent::Text { text }],
+            structured_content: Some(payload),
+            is_error,
+            meta: None,
+        }
+    }
 }
 
 /// Normalise MCP `tools/call` / gateway `call_tool` `arguments` payloads to a JSON **object**.
@@ -272,5 +300,50 @@ mod tests {
         assert_eq!(parsed_ann.idempotent_hint, original_ann.idempotent_hint);
         assert_eq!(parsed_ann.open_world_hint, original_ann.open_world_hint);
         assert_eq!(parsed_ann.deferred_hint, original_ann.deferred_hint);
+    }
+
+    #[test]
+    fn from_tool_payload_wraps_bare_success_and_failure_envelopes() {
+        let ok_payload = json!({
+            "success": true,
+            "message": "Created sphere",
+            "context": {"name": "pSphere1"},
+            "action": "maya_scene__create_sphere"
+        });
+        let ok_result = CallToolResult::from_tool_payload(ok_payload.clone());
+        assert!(!ok_result.is_error);
+        assert_eq!(ok_result.structured_content, Some(ok_payload.clone()));
+        assert_eq!(ok_result.content.len(), 1);
+        match &ok_result.content[0] {
+            ToolContent::Text { text } => {
+                assert_eq!(serde_json::from_str::<Value>(text).unwrap(), ok_payload);
+            }
+            other => panic!("expected text content, got {other:?}"),
+        }
+
+        let err_payload = json!({
+            "success": false,
+            "error": "scene_empty",
+            "message": "No active document"
+        });
+        let err_result = CallToolResult::from_tool_payload(err_payload.clone());
+        assert!(err_result.is_error);
+        assert_eq!(err_result.structured_content, Some(err_payload));
+
+        let ok_false_payload = json!({"ok": false, "reason": "denied"});
+        assert!(CallToolResult::from_tool_payload(ok_false_payload).is_error);
+    }
+
+    #[test]
+    fn from_tool_payload_is_idempotent_for_existing_call_tool_result() {
+        let existing = json!({
+            "content": [{"type": "text", "text": "{\"success\":true}"}],
+            "structuredContent": {"success": true},
+            "isError": false
+        });
+        let result = CallToolResult::from_tool_payload(existing);
+        assert!(!result.is_error);
+        assert_eq!(result.content.len(), 1);
+        assert_eq!(result.structured_content, Some(json!({"success": true})));
     }
 }

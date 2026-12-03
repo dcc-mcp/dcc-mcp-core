@@ -2,7 +2,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use dcc_mcp_host_rpc::HostRpcError;
-use dcc_mcp_jsonrpc::negotiate_protocol_version;
+use dcc_mcp_jsonrpc::{CallToolResult, negotiate_protocol_version};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -194,7 +194,7 @@ async fn handle_tools_call(
         };
         return json!({
             "jsonrpc": "2.0", "id": id,
-            "result": payload
+            "result": CallToolResult::from_tool_payload(payload)
         });
     }
 
@@ -213,7 +213,7 @@ async fn handle_tools_call(
     match result {
         Ok(payload) => json!({
             "jsonrpc": "2.0", "id": id,
-            "result": payload
+            "result": CallToolResult::from_tool_payload(payload)
         }),
         Err(err) => host_rpc_error_to_jsonrpc(id, err),
     }

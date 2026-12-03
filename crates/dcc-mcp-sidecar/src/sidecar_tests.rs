@@ -976,8 +976,19 @@ async fn commandport_sidecar_dispatches_tools_call_to_fake_server() {
 
     assert_eq!(body["jsonrpc"], "2.0");
     assert_eq!(body["id"], "sidecar-call-1");
-    assert_eq!(body["result"]["success"], true);
-    assert_eq!(body["result"]["object_name"], "pSphere1");
+    assert_eq!(body["result"]["isError"], false);
+    assert_eq!(body["result"]["structuredContent"]["success"], true);
+    assert_eq!(
+        body["result"]["structuredContent"]["object_name"],
+        "pSphere1"
+    );
+    let content_text = body["result"]["content"][0]["text"]
+        .as_str()
+        .expect("CallToolResult.content[0].text must be a JSON string");
+    let content_payload: serde_json::Value =
+        serde_json::from_str(content_text).expect("content[0].text must be valid JSON");
+    assert_eq!(content_payload["success"], true);
+    assert_eq!(content_payload["object_name"], "pSphere1");
 
     let call_line = tokio::time::timeout(Duration::from_secs(2), call_line_rx)
         .await
