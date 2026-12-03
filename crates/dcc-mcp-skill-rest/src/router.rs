@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, Request, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{
@@ -24,6 +24,7 @@ use axum::{
 use chrono::Utc;
 use futures::StreamExt;
 use serde_json::{Value, json};
+use tower_http::limit::RequestBodyLimitLayer;
 
 use super::audit::{AuditEvent, AuditOutcome, AuditSink, NoopAuditSink};
 use super::auth::{AllowLocalhostGate, AuthContext, AuthGate, Principal};
@@ -36,6 +37,13 @@ use super::service::{
     SkillListEntry, SkillRestService, ToolSlug, UnloadSkillRequest,
 };
 
+/// Default maximum HTTP request body size accepted by the REST router (4 MiB).
+///
+/// Matches `dcc_mcp_http_types::QueueConfig::max_request_body_bytes` and pairs
+/// with [`DefaultBodyLimit::disable`] so valid payloads in `(2 MiB, 4 MiB]` are
+/// not rejected prematurely by Axum's 2 MiB extractor default.
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+
 /// Runtime configuration for the REST surface.
 #[derive(Clone)]
 pub struct SkillRestConfig {
@@ -45,6 +53,7 @@ pub struct SkillRestConfig {
     pub readiness: Arc<dyn ReadinessProbe>,
     pub server_title: String,
     pub server_version: String,
+    pub max_request_body_bytes: usize,
 }
 
 impl SkillRestConfig {
@@ -57,6 +66,7 @@ impl SkillRestConfig {
             readiness: Arc::new(StaticReadiness::fully_ready()),
             server_title: "dcc-mcp-http".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
+            max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
         }
     }
 
@@ -72,6 +82,11 @@ impl SkillRestConfig {
         self.readiness = probe;
         self
     }
+    #[must_use]
+    pub fn with_max_request_body_bytes(mut self, bytes: usize) -> Self {
+        self.max_request_body_bytes = bytes;
+        self
+    }
 }
 
 /// Build a [`Router`] that mounts the entire `/v1/*` surface.
@@ -79,6 +94,7 @@ impl SkillRestConfig {
 /// The caller is free to `.merge()` this into their existing MCP
 /// router so both live on the same listener.
 pub fn build_skill_rest_router(config: SkillRestConfig) -> Router {
+    let max_request_body_bytes = config.max_request_body_bytes;
     Router::new()
         .route("/v1/healthz", get(handle_healthz))
         .route("/v1/readyz", get(handle_readyz))
@@ -103,6 +119,8 @@ pub fn build_skill_rest_router(config: SkillRestConfig) -> Router {
         .route("/v1/jobs/{id}/events", get(handle_job_events))
         .route("/v1/jobs/{id}", delete(handle_job_cancel))
         .with_state(config)
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(max_request_body_bytes))
         .layer(middleware::from_fn(correlate_response))
 }
 

@@ -52,7 +52,7 @@ use command::parse_command;
 use anyhow::Context as _;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
@@ -65,6 +65,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tower_http::cors::CorsLayer;
+use tower_http::limit::RequestBodyLimitLayer;
 use tracing::{debug, error, info, warn};
 
 #[cfg(all(feature = "gateway-auto", feature = "gateway-daemon"))]
@@ -273,9 +274,20 @@ pub struct TranslateArgs {
     /// Overwrite an existing PID file even if it points at a live process.
     #[arg(long, default_value = "false")]
     pub force: bool,
+
+    /// Maximum HTTP request body size in bytes accepted by `/mcp` and `/sse`.
+    #[arg(
+        long,
+        env = "MCP_MAX_REQUEST_BODY_BYTES",
+        default_value_t = DEFAULT_MAX_REQUEST_BODY_BYTES
+    )]
+    pub max_request_body_bytes: usize,
 }
 
 // ── Response correlation ──────────────────────────────────────────────────────
+
+/// Default maximum HTTP request body size accepted by the translate bridge (4 MiB).
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Upper bound, in seconds, on how long a caller waits for a child response
 /// before failing closed.
@@ -896,7 +908,12 @@ async fn handle_mcp_get(
 
 // ── Build the axum router ─────────────────────────────────────────────────────
 
+#[cfg(test)]
 fn build_router(state: BridgeState) -> Router {
+    build_router_with_body_limit(state, DEFAULT_MAX_REQUEST_BODY_BYTES)
+}
+
+fn build_router_with_body_limit(state: BridgeState, max_request_body_bytes: usize) -> Router {
     let mut router = Router::new()
         .route("/mcp", post(handle_mcp_post))
         .route("/mcp", get(handle_mcp_get))
@@ -906,7 +923,11 @@ fn build_router(state: BridgeState) -> Router {
         router = router.route("/sse", post(handle_sse_post));
     }
 
-    router.with_state(state).layer(CorsLayer::permissive())
+    router
+        .with_state(state)
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(max_request_body_bytes))
+        .layer(CorsLayer::permissive())
 }
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -946,7 +967,7 @@ pub async fn run(args: TranslateArgs) -> anyhow::Result<()> {
         bridge,
         expose_sse: args.expose_sse,
     };
-    let router = build_router(state);
+    let router = build_router_with_body_limit(state, args.max_request_body_bytes);
 
     let bind_addr: std::net::SocketAddr = format!("{}:{}", args.host, args.port)
         .parse()
@@ -1171,6 +1192,7 @@ mod tests {
             server_name: None,
             pid_file: None,
             force: false,
+            max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
         }
     }
 
@@ -1303,5 +1325,7 @@ mod tests {
 // Response-correlation regression coverage for the bridge. It drives real
 // stdio children and lives in its own file so this module stays focused on the
 // implementation (and well inside the workspace's 1500-line file budget).
+#[cfg(test)]
+mod body_limit_tests;
 #[cfg(test)]
 mod correlation_tests;

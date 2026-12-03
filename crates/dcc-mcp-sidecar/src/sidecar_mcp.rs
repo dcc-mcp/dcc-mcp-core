@@ -36,11 +36,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use dcc_mcp_host_rpc::HostRpcClient;
 pub use dcc_mcp_jsonrpc::MCP_PROTOCOL_VERSION;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, watch};
+use tower_http::limit::RequestBodyLimitLayer;
 
 mod feedback;
 mod handlers;
@@ -58,6 +60,9 @@ use handlers::{
 /// string so the gateway / admin UI can identify a sidecar-served
 /// endpoint at a glance.
 pub const SIDECAR_SERVER_NAME: &str = "dcc-mcp-sidecar";
+
+/// Default maximum HTTP request body size accepted by the sidecar MCP listener (4 MiB).
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Shared HTTP-handler state.
 ///
@@ -160,8 +165,29 @@ impl SidecarMcpListenerHandle {
     }
 }
 
+/// Build the sidecar MCP [`Router`] with [`DEFAULT_MAX_REQUEST_BODY_BYTES`].
+pub fn build_router(state: SidecarMcpState) -> Router {
+    build_router_with_body_limit(state, DEFAULT_MAX_REQUEST_BODY_BYTES)
+}
+
+/// Build the sidecar MCP [`Router`] with an explicit maximum request body limit.
+pub fn build_router_with_body_limit(
+    state: SidecarMcpState,
+    max_request_body_bytes: usize,
+) -> Router {
+    Router::new()
+        .route("/mcp", post(handle_mcp_post))
+        .route("/health", get(handle_health))
+        .route("/healthz", get(handle_healthz))
+        .route("/v1/healthz", get(handle_v1_healthz))
+        .route("/v1/readyz", get(handle_v1_readyz))
+        .with_state(state)
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(max_request_body_bytes))
+}
+
 /// Bind an MCP HTTP listener on `host:port` (`port = 0` ⇒ OS-assigned)
-/// and start serving in the background.
+/// and start serving in the background using [`DEFAULT_MAX_REQUEST_BODY_BYTES`].
 ///
 /// Returns once the listener is **proven accepting** — the
 /// `TcpListener::bind` succeeded and the local address has been
@@ -173,19 +199,23 @@ pub async fn spawn_listener(
     host: &str,
     port: u16,
 ) -> anyhow::Result<SidecarMcpListenerHandle> {
+    spawn_listener_with_body_limit(state, host, port, DEFAULT_MAX_REQUEST_BODY_BYTES).await
+}
+
+/// Bind an MCP HTTP listener on `host:port` with an explicit request body limit.
+pub async fn spawn_listener_with_body_limit(
+    state: SidecarMcpState,
+    host: &str,
+    port: u16,
+    max_request_body_bytes: usize,
+) -> anyhow::Result<SidecarMcpListenerHandle> {
     let listener = TcpListener::bind((host, port))
         .await
         .map_err(|e| anyhow::anyhow!("sidecar MCP bind {host}:{port}: {e}"))?;
     let bind_addr = listener.local_addr()?;
     let mcp_url = format!("http://{}/mcp", bind_addr);
 
-    let router = Router::new()
-        .route("/mcp", post(handle_mcp_post))
-        .route("/health", get(handle_health))
-        .route("/healthz", get(handle_healthz))
-        .route("/v1/healthz", get(handle_v1_healthz))
-        .route("/v1/readyz", get(handle_v1_readyz))
-        .with_state(state);
+    let router = build_router_with_body_limit(state, max_request_body_bytes);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(());
     let mut shutdown_rx_for_task = shutdown_rx.clone();

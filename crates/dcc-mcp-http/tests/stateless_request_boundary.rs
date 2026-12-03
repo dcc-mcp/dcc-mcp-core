@@ -103,6 +103,55 @@ async fn configured_request_body_limit_covers_mcp_and_honors_larger_values() {
                     if bytes > limit { 413 } else { 200 }
                 );
             }
+        } else {
+            // Verify McpHttpConfig.queue.max_request_body_bytes propagates to
+            // /v1/* REST routes (a > 4 MiB payload must succeed when limit is 16 MiB).
+            let rest_url = format!("http://127.0.0.1:{}/v1/search", handle.port);
+            let five_mib = 5 * 1024 * 1024;
+            let search_ok = padded_body(json!({"params": {"padding": ""}, "query": ""}), five_mib);
+            let rest_ok = client
+                .post(&rest_url)
+                .header("Content-Type", "application/json")
+                .body(search_ok)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                rest_ok.status(),
+                reqwest::StatusCode::OK,
+                "/v1/search must honor 16 MiB McpHttpConfig limit above 4 MiB default"
+            );
+
+            let too_large_rest =
+                padded_body(json!({"params": {"padding": ""}, "query": ""}), limit + 1);
+            // Use split TCP stream so Windows does not raise WSAECONNABORTED
+            // (10053) when the server replies 413 and closes the socket before
+            // a 16 MiB+ client write completes.
+            let addr = format!("127.0.0.1:{}", handle.port);
+            let stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            let (mut reader, mut writer) = stream.into_split();
+            let header = format!(
+                "POST /v1/search HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                too_large_rest.len()
+            );
+            tokio::io::AsyncWriteExt::write_all(&mut writer, header.as_bytes())
+                .await
+                .unwrap();
+            let write_task = tokio::spawn(async move {
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut writer, too_large_rest.as_bytes())
+                    .await;
+            });
+            let mut resp_buf = Vec::new();
+            tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut resp_buf)
+                .await
+                .unwrap();
+            write_task.abort();
+            let status_line = String::from_utf8_lossy(&resp_buf);
+            assert!(
+                status_line.starts_with("HTTP/1.1 413 "),
+                "expected HTTP/1.1 413, got: {}",
+                status_line.lines().next().unwrap_or("")
+            );
         }
         handle.shutdown().await;
     }

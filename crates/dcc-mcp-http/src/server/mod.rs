@@ -814,7 +814,8 @@ impl McpHttpServer {
             ));
 
         let mut rest_config = dcc_mcp_skill_rest::SkillRestConfig::new(rest_service)
-            .with_readiness(readiness.clone());
+            .with_readiness(readiness.clone())
+            .with_max_request_body_bytes(self.config.queue.max_request_body_bytes);
         rest_config.server_title = self.config.server.server_name.clone();
         rest_config.server_version = self.config.server.server_version.clone();
         let rest_router = dcc_mcp_skill_rest::build_skill_rest_router(rest_config);

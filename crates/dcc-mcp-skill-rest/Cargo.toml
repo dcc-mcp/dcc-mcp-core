@@ -25,6 +25,7 @@ uuid = { workspace = true }
 
 # HTTP server
 axum = { workspace = true, features = ["http1", "tokio"] }
+tower-http = { workspace = true, features = ["limit"] }
 
 # Async + SSE streaming (#818 phase 1b)
 futures.workspace = true
@@ -44,6 +45,8 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 axum-test = "20"
 dcc-mcp-test-utils = { workspace = true }
+reqwest = { workspace = true }
+futures-util = { workspace = true }
 
 [features]
 default = []

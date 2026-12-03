@@ -34,7 +34,7 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::{
-        Path, State, WebSocketUpgrade,
+        DefaultBodyLimit, Path, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, Method, StatusCode, Uri},
@@ -43,6 +43,7 @@ use axum::{
 };
 use futures_util::{SinkExt, Stream, StreamExt};
 use tokio::net::TcpListener;
+use tower_http::limit::RequestBodyLimitLayer;
 use tracing::{debug, info, warn};
 
 use dcc_mcp_tunnel_protocol::{CloseReason, Frame, SessionId};
@@ -55,13 +56,28 @@ const MAX_HTTP_RESPONSE_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_PROXY_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 const READ_CHUNK: usize = 32 * 1024;
 
-/// Build the WebSocket frontend router. Exposed for tests so they can
-/// run it inside an in-process `axum::serve` without binding a real port.
+/// Default maximum HTTP request body size accepted by the tunnel relay frontend (4 MiB).
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Build the WebSocket frontend router with [`DEFAULT_MAX_REQUEST_BODY_BYTES`].
+/// Exposed for tests so they can run it inside an in-process `axum::serve`
+/// without binding a real port.
 pub fn router(registry: Arc<TunnelRegistry>) -> Router {
+    router_with_body_limit(registry, DEFAULT_MAX_REQUEST_BODY_BYTES)
+}
+
+/// Build the WebSocket and HTTP proxy frontend router with an explicit request
+/// body size limit.
+pub fn router_with_body_limit(
+    registry: Arc<TunnelRegistry>,
+    max_request_body_bytes: usize,
+) -> Router {
     Router::new()
         .route("/tunnel/{id}", get(upgrade))
         .route("/tunnel/{id}/{*path}", any(proxy_http))
         .with_state(registry)
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(max_request_body_bytes))
 }
 
 async fn upgrade(
