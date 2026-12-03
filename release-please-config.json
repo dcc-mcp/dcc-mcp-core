@@ -45,11 +45,6 @@
           "jsonpath": "$.version"
         },
         {
-          "type": "json",
-          "path": "packages/dcc-mcp-node/package.json",
-          "jsonpath": "$.version"
-        },
-        {
           "type": "generic",
           "path": ".agents/skills/dcc-mcp-core/SKILL.md"
         },

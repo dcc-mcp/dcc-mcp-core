@@ -51,11 +51,22 @@
 
 ### 示例：Tauri 桌面端进程内网关与控制面
 
+在 `src-tauri/Cargo.toml` 中启用 `gateway-inproc`（如需内置 `/admin` 面板可使用 `gateway-admin`）：
+
+```toml
+[dependencies]
+dcc-mcp-sdk = { path = "../../dcc-mcp-core/crates/dcc-mcp-sdk", features = ["gateway-inproc"] }
+```
+
+将返回的 `GatewaySession` 保存在桌面应用全局状态（如 `tauri::Builder::manage`）中，并在应用退出时调用 `session.shutdown().await`：
+
 ```rust
 use dcc_mcp_sdk::control_plane::{DccControlPlane, SearchRequest};
-use dcc_mcp_sdk::gateway_host::{InProcessGatewayConfig, ensure_inproc_gateway_or_attach};
+use dcc_mcp_sdk::gateway_host::{
+    GatewaySession, InProcessGatewayConfig, ensure_inproc_gateway_or_attach,
+};
 
-pub async fn bootstrap_desktop() -> anyhow::Result<()> {
+pub async fn bootstrap_desktop() -> anyhow::Result<GatewaySession> {
     // 若本机 9765 尚无健康网关则在当前进程内直接启动；若已有外部守护进程则自动复用附着
     let session = ensure_inproc_gateway_or_attach(InProcessGatewayConfig::default()).await?;
     println!(
@@ -79,8 +90,8 @@ pub async fn bootstrap_desktop() -> anyhow::Result<()> {
         .await?;
     println!("命中工具数: {}", hits["total"]);
 
-    session.shutdown().await;
-    Ok(())
+    // 将 `session` 存入桌面端生命周期状态，退出时再执行 `session.shutdown().await`
+    Ok(session)
 }
 ```
 

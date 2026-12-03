@@ -28,4 +28,4 @@ marketplace = ["dcc-mcp-sdk/marketplace"]
 
 [dev-dependencies]
 rstest = "0.26"
-tempfile = "3"
+tempfile.workspace = true

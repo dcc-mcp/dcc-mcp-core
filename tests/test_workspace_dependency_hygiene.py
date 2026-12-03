@@ -19,9 +19,11 @@ _SHARED_THIRD_PARTY = {
     "tower-http",
 }
 _DEFAULT_FEATURE_EXCEPTIONS = {
+    ("dcc-mcp-ffi", "dcc-mcp-sdk"),
     ("dcc-mcp-gateway", "dcc-mcp-db"),
     ("dcc-mcp-gateway", "dcc-mcp-skills"),
     ("dcc-mcp-gateway-admin", "dcc-mcp-db"),
+    ("dcc-mcp-sdk", "dcc-mcp-http"),
     ("dcc-mcp-server", "dcc-mcp-http"),
     ("dcc-mcp-server", "dcc-mcp-sidecar"),
 }

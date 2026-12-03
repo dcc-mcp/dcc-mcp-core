@@ -181,10 +181,6 @@ pub unsafe extern "C" fn dcc_mcp_runtime_register_tool_v1(
     unsafe {
         reset_out_buffer(out_error);
     }
-    let ud_guard = Arc::new(ForeignUserData {
-        ptr: user_data,
-        destroy: destroy_user_data,
-    });
 
     if handle.is_null() {
         return unsafe {
@@ -237,14 +233,21 @@ pub unsafe extern "C" fn dcc_mcp_runtime_register_tool_v1(
                 };
             }
         };
+        if let Err(err) = dcc_mcp_sdk::naming::validate_tool_name(&spec.name) {
+            return unsafe {
+                write_error(out_error, DccMcpStatus::InvalidArgument, err.to_string())
+            };
+        }
         spec.thread_affinity = mapped_affinity;
-        if matches!(mapped_affinity, ThreadAffinity::Main) && spec.enforce_thread_affinity.is_none()
-        {
+        if matches!(mapped_affinity, ThreadAffinity::Main) {
             spec.enforce_thread_affinity = Some(true);
         }
 
         let rt_ref = unsafe { &*handle };
-        let ud_for_closure = ud_guard.clone();
+        let ud_for_closure = Arc::new(ForeignUserData {
+            ptr: user_data,
+            destroy: destroy_user_data,
+        });
         let reg_res = rt_ref.runtime.register_tool(spec, move |params: Value| {
             let serialized = serde_json::to_vec(&params).unwrap_or_else(|_| b"{}".to_vec());
             let mut result_buf = DccMcpBuffer::empty();

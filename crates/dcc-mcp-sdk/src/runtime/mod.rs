@@ -245,8 +245,16 @@ pub struct EmbeddedDccRuntime {
     registry: Arc<ToolRegistry>,
     dispatcher: Arc<ToolDispatcher>,
     catalog: Arc<SkillCatalog>,
-    host_dispatcher: Arc<QueueDispatcher>,
+    host_dispatcher: RwLock<Arc<QueueDispatcher>>,
     live_meta: LiveMeta,
+}
+
+fn new_queue_dispatcher(depth: usize) -> Arc<QueueDispatcher> {
+    if depth > 0 {
+        Arc::new(QueueDispatcher::with_capacity(depth))
+    } else {
+        Arc::new(QueueDispatcher::new())
+    }
 }
 
 impl EmbeddedDccRuntime {
@@ -265,11 +273,7 @@ impl EmbeddedDccRuntime {
             registry.clone(),
             dispatcher.clone(),
         ));
-        let host_dispatcher = if config.bridge_queue_depth > 0 {
-            Arc::new(QueueDispatcher::with_capacity(config.bridge_queue_depth))
-        } else {
-            Arc::new(QueueDispatcher::new())
-        };
+        let host_dispatcher = RwLock::new(new_queue_dispatcher(config.bridge_queue_depth));
         let live_meta: LiveMeta = Arc::new(RwLock::new(LiveMetaInner {
             scene: config.scene.clone(),
             version: config.dcc_version.clone(),
@@ -311,8 +315,8 @@ impl EmbeddedDccRuntime {
     }
 
     #[must_use]
-    pub fn host_dispatcher(&self) -> &Arc<QueueDispatcher> {
-        &self.host_dispatcher
+    pub fn host_dispatcher(&self) -> Arc<QueueDispatcher> {
+        self.host_dispatcher.read().clone()
     }
 
     /// Register a typed in-process tool handler with explicit thread affinity.
@@ -393,19 +397,19 @@ impl EmbeddedDccRuntime {
     /// event loop). Non-blocking: returns immediately when the queue is empty.
     #[must_use]
     pub fn pump_main_thread(&self, max_jobs: usize) -> TickOutcome {
-        self.host_dispatcher.tick(max_jobs)
+        self.host_dispatcher.read().tick(max_jobs)
     }
 
     /// Number of main-thread jobs currently queued.
     #[must_use]
     pub fn pending_main_thread_jobs(&self) -> usize {
-        self.host_dispatcher.pending()
+        self.host_dispatcher.read().pending()
     }
 
     /// Queue observability stats for the main-thread dispatcher.
     #[must_use]
     pub fn main_thread_stats(&self) -> QueueStats {
-        self.host_dispatcher.stats()
+        self.host_dispatcher.read().stats()
     }
 
     /// Dispatch a tool synchronously on the current thread (suitable for `ThreadAffinity::Any`).
@@ -447,10 +451,10 @@ impl EmbeddedDccRuntime {
             .unwrap_or(ThreadAffinity::Any);
 
         if matches!(affinity, ThreadAffinity::Main) {
+            let active_queue = self.ensure_active_host_dispatcher();
             let dispatcher = self.dispatcher.clone();
             let name = tool_name.to_string();
-            let outcome = self
-                .host_dispatcher
+            let outcome = active_queue
                 .post(move || {
                     dcc_mcp_actions::with_thread_affinity(ThreadAffinity::Main, || {
                         dispatcher.dispatch(&name, params, None)
@@ -461,6 +465,20 @@ impl EmbeddedDccRuntime {
         } else {
             self.dispatch_inline(tool_name, params)
         }
+    }
+
+    fn ensure_active_host_dispatcher(&self) -> Arc<QueueDispatcher> {
+        {
+            let guard = self.host_dispatcher.read();
+            if !guard.is_shutdown() {
+                return guard.clone();
+            }
+        }
+        let mut guard = self.host_dispatcher.write();
+        if guard.is_shutdown() {
+            *guard = new_queue_dispatcher(self.config.bridge_queue_depth);
+        }
+        guard.clone()
     }
 
     /// Update live scene/version/display metadata reflected in `FileRegistry`.
@@ -513,7 +531,8 @@ impl EmbeddedDccRuntime {
         http_cfg.queue.bridge_queue_depth = self.config.bridge_queue_depth;
 
         let rt_handle = tokio::runtime::Handle::current();
-        let dyn_host: Arc<dyn DccDispatcher> = self.host_dispatcher.clone();
+        let active_queue = self.ensure_active_host_dispatcher();
+        let dyn_host: Arc<dyn DccDispatcher> = active_queue.clone();
         let executor = dispatcher_to_executor_handle_with_capacity(
             dyn_host,
             &rt_handle,
@@ -574,7 +593,7 @@ impl EmbeddedDccRuntime {
         Ok(StartedDccRuntime {
             info,
             server_handle: Some(server_handle),
-            host_dispatcher: self.host_dispatcher.clone(),
+            host_dispatcher: active_queue,
             registry_lease: registry_guard,
         })
     }
@@ -582,7 +601,7 @@ impl EmbeddedDccRuntime {
 
 impl Drop for EmbeddedDccRuntime {
     fn drop(&mut self) {
-        self.host_dispatcher.shutdown();
+        self.host_dispatcher.read().shutdown();
         self.clear_handlers();
     }
 }

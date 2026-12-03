@@ -65,6 +65,6 @@ gateway-admin = [
 marketplace = ["dep:dcc-mcp-marketplace", "dep:dcc-mcp-catalog"]
 
 [dev-dependencies]
-axum = { version = "0.8", features = ["http1", "tokio"] }
+axum = { workspace = true, features = ["http1", "tokio"] }
 rstest = "0.26"
-tempfile = "3"
+tempfile.workspace = true

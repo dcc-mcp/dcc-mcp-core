@@ -285,3 +285,100 @@ fn c_abi_end_to_end_unreal_and_maya_main_thread_round_trip(
         "user_data destructor must run when runtime is destroyed"
     );
 }
+
+#[test]
+fn register_tool_retains_ownership_on_error_and_enforces_main_affinity() {
+    use crate::runtime::dcc_mcp_runtime_dispatch_json_v1;
+
+    let opts = r#"{"dcc_type":"unreal"}"#;
+    let mut rt_handle: *mut DccMcpRuntimeHandle = ptr::null_mut();
+    let mut err = DccMcpBuffer::empty();
+    let st =
+        unsafe { dcc_mcp_runtime_create_v1(opts.as_ptr(), opts.len(), &mut rt_handle, &mut err) };
+    assert_eq!(st, DccMcpStatus::Ok);
+
+    // 1. Malformed spec JSON must NOT run `destroy_user_data` (caller retains ownership).
+    let destroyed_on_err = Arc::new(AtomicBool::new(false));
+    let bad_ctx = Box::into_raw(Box::new(CallbackContext {
+        expected_thread: std::thread::current().id(),
+        dcc_label: "unreal",
+        destroyed: destroyed_on_err.clone(),
+    }));
+    let bad_spec = b"{not-json";
+    let st = unsafe {
+        dcc_mcp_runtime_register_tool_v1(
+            rt_handle,
+            bad_spec.as_ptr(),
+            bad_spec.len(),
+            DccMcpThreadAffinity::Main as i32,
+            Some(host_main_thread_callback),
+            Some(destroy_callback_ctx),
+            bad_ctx.cast::<c_void>(),
+            &mut err,
+        )
+    };
+    assert_eq!(st, DccMcpStatus::JsonError);
+    unsafe { dcc_mcp_buffer_free_v1(&mut err) };
+    assert!(
+        !destroyed_on_err.load(Ordering::SeqCst),
+        "failed registration must not invoke destroy_user_data"
+    );
+    // Clean up caller-retained context explicitly.
+    unsafe { destroy_callback_ctx(bad_ctx.cast::<c_void>()) };
+    assert!(destroyed_on_err.load(Ordering::SeqCst));
+
+    // 2. Explicit `DCC_MCP_AFFINITY_MAIN` must enforce main-thread check even if JSON says `false`.
+    let destroyed_ok = Arc::new(AtomicBool::new(false));
+    let ok_ctx = Box::into_raw(Box::new(CallbackContext {
+        expected_thread: std::thread::current().id(),
+        dcc_label: "unreal",
+        destroyed: destroyed_ok.clone(),
+    }));
+    let spec = json!({
+        "name": "unreal_actor__guarded_spawn",
+        "description": "Main-thread only actor spawn",
+        "enforce_thread_affinity": false,
+    })
+    .to_string();
+    let st = unsafe {
+        dcc_mcp_runtime_register_tool_v1(
+            rt_handle,
+            spec.as_ptr(),
+            spec.len(),
+            DccMcpThreadAffinity::Main as i32,
+            Some(host_main_thread_callback),
+            Some(destroy_callback_ctx),
+            ok_ctx.cast::<c_void>(),
+            &mut err,
+        )
+    };
+    assert_eq!(st, DccMcpStatus::Ok);
+
+    let tool_name = "unreal_actor__guarded_spawn";
+    let params = r#"{"entity":"Cube"}"#;
+    let mut out_res = DccMcpBuffer::empty();
+    let st = unsafe {
+        dcc_mcp_runtime_dispatch_json_v1(
+            rt_handle,
+            tool_name.as_ptr(),
+            tool_name.len(),
+            params.as_ptr(),
+            params.len(),
+            false, // NOT on main thread -> must be rejected!
+            &mut out_res,
+            &mut err,
+        )
+    };
+    assert_ne!(st, DccMcpStatus::Ok);
+    let err_msg = unsafe { err.as_utf8_lossy_str().unwrap_or_default().to_string() };
+    assert!(
+        err_msg.contains("THREAD_AFFINITY_VIOLATION"),
+        "expected THREAD_AFFINITY_VIOLATION, got: {err_msg}"
+    );
+    unsafe {
+        dcc_mcp_buffer_free_v1(&mut out_res);
+        dcc_mcp_buffer_free_v1(&mut err);
+        dcc_mcp_runtime_destroy_v1(&mut rt_handle);
+    }
+    assert!(destroyed_ok.load(Ordering::SeqCst));
+}

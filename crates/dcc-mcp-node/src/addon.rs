@@ -91,8 +91,16 @@ impl JsDccRuntime {
                     let _ = tx.send(outcome);
                 });
 
-                let raw = rx
-                    .recv_timeout(Duration::from_secs(120))
+                let recv_res = match tokio::runtime::Handle::try_current() {
+                    Ok(handle)
+                        if handle.runtime_flavor()
+                            == tokio::runtime::RuntimeFlavor::MultiThread =>
+                    {
+                        tokio::task::block_in_place(|| rx.recv_timeout(Duration::from_secs(120)))
+                    }
+                    _ => rx.recv_timeout(Duration::from_secs(120)),
+                };
+                let raw = recv_res
                     .map_err(|e| format!("JS tool callback timed out or dropped: {e}"))??;
                 if raw.trim().is_empty() {
                     Ok(json!({ "ok": true }))

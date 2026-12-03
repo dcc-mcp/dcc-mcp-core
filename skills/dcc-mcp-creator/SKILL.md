@@ -96,8 +96,10 @@ routable.
     - [docs/guide/adapter-release-checklist.md](../../docs/guide/adapter-release-checklist.md) for release train compliance.
     - [docs/guide/new-adapter-onboarding.md](../../docs/guide/new-adapter-onboarding.md) for new adapter scaffolding.
     - [docs/guide/adapter-compatibility-matrix.md](../../docs/guide/adapter-compatibility-matrix.md) for the per-DCC compatibility table.
-4. Start from `DccServerBase` + `DccServerOptions.from_env(...)`.
-5. Route host API calls through `HostExecutionBridge`; do not hand-roll a second script executor.
+4. Choose the runtime scaffold matching the host classification:
+   - Python hosts: start from `DccServerBase` + `DccServerOptions.from_env(...)`.
+   - Native in-process C/C++ / Rust / Node hosts: start from `EmbeddedDccRuntime` (`dcc-mcp-sdk`), `dcc_mcp_runtime_create_v1` (`dcc-mcp-ffi`), or `DccRuntime` (`@dcc-mcp/node`) — no sidecar subprocess is needed when the runtime lives in-process.
+5. Route host API calls onto the audited main/UI/game thread: Python hosts use `HostExecutionBridge` (do not hand-roll a second script executor); native in-process hosts register `ThreadAffinity::Main` (`DCC_MCP_AFFINITY_MAIN`) handlers and pump `pump_main_thread` (`dcc_mcp_runtime_pump_main_thread_v1`) from the host tick callback.
 6. Keep DCC identity data-driven: `dcc_name`, `server_name`, env-var prefix, skill names, and gateway metadata.
    Leave the instance port unset so core resolves `DCC_MCP_<DCC>_PORT` or asks the OS for a free port.
 7. Use core helpers for skill discovery, `MinimalModeConfig`, project tools, resources, diagnostics, context snapshots, install lifecycle, and gateway failover before writing adapter-local wrappers. Python `DccServerBase.collect_skill_search_paths()` includes the shared `~/.dcc-mcp/marketplace/any` directory, the legacy `all` directory, and then `~/.dcc-mcp/marketplace/<dcc>` (or the matching `DCC_MCP_MARKETPLACE_INSTALL_ROOT` roots) when they exist, so adapters should not add a second marketplace path convention. Hermetic adapter tests should set `DCC_MCP_DISABLE_DEFAULT_SKILL_PATHS=1`; this excludes implicit local/platform defaults, marketplace installs, and Admin custom paths while explicit, bundled, and environment-provided skill paths remain active.
@@ -145,7 +147,7 @@ routable.
    Once an instance is selected, reuse `gateway://instances/{instance_id}` or
    `GET /v1/instances/{instance_id}/context` for live process/machine
    performance, scene/documents, loaded skills, and canonical follow-up routes.
-9. Use `dcc_mcp_core.install_lifecycle.build_sidecar_command(...)` / `launch_sidecar(...)` for sidecar startup and readiness. Read `docs/guide/adapter-install-lifecycle.md` before changing host RPC, dispatch readiness, launch stdio, `watch_pid`, or `instance_id` handling.
+9. For sidecar-backed external bridge hosts (non-in-process), use `dcc_mcp_core.install_lifecycle.build_sidecar_command(...)` / `launch_sidecar(...)` for sidecar startup and readiness (in-process `dcc-mcp-sdk` / `dcc-mcp-ffi` / `@dcc-mcp/node` hosts register directly in `FileRegistry` on `start()` and skip sidecars). Read `docs/guide/adapter-install-lifecycle.md` before changing host RPC, dispatch readiness, launch stdio, `watch_pid`, or `instance_id` handling.
    - The sidecar MCP listener is dispatch-only. A py37-lite factory can expose local skill metadata, but it cannot advertise or activate declarative skills through the gateway. Require a native py37 wheel for that path, or provide a separate discovery MCP URL; never report lite `load_skill` success without an executable catalog.
 10. Pass `instance_id` to sidecar launch helpers only when it is a real UUID for the DCC service. During early startup, omit it or pass `None`; `build_sidecar_command()` rejects cosmetic values such as `"unknown"` with `success=false` and `reason="invalid_instance_id"` so adapters do not spawn a child that can only fail with a CLI argument error.
 11. Adapter supervisors that must stop the sidecar on plugin unload should call `launch_sidecar(..., return_process=True, detached=False)` instead of reimplementing `subprocess.Popen`; keep `return_process=False` for CLI/JSON paths because the process handle is not serializable.

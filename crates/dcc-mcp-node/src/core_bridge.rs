@@ -92,9 +92,7 @@ impl NodeRuntimeBridge {
                 other => anyhow::bail!("unsupported affinity '{other}'; expected 'any' or 'main'"),
             };
         }
-        if matches!(spec.thread_affinity, ThreadAffinity::Main)
-            && spec.enforce_thread_affinity.is_none()
-        {
+        if matches!(spec.thread_affinity, ThreadAffinity::Main) {
             spec.enforce_thread_affinity = Some(true);
         }
         self.runtime.register_tool(spec, handler)?;

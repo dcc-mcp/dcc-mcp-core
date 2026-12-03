@@ -197,65 +197,96 @@ pub async fn wait_ready_local(
     request: WaitReadyRequest,
 ) -> anyhow::Result<Value> {
     let required = normalize_required_fields(request.required);
-    let entry = local_instance::select_one_entry(
-        &registry_dir,
-        request.dcc_type.as_deref(),
-        request.instance_id.as_deref(),
-    )?;
-    let gateway = HttpGateway::with_timeout(request.interval.max(Duration::from_secs(1)));
-    let readyz_url = local_instance::readyz_url(&entry);
+    let poll_interval = request.interval.max(Duration::from_millis(100));
+    let gateway = HttpGateway::with_timeout(poll_interval.max(Duration::from_secs(1)));
     let started = tokio::time::Instant::now();
     let mut attempts = 0_u64;
     let mut last = json!({
         "ready": false,
         "required": required,
-        "instance": local_instance::instance_summary(&entry),
+        "instance": null,
         "readiness": null,
-        "missing": DEFAULT_REQUIRED_READINESS_FIELDS,
+        "missing": required,
         "source": "local_mcp",
     });
 
     loop {
         attempts += 1;
-        match gateway.get_json(&readyz_url).await {
-            Ok(value) => {
-                let readiness = normalize_readiness_report(&value).unwrap_or(value);
-                let missing = missing_required_fields(Some(&readiness), &required);
-                let ready = missing.is_empty();
-                last = json!({
-                    "ready": ready,
-                    "required": required,
-                    "attempts": attempts,
-                    "elapsed_ms": started.elapsed().as_millis() as u64,
-                    "instance": local_instance::instance_summary(&entry),
-                    "readiness": readiness,
-                    "readiness_source": "direct",
-                    "missing": missing,
-                    "source": "local_mcp",
-                });
-                if ready {
-                    return Ok(last);
-                }
-            }
-            Err(err) => {
+        let matches = local_instance::select_entries(
+            &registry_dir,
+            request.dcc_type.as_deref(),
+            request.instance_id.as_deref(),
+        )?;
+        match matches.as_slice() {
+            [] => {
                 last = json!({
                     "ready": false,
                     "required": required,
                     "attempts": attempts,
                     "elapsed_ms": started.elapsed().as_millis() as u64,
-                    "instance": local_instance::instance_summary(&entry),
+                    "instance": null,
                     "readiness": null,
                     "missing": required,
-                    "error": err.to_string(),
+                    "error": "no live local DCC instance matched the request",
                     "source": "local_mcp",
                 });
+            }
+            [entry] => {
+                let readyz_url = local_instance::readyz_url(entry);
+                match gateway.get_json(&readyz_url).await {
+                    Ok(value) => {
+                        let readiness = normalize_readiness_report(&value).unwrap_or(value);
+                        let missing = missing_required_fields(Some(&readiness), &required);
+                        let ready = missing.is_empty();
+                        last = json!({
+                            "ready": ready,
+                            "required": required,
+                            "attempts": attempts,
+                            "elapsed_ms": started.elapsed().as_millis() as u64,
+                            "instance": local_instance::instance_summary(entry),
+                            "readiness": readiness,
+                            "readiness_source": "direct",
+                            "missing": missing,
+                            "source": "local_mcp",
+                        });
+                        if ready {
+                            return Ok(last);
+                        }
+                    }
+                    Err(err) => {
+                        last = json!({
+                            "ready": false,
+                            "required": required,
+                            "attempts": attempts,
+                            "elapsed_ms": started.elapsed().as_millis() as u64,
+                            "instance": local_instance::instance_summary(entry),
+                            "readiness": null,
+                            "missing": required,
+                            "error": err.to_string(),
+                            "source": "local_mcp",
+                        });
+                    }
+                }
+            }
+            many => {
+                anyhow::bail!(
+                    "local instance selection is ambiguous; provide --dcc-type and --instance-id. candidates: {}",
+                    many.iter()
+                        .map(|entry| format!(
+                            "{}:{}",
+                            entry.dcc_type,
+                            local_instance::instance_short(entry)
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
             }
         }
 
         if started.elapsed() >= request.timeout {
             return Ok(last);
         }
-        tokio::time::sleep(request.interval.max(Duration::from_secs(1))).await;
+        tokio::time::sleep(poll_interval).await;
     }
 }
 

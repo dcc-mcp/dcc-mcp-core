@@ -41,8 +41,12 @@ enum DccMcpStatus
   DCC_MCP_STATUS_OVERLOADED = 8,
   DCC_MCP_STATUS_PANIC = 9,
 };
-#if !defined(__cplusplus) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L)
+#if !defined(__cplusplus)
+#  if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+typedef enum DccMcpStatus DccMcpStatus;
+#  else
 typedef int32_t DccMcpStatus;
+#  endif
 #endif
 
 /**
@@ -58,8 +62,12 @@ enum DccMcpThreadAffinity
   /** Must execute only inside `dcc_mcp_runtime_pump_main_thread_v1` on the DCC main/game thread. */
   DCC_MCP_AFFINITY_MAIN = 1,
 };
-#if !defined(__cplusplus) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 202311L)
+#if !defined(__cplusplus)
+#  if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+typedef enum DccMcpThreadAffinity DccMcpThreadAffinity;
+#  else
 typedef int32_t DccMcpThreadAffinity;
+#  endif
 #endif
 
 /**
@@ -147,6 +155,8 @@ DCC_MCP_API DccMcpStatus dcc_mcp_runtime_create_v1(const uint8_t *options_json,
 /**
  * Register a native C/C++ tool callback with explicit thread affinity.
  * `spec_json` is a UTF-8 JSON `ToolRegistrationSpec` (`{"name": "...", "description": "..."}`).
+ * Ownership of `user_data` transfers to the runtime ONLY when `DCC_MCP_STATUS_OK` is returned;
+ * if registration fails, `destroy_user_data` is not invoked and the caller retains ownership.
  */
 DCC_MCP_API DccMcpStatus dcc_mcp_runtime_register_tool_v1(
     DccMcpRuntimeHandle *handle,
@@ -197,7 +207,12 @@ DCC_MCP_API DccMcpStatus dcc_mcp_runtime_update_scene_v1(DccMcpRuntimeHandle *ha
 DCC_MCP_API DccMcpStatus dcc_mcp_runtime_shutdown_v1(DccMcpRuntimeHandle *handle,
                                                      DccMcpBuffer *out_error);
 
-/** Destroy a runtime handle and clear `*handle = NULL`. Idempotent. */
+/**
+ * Destroy a runtime handle and clear `*handle = NULL`. Idempotent.
+ * Callers must stop issuing new calls on `handle` (including `pump_main_thread`
+ * and `dispatch_json`) and wait for any active in-flight FFI calls on `handle`
+ * to return before destroying it.
+ */
 DCC_MCP_API void dcc_mcp_runtime_destroy_v1(DccMcpRuntimeHandle **handle);
 
 /* ── In-Process Control Plane (Desktop / Native Orchestrators) ── */
@@ -238,7 +253,11 @@ DCC_MCP_API DccMcpStatus dcc_mcp_control_plane_call_json_v1(DccMcpControlPlaneHa
                                                             DccMcpBuffer *out_json,
                                                             DccMcpBuffer *out_error);
 
-/** Destroy a control-plane handle and clear `*handle = NULL`. Idempotent. */
+/**
+ * Destroy a control-plane handle and clear `*handle = NULL`. Idempotent.
+ * Callers must stop issuing new calls on `handle` and wait for any active
+ * in-flight FFI calls on `handle` to return before destroying it.
+ */
 DCC_MCP_API void dcc_mcp_control_plane_destroy_v1(DccMcpControlPlaneHandle **handle);
 
 #ifdef __cplusplus

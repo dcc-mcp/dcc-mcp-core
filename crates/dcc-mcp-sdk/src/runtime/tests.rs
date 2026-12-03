@@ -137,3 +137,75 @@ async fn main_thread_tool_executes_exclusively_on_pumped_host_thread() {
     let after = cp.list_instances().await.unwrap();
     assert_eq!(after["total"], 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runtime_restarts_after_shutdown_and_wait_ready_polls_delayed_registration() {
+    use crate::control_plane::WaitReadyRequest;
+    use std::time::Duration;
+
+    let reg_dir = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(
+        EmbeddedDccRuntime::new(
+            EmbeddedDccConfig::new("maya")
+                .with_registry_dir(reg_dir.path())
+                .with_scene("shot_restart.ma"),
+        )
+        .unwrap(),
+    );
+
+    runtime
+        .register_tool(
+            ToolRegistrationSpec::new("maya_scene__inspect", "Inspect scene on main thread")
+                .main_thread(),
+            |_params| Ok(json!({ "inspected": true })),
+        )
+        .unwrap();
+
+    // Start #1 -> shutdown -> Start #2 must rebuild an active main-thread queue.
+    let first = runtime.start().await.unwrap();
+    first.shutdown().await;
+
+    let cp = DccControlPlane::new(
+        GatewayTarget::Local,
+        Endpoint::new("http://127.0.0.1:9765"),
+        reg_dir.path().to_path_buf(),
+    );
+
+    // Spawn delayed Start #2 AFTER `wait_ready` begins polling an empty FileRegistry.
+    let rt_delayed = runtime.clone();
+    let delayed_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        rt_delayed.start().await.unwrap()
+    });
+
+    let ready = cp
+        .wait_ready(WaitReadyRequest {
+            dcc_type: Some("maya".into()),
+            instance_id: None,
+            timeout: Duration::from_secs(5),
+            interval: Duration::from_millis(100),
+            required: vec!["process".into(), "dispatcher".into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(ready["ready"], true, "unexpected wait_ready: {ready}");
+
+    let second = delayed_task.await.unwrap();
+    let rt_pump = runtime.clone();
+    let pump_handle = std::thread::spawn(move || {
+        for _ in 0..80 {
+            if rt_pump.pump_main_thread(8).jobs_executed > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let res = runtime
+        .dispatch_async("maya_scene__inspect", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(res.output["inspected"], true);
+    pump_handle.join().unwrap();
+    second.shutdown().await;
+}

@@ -53,11 +53,22 @@ All surfaces share the exact same underlying contracts:
 
 ### Example: Tauri Desktop Control Plane + In-Process Gateway
 
+Enable `gateway-inproc` (or `gateway-admin` to embed `/admin`) in `src-tauri/Cargo.toml`:
+
+```toml
+[dependencies]
+dcc-mcp-sdk = { path = "../../dcc-mcp-core/crates/dcc-mcp-sdk", features = ["gateway-inproc"] }
+```
+
+Keep the returned `GatewaySession` in Tauri app state (`tauri::Builder::manage`) for the lifetime of the desktop process and call `session.shutdown().await` on exit:
+
 ```rust
 use dcc_mcp_sdk::control_plane::{DccControlPlane, SearchRequest};
-use dcc_mcp_sdk::gateway_host::{InProcessGatewayConfig, ensure_inproc_gateway_or_attach};
+use dcc_mcp_sdk::gateway_host::{
+    GatewaySession, InProcessGatewayConfig, ensure_inproc_gateway_or_attach,
+};
 
-pub async fn bootstrap_desktop() -> anyhow::Result<()> {
+pub async fn bootstrap_desktop() -> anyhow::Result<GatewaySession> {
     // Hosts the gateway on 127.0.0.1:9765 in-process, or attaches if a daemon already owns :9765.
     let session = ensure_inproc_gateway_or_attach(InProcessGatewayConfig::default()).await?;
     println!(
@@ -81,8 +92,8 @@ pub async fn bootstrap_desktop() -> anyhow::Result<()> {
         .await?;
     println!("Search hits: {}", hits["total"]);
 
-    session.shutdown().await;
-    Ok(())
+    // Store `session` in desktop app state and call `session.shutdown().await` when exiting.
+    Ok(session)
 }
 ```
 

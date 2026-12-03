@@ -195,6 +195,15 @@ pub async fn ensure_inproc_gateway_or_attach(
             registry: runner.registry,
         }))
     } else {
+        if let Some(abort) = outcome.gateway_abort {
+            abort.abort();
+        }
+        if let Some(abort) = outcome.challenger_abort {
+            abort.abort();
+        }
+        if let Some(key) = outcome.sentinel_key {
+            let _ = runner.registry.deregister(&key);
+        }
         Ok(GatewaySession::AttachedExisting {
             base_url: config.base_url(),
             port: config.port,

@@ -16,12 +16,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 anyhow.workspace = true
-dcc-mcp-sdk = { path = "../dcc-mcp-sdk", default-features = false, features = [
-    "control-plane",
-    "runtime",
-    "marketplace",
-    "gateway-inproc",
-] }
+dcc-mcp-sdk = { workspace = true, features = ["gateway-inproc"] }
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -45,4 +40,4 @@ gateway-admin = ["dcc-mcp-sdk/gateway-admin"]
 
 [dev-dependencies]
 rstest = "0.26"
-tempfile = "3"
+tempfile.workspace = true
