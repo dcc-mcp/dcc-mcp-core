@@ -65,6 +65,7 @@ deadline = time.monotonic() + 30.0
 last_gen = 0
 verified = 0
 seen_writers = set()
+seen_frames = set()
 
 while time.monotonic() < deadline:
     raw = buf.read()
@@ -88,6 +89,10 @@ while time.monotonic() < deadline:
         last_gen = gen_num
     if gen_num == 0:
         continue  # seed/READY frame; only numbered frames count
+    frame_key = (writer_id, gen_num)
+    if frame_key in seen_frames:
+        continue  # re-reading a stable frame must not inflate the count
+    seen_frames.add(frame_key)
     seen_writers.add(writer_id)
     verified += 1
     if verified >= min_reads and expected_writers <= seen_writers:

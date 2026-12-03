@@ -75,8 +75,8 @@ pub(crate) struct RegionHeader {
     pub ttl_secs: u64,
     /// Creator process ID (`std::process::id()`), used by orphan GC.
     pub owner_pid: AtomicU32,
-    /// Process ID currently holding the seqlock (0 when stable), used to
-    /// recover an odd `seq` left behind by a writer that died mid-write.
+    /// Reserved (legacy slot; the live writer PID now lives in `seq`'s lock
+    /// word). Kept for header layout stability; always zero.
     pub writer_pid: AtomicU32,
     /// Header flags accessed as one 64-bit atomic: bit 0 = compressed.
     pub flags: AtomicU64,
@@ -103,6 +103,47 @@ pub(crate) const HEADER_SIZE: usize = std::mem::size_of::<RegionHeader>();
 pub(crate) const DEFAULT_SEQLOCK_TIMEOUT: Duration = Duration::from_secs(2);
 const OPEN_MAGIC_TIMEOUT: Duration = Duration::from_millis(100);
 
+// ── Seqlock "lock word" encoding ─────────────────────────────────────────────
+//
+// A single 64-bit atomic (`RegionHeader.seq`) carries both the generation and
+// the owning PID so an acquire (or crashed-writer takeover) binds the owner to
+// a generation in ONE CAS. This closes the window where a separate writer_pid
+// store could race a second recovery and produce two concurrent writers.
+//
+//   bit  0      : locked flag (1 = writer holds the slot, 0 = stable)
+//   bits 1..31  : generation (31 bits, incremented once per committed write)
+//   bits 32..63 : owner PID (0 in every stable word)
+// The generation mask MUST be 31 bits so it cannot overlap the PID field's
+// lowest bit at position 32; otherwise an odd PID corrupts lw_gen().
+const LW_LOCKED: u64 = 1;
+const LW_GEN_MASK: u64 = 0x7FFF_FFFF;
+const LW_PID_SHIFT: u32 = 32;
+
+#[inline]
+fn lw_stable(generation: u64) -> u64 {
+    (generation & LW_GEN_MASK) << 1
+}
+
+#[inline]
+fn lw_active(generation: u64, pid: u32) -> u64 {
+    lw_stable(generation) | ((u64::from(pid)) << LW_PID_SHIFT) | LW_LOCKED
+}
+
+#[inline]
+fn lw_gen(word: u64) -> u64 {
+    (word >> 1) & LW_GEN_MASK
+}
+
+#[inline]
+fn lw_pid(word: u64) -> u32 {
+    (word >> LW_PID_SHIFT) as u32
+}
+
+#[inline]
+fn lw_is_locked(word: u64) -> bool {
+    word & LW_LOCKED != 0
+}
+
 /// Prefix used for all ipckit segment names created by dcc-mcp-shm.
 const SEGMENT_PREFIX: &str = "ds_";
 
@@ -125,10 +166,12 @@ fn segment_name(id: &str) -> String {
 /// sentinel paths. ipckit treats `/ds_x` and `ds_x` as the same POSIX name, but
 /// `PathBuf::join` would interpret a leading `/` as absolute and write the
 /// sentinel outside our fixed directory. Callers hand us `SharedBuffer::name()`
-/// (bare), but accept the slash-prefixed form defensively.
+/// (bare), but accept slash-prefixed forms defensively: ipckit normalizes any
+/// number of leading slashes, so we must strip ALL of them or a `//ds_x` would
+/// still produce an absolute sentinel path outside the fixed directory.
 #[cfg(unix)]
 fn normalize_segment_name(name: &str) -> &str {
-    name.strip_prefix('/').unwrap_or(name)
+    name.trim_start_matches('/')
 }
 
 /// Generate a short random id suitable for use as a segment name component.
@@ -231,33 +274,26 @@ fn deadline_from(timeout: Duration) -> Instant {
     })
 }
 
-/// Acquire the cross-process writer slot by transitioning an even `seq` to
-/// `seq + 1`, recording the owning PID so a crashed writer can be recovered.
+/// Acquire the writer slot: CAS a stable lock word to an active one that
+/// encodes BOTH the generation and our PID, so no separate writer_pid store
+/// can race a recovery and produce two concurrent writers. Returns the active
+/// lock word the caller must CAS back to a stable word on commit.
 fn acquire_write_seq(header: &RegionHeader, deadline: Instant) -> ShmResult<u64> {
     let seq = &header.seq;
+    let me = std::process::id();
     let mut spins = 0u32;
     loop {
-        let s = seq.load(Ordering::Acquire);
-        if s & 1 == 0 {
+        let word = seq.load(Ordering::Acquire);
+        if !lw_is_locked(word) {
+            let active = lw_active(lw_gen(word), me);
             if seq
-                .compare_exchange_weak(s, s.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed)
+                .compare_exchange_weak(word, active, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
-                // Keep all subsequent relaxed payload/data_len/flags stores
-                // strictly after the odd-seq CAS. The reader pairs the final
-                // even-seq release store with its acquire fence before reading
-                // payload; do not remove either side of that handshake.
                 fence(Ordering::Release);
-                header
-                    .writer_pid
-                    .store(std::process::id(), Ordering::Relaxed);
-                // Publishing the PID after the CAS makes it visible to a
-                // recovering reader only while `seq` is odd (writer active).
-                return Ok(s);
+                return Ok(active);
             }
-            // A failed CAS is contention just like an odd seq: re-check the
-            // deadline and back off instead of spinning in a tight unbounded loop.
-        } else if let Some(recovered) = recover_stale_writer(header, s) {
+        } else if let Some(recovered) = recover_stale_writer(header, word) {
             return Ok(recovered);
         }
         if Instant::now() >= deadline {
@@ -269,45 +305,45 @@ fn acquire_write_seq(header: &RegionHeader, deadline: Instant) -> ShmResult<u64>
     }
 }
 
-/// Recover `seq` when the process that acquired the write slot has died.
+/// Recover an active lock word whose recorded owner PID is dead.
 ///
-/// Returns the base even sequence for the recovered slot. `seq` deliberately
-/// stays ODD: publishing an even value here would expose a "stable" snapshot
-/// whose payload belongs to the dead writer, which a concurrent reader could
-/// observe before the recovering writer finishes its own commit.
-fn recover_stale_writer(header: &RegionHeader, observed_seq: u64) -> Option<u64> {
-    debug_assert!(observed_seq & 1 == 1);
-    let writer_pid = header.writer_pid.load(Ordering::Acquire);
-    // `0` means no writer was recorded (legacy/initial state).
-    if writer_pid == 0 || is_pid_alive(writer_pid) {
+/// The owner PID is encoded in `word` itself, so the CAS that takes over also
+/// replaces the PID atomically — a second contender sees our PID (alive) and
+/// cannot take over. Returns the new active word the caller now owns.
+fn recover_stale_writer(header: &RegionHeader, word: u64) -> Option<u64> {
+    debug_assert!(lw_is_locked(word));
+    let owner_pid = lw_pid(word);
+    if owner_pid == 0 || is_pid_alive(owner_pid) {
         return None;
     }
-    // Claim the slot with a CAS on `seq` itself, not just on `writer_pid`.
-    // Requiring the seq to still equal the odd value we observed means this
-    // recovery cannot succeed after another writer advanced the generation —
-    // that would otherwise let a stale observation commit an older seq.
-    //
-    // We publish `observed_seq + 2` (the next odd value). `seq` stays odd, so
-    // readers keep waiting; the caller will commit `base + 2` which equals
-    // `observed_seq + 3`, strictly greater than any seq we replaced.
-    let claimed = observed_seq.wrapping_add(2);
+    let claimed = lw_active(lw_gen(word), std::process::id());
     if header
         .seq
-        .compare_exchange(observed_seq, claimed, Ordering::AcqRel, Ordering::Relaxed)
+        .compare_exchange(word, claimed, Ordering::AcqRel, Ordering::Relaxed)
         .is_err()
     {
         return None;
     }
-    // We now own the slot at `claimed`; record ourselves before any relaxed
-    // stores (fence pairs with the reader's acquire fence on final even seq).
     fence(Ordering::Release);
-    header
-        .writer_pid
-        .store(std::process::id(), Ordering::Relaxed);
     header.data_len.store(0, Ordering::Relaxed);
     header.flags.store(0, Ordering::Relaxed);
-    // Caller commits `base + 2` == `claimed + 1` == `observed_seq + 3`.
-    Some(claimed.wrapping_sub(1))
+    Some(claimed)
+}
+
+/// Commit a written generation by CAS-ing our active word to the next stable
+/// word. Fails if we lost ownership (should not happen: only the owner can
+/// commit, and it does so before any recovery can observe a dead PID).
+fn commit_write(header: &RegionHeader, active_word: u64) -> ShmResult<()> {
+    let stable = lw_stable(lw_gen(active_word).wrapping_add(1));
+    match header
+        .seq
+        .compare_exchange(active_word, stable, Ordering::AcqRel, Ordering::Relaxed)
+    {
+        Ok(_) => Ok(()),
+        Err(_) => Err(ShmError::Internal(
+            "lost SharedBuffer writer lock during commit".into(),
+        )),
+    }
 }
 
 #[cfg(unix)]
@@ -371,7 +407,7 @@ fn is_pid_alive(_pid: u32) -> bool {
 /// RAII guard that recovers the seqlock header if a writer panics mid-write.
 struct SeqWriteGuard<'a> {
     header: &'a RegionHeader,
-    base_seq: u64,
+    active_word: u64,
     armed: bool,
 }
 
@@ -380,11 +416,9 @@ impl Drop for SeqWriteGuard<'_> {
         if self.armed {
             self.header.data_len.store(0, Ordering::Relaxed);
             self.header.flags.store(0, Ordering::Relaxed);
-            self.header.writer_pid.store(0, Ordering::Relaxed);
-            // Release publishes the reset metadata before the even seq.
-            self.header
-                .seq
-                .store(self.base_seq.wrapping_add(2), Ordering::Release);
+            // Release-publish the next stable word so readers never see a torn
+            // snapshot. Only the owner's active word can be transitioned.
+            let _ = commit_write(self.header, self.active_word);
         }
     }
 }
@@ -415,17 +449,25 @@ fn sentinel_lock_path(seg_name: &str) -> std::path::PathBuf {
 /// the path: a racing GC may have unlinked the file between `open` and `flock`,
 /// and locking that stale inode must not authorize unlinking a replacement.
 #[cfg(unix)]
-fn acquire_sentinel_lock(
-    seg_name: &str,
-    operation: i32,
-) -> (Option<std::fs::File>, Option<std::path::PathBuf>) {
+enum SentinelAcquire {
+    /// Lock held on the current sentinel file.
+    Held(std::fs::File, std::path::PathBuf),
+    /// Another live handle holds a conflicting lock (only for LOCK_NB calls).
+    Contended,
+    /// IO/permission/directory error — unrelated to segment existence.
+    Failed,
+}
+
+#[cfg(unix)]
+fn acquire_sentinel_lock(seg_name: &str, operation: i32) -> SentinelAcquire {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
 
     if std::fs::create_dir_all(sentinel_dir()).is_err() {
-        return (None, None);
+        return SentinelAcquire::Failed;
     }
     let path = sentinel_lock_path(seg_name);
+    let nonblocking = operation & libc::LOCK_NB != 0;
     for _ in 0..4 {
         let file = match std::fs::OpenOptions::new()
             .create(true)
@@ -435,7 +477,7 @@ fn acquire_sentinel_lock(
             .open(&path)
         {
             Ok(f) => f,
-            Err(_) => return (None, None),
+            Err(_) => return SentinelAcquire::Failed,
         };
 
         let mut rc;
@@ -447,7 +489,12 @@ fn acquire_sentinel_lock(
             }
         }
         if rc != 0 {
-            return (None, None);
+            let err = std::io::Error::last_os_error().raw_os_error();
+            return if nonblocking && err == Some(libc::EWOULDBLOCK) {
+                SentinelAcquire::Contended
+            } else {
+                SentinelAcquire::Failed
+            };
         }
 
         // Confirm the locked inode still matches the path (see function docs).
@@ -455,10 +502,11 @@ fn acquire_sentinel_lock(
             && fd_meta.dev() == path_meta.dev()
             && fd_meta.ino() == path_meta.ino()
         {
-            return (Some(file), Some(path));
+            return SentinelAcquire::Held(file, path);
         }
+        // Inode mismatch: a GC replaced the file; retry with the new inode.
     }
-    (None, None)
+    SentinelAcquire::Failed
 }
 
 /// Downgrade an exclusively held sentinel lock to a shared lock on the same
@@ -591,11 +639,18 @@ impl SharedBuffer {
             // Non-blocking exclusive acquisition: a live buffer of the same
             // name holds LOCK_SH, so a duplicate create fails fast with
             // AlreadyExists instead of waiting forever behind a live segment.
-            let acquired = acquire_sentinel_lock(&seg_name, libc::LOCK_EX | libc::LOCK_NB);
-            if acquired.0.is_none() {
-                return Err(ShmError::AlreadyExists { name: id.clone() });
+            // IO/permission failures are reported as-is, not mislabeled.
+            match acquire_sentinel_lock(&seg_name, libc::LOCK_EX | libc::LOCK_NB) {
+                SentinelAcquire::Held(file, path) => (Some(file), Some(path)),
+                SentinelAcquire::Contended => {
+                    return Err(ShmError::AlreadyExists { name: id.clone() });
+                }
+                SentinelAcquire::Failed => {
+                    return Err(ShmError::Internal(
+                        "unable to acquire shared-memory sentinel lock".into(),
+                    ));
+                }
             }
-            acquired
         };
 
         let mut shm = match SharedMemory::create(&seg_name, total) {
@@ -712,13 +767,16 @@ impl SharedBuffer {
         // unlink the segment between a successful open and lock registration.
         #[cfg(unix)]
         let (sentinel_lock, sentinel_path) = {
-            let acquired = acquire_sentinel_lock(sentinel_name, libc::LOCK_SH);
-            if acquired.0.is_none() {
-                return Err(ShmError::Internal(
-                    "unable to acquire shared-memory sentinel lock".into(),
-                ));
+            match acquire_sentinel_lock(sentinel_name, libc::LOCK_SH) {
+                SentinelAcquire::Held(file, path) => (Some(file), Some(path)),
+                // A blocking shared lock never reports Contended; treat any
+                // other outcome as a failure to secure the segment.
+                SentinelAcquire::Contended | SentinelAcquire::Failed => {
+                    return Err(ShmError::Internal(
+                        "unable to acquire shared-memory sentinel lock".into(),
+                    ));
+                }
             }
-            acquired
         };
 
         let shm = SharedMemory::open(&name).map_err(|e| {
@@ -858,10 +916,10 @@ impl SharedBuffer {
             return Err(ShmError::Internal("invalid magic bytes in header".into()));
         }
         let deadline = deadline_from(timeout);
-        let acquired_seq = acquire_write_seq(header, deadline)?;
+        let active_word = acquire_write_seq(header, deadline)?;
         let mut guard = SeqWriteGuard {
             header,
-            base_seq: acquired_seq,
+            active_word,
             armed: true,
         };
 
@@ -885,13 +943,9 @@ impl SharedBuffer {
         header.flags.store(flags, Ordering::Relaxed);
 
         guard.armed = false;
-        header.writer_pid.store(0, Ordering::Relaxed);
-        // Release fence publishes payload + metadata before the even seq so a
-        // reader's acquire fence cannot observe new data with a stale seq.
-        fence(Ordering::Release);
-        header
-            .seq
-            .store(acquired_seq.wrapping_add(2), Ordering::Release);
+        // AcqRel CAS publishes payload + metadata with the stable generation;
+        // a reader's acquire load of the stable word sees the coherent snapshot.
+        commit_write(header, active_word)?;
 
         tracing::trace!(id = %self.id, bytes = len, compressed, "SharedBuffer written");
         Ok(len)
@@ -1041,10 +1095,10 @@ impl SharedBuffer {
         // SAFETY: `shm` is locked and `magic` is checked with `Acquire`.
         let header = unsafe { Self::validated_header(&shm)? };
         let deadline = deadline_from(DEFAULT_SEQLOCK_TIMEOUT);
-        let acquired_seq = acquire_write_seq(header, deadline)?;
+        let active_word = acquire_write_seq(header, deadline)?;
         let mut guard = SeqWriteGuard {
             header,
-            base_seq: acquired_seq,
+            active_word,
             armed: true,
         };
 
@@ -1052,12 +1106,7 @@ impl SharedBuffer {
         header.flags.store(0, Ordering::Relaxed);
 
         guard.armed = false;
-        header.writer_pid.store(0, Ordering::Relaxed);
-        fence(Ordering::Release);
-        header
-            .seq
-            .store(acquired_seq.wrapping_add(2), Ordering::Release);
-        Ok(())
+        commit_write(header, active_word)
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
@@ -1263,11 +1312,15 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
 
     let shm = match SharedMemory::open(fname) {
         Ok(s) => s,
-        Err(_) => {
-            // No segment exists but we hold the exclusive sentinel: it is a
-            // stale `.lock` and must be reclaimed even if a previous GC created
-            // it (otherwise it stays forever because open never succeeds).
-            guard.remove_on_drop = true;
+        Err(e) => {
+            // Only a confirmed NotFound means the segment is gone and the
+            // sentinel is stale. Other errors (permission, EMFILE, mmap) say
+            // nothing about existence — deleting the sentinel there could
+            // strip a live segment of its GC protection.
+            let msg = e.to_string();
+            if msg.contains("not found") || msg.contains("NotFound") {
+                guard.remove_on_drop = true;
+            }
             return false;
         }
     };

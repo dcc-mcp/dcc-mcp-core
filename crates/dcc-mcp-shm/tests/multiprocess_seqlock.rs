@@ -195,6 +195,8 @@ fn child_runner() {
             let mut last_gen = 0u64;
             let mut verified = 0usize;
             let mut seen_writers = std::collections::HashSet::new();
+            let mut seen_frames: std::collections::HashSet<(u32, u64)> =
+                std::collections::HashSet::new();
             let mut done = false;
             while Instant::now() < deadline {
                 let data = buf.read().expect("reader read");
@@ -217,6 +219,11 @@ fn child_runner() {
                 // Generation 0 is the parent's seed/READY frame; only numbered
                 // frames from child writers count toward the assertions.
                 if gen_num == 0 {
+                    continue;
+                }
+                // De-duplicate: re-reading a stable frame must not inflate the
+                // count and let the reader pass without observing new writes.
+                if !seen_frames.insert((writer_id, gen_num)) {
                     continue;
                 }
                 seen_writers.insert(writer_id);

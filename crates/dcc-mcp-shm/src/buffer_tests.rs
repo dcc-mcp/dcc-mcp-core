@@ -193,7 +193,7 @@ mod test_seqlock {
         {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
-            assert_eq!(header.seq.load(Ordering::Acquire), 2);
+            assert_eq!(lw_gen(header.seq.load(Ordering::Acquire)), 1);
             assert_eq!(
                 header.flags.load(Ordering::Acquire) & HEADER_FLAG_COMPRESSED,
                 HEADER_FLAG_COMPRESSED
@@ -208,7 +208,7 @@ mod test_seqlock {
         {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
-            assert_eq!(header.seq.load(Ordering::Acquire), 4);
+            assert_eq!(lw_gen(header.seq.load(Ordering::Acquire)), 2);
             assert_eq!(
                 header.flags.load(Ordering::Acquire) & HEADER_FLAG_COMPRESSED,
                 0
@@ -228,10 +228,10 @@ mod test_seqlock {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
-            let seq = acquire_write_seq(header, deadline_from(Duration::from_secs(1))).unwrap();
+            let word = acquire_write_seq(header, deadline_from(Duration::from_secs(1))).unwrap();
             let _guard = SeqWriteGuard {
                 header,
-                base_seq: seq,
+                active_word: word,
                 armed: true,
             };
             panic!("simulated mid-write panic");
@@ -252,7 +252,9 @@ mod test_seqlock {
         {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
-            header.seq.store(1, Ordering::Release);
+            // An active word with no recorded owner (pid 0): recovery cannot
+            // claim it, so both read and write must time out.
+            header.seq.store(lw_active(0, 0), Ordering::Release);
         }
 
         let t0 = Instant::now();
@@ -305,6 +307,25 @@ mod test_seqlock {
         assert!(!is_pid_alive(u32::MAX));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn test_pid_liveness_detects_exited_child() {
+        // Spawn a process that exits immediately, then reap it. Even if the OS
+        // still holds an object reference, WaitForSingleObject must report it
+        // as exited (WAIT_OBJECT_0) so recovery is not blocked by a "keeper".
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .expect("spawn cmd");
+        let pid = child.id();
+        let status = child.wait().expect("wait for child");
+        assert!(status.success());
+        assert!(
+            !is_pid_alive(pid),
+            "exited child PID {pid} must be reported dead"
+        );
+    }
+
     #[test]
     fn test_dead_writer_pid_recovers_odd_seq() {
         let buf = SharedBuffer::create(128).unwrap();
@@ -312,22 +333,20 @@ mod test_seqlock {
         {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
-            // Simulate a writer that died after acquiring the slot: odd seq,
-            // writer_pid set to a PID that cannot be alive.
-            header.seq.store(3, Ordering::Release);
-            header.writer_pid.store(u32::MAX, Ordering::Release);
+            // Simulate a writer that died holding the slot: active word at
+            // generation 1 with a PID that cannot be alive.
+            header.seq.store(lw_active(1, u32::MAX), Ordering::Release);
         }
-        // A new write must recover the slot and publish an even seq strictly
-        // greater than the dead writer's odd seq (no generation rollback).
+        // A new write must recover the slot and publish a stable word with a
+        // strictly greater generation (no rollback).
         buf.write(b"after").unwrap();
         assert_eq!(buf.read().unwrap(), b"after");
         {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
-            let seq = header.seq.load(Ordering::Acquire);
-            assert_eq!(seq & 1, 0);
-            assert!(seq > 3, "recovery must not rewind seq: got {seq}");
-            assert_eq!(header.writer_pid.load(Ordering::Acquire), 0);
+            let word = header.seq.load(Ordering::Acquire);
+            assert!(!lw_is_locked(word));
+            assert!(lw_gen(word) > 1, "recovery must not rewind gen: {word}");
         }
     }
 
