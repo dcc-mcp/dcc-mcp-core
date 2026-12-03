@@ -715,7 +715,7 @@ docs/            # human-readable guides + API reference
 - Don't add per-crate `*Error` enums → **return `DccMcpError` via `From` impls** (#488)
 - Don't break Python 3.7 support → **it is an LTS profile; native Linux + Windows cp37 gates are required, and py37-lite is not a substitute. See ADR 011 and `compatibility/python.json`**
 - Don't manually bump versions → **Release Please handles this**
-- Don't add `CLAUDE.md` / `GEMINI.md` / `COPILOT.md` / `CODEBUDDY.md` / `CURSOR.md` / `ANTHROPIC.md` / `OPENAI.md` / `.cursorrules` at the repo root → **`AGENTS.md` is the single source; `tests/test_agent_instruction_files.py` fails the build if extras reappear**
+- Keep `CLAUDE.md`, `GEMINI.md`, `COPILOT.md`, and `CODEBUDDY.md` as thin entry points delegating to `AGENTS.md`; do not add deprecated entry points such as `CURSOR.md`, `ANTHROPIC.md`, `OPENAI.md`, or `.cursorrules` → **`tests/test_agent_instruction_files.py` checks the tracked entry points**
 - Don't hardcode scope strings → **use `SkillScope` when introspecting from Python and `SkillMetadata` methods for policy checks**
 - Don't add a generic `utils` / `common` / `helpers` crate → **route helpers to their owner: domain crate, `dcc-mcp-paths`, `dcc-mcp-logging`, or `dcc-mcp-pybridge`** ([rationale](docs/guide/agents-reference.md#workspace-boundary-rationale))
 
