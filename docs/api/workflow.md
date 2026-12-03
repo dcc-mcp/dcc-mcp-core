@@ -112,9 +112,12 @@ the token is bounded by one cooperative checkpoint (typically < 200 ms).
 ### `WorkflowJob`
 
 ```rust
-let mut job = WorkflowJob::pending(spec);
-job.start()?;   // begins execution via WorkflowExecutor
+let job = WorkflowJob::pending(spec);
+// job.start() currently returns WorkflowError::NotImplemented.
 ```
+
+`WorkflowJob::pending` creates a record without starting execution. Use the
+separate `WorkflowExecutor` API above to run a workflow.
 
 ### `WorkflowCatalog`
 

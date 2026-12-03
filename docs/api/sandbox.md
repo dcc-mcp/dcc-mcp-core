@@ -80,8 +80,9 @@ ctx = SandboxContext(policy)
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `set_actor(actor)` | `None` | Set caller identity for audit entries |
-| `execute_json(action, params_json)` | `str` | Execute action with JSON params, returns JSON result |
+| `set_actor(actor)` | `None` | Set caller identity for audit entries and reset the action counter |
+| `execute_json(action, params_json)` | `str` | Check the action with JSON params, without a handler; returns JSON `null` on success |
+| `execute_with_handler(action, params_json, handler)` | Python object | Invoke a Python handler through the context and return its JSON-compatible result |
 | `is_allowed(action)` | `bool` | Check if action is permitted by current policy |
 | `is_path_allowed(path)` | `bool` | Check if path is within an allowed directory |
 
@@ -89,7 +90,7 @@ ctx = SandboxContext(policy)
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `action_count` | `int` | Number of actions successfully executed |
+| `action_count` | `int` | Number of successful context calls, including handler-free checks |
 | `audit_log` | `AuditLog` | The audit log for this context |
 
 ### Execution
@@ -97,9 +98,9 @@ ctx = SandboxContext(policy)
 ```python
 ctx.set_actor("claude-agent")
 
-# Execute with JSON params — returns JSON string
+# Check the action without invoking a handler
 result = ctx.execute_json("get_scene_info", "{}")
-print(result)  # '{"name": "my_scene", "object_count": 42, ...}'
+print(result)  # 'null'
 
 # Check permissions without executing
 if ctx.is_allowed("delete_object"):
@@ -107,7 +108,7 @@ if ctx.is_allowed("delete_object"):
 ```
 
 ::: warning Errors raise RuntimeError
-`execute_json()` raises `RuntimeError` if the action is denied, validation fails, or a sandbox error occurs.
+`execute_json()` raises `RuntimeError` for invalid JSON, a denied action, or a sandbox error. It does not attach an `InputValidator` or invoke a handler.
 :::
 
 ### Audit Log Access
@@ -260,7 +261,7 @@ policy.allow_paths(["/studio/assets"])
 policy.set_timeout_ms(10000)
 policy.set_max_actions(50)
 
-# Build validator for run_script
+# Build a standalone validator for run_script; it is not attached to ctx
 validator = InputValidator()
 validator.require_string("script", max_length=10000)
 validator.forbid_substrings("script", [
@@ -271,7 +272,7 @@ validator.forbid_substrings("script", [
 ctx = SandboxContext(policy)
 ctx.set_actor("my-ai-agent")
 
-# Execute a safe read query
+# Check the action without invoking a handler
 result = ctx.execute_json("get_scene_info", "{}")
 print(result)
 

@@ -39,8 +39,9 @@ ann = ToolAnnotations(read_only_hint=True)
 
 ## ToolDeclaration
 
-Lightweight declaration of a single MCP tool provided by a Skill. Parsed from the `tools:` array
-in SKILL.md frontmatter — no script execution needed for discovery.
+Lightweight declaration of a single MCP tool provided by a Skill. The loader reads
+the `tools:` array from the sibling YAML file referenced by
+`metadata.dcc-mcp.tools` in SKILL.md — no script execution is needed to parse the declarations.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -72,9 +73,8 @@ td.name, td.description, td.input_schema, td.output_schema
 td.read_only, td.destructive, td.idempotent, td.source_file
 ```
 
-**Relation to SkillMetadata**: `skill.tools` is `List[ToolDeclaration]`, populated from SKILL.md
-`tools:` frontmatter. Each entry maps to one MCP tool. When `tools:` is absent, the Skill
-falls back to auto-discovering scripts in `scripts/`.
+**Relation to SkillMetadata**: `skill.tools` is `List[ToolDeclaration]`, populated from the
+referenced sibling YAML file. Script paths are enumerated separately in `skill.scripts`.
 
 ## ResourceDefinition
 

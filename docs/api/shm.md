@@ -2,11 +2,11 @@
 
 `dcc_mcp_core` (shm module)
 
-Zero-copy shared memory transport for large DCC scene data.
+Shared memory transport for large DCC scene data.
 
 ## Overview
 
-DCC scene data (geometry, animation caches, framebuffers) can easily reach gigabytes. `dcc-mcp-shm` provides a **zero-copy** alternative: the DCC side writes data directly into a memory-mapped file; the consumer reads from the same mapped region without any copying or serialization.
+DCC scene data (geometry, animation caches, framebuffers) can easily reach gigabytes. `dcc-mcp-shm` uses a shared memory-mapped region for handoff between processes. The buffer APIs copy data when writing and reading; scene buffers may also copy or compress data.
 
 ## PySharedSceneBuffer
 
@@ -148,6 +148,6 @@ assert buf2.read() == buf.read()
 
 ## Performance Notes
 
-- Zero-copy: Data is never copied when using memory-mapped files
+- Shared mapping: Processes can access the same mapped region; buffer writes and reads copy data
 - LZ4 compression: Optional compression reduces transfer time at CPU cost
 - Pool reuse: Buffer pools eliminate allocation overhead for repeated transfers
