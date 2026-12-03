@@ -191,7 +191,7 @@ impl McpHttpClient {
             params["_meta"] = meta;
         }
         let result = self.request("tools/call", Some(params)).await?;
-        Ok(serde_json::from_value(result)?)
+        decode_call_tool_result(result)
     }
 
     pub async fn resources_list(&mut self) -> Result<ListResourcesResult, McpClientError> {
@@ -419,6 +419,40 @@ fn parse_response(
     ))
 }
 
+fn decode_call_tool_result(result: Value) -> Result<CallToolResult, McpClientError> {
+    match serde_json::from_value::<CallToolResult>(result.clone()) {
+        Ok(parsed) => Ok(parsed),
+        Err(err) => {
+            if is_legacy_bare_tool_envelope(&result) {
+                Ok(CallToolResult::from_tool_payload(result))
+            } else {
+                Err(McpClientError::Json(err))
+            }
+        }
+    }
+}
+
+fn is_legacy_bare_tool_envelope(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    if obj.contains_key("content") {
+        return false;
+    }
+    const ENVELOPE_KEYS: &[&str] = &[
+        "success",
+        "ok",
+        "error",
+        "message",
+        "action",
+        "request_id",
+        "context",
+        "tools",
+        "skill_candidates",
+    ];
+    ENVELOPE_KEYS.iter().any(|key| obj.contains_key(*key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,5 +677,39 @@ mod tests {
         };
         let response = parse_response(&raw, &json!(7)).unwrap();
         assert_eq!(response.message.result, Some(json!({"ok": true})));
+    }
+
+    #[test]
+    fn decodes_legacy_bare_sidecar_envelopes_for_backwards_compatibility() {
+        let bare_ok = json!({
+            "success": true,
+            "message": "Executed python",
+            "context": {"stdout": "ok"},
+            "action": "maya_scripting__execute_python",
+            "request_id": "1"
+        });
+        let decoded = decode_call_tool_result(bare_ok.clone()).unwrap();
+        assert!(!decoded.is_error);
+        assert_eq!(decoded.structured_content, Some(bare_ok));
+        assert_eq!(decoded.content.len(), 1);
+
+        let bare_err = json!({
+            "success": false,
+            "error": "invalid_layer",
+            "message": "Layer missing"
+        });
+        let decoded_err = decode_call_tool_result(bare_err.clone()).unwrap();
+        assert!(decoded_err.is_error);
+        assert_eq!(decoded_err.structured_content, Some(bare_err));
+
+        // Malformed `content` must still fail decoding instead of being silently wrapped.
+        let malformed = json!({
+            "content": "not-an-array",
+            "success": true
+        });
+        assert!(decode_call_tool_result(malformed).is_err());
+
+        // Non-envelope JSON must still fail decoding.
+        assert!(decode_call_tool_result(json!({"unexpected": 123})).is_err());
     }
 }

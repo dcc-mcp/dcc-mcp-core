@@ -10,6 +10,7 @@ use axum::{Json, Router};
 use dcc_mcp_host_rpc::{
     HostRpcClient, QtServerClient, StubHostRpcClient, UnavailableHostRpcClient,
 };
+use dcc_mcp_jsonrpc::{CallToolResult, ToolContent};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -47,6 +48,40 @@ async fn post_mcp(url: &str, body: Value) -> reqwest::Response {
         .send()
         .await
         .expect("POST /mcp")
+}
+
+fn assert_call_tool_result_payload(body: &Value, expected_is_error: bool) -> Value {
+    let result_value = body
+        .get("result")
+        .cloned()
+        .unwrap_or_else(|| panic!("expected JSON-RPC result field: {body}"));
+    let parsed: CallToolResult = serde_json::from_value(result_value)
+        .unwrap_or_else(|err| panic!("expected MCP CallToolResult ({err}): {body}"));
+    assert_eq!(
+        parsed.is_error, expected_is_error,
+        "unexpected CallToolResult.isError: {body}"
+    );
+    let structured = parsed
+        .structured_content
+        .clone()
+        .unwrap_or_else(|| panic!("expected structuredContent: {body}"));
+    assert_eq!(
+        parsed.content.len(),
+        1,
+        "expected single text content entry: {body}"
+    );
+    match &parsed.content[0] {
+        ToolContent::Text { text } => {
+            let decoded: Value = serde_json::from_str(text)
+                .unwrap_or_else(|err| panic!("content[0].text must be JSON ({err}): {text}"));
+            assert_eq!(
+                decoded, structured,
+                "content[0].text and structuredContent must match: {body}"
+            );
+        }
+        other => panic!("expected text content item, got {other:?}"),
+    }
+    structured
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -186,7 +221,8 @@ async fn qtserver_sidecar_skips_late_responses_and_returns_the_fast_call_result(
         fast.get("error").is_none(),
         "fast call must receive its own result, got error: {fast}"
     );
-    assert_eq!(fast["result"]["marker"], "BRAVO", "{fast}");
+    let fast_payload = assert_call_tool_result_payload(&fast, false);
+    assert_eq!(fast_payload["marker"], "BRAVO", "{fast}");
 
     fake_host.await.expect("fake Qt host task");
     sidecar.shutdown().await;
@@ -545,13 +581,14 @@ async fn feedback_tool_forwards_through_gateway_without_host_rpc() {
         .await
         .expect("parse feedback response");
 
-        assert_eq!(body["result"]["success"], true, "{body}");
+        let payload = assert_call_tool_result_payload(&body, false);
+        assert_eq!(payload["success"], true, "{body}");
         assert_eq!(
-            body["result"]["context"]["feedback_id"],
+            payload["context"]["feedback_id"],
             "11111111-1111-4111-8111-111111111111"
         );
         assert_eq!(
-            body["result"]["context"]["event_resource_uri"],
+            payload["context"]["event_resource_uri"],
             "resources://gateway/events"
         );
         let reports = gateway.received.lock().expect("feedback capture");
@@ -593,9 +630,10 @@ async fn feedback_tool_fails_closed_when_gateway_is_not_configured() {
     .await
     .expect("parse feedback response");
 
-    assert_eq!(body["result"]["success"], false, "{body}");
+    let payload = assert_call_tool_result_payload(&body, true);
+    assert_eq!(payload["success"], false, "{body}");
     assert_eq!(
-        body["result"]["error"], "gateway_feedback_unavailable",
+        payload["error"], "gateway_feedback_unavailable",
         "the feedback tool must not fall through to the host RPC stub: {body}"
     );
     handle.shutdown().await;
@@ -634,8 +672,9 @@ async fn feedback_tool_rejects_a_stale_gateway_response() {
     .await
     .expect("parse feedback response");
 
-    assert_eq!(body["result"]["success"], false, "{body}");
-    assert_eq!(body["result"]["error"], "transport_desync");
+    let payload = assert_call_tool_result_payload(&body, true);
+    assert_eq!(payload["success"], false, "{body}");
+    assert_eq!(payload["error"], "transport_desync");
     handle.shutdown().await;
 }
 
@@ -672,8 +711,9 @@ async fn feedback_tool_rejects_an_invalid_gateway_receipt() {
     .await
     .expect("parse feedback response");
 
-    assert_eq!(body["result"]["success"], false, "{body}");
-    assert_eq!(body["result"]["error"], "gateway_feedback_invalid_receipt");
+    let payload = assert_call_tool_result_payload(&body, true);
+    assert_eq!(payload["success"], false, "{body}");
+    assert_eq!(payload["error"], "gateway_feedback_invalid_receipt");
     handle.shutdown().await;
 }
 
@@ -710,10 +750,11 @@ async fn feedback_tool_surfaces_a_correlated_gateway_rejection() {
     .await
     .expect("parse feedback response");
 
-    assert_eq!(body["result"]["success"], false, "{body}");
-    assert_eq!(body["result"]["error"], "gateway_feedback_rejected");
-    assert_eq!(body["result"]["message"], "intent must not be empty");
-    assert_eq!(body["result"]["context"]["status_code"], 400);
+    let payload = assert_call_tool_result_payload(&body, true);
+    assert_eq!(payload["success"], false, "{body}");
+    assert_eq!(payload["error"], "gateway_feedback_rejected");
+    assert_eq!(payload["message"], "intent must not be empty");
+    assert_eq!(payload["context"]["status_code"], 400);
     handle.shutdown().await;
 }
 
@@ -860,4 +901,123 @@ async fn shutdown_stops_listener_quickly() {
         Err(_) => {}     // request timed out - also acceptable
         Ok(Ok(_)) => panic!("listener should not accept after shutdown"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_call_wraps_host_rpc_envelopes_as_mcp_call_tool_result() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let qt_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake host RPC");
+    let qt_port = qt_listener.local_addr().expect("host RPC addr").port();
+
+    let fake_host = tokio::spawn(async move {
+        let (stream, _) = qt_listener.accept().await.expect("accept sidecar");
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+
+        // 1) Maya success bare envelope
+        let mut line = String::new();
+        reader.read_line(&mut line).await.expect("read maya call");
+        let req: Value = serde_json::from_str(&line).expect("maya JSON");
+        assert_eq!(req["params"]["action"], "maya_scripting__execute_python");
+        let resp = json!({
+            "jsonrpc": "2.0",
+            "id": req["id"],
+            "result": {
+                "success": true,
+                "message": "Executed python",
+                "context": {"stdout": "maya-2025"},
+                "action": "maya_scripting__execute_python",
+                "request_id": req["id"]
+            }
+        });
+        write_half
+            .write_all(format!("{resp}\n").as_bytes())
+            .await
+            .expect("write maya resp");
+        write_half.flush().await.expect("flush maya resp");
+
+        // 2) Photoshop business-error bare envelope
+        line.clear();
+        reader.read_line(&mut line).await.expect("read ps call");
+        let req: Value = serde_json::from_str(&line).expect("ps JSON");
+        assert_eq!(req["params"]["action"], "photoshop_layers__export_layer");
+        let resp = json!({
+            "jsonrpc": "2.0",
+            "id": req["id"],
+            "result": {
+                "success": false,
+                "error": "layer_not_found",
+                "message": "Layer 'Hero' does not exist",
+                "action": "photoshop_layers__export_layer",
+                "request_id": req["id"]
+            }
+        });
+        write_half
+            .write_all(format!("{resp}\n").as_bytes())
+            .await
+            .expect("write ps resp");
+        write_half.flush().await.expect("flush ps resp");
+    });
+
+    let mut qt_client = QtServerClient::new();
+    qt_client
+        .connect(
+            &format!("qtserver://127.0.0.1:{qt_port}"),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("connect sidecar to fake host");
+    let sidecar = spawn_listener(
+        SidecarMcpState::new(Box::new(qt_client), "test-0.22.3"),
+        "127.0.0.1",
+        0,
+    )
+    .await
+    .expect("spawn sidecar");
+
+    let maya_body: Value = post_mcp(
+        &sidecar.mcp_url,
+        json!({
+            "jsonrpc": "2.0",
+            "id": "maya-1",
+            "method": "tools/call",
+            "params": {
+                "name": "maya_scripting__execute_python",
+                "arguments": {"code": "print('maya-2025')"}
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .expect("maya JSON");
+    let maya_payload = assert_call_tool_result_payload(&maya_body, false);
+    assert_eq!(maya_payload["success"], true);
+    assert_eq!(maya_payload["context"]["stdout"], "maya-2025");
+
+    let ps_body: Value = post_mcp(
+        &sidecar.mcp_url,
+        json!({
+            "jsonrpc": "2.0",
+            "id": "ps-1",
+            "method": "tools/call",
+            "params": {
+                "name": "photoshop_layers__export_layer",
+                "arguments": {"layer": "Hero"}
+            }
+        }),
+    )
+    .await
+    .json()
+    .await
+    .expect("ps JSON");
+    let ps_payload = assert_call_tool_result_payload(&ps_body, true);
+    assert_eq!(ps_payload["success"], false);
+    assert_eq!(ps_payload["error"], "layer_not_found");
+
+    fake_host.await.expect("fake host finished");
+    sidecar.shutdown().await;
 }
