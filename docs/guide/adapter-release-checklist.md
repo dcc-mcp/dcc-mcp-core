@@ -15,11 +15,11 @@ boxes and are not part of the set that must be ticked.
       `dcc-mcp-core` is `0.x`: a minor bump may break an adapter, so `<1.0.0`
       is **not** an upper bound — it admits every breaking release.
       The floor must be a release that actually ships
-      `adapter-install-sop-v2.schema.json` — the first core release cut after
-      `0.20.33` — because Section 1 requires validating against that artifact.
-      A lower floor lets the adapter install a core that cannot satisfy the
-      checklist. That release is not tagged yet, so until it is, pin the v2
-      digest `daa5840e…` instead of a version.
+      `adapter-install-sop-v2.schema.json` because Section 1 requires validating
+      against that artifact. The published `0.20.34` universal wheel contains
+      v2 with digest `daa5840e…`. Verify the selected distribution for each
+      supported platform and interpreter before choosing a version floor; a
+      version or digest alone does not establish every wheel's contents.
 - [ ] `dcc-mcp-server` binary dependency (if used) also follows the same range.
 - [ ] The package environment request for this adapter (the resolver request that
       assembles the DCC runtime) declares the **same** range. A request such as
