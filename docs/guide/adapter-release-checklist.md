@@ -64,13 +64,14 @@ The release MUST conform to
 - [ ] CI proves plan -> execute -> verify -> status -> uninstall, dry-run
       no-mutation, receipt round-trip, idempotency, and rollback fault
       injection. Any unavailable live-host smoke is stated as a release gap.
-- [ ] Catalog `instructions_url` points to:
-      `https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-<dcc>/main/install.md`.
+- [ ] Catalog `instructions_url` identifies `install.md` at the resolved release
+      commit, or a reviewed existing fallback pinned by the publisher when the
+      canonical file is absent.
 - *(Recommended)* Root `install.md` declares its Install SOP version with the
   header marker `<!-- install-sop-version: 1 -->`, matching the SOP version
   the release actually implements. Omitting the declaration is still valid:
-  the catalog publisher then leaves `install.sop_version` unset for that
-  adapter. This item becomes mandatory once a consumer **requires**
+  the publisher leaves `install.sop_version` unset when the catalog does not
+  already supply it. This item becomes mandatory once a consumer **requires**
   `install.sop_version` to be present; a consumer that only reads the field
   when it happens to be set does not promote this item. It also becomes
   mandatory when a v2 of the Install SOP **runbook contract** asks adapters to

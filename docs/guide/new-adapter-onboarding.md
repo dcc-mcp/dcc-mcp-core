@@ -42,11 +42,10 @@ authors = [{name = "Your Name", email = "you@studio.com"}]
 license = {text = "MIT"}
 requires-python = ">=3.9"
 dependencies = [
-    # Pin core to the latest released minor, never to main. The floor must be a
-    # release that ships adapter-install-sop-v2.schema.json: the first core
-    # release cut after 0.20.33, which section 3 validates against. That release
-    # is not tagged yet, so pin its digest daa5840e… until it is published.
-    "dcc-mcp-core>=0.<latest_minor>.0,<1.0.0",
+    # Pin to one released Core minor line, using a tested patch floor and an
+    # exclusive next-minor ceiling. Verify that each selected distribution
+    # contains adapter-install-sop-v2.schema.json before setting the floor.
+    "dcc-mcp-core>=0.<latest_minor>.<tested_patch>,<0.<next_minor>.0",
 ]
 
 [project.optional-dependencies]
@@ -101,13 +100,13 @@ Before the first release, prove these behaviors:
   `validate_install_sop_report()` with machine-executable `next_steps` and no
   adapter-owned Python JSON Schema runtime.
 
-The adapter catalog `instructions_url` must be:
+The publisher pins the canonical `instructions_url` to the release commit:
 
 ```text
-https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-<dcc>/main/install.md
+https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-<dcc>/<release-commit>/install.md
 ```
 
-The runbook header must declare the Install SOP version it follows:
+The runbook header should declare the Install SOP version it follows:
 
 ```html
 <!-- install-sop-version: 1 -->
@@ -115,8 +114,9 @@ The runbook header must declare the Install SOP version it follows:
 
 The value is an integer between `1` and `999999`; `1` is the current version.
 The catalog publisher parses that marker at the release commit and records
-`install.sop_version` for the adapter, so a malformed or out-of-range
-declaration fails the refresh instead of being dropped silently.
+`install.sop_version` for the adapter. A malformed or out-of-range declaration
+fails the refresh; an omitted marker leaves the field unset unless the catalog
+already supplies it.
 
 The README links to `install.md`; it does not duplicate or weaken the runbook.
 
@@ -294,6 +294,7 @@ metadata:
     dcc: <dcc>
     layer: infrastructure
     version: "0.1.0"
+    tools: tools.yaml
 ---
 ```
 

@@ -201,7 +201,8 @@ longer modified. The current canonical artifact is
 `python/dcc_mcp_core/deployment/install_sop.py` through `INSTALL_SOP_SCHEMA_REVISION`,
 `_INSTALL_SOP_SCHEMA_ID`, and `_SCHEMA_PATH`. That revision counter identifies the
 **artifact**; it is deliberately not the report document's own `schema_version`
-field, which stays at `1` because `-v2` only adds the optional `catalog` object.
+field, which stays at `1`. Both frozen `-v1` and `-v2` contain the optional
+`catalog` object; `-v2` republishes that content under a new artifact identity.
 
 #### Two counters, not one
 
@@ -214,8 +215,8 @@ confuse, and mixing them up produces a report that every validator rejects:
 | Report `schema_version` | The document format a report declares | `1` | `install_sop_report_schema_version()` |
 
 They move on separate schedules. Publishing `-v(N+1)` ships a new **file name**
-and a new canonical `$id`, and it only ever adds *optional* members — `-v2` added
-the optional `catalog` object and nothing else. A new revision therefore never
+and a new canonical `$id`, and it only ever adds *optional* members. The frozen
+`-v1` already contains the optional `catalog` object. A new revision therefore never
 redefines what an existing document means, so the report field stays put: a
 report written against `-v1` remains valid under `-v2`.
 
@@ -492,18 +493,20 @@ below. It owns host-specific requirements, compatibility, exact commands,
 platform differences, and troubleshooting. The README links to it rather than
 duplicating the runbook.
 
-The adapter catalog `instructions_url` MUST use the immutable repository path
-shape:
+For the canonical runbook, the publisher pins the adapter repository path to
+the resolved release commit:
 
 ```text
-https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-<dcc>/main/install.md
+https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-<dcc>/<release-commit>/install.md
 ```
 
-Do not point the catalog at a weaker README or a mutable media/document host.
+When the canonical file is absent, the publisher can pin an existing reviewed
+catalog fallback from the same repository to that commit. See the
+[release automation guide](adapter-release-index.md).
 
 ### Install SOP version declaration
 
-The runbook MUST declare the Install SOP version it follows with one lightweight
+Runbooks should declare the Install SOP version they follow with one lightweight
 HTML comment marker in the document header (the first 4 KB):
 
 ```html
@@ -519,8 +522,8 @@ reads no adapter package metadata to record the version. Rules:
   different values are an error.
 - A malformed declaration, for example `install-sop-version: v1`, fails the
   catalog refresh instead of being dropped silently.
-- Omitting the marker is valid and leaves the catalog `install.sop_version`
-  field unset for that adapter.
+- Omitting the marker is valid. If the catalog does not already declare
+  `install.sop_version`, the publisher leaves that field unset.
 
 The publisher resolves the runbook at the release commit, parses this marker,
 and records `install.sop_version` on the published entry. A curated catalog
