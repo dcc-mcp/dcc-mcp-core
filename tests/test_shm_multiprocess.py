@@ -1,4 +1,10 @@
-"""True multi-process seqlock and thread-concurrency tests for PySharedBuffer and PySharedSceneBuffer."""
+"""True multi-process seqlock and thread-concurrency tests for PySharedBuffer and PySharedSceneBuffer.
+
+Writers publish a distinct READY frame (gen 0) before numbered frames and a
+DONE marker at the end. Readers require frames from every expected writer and
+a minimum number of verified frames, so counting the parent's seed frame can
+no longer make a test pass without observing real writer output.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import zlib
 
 from dcc_mcp_core import PySceneDataKind
@@ -13,7 +20,7 @@ from dcc_mcp_core import PySharedBuffer
 from dcc_mcp_core import PySharedSceneBuffer
 
 _WRITER_CODE = """
-import os, struct, sys, zlib
+import os, struct, zlib
 from dcc_mcp_core import PySharedBuffer
 
 name = os.environ["SHM_NAME"]
@@ -22,34 +29,37 @@ writer_id = int(os.environ.get("SHM_WRITER_ID", "1"))
 iters = int(os.environ["SHM_ITERS"])
 send_done = os.environ.get("SHM_SEND_DONE", "0") == "1"
 
+def frame(wid, g, sz):
+    pat = (g * 31 ^ wid) & 0xFF
+    payload = bytes(((pat + (i & 0x1F)) & 0xFF) for i in range(sz))
+    body = struct.pack("<IQI", wid, g, sz) + payload
+    return body + struct.pack("<I", zlib.crc32(body) & 0xFFFFFFFF)
+
 buf = PySharedBuffer.open(name, buf_id)
+buf.write(frame(writer_id, 0, 17))  # READY frame
 sizes = [17, 512, 4096, 32768, 65000]
 for g in range(1, iters + 1):
-    sz = sizes[g % len(sizes)]
-    pat = (g * 31 ^ writer_id) & 0xFF
-    payload = bytes(((pat + (i & 0x1F)) & 0xFF) for i in range(sz))
-    header = struct.pack("<IQI", writer_id, g, sz)
-    body = header + payload
-    crc = zlib.crc32(body) & 0xFFFFFFFF
-    buf.write(body + struct.pack("<I", crc))
+    buf.write(frame(writer_id, g, sizes[g % len(sizes)]))
 
 if send_done:
     buf.write(b"__PY_SHM_DONE__")
 """
 
 _READER_CODE = """
-import os, struct, sys, time, zlib
+import os, struct, time, zlib
 from dcc_mcp_core import PySharedBuffer
 
 name = os.environ["SHM_NAME"]
 buf_id = os.environ["SHM_ID"]
 check_monotonic = os.environ.get("SHM_MONOTONIC", "1") == "1"
 min_reads = int(os.environ.get("SHM_MIN_READS", "5"))
+expected_writers = {int(w) for w in os.environ.get("SHM_EXPECTED_WRITERS", "1").split(",")}
 
 buf = PySharedBuffer.open(name, buf_id)
-deadline = time.monotonic() + 15.0
+deadline = time.monotonic() + 30.0
 last_gen = 0
 verified = 0
+seen_writers = set()
 
 while time.monotonic() < deadline:
     raw = buf.read()
@@ -71,9 +81,13 @@ while time.monotonic() < deadline:
     if check_monotonic:
         assert gen_num >= last_gen, f"non-monotonic gen: {gen_num} < {last_gen}"
         last_gen = gen_num
+    seen_writers.add(writer_id)
     verified += 1
+    if verified >= min_reads and expected_writers <= seen_writers:
+        break
 
 assert verified >= min_reads, f"only verified {verified} frames (< {min_reads})"
+assert expected_writers <= seen_writers, f"never saw frames from {expected_writers - seen_writers}"
 """
 
 
@@ -82,15 +96,56 @@ def _make_frame(writer_id: int, gen_num: int, sz: int) -> bytes:
 
     pat = (gen_num * 31 ^ writer_id) & 0xFF
     payload = bytes(((pat + (i & 0x1F)) & 0xFF) for i in range(sz))
-    header = struct.pack("<IQI", writer_id, gen_num, sz)
-    body = header + payload
+    body = struct.pack("<IQI", writer_id, gen_num, sz) + payload
     crc = zlib.crc32(body) & 0xFFFFFFFF
     return body + struct.pack("<I", crc)
 
 
+def _spawn(env: dict[str, str], code: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [sys.executable, "-c", code],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
+def _finish(procs: list[tuple[str, subprocess.Popen[bytes]]]) -> None:
+    """Bounded wait with guaranteed kill/reap on timeout."""
+    try:
+        for label, proc in procs:
+            try:
+                out, err = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, err = proc.communicate()
+                raise AssertionError(f"{label} timed out and was killed: {err!r}") from None
+            assert proc.returncode == 0, f"{label} failed: stdout={out!r} stderr={err!r}"
+    finally:
+        for _, proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+
+def _wait_writer_ready(buf: PySharedBuffer, expected_writers: set[int], timeout: float = 30.0) -> None:
+    import struct
+
+    deadline = time.monotonic() + timeout
+    seen: set[int] = set()
+    while time.monotonic() < deadline:
+        raw = buf.read()
+        if len(raw) >= 20:
+            wid, _gen, _sz = struct.unpack("<IQI", raw[:16])
+            seen.add(wid)
+            if expected_writers <= seen:
+                return
+        time.sleep(0.002)
+    raise AssertionError(f"writers {expected_writers - seen} never published a READY frame")
+
+
 def test_multiprocess_single_writer_two_readers_zero_torn_reads() -> None:
     buf = PySharedBuffer.create(capacity=64 * 1024)
-    buf.write(_make_frame(1, 0, 17))
 
     base_env = os.environ.copy()
     base_env["SHM_NAME"] = buf.name()
@@ -101,39 +156,22 @@ def test_multiprocess_single_writer_two_readers_zero_torn_reads() -> None:
         r_env = base_env.copy()
         r_env["SHM_MONOTONIC"] = "1"
         r_env["SHM_MIN_READS"] = "5"
-        readers.append(
-            subprocess.Popen(
-                [sys.executable, "-c", _READER_CODE],
-                env=r_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        )
+        r_env["SHM_EXPECTED_WRITERS"] = "1"
+        readers.append(("reader", _spawn(r_env, _READER_CODE)))
 
     w_env = base_env.copy()
     w_env["SHM_WRITER_ID"] = "1"
     w_env["SHM_ITERS"] = "300"
     w_env["SHM_SEND_DONE"] = "1"
-    writer = subprocess.Popen(
-        [sys.executable, "-c", _WRITER_CODE],
-        env=w_env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    writer = _spawn(w_env, _WRITER_CODE)
 
-    w_out, w_err = writer.communicate(timeout=30)
-    assert writer.returncode == 0, f"writer failed: stdout={w_out} stderr={w_err}"
+    _wait_writer_ready(buf, {1})
 
-    for idx, proc in enumerate(readers):
-        r_out, r_err = proc.communicate(timeout=30)
-        assert proc.returncode == 0, f"reader {idx} failed: stdout={r_out} stderr={r_err}"
+    _finish([("writer", writer), *readers])
 
 
 def test_multiprocess_two_writers_two_readers_contention() -> None:
     buf = PySharedBuffer.create(capacity=64 * 1024)
-    buf.write(_make_frame(1, 0, 32))
 
     base_env = os.environ.copy()
     base_env["SHM_NAME"] = buf.name()
@@ -144,15 +182,8 @@ def test_multiprocess_two_writers_two_readers_contention() -> None:
         r_env = base_env.copy()
         r_env["SHM_MONOTONIC"] = "0"
         r_env["SHM_MIN_READS"] = "5"
-        readers.append(
-            subprocess.Popen(
-                [sys.executable, "-c", _READER_CODE],
-                env=r_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        )
+        r_env["SHM_EXPECTED_WRITERS"] = "1,2"
+        readers.append(("reader", _spawn(r_env, _READER_CODE)))
 
     writers = []
     for wid in (1, 2):
@@ -160,30 +191,19 @@ def test_multiprocess_two_writers_two_readers_contention() -> None:
         w_env["SHM_WRITER_ID"] = str(wid)
         w_env["SHM_ITERS"] = "200"
         w_env["SHM_SEND_DONE"] = "0"
-        writers.append(
-            subprocess.Popen(
-                [sys.executable, "-c", _WRITER_CODE],
-                env=w_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-        )
+        writers.append((f"writer {wid}", _spawn(w_env, _WRITER_CODE)))
 
-    for idx, proc in enumerate(writers):
-        w_out, w_err = proc.communicate(timeout=30)
-        assert proc.returncode == 0, f"writer {idx} failed: stdout={w_out} stderr={w_err}"
+    _wait_writer_ready(buf, {1, 2})
+
+    _finish(writers)
 
     buf.write(b"__PY_SHM_DONE__")
 
-    for idx, proc in enumerate(readers):
-        r_out, r_err = proc.communicate(timeout=30)
-        assert proc.returncode == 0, f"reader {idx} failed: stdout={r_out} stderr={r_err}"
+    _finish(readers)
 
 
 def test_python_threads_concurrent_shared_and_scene_buffers() -> None:
     buf = PySharedBuffer.create(capacity=8192)
-    buf.write(_make_frame(1, 0, 64))
     errors: list[BaseException] = []
 
     def writer_fn(wid: int) -> None:
@@ -225,16 +245,16 @@ def test_python_threads_concurrent_shared_and_scene_buffers() -> None:
             errors.append(exc)
 
     threads = [
-        threading.Thread(target=writer_fn, args=(1,)),
-        threading.Thread(target=writer_fn, args=(2,)),
-        threading.Thread(target=reader_fn),
-        threading.Thread(target=reader_fn),
-        threading.Thread(target=scene_fn),
+        threading.Thread(target=writer_fn, args=(1,), daemon=True),
+        threading.Thread(target=writer_fn, args=(2,), daemon=True),
+        threading.Thread(target=reader_fn, daemon=True),
+        threading.Thread(target=reader_fn, daemon=True),
+        threading.Thread(target=scene_fn, daemon=True),
     ]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=30)
-        assert not t.is_alive()
+        assert not t.is_alive(), f"thread {t.name} still alive after 30s"
 
     assert not errors, f"concurrent thread errors: {errors}"

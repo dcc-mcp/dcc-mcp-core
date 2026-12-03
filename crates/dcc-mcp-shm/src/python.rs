@@ -361,13 +361,26 @@ impl PySharedSceneBuffer {
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (max_age_secs,), name = "gc_orphans")]
-fn py_gc_orphans(py: Python<'_>, max_age_secs: f64) -> usize {
-    let clamped = if max_age_secs.is_finite() && max_age_secs > 0.0 {
-        Duration::from_secs_f64(max_age_secs)
-    } else {
-        Duration::ZERO
-    };
-    py.detach(|| gc_orphans(clamped))
+fn py_gc_orphans(py: Python<'_>, max_age_secs: f64) -> PyResult<usize> {
+    // Reject NaN, negatives and non-finite values explicitly instead of
+    // silently mapping them to zero; a finite but unrepresentable value would
+    // otherwise panic inside Duration::from_secs_f64.
+    if !max_age_secs.is_finite() {
+        return Err(PyValueError::new_err(
+            "max_age_secs must be a finite, non-negative number",
+        ));
+    }
+    if max_age_secs < 0.0 {
+        return Err(PyValueError::new_err(
+            "max_age_secs must be a finite, non-negative number",
+        ));
+    }
+    // Cap at a duration Duration can represent (u64::MAX seconds) so the
+    // conversion can never panic on a large but finite float.
+    let max_secs = u64::MAX as f64;
+    let clamped_secs = max_age_secs.min(max_secs);
+    let max_age = Duration::from_secs_f64(clamped_secs);
+    Ok(py.detach(|| gc_orphans(max_age)))
 }
 
 fn ensure_bounded(len: usize, max_bytes: Option<usize>, label: &str) -> PyResult<()> {

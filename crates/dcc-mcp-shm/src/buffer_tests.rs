@@ -178,8 +178,12 @@ mod test_seqlock {
         let shm = buf.inner.shm.lock();
         let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
         assert_eq!(header.owner_pid.load(Ordering::Acquire), std::process::id());
+        assert_eq!(header.writer_pid.load(Ordering::Acquire), 0);
         assert_eq!(header.seq.load(Ordering::Acquire), 0);
-        assert_eq!(header.compressed.load(Ordering::Acquire), 0);
+        assert_eq!(
+            header.flags.load(Ordering::Acquire) & HEADER_FLAG_COMPRESSED,
+            0
+        );
     }
 
     #[test]
@@ -190,7 +194,10 @@ mod test_seqlock {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
             assert_eq!(header.seq.load(Ordering::Acquire), 2);
-            assert_eq!(header.compressed.load(Ordering::Acquire), 1);
+            assert_eq!(
+                header.flags.load(Ordering::Acquire) & HEADER_FLAG_COMPRESSED,
+                HEADER_FLAG_COMPRESSED
+            );
             assert_eq!(header.data_len.load(Ordering::Acquire), 3);
         }
         let (data, compressed) = buf.read_with_compressed().unwrap();
@@ -202,7 +209,10 @@ mod test_seqlock {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
             assert_eq!(header.seq.load(Ordering::Acquire), 4);
-            assert_eq!(header.compressed.load(Ordering::Acquire), 0);
+            assert_eq!(
+                header.flags.load(Ordering::Acquire) & HEADER_FLAG_COMPRESSED,
+                0
+            );
             assert_eq!(header.data_len.load(Ordering::Acquire), 0);
         }
         let (data_after, comp_after) = buf.read_with_compressed().unwrap();
@@ -218,8 +228,7 @@ mod test_seqlock {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let shm = buf.inner.shm.lock();
             let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
-            let seq =
-                acquire_write_seq(&header.seq, Instant::now() + Duration::from_secs(1)).unwrap();
+            let seq = acquire_write_seq(header, deadline_from(Duration::from_secs(1))).unwrap();
             let _guard = SeqWriteGuard {
                 header,
                 base_seq: seq,
@@ -284,5 +293,48 @@ mod test_seqlock {
             assert_eq!(buf.data_len().unwrap(), len);
             assert_eq!(buf.read().unwrap(), payload);
         }
+    }
+
+    #[test]
+    fn test_dead_writer_pid_recovers_odd_seq() {
+        let buf = SharedBuffer::create(128).unwrap();
+        buf.write(b"before").unwrap();
+        {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            // Simulate a writer that died after acquiring the slot: odd seq,
+            // writer_pid set to a PID that cannot be alive.
+            header.seq.store(3, Ordering::Release);
+            header.writer_pid.store(u32::MAX, Ordering::Release);
+        }
+        // A new write must recover the slot and publish a fresh even seq.
+        buf.write(b"after").unwrap();
+        assert_eq!(buf.read().unwrap(), b"after");
+        {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            assert_eq!(header.seq.load(Ordering::Acquire) & 1, 0);
+            assert_eq!(header.writer_pid.load(Ordering::Acquire), 0);
+        }
+    }
+
+    #[test]
+    fn test_unrepresentable_timeout_does_not_panic() {
+        let buf = SharedBuffer::create(64).unwrap();
+        // Duration::MAX would overflow Instant::now() + timeout; the operation
+        // must either succeed or fail cleanly without panicking.
+        let _ = buf.read_with_timeout(Duration::MAX);
+        let _ = buf.write_with_timeout(b"x", Duration::MAX);
+        assert_eq!(buf.read().unwrap(), b"x");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn test_malformed_created_at_does_not_panic_gc() {
+        // A creation timestamp that cannot be converted to SystemTime must be
+        // skipped, not panic the whole GC scan.
+        assert_eq!(segment_age(u64::MAX), None);
+        // gc_orphans itself must return cleanly even with such segments present.
+        let _ = gc_orphans(Duration::ZERO);
     }
 }

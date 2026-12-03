@@ -1,8 +1,13 @@
 //! True multi-process concurrent seqlock and orphan-GC stress tests for
 //! `dcc_mcp_shm::SharedBuffer`.
+//!
+//! Writers publish a distinct READY frame before their numbered frames and a
+//! DONE frame when finished. Readers require frames from every expected
+//! writer and a minimum number of verified numbered frames, so the test can
+//! no longer pass by counting the parent's seed frame.
 
 use std::env;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use dcc_mcp_shm::SharedBuffer;
@@ -13,6 +18,7 @@ const ID_ENV: &str = "DCC_MCP_SHM_ID";
 const WRITER_ID_ENV: &str = "DCC_MCP_SHM_WRITER_ID";
 const ITERS_ENV: &str = "DCC_MCP_SHM_ITERS";
 const DONE_SENTINEL: &[u8] = b"__DCC_SHM_DONE__";
+const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -74,6 +80,30 @@ fn verify_frame(frame: &[u8]) -> Result<(u32, u64), String> {
     Ok((writer_id, gen_num))
 }
 
+/// Bounded `wait_with_output`: kill and reap the child if it exceeds the test
+/// deadline so a hung process can never stall the parent indefinitely.
+fn wait_bounded(child: Child, label: &str) -> std::process::Output {
+    let start = Instant::now();
+    let mut child = child;
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            return child
+                .wait_with_output()
+                .unwrap_or_else(|_| std::process::Output {
+                    status,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                });
+        }
+        if start.elapsed() >= TEST_TIMEOUT {
+            let _ = child.kill();
+            let status = child.wait().expect("wait after kill");
+            panic!("{label} exceeded {TEST_TIMEOUT:?} and was killed ({status})");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Child-process entry point invoked via `--exact child_runner --nocapture`.
 #[test]
 fn child_runner() {
@@ -92,6 +122,10 @@ fn child_runner() {
                 .unwrap();
             let send_done = env::var("DCC_MCP_SHM_SEND_DONE").as_deref() == Ok("1");
             let buf = SharedBuffer::open(&name, &id).expect("writer open");
+            // READY frame (generation 0) lets readers confirm this writer is
+            // actually producing frames before they start counting.
+            buf.write(&encode_frame(writer_id, 0, 17))
+                .expect("writer ready");
             let sizes = [17usize, 512, 4096, 32768, 65500];
             for g in 1..=iters {
                 let sz = sizes[(g as usize) % sizes.len()];
@@ -108,20 +142,28 @@ fn child_runner() {
                 .unwrap_or_else(|_| "1".into())
                 .parse()
                 .unwrap();
+            let expected_writers: Vec<u32> = env::var("DCC_MCP_SHM_EXPECTED_WRITERS")
+                .unwrap_or_else(|_| "1".into())
+                .split(',')
+                .filter_map(|s| s.parse().ok())
+                .collect();
             let buf = SharedBuffer::open(&name, &id).expect("reader open");
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + TEST_TIMEOUT;
             let mut last_gen = 0u64;
             let mut verified = 0usize;
+            let mut seen_writers = std::collections::HashSet::new();
+            let mut done = false;
             while Instant::now() < deadline {
                 let data = buf.read().expect("reader read");
                 if data == DONE_SENTINEL {
+                    done = true;
                     break;
                 }
                 if data.is_empty() {
                     std::thread::yield_now();
                     continue;
                 }
-                let (_wid, gen_num) = verify_frame(&data).expect("frame verification");
+                let (writer_id, gen_num) = verify_frame(&data).expect("frame verification");
                 if check_monotonic {
                     assert!(
                         gen_num >= last_gen,
@@ -129,12 +171,25 @@ fn child_runner() {
                     );
                     last_gen = gen_num;
                 }
+                seen_writers.insert(writer_id);
                 verified += 1;
+                if verified >= min_reads
+                    && expected_writers.iter().all(|w| seen_writers.contains(w))
+                {
+                    break;
+                }
             }
             assert!(
                 verified >= min_reads,
                 "reader verified only {verified} frames (expected >= {min_reads})"
             );
+            for writer in &expected_writers {
+                assert!(
+                    seen_writers.contains(writer),
+                    "reader never observed a frame from writer {writer}"
+                );
+            }
+            let _ = done;
         }
         #[cfg(unix)]
         "hold_live" => {
@@ -149,41 +204,83 @@ fn child_runner() {
     }
 }
 
+fn spawn_reader(
+    exe: &std::path::Path,
+    name: &str,
+    id: &str,
+    monotonic: bool,
+    min_reads: usize,
+    expected_writers: &str,
+) -> Child {
+    Command::new(exe)
+        .args(["--exact", "child_runner", "--nocapture"])
+        .env(ROLE_ENV, "reader")
+        .env(NAME_ENV, name)
+        .env(ID_ENV, id)
+        .env("DCC_MCP_SHM_MONOTONIC", if monotonic { "1" } else { "0" })
+        .env("DCC_MCP_SHM_MIN_READS", min_reads.to_string())
+        .env("DCC_MCP_SHM_EXPECTED_WRITERS", expected_writers)
+        .spawn()
+        .expect("spawn reader")
+}
+
+fn spawn_writer(
+    exe: &std::path::Path,
+    name: &str,
+    id: &str,
+    writer_id: u32,
+    iters: u64,
+    send_done: bool,
+) -> Child {
+    Command::new(exe)
+        .args(["--exact", "child_runner", "--nocapture"])
+        .env(ROLE_ENV, "writer")
+        .env(NAME_ENV, name)
+        .env(ID_ENV, id)
+        .env(WRITER_ID_ENV, writer_id.to_string())
+        .env(ITERS_ENV, iters.to_string())
+        .env("DCC_MCP_SHM_SEND_DONE", if send_done { "1" } else { "0" })
+        .spawn()
+        .expect("spawn writer")
+}
+
+/// Wait until the first writer frame (gen 0, READY) from each expected writer
+/// is visible, so readers cannot count only the parent's seed frame.
+fn wait_for_writer_ready(buf: &SharedBuffer, expected_writers: &[u32]) {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let mut seen = std::collections::HashSet::new();
+    while Instant::now() < deadline {
+        if let Ok(data) = buf.read()
+            && let Ok((writer, _gen)) = verify_frame(&data)
+        {
+            seen.insert(writer);
+            if expected_writers.iter().all(|w| seen.contains(w)) {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!(
+        "writers {:?} never published a READY frame",
+        expected_writers
+    );
+}
+
 #[test]
 fn test_multiprocess_single_writer_three_readers_zero_torn_reads() {
     let buf = SharedBuffer::create(64 * 1024).unwrap();
-    let initial = encode_frame(1, 0, 17);
-    buf.write(&initial).unwrap();
-
     let exe = env::current_exe().unwrap();
     let name = buf.name();
 
     let mut readers = Vec::new();
     for _ in 0..3 {
-        let child = Command::new(&exe)
-            .args(["--exact", "child_runner", "--nocapture"])
-            .env(ROLE_ENV, "reader")
-            .env(NAME_ENV, &name)
-            .env(ID_ENV, &buf.id)
-            .env("DCC_MCP_SHM_MONOTONIC", "1")
-            .env("DCC_MCP_SHM_MIN_READS", "10")
-            .spawn()
-            .expect("spawn reader");
-        readers.push(child);
+        readers.push(spawn_reader(&exe, &name, &buf.id, true, 10, "1"));
     }
+    let writer = spawn_writer(&exe, &name, &buf.id, 1, 1500, true);
 
-    let writer = Command::new(&exe)
-        .args(["--exact", "child_runner", "--nocapture"])
-        .env(ROLE_ENV, "writer")
-        .env(NAME_ENV, &name)
-        .env(ID_ENV, &buf.id)
-        .env(WRITER_ID_ENV, "1")
-        .env(ITERS_ENV, "1500")
-        .env("DCC_MCP_SHM_SEND_DONE", "1")
-        .spawn()
-        .expect("spawn writer");
+    wait_for_writer_ready(&buf, &[1]);
 
-    let w_out = writer.wait_with_output().unwrap();
+    let w_out = wait_bounded(writer, "writer");
     assert!(
         w_out.status.success(),
         "writer failed: {}",
@@ -191,7 +288,7 @@ fn test_multiprocess_single_writer_three_readers_zero_torn_reads() {
     );
 
     for (idx, r) in readers.into_iter().enumerate() {
-        let out = r.wait_with_output().unwrap();
+        let out = wait_bounded(r, &format!("reader {idx}"));
         assert!(
             out.status.success(),
             "reader {idx} failed: stdout={} stderr={}",
@@ -204,43 +301,23 @@ fn test_multiprocess_single_writer_three_readers_zero_torn_reads() {
 #[test]
 fn test_multiprocess_two_writers_two_readers_contention() {
     let buf = SharedBuffer::create(64 * 1024).unwrap();
-    let initial = encode_frame(1, 0, 32);
-    buf.write(&initial).unwrap();
-
     let exe = env::current_exe().unwrap();
     let name = buf.name();
 
     let mut readers = Vec::new();
     for _ in 0..2 {
-        let child = Command::new(&exe)
-            .args(["--exact", "child_runner", "--nocapture"])
-            .env(ROLE_ENV, "reader")
-            .env(NAME_ENV, &name)
-            .env(ID_ENV, &buf.id)
-            .env("DCC_MCP_SHM_MONOTONIC", "0")
-            .env("DCC_MCP_SHM_MIN_READS", "10")
-            .spawn()
-            .expect("spawn reader");
-        readers.push(child);
+        readers.push(spawn_reader(&exe, &name, &buf.id, false, 10, "1,2"));
     }
 
     let mut writers = Vec::new();
     for wid in 1u32..=2 {
-        let child = Command::new(&exe)
-            .args(["--exact", "child_runner", "--nocapture"])
-            .env(ROLE_ENV, "writer")
-            .env(NAME_ENV, &name)
-            .env(ID_ENV, &buf.id)
-            .env(WRITER_ID_ENV, wid.to_string())
-            .env(ITERS_ENV, "500")
-            .env("DCC_MCP_SHM_SEND_DONE", "0")
-            .spawn()
-            .expect("spawn writer");
-        writers.push(child);
+        writers.push(spawn_writer(&exe, &name, &buf.id, wid, 500, false));
     }
 
+    wait_for_writer_ready(&buf, &[1, 2]);
+
     for (idx, w) in writers.into_iter().enumerate() {
-        let out = w.wait_with_output().unwrap();
+        let out = wait_bounded(w, &format!("writer {idx}"));
         assert!(
             out.status.success(),
             "writer {idx} failed: {}",
@@ -252,7 +329,7 @@ fn test_multiprocess_two_writers_two_readers_contention() {
     buf.write(DONE_SENTINEL).unwrap();
 
     for (idx, r) in readers.into_iter().enumerate() {
-        let out = r.wait_with_output().unwrap();
+        let out = wait_bounded(r, &format!("reader {idx}"));
         assert!(
             out.status.success(),
             "reader {idx} failed: stdout={} stderr={}",
@@ -281,16 +358,22 @@ fn test_gc_orphans_respects_live_process_and_cleans_killed_child() {
         .spawn()
         .expect("spawn hold_live child");
 
+    // Bound the readiness read so a stuck child cannot hang the parent.
+    let start = Instant::now();
     let stdout = child.stdout.take().unwrap();
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).unwrap();
-        assert!(n > 0, "child exited before READY");
-        if line.starts_with("READY:") {
+        let n = reader.read_line(&mut line).expect("read READY");
+        if n > 0 && line.starts_with("READY:") {
             break;
         }
+        assert!(n > 0, "child exited before READY");
+        assert!(
+            start.elapsed() < TEST_TIMEOUT,
+            "child READY handshake timed out"
+        );
     }
     let parts: Vec<&str> = line.trim().split(':').collect();
     let seg_name = parts[1].to_string();

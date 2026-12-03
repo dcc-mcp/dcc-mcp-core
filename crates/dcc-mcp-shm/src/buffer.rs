@@ -22,10 +22,16 @@
 //! 24      8     capacity (u64: max data bytes, excluding header)
 //! 32      8     created_at_secs (u64: UNIX timestamp)
 //! 40      8     ttl_secs (u64: 0 = no TTL)
-//! 48      4     owner_pid (AtomicU32: std::process::id())
-//! 52      1     compressed (AtomicU8: 0 = raw, 1 = LZ4)
-//! 53      11    _pad (reserved / alignment padding)
+//! 48      4     owner_pid (AtomicU32: creator process id)
+//! 52      4     writer_pid (AtomicU32: process id holding the seqlock)
+//! 56      8     flags (AtomicU64: bit 0 = compressed, bits 1.. = reserved)
 //! 64      ..    User data (up to `capacity` bytes)
+//!
+//! All mutable header fields and every payload byte are accessed as 64-bit
+//! atomics (or aligned 32-bit atomics for PIDs in their own word). Mixing
+//! access widths over overlapping bytes would be undefined behaviour on
+//! weakly ordered CPUs, so the payload is written/read exclusively through
+//! `AtomicU64` with a zero-padded tail.
 //! ```
 //!
 //! # Orphan GC
@@ -36,7 +42,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ipckit::SharedMemory;
@@ -67,13 +73,16 @@ pub(crate) struct RegionHeader {
     pub created_at_secs: u64,
     /// Time-to-live in seconds (0 = no TTL / never expires).
     pub ttl_secs: u64,
-    /// Creator process ID (`std::process::id()`).
+    /// Creator process ID (`std::process::id()`), used by orphan GC.
     pub owner_pid: AtomicU32,
-    /// Whether the content is LZ4-compressed (0 = raw, 1 = LZ4).
-    pub compressed: AtomicU8,
-    /// Alignment padding to 64 bytes.
-    pub _pad: [u8; 11],
+    /// Process ID currently holding the seqlock (0 when stable), used to
+    /// recover an odd `seq` left behind by a writer that died mid-write.
+    pub writer_pid: AtomicU32,
+    /// Header flags accessed as one 64-bit atomic: bit 0 = compressed.
+    pub flags: AtomicU64,
 }
+
+const HEADER_FLAG_COMPRESSED: u64 = 1;
 
 const _: () = {
     assert!(std::mem::size_of::<RegionHeader>() == 64);
@@ -85,8 +94,8 @@ const _: () = {
     assert!(std::mem::offset_of!(RegionHeader, created_at_secs) == 32);
     assert!(std::mem::offset_of!(RegionHeader, ttl_secs) == 40);
     assert!(std::mem::offset_of!(RegionHeader, owner_pid) == 48);
-    assert!(std::mem::offset_of!(RegionHeader, compressed) == 52);
-    assert!(std::mem::offset_of!(RegionHeader, _pad) == 53);
+    assert!(std::mem::offset_of!(RegionHeader, writer_pid) == 52);
+    assert!(std::mem::offset_of!(RegionHeader, flags) == 56);
 };
 
 pub(crate) const HEADER_MAGIC: u64 = 0xDCC0_0000_5348_4D02;
@@ -142,56 +151,49 @@ unsafe fn header_ref(shm: &SharedMemory) -> ShmResult<&RegionHeader> {
     Ok(unsafe { &*ptr })
 }
 
-/// Write payload bytes into SHM using atomic operations so every SHM byte
-/// access is atomic (zero Rust data-race UB).
+/// Number of 8-byte words needed to hold `len` payload bytes.
+fn payload_words(len: usize) -> usize {
+    len.div_ceil(8)
+}
+
+/// Write payload bytes into SHM using 64-bit atomics exclusively.
+///
+/// Every byte in the final word is stored in the same atomic operation: the
+/// unused tail bytes are explicitly zeroed. This keeps all payload accesses
+/// at one atomic width, which is required to avoid data races when a reader
+/// observes a different logical length than the writer.
 ///
 /// # Safety
-/// `payload_ptr` must be 8-byte aligned and point to at least `data.len()`
-/// writable bytes inside the shared memory mapping.
+/// `payload_ptr` must be 8-byte aligned and point to at least
+/// `payload_words(data.len()) * 8` writable bytes inside the mapping.
 unsafe fn write_payload_atomic(payload_ptr: *mut u8, data: &[u8]) {
-    let words = data.len() / 8;
-    let tail = data.len() % 8;
     let word_base = payload_ptr.cast::<u64>();
-    for i in 0..words {
+    for i in 0..payload_words(data.len()) {
         let off = i * 8;
-        let word = u64::from_ne_bytes(data[off..off + 8].try_into().unwrap());
-        // SAFETY: `payload_ptr` is 8-byte aligned (`HEADER_SIZE == 64` on a page-aligned base)
-        // and `off + 8 <= data.len() <= capacity`.
+        let mut buf = [0u8; 8];
+        let available = (data.len() - off).min(8);
+        buf[..available].copy_from_slice(&data[off..off + available]);
+        // SAFETY: `payload_ptr` is 8-byte aligned and `off + 8` lies inside the
+        // region because callers reserve `payload_words(len) * 8` bytes.
         unsafe {
-            AtomicU64::from_ptr(word_base.add(i)).store(word, Ordering::Relaxed);
-        }
-    }
-    let tail_base = words * 8;
-    for j in 0..tail {
-        let off = tail_base + j;
-        // SAFETY: `off < data.len() <= capacity`.
-        unsafe {
-            AtomicU8::from_ptr(payload_ptr.add(off)).store(data[off], Ordering::Relaxed);
+            AtomicU64::from_ptr(word_base.add(i)).store(u64::from_ne_bytes(buf), Ordering::Relaxed);
         }
     }
 }
 
-/// Read `out.len()` payload bytes from SHM using atomic operations.
+/// Read `out.len()` payload bytes from SHM using 64-bit atomics exclusively.
 ///
 /// # Safety
-/// `payload_ptr` must be 8-byte aligned and point to at least `out.len()`
-/// readable bytes inside the shared memory mapping.
+/// `payload_ptr` must be 8-byte aligned and point to at least
+/// `payload_words(out.len()) * 8` readable bytes inside the mapping.
 unsafe fn read_payload_atomic(payload_ptr: *const u8, out: &mut [u8]) {
-    let words = out.len() / 8;
-    let tail = out.len() % 8;
     let word_base = payload_ptr.cast::<u64>().cast_mut();
-    for i in 0..words {
-        // SAFETY: `payload_ptr` is 8-byte aligned and `i * 8 + 8 <= out.len() <= capacity`.
+    for i in 0..payload_words(out.len()) {
+        // SAFETY: `payload_ptr` is 8-byte aligned and `i * 8 + 8 <= out.len()` rounded up.
         let word = unsafe { AtomicU64::from_ptr(word_base.add(i)).load(Ordering::Relaxed) };
         let off = i * 8;
-        out[off..off + 8].copy_from_slice(&word.to_ne_bytes());
-    }
-    let tail_base = words * 8;
-    let byte_base = payload_ptr.cast_mut();
-    for j in 0..tail {
-        let off = tail_base + j;
-        // SAFETY: `off < out.len() <= capacity`.
-        out[off] = unsafe { AtomicU8::from_ptr(byte_base.add(off)).load(Ordering::Relaxed) };
+        let available = (out.len() - off).min(8);
+        out[off..off + available].copy_from_slice(&word.to_ne_bytes()[..available]);
     }
 }
 
@@ -208,8 +210,21 @@ fn contention_backoff(spins: &mut u32) {
     *spins = spins.saturating_add(1);
 }
 
-/// Acquire the cross-process writer slot by transitioning an even `seq` to `seq + 1`.
-fn acquire_write_seq(seq: &AtomicU64, deadline: Instant) -> ShmResult<u64> {
+/// Convert a timeout into a deadline without panicking on unrepresentable
+/// values (for example `Duration::MAX`). A saturated deadline means "wait
+/// effectively forever"; all loops still make progress via backoff.
+fn deadline_from(timeout: Duration) -> Instant {
+    Instant::now().checked_add(timeout).unwrap_or_else(|| {
+        // `Instant::now() + Duration::MAX` overflows. Far-future sentinel keeps
+        // wait loops alive without introducing a panic path.
+        Instant::now() + Duration::from_secs(24 * 60 * 60 * 365 * 100)
+    })
+}
+
+/// Acquire the cross-process writer slot by transitioning an even `seq` to
+/// `seq + 1`, recording the owning PID so a crashed writer can be recovered.
+fn acquire_write_seq(header: &RegionHeader, deadline: Instant) -> ShmResult<u64> {
+    let seq = &header.seq;
     let mut spins = 0u32;
     loop {
         let s = seq.load(Ordering::Acquire);
@@ -218,10 +233,17 @@ fn acquire_write_seq(seq: &AtomicU64, deadline: Instant) -> ShmResult<u64> {
                 .compare_exchange_weak(s, s.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
+                header
+                    .writer_pid
+                    .store(std::process::id(), Ordering::Relaxed);
+                // Publishing the PID after the CAS makes it visible to a
+                // recovering reader only while `seq` is odd (writer active).
                 return Ok(s);
             }
-            std::hint::spin_loop();
-            continue;
+            // A failed CAS is contention just like an odd seq: re-check the
+            // deadline and back off instead of spinning in a tight unbounded loop.
+        } else if let Some(recovered) = recover_stale_writer(header, s) {
+            return Ok(recovered);
         }
         if Instant::now() >= deadline {
             return Err(ShmError::Internal(
@@ -230,6 +252,49 @@ fn acquire_write_seq(seq: &AtomicU64, deadline: Instant) -> ShmResult<u64> {
         }
         contention_backoff(&mut spins);
     }
+}
+
+/// Recover `seq` when the process that acquired the write slot has died.
+///
+/// Returns the base even sequence for the recovered slot. `seq` deliberately
+/// stays ODD: publishing an even value here would expose a "stable" snapshot
+/// whose payload belongs to the dead writer, which a concurrent reader could
+/// observe before the recovering writer finishes its own commit.
+fn recover_stale_writer(header: &RegionHeader, odd_seq: u64) -> Option<u64> {
+    debug_assert!(odd_seq & 1 == 1);
+    let writer_pid = header.writer_pid.load(Ordering::Acquire);
+    // `0` means no writer was recorded (legacy/initial state).
+    if writer_pid == 0 || is_pid_alive(writer_pid) {
+        return None;
+    }
+    // Take over the slot by replacing the dead writer PID. `seq` stays odd, so
+    // readers keep waiting; CAS ensures only one process can take ownership.
+    header
+        .writer_pid
+        .compare_exchange(
+            writer_pid,
+            std::process::id(),
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        )
+        .ok()?;
+    // Clear stale metadata while the lock is still held (odd seq).
+    header.data_len.store(0, Ordering::Relaxed);
+    header.flags.store(0, Ordering::Relaxed);
+    // Caller commits `base_seq + 2` (== odd_seq + 1) after writing new data.
+    Some(odd_seq.wrapping_sub(1))
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    is_pid_alive_unix(pid)
+}
+
+#[cfg(not(unix))]
+fn is_pid_alive(_pid: u32) -> bool {
+    // Windows has no kill(pid, 0); the process cannot be probed portably.
+    // Conservative: assume alive so a crashed writer never causes a split view.
+    true
 }
 
 /// RAII guard that recovers the seqlock header if a writer panics mid-write.
@@ -243,7 +308,9 @@ impl Drop for SeqWriteGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.header.data_len.store(0, Ordering::Relaxed);
-            self.header.compressed.store(0, Ordering::Relaxed);
+            self.header.flags.store(0, Ordering::Relaxed);
+            self.header.writer_pid.store(0, Ordering::Relaxed);
+            // Release publishes the reset metadata before the even seq.
             self.header
                 .seq
                 .store(self.base_seq.wrapping_add(2), Ordering::Release);
@@ -255,7 +322,10 @@ impl Drop for SeqWriteGuard<'_> {
 
 #[cfg(unix)]
 fn sentinel_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("dcc-mcp-shm")
+    // A fixed directory under /tmp keeps every process on the same host in
+    // agreement, regardless of per-process TMPDIR overrides. Processes in
+    // different containers still get different filesystems, which is correct.
+    std::path::PathBuf::from("/tmp/dcc-mcp-shm")
 }
 
 #[cfg(unix)]
@@ -263,8 +333,16 @@ fn sentinel_lock_path(seg_name: &str) -> std::path::PathBuf {
     sentinel_dir().join(format!("{seg_name}.lock"))
 }
 
+/// Acquire the sentinel lock file, optionally in exclusive mode.
+///
+/// Creation uses `exclusive = true` so it cannot race a GC unlink; the handle
+/// then downgrades to a shared lock for its lifetime. `open` uses a shared
+/// lock (GC takes `LOCK_EX | LOCK_NB` and skips in-use segments).
 #[cfg(unix)]
-fn acquire_sentinel_lock(seg_name: &str) -> (Option<std::fs::File>, Option<std::path::PathBuf>) {
+fn acquire_sentinel_lock(
+    seg_name: &str,
+    exclusive: bool,
+) -> (Option<std::fs::File>, Option<std::path::PathBuf>) {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
 
@@ -273,6 +351,11 @@ fn acquire_sentinel_lock(seg_name: &str) -> (Option<std::fs::File>, Option<std::
         return (None, None);
     }
     let path = sentinel_lock_path(seg_name);
+    let operation = if exclusive {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    };
 
     for _ in 0..4 {
         let file = match std::fs::OpenOptions::new()
@@ -289,7 +372,7 @@ fn acquire_sentinel_lock(seg_name: &str) -> (Option<std::fs::File>, Option<std::
         let mut rc;
         loop {
             // SAFETY: `file` holds a valid open fd.
-            rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) };
+            rc = unsafe { libc::flock(file.as_raw_fd(), operation) };
             if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
                 break;
             }
@@ -311,6 +394,15 @@ fn acquire_sentinel_lock(seg_name: &str) -> (Option<std::fs::File>, Option<std::
     (None, None)
 }
 
+/// Downgrade an exclusively held sentinel lock to a shared lock on the same
+/// descriptor. `flock` allows this on the same open file description.
+#[cfg(unix)]
+fn downgrade_sentinel_lock(file: &std::fs::File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` holds a valid open file descriptor owned by the caller.
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) }) == 0
+}
+
 // ── BufferHandle — the Arc-backed inner state ────────────────────────────────
 
 struct BufferInner {
@@ -319,6 +411,10 @@ struct BufferInner {
     shm: Mutex<SharedMemory>,
     /// Capacity in bytes (does NOT include the header).
     capacity: usize,
+    /// Whether this handle created the segment (the only case where dropping
+    /// it may unlink the shared-memory name).
+    #[cfg(unix)]
+    is_owner: bool,
     /// Shared file lock held on Unix while this handle is alive so
     /// `gc_orphans_scan` never unlinks an in-use segment.
     #[cfg(unix)]
@@ -332,11 +428,23 @@ impl Drop for BufferInner {
         #[cfg(unix)]
         if let (Some(file), Some(path)) = (self.sentinel_lock.take(), self.sentinel_path.take()) {
             use std::os::unix::io::AsRawFd;
-            // Only remove the sentinel file if we can upgrade to an exclusive
-            // lock (meaning no other process or handle still holds LOCK_SH).
+            // Only remove the sentinel file if we are the segment owner, the
+            // path still refers to the same inode we locked, and we can take
+            // the exclusive lock (no other process or handle holds LOCK_SH).
+            // Removing it from a non-owner handle would hide a still-live
+            // segment from the macOS sentinel-only GC.
             // SAFETY: `file` is an open file descriptor owned by this struct.
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc == 0 {
+            let inode_matches = file
+                .metadata()
+                .ok()
+                .zip(std::fs::metadata(&path).ok())
+                .map(|(fd, at_path)| {
+                    use std::os::unix::fs::MetadataExt;
+                    fd.dev() == at_path.dev() && fd.ino() == at_path.ino()
+                })
+                .unwrap_or(false);
+            if self.is_owner && rc == 0 && inode_matches {
                 let _ = std::fs::remove_file(path);
             }
             drop(file);
@@ -397,20 +505,55 @@ impl SharedBuffer {
         }
 
         let id = id.into();
+        // Reserve up to 7 bytes of padding so the final payload word can be
+        // written as a single 64-bit atomic even when `capacity` is not a
+        // multiple of 8. The logical capacity exposed to callers is unchanged.
         let total = HEADER_SIZE
             .checked_add(capacity)
+            .and_then(|n| n.checked_add(7))
             .ok_or_else(|| ShmError::InvalidArgument("capacity overflows address space".into()))?;
 
         let seg_name = segment_name(&id);
 
-        let mut shm = SharedMemory::create(&seg_name, total).map_err(|e| {
-            let msg = e.to_string();
-            if msg.contains("already exists") || msg.contains("AlreadyExists") {
-                ShmError::AlreadyExists { name: id.clone() }
-            } else {
-                ShmError::Internal(format!("SharedMemory::create failed: {msg}"))
+        // Register the sentinel lock BEFORE creating the segment so a racing
+        // `gc_orphans` can never observe a freshly created, headerless mapping
+        // and unlink it as an orphan. Registering it after create leaves a
+        // window where the mapping exists with magic == 0 and no lock.
+        #[cfg(unix)]
+        let (sentinel_lock, sentinel_path) = {
+            let acquired = acquire_sentinel_lock(&seg_name, true);
+            if acquired.0.is_none() {
+                // Without the sentinel, GC has no way to tell this live segment
+                // from an orphan. Fail closed instead of exposing an unsafe buffer.
+                return Err(ShmError::Internal(
+                    "unable to acquire shared-memory sentinel lock".into(),
+                ));
             }
-        })?;
+            acquired
+        };
+
+        let mut shm = match SharedMemory::create(&seg_name, total) {
+            Ok(shm) => shm,
+            Err(e) => {
+                #[cfg(unix)]
+                {
+                    // Release the sentinel on the create failure path so GC can
+                    // still clean up any partial segment.
+                    if let (Some(file), Some(path)) = (sentinel_lock, sentinel_path) {
+                        drop(file);
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+                let msg = e.to_string();
+                return Err(
+                    if msg.contains("already exists") || msg.contains("AlreadyExists") {
+                        ShmError::AlreadyExists { name: id.clone() }
+                    } else {
+                        ShmError::Internal(format!("SharedMemory::create failed: {msg}"))
+                    },
+                );
+            }
+        };
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -432,21 +575,30 @@ impl SharedBuffer {
             std::ptr::addr_of_mut!((*hdr_ptr).capacity).write(capacity as u64);
             std::ptr::addr_of_mut!((*hdr_ptr).created_at_secs).write(now);
             std::ptr::addr_of_mut!((*hdr_ptr).ttl_secs).write(ttl_secs);
-            std::ptr::addr_of_mut!((*hdr_ptr)._pad).write([0u8; 11]);
             AtomicU64::from_ptr(std::ptr::addr_of_mut!((*hdr_ptr).seq).cast::<u64>())
                 .store(0, Ordering::Relaxed);
             AtomicU64::from_ptr(std::ptr::addr_of_mut!((*hdr_ptr).data_len).cast::<u64>())
                 .store(0, Ordering::Relaxed);
+            AtomicU64::from_ptr(std::ptr::addr_of_mut!((*hdr_ptr).flags).cast::<u64>())
+                .store(0, Ordering::Relaxed);
             AtomicU32::from_ptr(std::ptr::addr_of_mut!((*hdr_ptr).owner_pid).cast::<u32>())
                 .store(std::process::id(), Ordering::Relaxed);
-            AtomicU8::from_ptr(std::ptr::addr_of_mut!((*hdr_ptr).compressed).cast::<u8>())
+            AtomicU32::from_ptr(std::ptr::addr_of_mut!((*hdr_ptr).writer_pid).cast::<u32>())
                 .store(0, Ordering::Relaxed);
             AtomicU64::from_ptr(std::ptr::addr_of_mut!((*hdr_ptr).magic).cast::<u64>())
                 .store(HEADER_MAGIC, Ordering::Release);
         }
 
+        // Downgrade from exclusive (held across create + header publish) to
+        // shared so other processes may open the now-initialized segment.
         #[cfg(unix)]
-        let (sentinel_lock, sentinel_path) = acquire_sentinel_lock(&seg_name);
+        if let Some(ref file) = sentinel_lock
+            && !downgrade_sentinel_lock(file)
+        {
+            return Err(ShmError::Internal(
+                "failed to downgrade shared-memory sentinel lock".into(),
+            ));
+        }
 
         tracing::debug!(id = %id, capacity, ttl_secs, "SharedBuffer created");
 
@@ -454,6 +606,8 @@ impl SharedBuffer {
             inner: Arc::new(BufferInner {
                 shm: Mutex::new(shm),
                 capacity,
+                #[cfg(unix)]
+                is_owner: true,
                 #[cfg(unix)]
                 sentinel_lock,
                 #[cfg(unix)]
@@ -467,6 +621,19 @@ impl SharedBuffer {
     pub fn open(name: impl AsRef<str>, id: impl Into<String>) -> ShmResult<Self> {
         let name = name.as_ref().to_string();
         let id = id.into();
+
+        // Acquire the shared sentinel BEFORE mapping/validating so GC cannot
+        // unlink the segment between a successful open and lock registration.
+        #[cfg(unix)]
+        let (sentinel_lock, sentinel_path) = {
+            let acquired = acquire_sentinel_lock(&name, false);
+            if acquired.0.is_none() {
+                return Err(ShmError::Internal(
+                    "unable to acquire shared-memory sentinel lock".into(),
+                ));
+            }
+            acquired
+        };
 
         let shm = SharedMemory::open(&name).map_err(|e| {
             let msg = e.to_string();
@@ -510,13 +677,12 @@ impl SharedBuffer {
             ));
         }
 
-        #[cfg(unix)]
-        let (sentinel_lock, sentinel_path) = acquire_sentinel_lock(&name);
-
         Ok(Self {
             inner: Arc::new(BufferInner {
                 shm: Mutex::new(shm),
                 capacity,
+                #[cfg(unix)]
+                is_owner: false,
                 #[cfg(unix)]
                 sentinel_lock,
                 #[cfg(unix)]
@@ -599,28 +765,38 @@ impl SharedBuffer {
         if header.magic.load(Ordering::Acquire) != HEADER_MAGIC {
             return Err(ShmError::Internal("invalid magic bytes in header".into()));
         }
-        let deadline = Instant::now() + timeout;
-        let acquired_seq = acquire_write_seq(&header.seq, deadline)?;
+        let deadline = deadline_from(timeout);
+        let acquired_seq = acquire_write_seq(header, deadline)?;
         let mut guard = SeqWriteGuard {
             header,
             base_seq: acquired_seq,
             armed: true,
         };
 
-        // Write payload bytes BEFORE updating data_len/compressed and publishing even seq.
+        // Write payload bytes BEFORE updating metadata and publishing even seq.
+        // The payload is zero-padded to a whole number of 8-byte words so every
+        // access uses the same atomic width (no AtomicU8/AtomicU64 overlap).
         if len > 0 {
             // SAFETY: `HEADER_SIZE == 64` on a page-aligned base => 8-byte aligned,
-            // and `HEADER_SIZE + len <= HEADER_SIZE + capacity <= shm_size`.
+            // and `HEADER_SIZE + payload_words(len) * 8 <= HEADER_SIZE + capacity + 7`.
+            // The mapping is page-rounded, so the extra tail word stays in bounds.
             let payload_ptr = unsafe { base.add(HEADER_SIZE) };
             unsafe { write_payload_atomic(payload_ptr, data) };
         }
 
         header.data_len.store(len as u64, Ordering::Relaxed);
-        header
-            .compressed
-            .store(u8::from(compressed), Ordering::Relaxed);
+        let flags = if compressed {
+            HEADER_FLAG_COMPRESSED
+        } else {
+            0
+        };
+        header.flags.store(flags, Ordering::Relaxed);
 
         guard.armed = false;
+        header.writer_pid.store(0, Ordering::Relaxed);
+        // Release fence publishes payload + metadata before the even seq so a
+        // reader's acquire fence cannot observe new data with a stale seq.
+        fence(Ordering::Release);
         header
             .seq
             .store(acquired_seq.wrapping_add(2), Ordering::Release);
@@ -656,7 +832,7 @@ impl SharedBuffer {
         let shm = self.inner.shm.lock();
         // SAFETY: `shm` is locked and `magic` is checked with `Acquire`.
         let header = unsafe { Self::validated_header(&shm)? };
-        let deadline = Instant::now() + timeout;
+        let deadline = deadline_from(timeout);
         let mut out = Vec::new();
         let mut spins = 0u32;
 
@@ -671,10 +847,13 @@ impl SharedBuffer {
                 contention_backoff(&mut spins);
                 continue;
             }
+            // Acquire pairs with the writer's release fence: from here the
+            // payload and metadata reads are ordered after the seq observation.
+            fence(Ordering::Acquire);
             spins = 0;
 
             let len_u64 = header.data_len.load(Ordering::Relaxed);
-            let comp = header.compressed.load(Ordering::Relaxed) != 0;
+            let comp = header.flags.load(Ordering::Relaxed) & HEADER_FLAG_COMPRESSED != 0;
             let len = usize::try_from(len_u64).unwrap_or(usize::MAX);
 
             if len > self.inner.capacity || HEADER_SIZE.saturating_add(len) > shm.size() {
@@ -724,7 +903,7 @@ impl SharedBuffer {
         let shm = self.inner.shm.lock();
         // SAFETY: `shm` is locked and `magic` is checked with `Acquire`.
         let header = unsafe { Self::validated_header(&shm)? };
-        let deadline = Instant::now() + DEFAULT_SEQLOCK_TIMEOUT;
+        let deadline = deadline_from(DEFAULT_SEQLOCK_TIMEOUT);
         let mut spins = 0u32;
 
         loop {
@@ -738,6 +917,7 @@ impl SharedBuffer {
                 contention_backoff(&mut spins);
                 continue;
             }
+            fence(Ordering::Acquire);
             spins = 0;
 
             let len_u64 = header.data_len.load(Ordering::Relaxed);
@@ -768,8 +948,8 @@ impl SharedBuffer {
         let shm = self.inner.shm.lock();
         // SAFETY: `shm` is locked and `magic` is checked with `Acquire`.
         let header = unsafe { Self::validated_header(&shm)? };
-        let deadline = Instant::now() + DEFAULT_SEQLOCK_TIMEOUT;
-        let acquired_seq = acquire_write_seq(&header.seq, deadline)?;
+        let deadline = deadline_from(DEFAULT_SEQLOCK_TIMEOUT);
+        let acquired_seq = acquire_write_seq(header, deadline)?;
         let mut guard = SeqWriteGuard {
             header,
             base_seq: acquired_seq,
@@ -777,9 +957,11 @@ impl SharedBuffer {
         };
 
         header.data_len.store(0, Ordering::Relaxed);
-        header.compressed.store(0, Ordering::Relaxed);
+        header.flags.store(0, Ordering::Relaxed);
 
         guard.armed = false;
+        header.writer_pid.store(0, Ordering::Relaxed);
+        fence(Ordering::Release);
         header
             .seq
             .store(acquired_seq.wrapping_add(2), Ordering::Release);
@@ -848,33 +1030,38 @@ fn is_pid_alive_unix(pid: u32) -> bool {
 
 #[cfg(unix)]
 enum SentinelProbe {
-    /// No sentinel lock file exists on disk.
-    Missing,
     /// Sentinel exists and is held by at least one live handle (`EWOULDBLOCK`).
     InUse,
     /// Exclusive lock acquired; caller holds the lock file until dropped.
-    Acquired(std::fs::File, std::path::PathBuf),
+    /// The boolean records whether GC created the file (and should remove it).
+    Acquired(std::fs::File, std::path::PathBuf, bool),
 }
 
+/// Probe the sentinel, creating it when absent so that every GC deletion is
+/// serialized against a racing `create`/`open`. Without this, a delayed
+/// collector holding no lock could unlink a replacement segment created after
+/// the original had already gone.
 #[cfg(unix)]
 fn probe_sentinel_lock(seg_name: &str) -> SentinelProbe {
     use std::os::unix::io::AsRawFd;
 
     let path = sentinel_lock_path(seg_name);
+    let created = !path.exists();
     let file = match std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(&path)
     {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SentinelProbe::Missing,
         Err(_) => return SentinelProbe::InUse,
     };
 
     // SAFETY: `file` holds a valid open file descriptor.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc == 0 {
-        SentinelProbe::Acquired(file, path)
+        SentinelProbe::Acquired(file, path, created)
     } else {
         SentinelProbe::InUse
     }
@@ -889,7 +1076,7 @@ fn probe_sentinel_lock(seg_name: &str) -> SentinelProbe {
 ///
 /// # Platform note
 /// On **Linux**, scans `/dev/shm` and the sentinel lock directory;
-/// on **macOS**, scans the sentinel lock directory (`$TMPDIR/dcc-mcp-shm/`)
+/// on **macOS**, scans the sentinel lock directory (`/tmp/dcc-mcp-shm/`)
 /// because `shm_open` registers segments in the kernel `pshm` namespace rather
 /// than `/tmp`;
 /// on **Windows**, the kernel reference-counts named file-mappings — they
@@ -917,24 +1104,60 @@ pub fn gc_orphans(max_age: Duration) -> usize {
     }
 }
 
+/// Compute the age of a segment, returning `None` for a malformed creation
+/// timestamp instead of panicking. One bad entry must not abort the GC scan.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn segment_age(created_at_secs: u64) -> Option<Duration> {
+    let created = UNIX_EPOCH.checked_add(Duration::from_secs(created_at_secs))?;
+    SystemTime::now().duration_since(created).ok()
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
     use std::ffi::CString;
 
+    // Holding the exclusive sentinel from this point through unlink serializes
+    // GC against create/open of the same name (including when the sentinel was
+    // absent at probe time).
     let probe = probe_sentinel_lock(fname);
-    if matches!(probe, SentinelProbe::InUse) {
-        return false;
+    let (lock_file, lock_path, sentinel_created) = match probe {
+        SentinelProbe::InUse => return false,
+        SentinelProbe::Acquired(file, path, created) => (file, path, created),
+    };
+
+    // Keep the guard's cleanup path in one place even on early returns.
+    struct SentinelGuard {
+        file: std::fs::File,
+        path: std::path::PathBuf,
+        remove_on_drop: bool,
     }
+    impl Drop for SentinelGuard {
+        fn drop(&mut self) {
+            use std::os::unix::fs::MetadataExt;
+            if self.remove_on_drop {
+                // Never unlink a replacement file created by a live handle.
+                let same_inode = self
+                    .file
+                    .metadata()
+                    .ok()
+                    .zip(std::fs::metadata(&self.path).ok())
+                    .map(|(fd, at_path)| fd.dev() == at_path.dev() && fd.ino() == at_path.ino())
+                    .unwrap_or(false);
+                if same_inode {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+            }
+        }
+    }
+    let guard = SentinelGuard {
+        file: lock_file,
+        path: lock_path,
+        remove_on_drop: sentinel_created,
+    };
 
     let shm = match SharedMemory::open(fname) {
         Ok(s) => s,
-        Err(_) => {
-            if let SentinelProbe::Acquired(file, path) = probe {
-                let _ = std::fs::remove_file(path);
-                drop(file);
-            }
-            return false;
-        }
+        Err(_) => return false,
     };
 
     // SAFETY: `header_ref` validates `shm.size() >= HEADER_SIZE` and alignment.
@@ -954,12 +1177,8 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
     let created_at_secs = header.created_at_secs;
     let ttl_secs = header.ttl_secs;
     let expired_by_ttl = is_header_expired(created_at_secs, ttl_secs);
-
-    let now = SystemTime::now();
-    let age = now
-        .duration_since(UNIX_EPOCH + Duration::from_secs(created_at_secs))
-        .unwrap_or_default();
-    let expired_by_age = ttl_secs == 0 && age >= max_age;
+    let age = segment_age(created_at_secs);
+    let expired_by_age = ttl_secs == 0 && age.is_some_and(|age| age >= max_age);
 
     if !expired_by_ttl && !expired_by_age {
         return false;
@@ -978,10 +1197,7 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
     // SAFETY: `c_name` is a valid NUL-terminated C string.
     let rc = unsafe { libc::shm_unlink(c_name.as_ptr()) };
     if rc == 0 {
-        if let SentinelProbe::Acquired(file, path) = probe {
-            let _ = std::fs::remove_file(path);
-            drop(file);
-        }
+        drop(guard);
         true
     } else {
         false
