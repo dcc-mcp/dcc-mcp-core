@@ -58,8 +58,9 @@ impl ProcessMonitor {
 
     /// Refresh system process data.  Must be called before querying.
     ///
-    /// Only processes in the tracked set are fetched from the OS, keeping
-    /// overhead proportional to the number of watched processes.
+    /// Only processes in the tracked set are fetched from the OS when non-empty;
+    /// when `tracked` is empty, refreshes all processes so ad-hoc `is_alive` /
+    /// `find_by_name` callers continue to work.
     pub fn refresh(&mut self) {
         if self.tracked.is_empty() {
             // Refresh all processes so `query_by_name` / ad-hoc PIDs work.
@@ -69,6 +70,20 @@ impl ProcessMonitor {
             self.system
                 .refresh_processes(ProcessesToUpdate::Some(&pids), true);
         }
+    }
+
+    /// Refresh only the currently tracked PIDs.
+    ///
+    /// Returns `false` and performs **no** `sysinfo` OS query when the tracked
+    /// set is empty, avoiding an unnecessary `ProcessesToUpdate::All` scan.
+    pub fn refresh_tracked(&mut self) -> bool {
+        if self.tracked.is_empty() {
+            return false;
+        }
+        let pids: Vec<Pid> = self.tracked.keys().map(|&p| Pid::from_u32(p)).collect();
+        self.system
+            .refresh_processes(ProcessesToUpdate::Some(&pids), true);
+        true
     }
 
     /// Return a live `ProcessInfo` snapshot for the given PID, or `None`
@@ -250,6 +265,20 @@ mod tests {
         fn default_is_same_as_new() {
             let monitor = ProcessMonitor::default();
             assert_eq!(monitor.tracked_count(), 0);
+        }
+
+        #[test]
+        fn refresh_tracked_empty_returns_false_and_skips_all() {
+            let self_pid = std::process::id();
+            let mut monitor = ProcessMonitor::new();
+            assert!(!monitor.refresh_tracked());
+            // Because no ProcessesToUpdate::All scan ran, self_pid must not be populated.
+            assert!(!monitor.is_alive(self_pid));
+
+            // Once tracked, refresh_tracked refreshes only the tracked PIDs.
+            monitor.track(self_pid, "maya");
+            assert!(monitor.refresh_tracked());
+            assert!(monitor.is_alive(self_pid));
         }
     }
 

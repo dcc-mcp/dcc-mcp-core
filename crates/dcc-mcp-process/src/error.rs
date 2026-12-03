@@ -23,6 +23,10 @@ pub enum ProcessError {
     #[error("process launch timed out after {timeout_ms}ms (command: '{command}')")]
     LaunchTimeout { command: String, timeout_ms: u64 },
 
+    /// Dispatcher job timed out waiting for completion.
+    #[error("dispatcher job '{request_id}' timed out after {timeout_ms}ms")]
+    DispatchTimeout { request_id: String, timeout_ms: u64 },
+
     /// The crash recovery loop hit the maximum restart limit.
     #[error("process '{name}' exceeded max restarts ({max_restarts})")]
     MaxRestartsExceeded { name: String, max_restarts: u32 },
@@ -64,7 +68,8 @@ impl From<ProcessError> for DccMcpError {
     fn from(err: ProcessError) -> Self {
         match &err {
             ProcessError::NotFound { .. } => DccMcpError::NotFound(err.to_string()),
-            ProcessError::LaunchTimeout { timeout_ms, .. } => {
+            ProcessError::LaunchTimeout { timeout_ms, .. }
+            | ProcessError::DispatchTimeout { timeout_ms, .. } => {
                 DccMcpError::Timeout { ms: *timeout_ms }
             }
             ProcessError::Io { .. } => DccMcpError::Io(err.to_string()),
@@ -125,6 +130,17 @@ mod tests {
             let s = err.to_string();
             assert!(s.contains("houdini"), "{s}");
             assert!(s.contains("30000"), "{s}");
+        }
+
+        #[test]
+        fn dispatch_timeout_display() {
+            let err = ProcessError::DispatchTimeout {
+                request_id: "maya.create_sphere".to_string(),
+                timeout_ms: 250,
+            };
+            let s = err.to_string();
+            assert!(s.contains("maya.create_sphere"), "{s}");
+            assert!(s.contains("250"), "{s}");
         }
 
         #[test]
@@ -207,6 +223,16 @@ mod tests {
         }
 
         #[test]
+        fn dispatch_timeout_carries_timeout_ms() {
+            let err: DccMcpError = ProcessError::DispatchTimeout {
+                request_id: "blender.render".into(),
+                timeout_ms: 4321,
+            }
+            .into();
+            assert!(matches!(err, DccMcpError::Timeout { ms: 4321 }));
+        }
+
+        #[test]
         fn spawn_failed_maps_to_validation() {
             let err: DccMcpError = ProcessError::SpawnFailed {
                 command: "x".into(),
@@ -241,6 +267,10 @@ mod tests {
                 ProcessError::LaunchTimeout {
                     command: "c".to_string(),
                     timeout_ms: 1,
+                },
+                ProcessError::DispatchTimeout {
+                    request_id: "r".to_string(),
+                    timeout_ms: 2,
                 },
                 ProcessError::MaxRestartsExceeded {
                     name: "n".to_string(),

@@ -1850,7 +1850,7 @@ class PyPumpedDispatcher:
         budget_ms : int
             Budget in milliseconds for this pump call.
         """
-    def submit(self, action_name: builtins.str, payload: typing.Optional[builtins.str] = None, affinity: builtins.str = 'any') -> dict:
+    def submit(self, action_name: builtins.str, payload: typing.Optional[builtins.str] = None, affinity: builtins.str = 'any', timeout_ms: typing.Optional[builtins.int] = None) -> dict:
         r"""
         Submit a job and block for completion.
 
@@ -1863,6 +1863,9 @@ class PyPumpedDispatcher:
         affinity : str, optional
             ``"any"`` (default), ``"main"``, or ``"named:ThreadName"``.
             Main/named jobs are drained by ``pump()``; any jobs run on Tokio.
+        timeout_ms : int, optional
+            Maximum milliseconds to wait for completion before raising
+            ``TimeoutError`` (default 30000).
         """
     def pending(self) -> builtins.int:
         r"""
@@ -1929,7 +1932,7 @@ class PyStandaloneDispatcher:
     worker task. Useful for tests and standalone CLI integrations.
     """
     def __new__(cls) -> PyStandaloneDispatcher: ...
-    def submit(self, action_name: builtins.str, payload: typing.Optional[builtins.str] = None, affinity: builtins.str = 'any') -> dict:
+    def submit(self, action_name: builtins.str, payload: typing.Optional[builtins.str] = None, affinity: builtins.str = 'any', timeout_ms: typing.Optional[builtins.int] = None) -> dict:
         r"""
         Submit a lightweight job and block for completion.
 
@@ -1943,6 +1946,9 @@ class PyStandaloneDispatcher:
             ``"any"`` (default) or ``"main"``.
             Standalone dispatcher only supports ``"any"``; ``"main"`` will
             return an error outcome.
+        timeout_ms : int, optional
+            Maximum milliseconds to wait for completion before raising
+            ``TimeoutError`` (default 30000).
         """
     def supported(self) -> builtins.list[builtins.str]:
         r"""

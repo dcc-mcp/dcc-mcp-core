@@ -38,6 +38,8 @@ use crate::dcc_link::{
     DCC_LINK_LEGACY_VERSION, DCC_LINK_PROTOCOL_VERSION, DccLinkFrame, DccLinkType,
     GracefulIpcChannelAdapter, IpcChannelAdapter, SocketServerAdapter,
 };
+#[cfg(feature = "python-bindings")]
+use crate::error::TransportError;
 
 // ── PyDccLinkFrame ──────────────────────────────────────────────────────────
 
@@ -143,7 +145,21 @@ impl PyDccLinkFrame {
 #[cfg(feature = "python-bindings")]
 #[pyclass(name = "IpcChannelAdapter")]
 pub struct PyIpcChannelAdapter {
-    inner: Arc<std::sync::Mutex<IpcChannelAdapter>>,
+    inner: Arc<IpcChannelAdapter>,
+}
+
+#[cfg(feature = "python-bindings")]
+fn is_closed_recv_err(err: &TransportError) -> bool {
+    if matches!(
+        err,
+        TransportError::ConnectionClosed | TransportError::Shutdown
+    ) {
+        return true;
+    }
+    let msg = err.to_string();
+    msg.contains("channel closed")
+        || msg.contains("Connection reset")
+        || msg.contains("connection closed")
 }
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
@@ -158,11 +174,13 @@ impl PyIpcChannelAdapter {
     /// Returns:
     ///     A new :class:`IpcChannelAdapter` in server mode.
     #[staticmethod]
-    fn create(name: &str) -> PyResult<Self> {
-        let inner = IpcChannelAdapter::create(name)
+    fn create(py: Python<'_>, name: &str) -> PyResult<Self> {
+        let name = name.to_string();
+        let inner = py
+            .detach(|| IpcChannelAdapter::create(&name))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self {
-            inner: Arc::new(std::sync::Mutex::new(inner)),
+            inner: Arc::new(inner),
         })
     }
 
@@ -174,21 +192,20 @@ impl PyIpcChannelAdapter {
     /// Returns:
     ///     A new :class:`IpcChannelAdapter` in client mode.
     #[staticmethod]
-    fn connect(name: &str) -> PyResult<Self> {
-        let inner = IpcChannelAdapter::connect(name)
+    fn connect(py: Python<'_>, name: &str) -> PyResult<Self> {
+        let name = name.to_string();
+        let inner = py
+            .detach(|| IpcChannelAdapter::connect(&name))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self {
-            inner: Arc::new(std::sync::Mutex::new(inner)),
+            inner: Arc::new(inner),
         })
     }
 
     /// Wait for a client to connect (server-side only).
-    fn wait_for_client(&self) -> PyResult<()> {
-        let mut inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        inner
-            .wait_for_client()
+    fn wait_for_client(&self, py: Python<'_>) -> PyResult<()> {
+        let inner = Arc::clone(&self.inner);
+        py.detach(|| inner.wait_for_client_concurrent())
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
@@ -196,12 +213,10 @@ impl PyIpcChannelAdapter {
     ///
     /// Args:
     ///     frame: The :class:`DccLinkFrame` to send.
-    fn send_frame(&self, frame: &PyDccLinkFrame) -> PyResult<()> {
-        let mut inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        inner
-            .send_frame(&frame.inner)
+    fn send_frame(&self, py: Python<'_>, frame: &PyDccLinkFrame) -> PyResult<()> {
+        let inner = Arc::clone(&self.inner);
+        let frame = frame.inner.clone();
+        py.detach(|| inner.send_frame_concurrent(&frame))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
@@ -209,20 +224,12 @@ impl PyIpcChannelAdapter {
     ///
     /// Returns:
     ///     A :class:`DccLinkFrame`, or ``None`` if the channel is closed.
-    fn recv_frame(&self) -> PyResult<Option<PyDccLinkFrame>> {
-        let mut inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        match inner.recv_frame() {
+    fn recv_frame(&self, py: Python<'_>) -> PyResult<Option<PyDccLinkFrame>> {
+        let inner = Arc::clone(&self.inner);
+        match py.detach(|| inner.recv_frame_concurrent()) {
             Ok(frame) => Ok(Some(PyDccLinkFrame { inner: frame })),
-            Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("channel closed") || msg.contains("Connection reset") {
-                    Ok(None)
-                } else {
-                    Err(pyo3::exceptions::PyRuntimeError::new_err(msg))
-                }
-            }
+            Err(e) if is_closed_recv_err(&e) => Ok(None),
+            Err(e) => Err(pyo3::exceptions::PyRuntimeError::new_err(e.to_string())),
         }
     }
 
@@ -243,7 +250,7 @@ impl PyIpcChannelAdapter {
 #[cfg(feature = "python-bindings")]
 #[pyclass(name = "GracefulIpcChannelAdapter")]
 pub struct PyGracefulIpcChannelAdapter {
-    inner: Arc<std::sync::Mutex<GracefulIpcChannelAdapter>>,
+    inner: Arc<GracefulIpcChannelAdapter>,
 }
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pymethods)]
@@ -252,41 +259,40 @@ pub struct PyGracefulIpcChannelAdapter {
 impl PyGracefulIpcChannelAdapter {
     /// Create a server-side graceful IPC channel.
     #[staticmethod]
-    fn create(name: &str) -> PyResult<Self> {
-        let inner = GracefulIpcChannelAdapter::create(name)
+    fn create(py: Python<'_>, name: &str) -> PyResult<Self> {
+        let name = name.to_string();
+        let inner = py
+            .detach(|| GracefulIpcChannelAdapter::create(&name))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self {
-            inner: Arc::new(std::sync::Mutex::new(inner)),
+            inner: Arc::new(inner),
         })
     }
 
     /// Connect to an existing graceful IPC channel.
     #[staticmethod]
-    fn connect(name: &str) -> PyResult<Self> {
-        let inner = GracefulIpcChannelAdapter::connect(name)
+    fn connect(py: Python<'_>, name: &str) -> PyResult<Self> {
+        let name = name.to_string();
+        let inner = py
+            .detach(|| GracefulIpcChannelAdapter::connect(&name))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self {
-            inner: Arc::new(std::sync::Mutex::new(inner)),
+            inner: Arc::new(inner),
         })
     }
 
     /// Wait for a client to connect (server-side only).
-    fn wait_for_client(&self) -> PyResult<()> {
-        let mut inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        inner
-            .wait_for_client()
+    fn wait_for_client(&self, py: Python<'_>) -> PyResult<()> {
+        let inner = Arc::clone(&self.inner);
+        py.detach(|| inner.wait_for_client_concurrent())
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
     /// Send a DCC-Link frame to the peer.
-    fn send_frame(&self, frame: &PyDccLinkFrame) -> PyResult<()> {
-        let mut inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        inner
-            .send_frame(&frame.inner)
+    fn send_frame(&self, py: Python<'_>, frame: &PyDccLinkFrame) -> PyResult<()> {
+        let inner = Arc::clone(&self.inner);
+        let frame = frame.inner.clone();
+        py.detach(|| inner.send_frame_concurrent(&frame))
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
@@ -294,29 +300,18 @@ impl PyGracefulIpcChannelAdapter {
     ///
     /// Returns:
     ///     A :class:`DccLinkFrame`, or ``None`` if the channel is closed.
-    fn recv_frame(&self) -> PyResult<Option<PyDccLinkFrame>> {
-        let mut inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        match inner.recv_frame() {
+    fn recv_frame(&self, py: Python<'_>) -> PyResult<Option<PyDccLinkFrame>> {
+        let inner = Arc::clone(&self.inner);
+        match py.detach(|| inner.recv_frame_concurrent()) {
             Ok(frame) => Ok(Some(PyDccLinkFrame { inner: frame })),
-            Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("channel closed") || msg.contains("Connection reset") {
-                    Ok(None)
-                } else {
-                    Err(pyo3::exceptions::PyRuntimeError::new_err(msg))
-                }
-            }
+            Err(e) if is_closed_recv_err(&e) => Ok(None),
+            Err(e) => Err(pyo3::exceptions::PyRuntimeError::new_err(e.to_string())),
         }
     }
 
     /// Signal the channel to shut down gracefully.
     fn shutdown(&self) -> PyResult<()> {
-        let inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        inner.shutdown();
+        self.inner.shutdown();
         Ok(())
     }
 
@@ -326,10 +321,7 @@ impl PyGracefulIpcChannelAdapter {
     /// This is a low-level method; for most Python use cases, prefer
     /// ``DeferredExecutor`` from ``dcc_mcp_core._core``.
     fn bind_affinity_thread(&self) -> PyResult<()> {
-        let inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        inner.bind_affinity_thread();
+        self.inner.bind_affinity_thread();
         Ok(())
     }
 
@@ -342,11 +334,9 @@ impl PyGracefulIpcChannelAdapter {
     /// Args:
     ///     budget_ms: Budget in milliseconds. Defaults to 100.
     #[pyo3(signature = (budget_ms=100))]
-    fn pump_pending(&self, budget_ms: u64) -> PyResult<usize> {
-        let inner = self.inner.lock().map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!("lock poisoned: {e}"))
-        })?;
-        Ok(inner.pump_pending(Duration::from_millis(budget_ms)))
+    fn pump_pending(&self, py: Python<'_>, budget_ms: u64) -> PyResult<usize> {
+        let inner = Arc::clone(&self.inner);
+        Ok(py.detach(|| inner.pump_pending(Duration::from_millis(budget_ms))))
     }
 
     fn __repr__(&self) -> String {

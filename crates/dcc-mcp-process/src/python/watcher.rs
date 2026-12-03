@@ -129,100 +129,104 @@ impl PyProcessWatcher {
     }
 
     /// Start the background watch loop.  No-op if already running.
-    pub fn start(&self) -> PyResult<()> {
-        let mut cell = self
-            .handle_cell
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("handle_cell lock poisoned"))?;
-
-        if cell.is_some() {
-            return Ok(()); // already running
-        }
-
-        let rt = runtime()?;
-
-        // `spawn_watch_loop` calls `tokio::spawn` internally, which requires a
-        // Tokio runtime context. Use `block_on` to enter the runtime and run
-        // an async block that calls `spawn_watch_loop` from inside it.
+    pub fn start(&self, py: Python<'_>) -> PyResult<()> {
+        let handle_cell = Arc::clone(&self.handle_cell);
         let queue_clone = Arc::clone(&self.event_queue);
         let watcher_clone = self.watcher.clone();
 
-        let (watcher_handle, drain_task) = rt.block_on(async move {
-            let (mut rx, watcher_handle) = watcher_clone.spawn_watch_loop();
+        py.detach(move || {
+            let mut cell = handle_cell
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("handle_cell lock poisoned"))?;
 
-            use crate::watcher::ProcessEvent;
-            let drain_task = tokio::spawn(async move {
-                while let Some(event) = rx.recv().await {
-                    let py_event = match event {
-                        ProcessEvent::Heartbeat { info } => PyWatcherEvent {
-                            kind: "heartbeat".into(),
-                            pid: info.pid,
-                            name: info.name.clone(),
-                            old_status: None,
-                            new_status: Some(status_to_str(info.status).to_string()),
-                            cpu_usage_percent: Some(info.cpu_usage_percent),
-                            memory_bytes: Some(info.memory_bytes),
-                        },
-                        ProcessEvent::StatusChanged {
-                            pid,
-                            name,
-                            old_status,
-                            new_status,
-                        } => PyWatcherEvent {
-                            kind: "status_changed".into(),
-                            pid,
-                            name,
-                            old_status: Some(status_to_str(old_status).to_string()),
-                            new_status: Some(status_to_str(new_status).to_string()),
-                            cpu_usage_percent: None,
-                            memory_bytes: None,
-                        },
-                        ProcessEvent::Exited { pid, name } => PyWatcherEvent {
-                            kind: "exited".into(),
-                            pid,
-                            name,
-                            old_status: None,
-                            new_status: None,
-                            cpu_usage_percent: None,
-                            memory_bytes: None,
-                        },
-                        ProcessEvent::Shutdown => return,
-                    };
-                    if let Ok(mut q) = queue_clone.lock() {
-                        q.push(py_event);
+            if cell.is_some() {
+                return Ok(()); // already running
+            }
+
+            let rt = runtime()?;
+
+            // `spawn_watch_loop` calls `tokio::spawn` internally, which requires a
+            // Tokio runtime context. Use `block_on` to enter the runtime and run
+            // an async block that calls `spawn_watch_loop` from inside it.
+            let (watcher_handle, drain_task) = rt.block_on(async move {
+                let (mut rx, watcher_handle) = watcher_clone.spawn_watch_loop();
+
+                use crate::watcher::ProcessEvent;
+                let drain_task = tokio::spawn(async move {
+                    while let Some(event) = rx.recv().await {
+                        let py_event = match event {
+                            ProcessEvent::Heartbeat { info } => PyWatcherEvent {
+                                kind: "heartbeat".into(),
+                                pid: info.pid,
+                                name: info.name.clone(),
+                                old_status: None,
+                                new_status: Some(status_to_str(info.status).to_string()),
+                                cpu_usage_percent: Some(info.cpu_usage_percent),
+                                memory_bytes: Some(info.memory_bytes),
+                            },
+                            ProcessEvent::StatusChanged {
+                                pid,
+                                name,
+                                old_status,
+                                new_status,
+                            } => PyWatcherEvent {
+                                kind: "status_changed".into(),
+                                pid,
+                                name,
+                                old_status: Some(status_to_str(old_status).to_string()),
+                                new_status: Some(status_to_str(new_status).to_string()),
+                                cpu_usage_percent: None,
+                                memory_bytes: None,
+                            },
+                            ProcessEvent::Exited { pid, name } => PyWatcherEvent {
+                                kind: "exited".into(),
+                                pid,
+                                name,
+                                old_status: None,
+                                new_status: None,
+                                cpu_usage_percent: None,
+                                memory_bytes: None,
+                            },
+                            ProcessEvent::Shutdown => return,
+                        };
+                        if let Ok(mut q) = queue_clone.lock() {
+                            q.push(py_event);
+                        }
                     }
-                }
+                });
+                (watcher_handle, drain_task)
             });
-            (watcher_handle, drain_task)
-        });
 
-        *cell = Some(BackgroundHandle {
-            watcher_handle,
-            drain_task,
-        });
+            *cell = Some(BackgroundHandle {
+                watcher_handle,
+                drain_task,
+            });
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Stop the background watch loop.  No-op if not running.
-    pub fn stop(&self) -> PyResult<()> {
-        let handle = {
-            let mut cell = self
-                .handle_cell
-                .lock()
-                .map_err(|_| PyRuntimeError::new_err("handle_cell lock poisoned"))?;
-            cell.take()
-        };
+    pub fn stop(&self, py: Python<'_>) -> PyResult<()> {
+        let handle_cell = Arc::clone(&self.handle_cell);
+        py.detach(move || {
+            let handle = {
+                let mut cell = handle_cell
+                    .lock()
+                    .map_err(|_| PyRuntimeError::new_err("handle_cell lock poisoned"))?;
+                cell.take()
+            };
 
-        if let Some(h) = handle {
-            let rt = runtime()?;
-            // Shut down the watcher loop (sends Shutdown event to channel)
-            rt.block_on(h.watcher_handle.shutdown());
-            // Wait for drain task to finish processing remaining events
-            let _ = rt.block_on(h.drain_task);
-        }
+            if let Some(h) = handle {
+                let rt = runtime()?;
+                // Shut down the watcher loop (sends Shutdown event to channel)
+                rt.block_on(h.watcher_handle.shutdown());
+                // Wait for drain task to finish processing remaining events
+                let _ = rt.block_on(h.drain_task);
+            }
 
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Drain and return all pending events as a list of dicts.

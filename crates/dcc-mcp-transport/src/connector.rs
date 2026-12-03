@@ -37,6 +37,9 @@ use crate::ipc::TransportAddress;
 /// Frames larger than this are rejected to prevent memory exhaustion.
 pub const MAX_FRAME_SIZE: u32 = 256 * 1024 * 1024;
 
+/// Default connect timeout applied by [`connect_default`] (matches `IpcConfig::default().connect_timeout`).
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Kind of local IPC endpoint represented by an ipckit local socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalSocketKind {
@@ -164,10 +167,15 @@ impl AsyncWrite for IpcStream {
 /// | `Tcp`           | ✅       | ✅             |
 /// | `NamedPipe`     | ✅       | ❌ (error)     |
 /// | `UnixSocket`    | ❌ (error) | ✅           |
+/// Connect to a DCC instance via [`TransportAddress`] using [`DEFAULT_CONNECT_TIMEOUT`].
+pub async fn connect_default(addr: &TransportAddress) -> TransportResult<IpcStream> {
+    connect(addr, DEFAULT_CONNECT_TIMEOUT).await
+}
+
 pub async fn connect(addr: &TransportAddress, timeout: Duration) -> TransportResult<IpcStream> {
     tracing::debug!(address = %addr, timeout_ms = timeout.as_millis(), "connecting");
 
-    let result = tokio::time::timeout(timeout, connect_inner(addr)).await;
+    let result = tokio::time::timeout(timeout, connect_inner(addr, timeout)).await;
 
     match result {
         Ok(Ok(stream)) => {
@@ -185,16 +193,16 @@ pub async fn connect(addr: &TransportAddress, timeout: Duration) -> TransportRes
         Err(_) => {
             tracing::warn!(address = %addr, timeout_ms = timeout.as_millis(), "connection timed out");
             Err(TransportError::ConnectionTimeout {
-                timeout_ms: timeout.as_millis() as u64,
+                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             })
         }
     }
 }
 
-/// Inner connection logic (without timeout wrapper).
-async fn connect_inner(addr: &TransportAddress) -> TransportResult<IpcStream> {
+/// Inner connection logic.
+async fn connect_inner(addr: &TransportAddress, timeout: Duration) -> TransportResult<IpcStream> {
     match addr {
-        TransportAddress::Tcp { host, port } => connect_tcp(host, *port).await,
+        TransportAddress::Tcp { host, port } => connect_tcp(host, *port, timeout).await,
 
         #[cfg(windows)]
         TransportAddress::NamedPipe { path } => connect_named_pipe(path).await,
@@ -219,16 +227,32 @@ async fn connect_inner(addr: &TransportAddress) -> TransportResult<IpcStream> {
     }
 }
 
-/// Connect via TCP.
-async fn connect_tcp(host: &str, port: u16) -> TransportResult<IpcStream> {
+async fn connect_with_timeout<F, T, E>(
+    timeout: Duration,
+    address_label: &str,
+    fut: F,
+) -> TransportResult<T>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+{
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok(val)) => Ok(val),
+        Ok(Err(e)) => Err(TransportError::IpcConnectionFailed {
+            address: address_label.to_string(),
+            reason: e.to_string(),
+        }),
+        Err(_) => Err(TransportError::ConnectionTimeout {
+            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        }),
+    }
+}
+
+/// Connect via TCP with an explicit connect timeout around `TcpStream::connect`.
+async fn connect_tcp(host: &str, port: u16, timeout: Duration) -> TransportResult<IpcStream> {
     let addr = format!("{host}:{port}");
-    let stream =
-        TcpStream::connect(&addr)
-            .await
-            .map_err(|e| TransportError::IpcConnectionFailed {
-                address: format!("tcp://{addr}"),
-                reason: e.to_string(),
-            })?;
+    let label = format!("tcp://{addr}");
+    let stream = connect_with_timeout(timeout, &label, TcpStream::connect(&addr)).await?;
 
     // Optimise for low-latency: disable Nagle's algorithm.
     stream
@@ -363,6 +387,58 @@ mod tests {
 
             // Should be either timeout or connection failed (depending on OS).
             assert!(result.is_err());
+        }
+
+        #[tokio::test]
+        async fn test_connect_tcp_direct_blackhole_fails_promptly() {
+            // Deterministic timeout verification via connect_with_timeout on a stalled connect future.
+            let start = std::time::Instant::now();
+            let err = connect_with_timeout(
+                Duration::from_millis(30),
+                "tcp://192.0.2.1:59999",
+                std::future::pending::<std::io::Result<TcpStream>>(),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                start.elapsed() < Duration::from_millis(500),
+                "timeout should trigger promptly"
+            );
+            assert!(
+                matches!(err, TransportError::ConnectionTimeout { timeout_ms: 30 }),
+                "expected ConnectionTimeout(30), got {err:?}"
+            );
+
+            // Also exercise connect_tcp directly against an unreachable loopback endpoint.
+            let loop_start = std::time::Instant::now();
+            let loop_err = connect_tcp("127.0.0.2", 59999, Duration::from_millis(50))
+                .await
+                .unwrap_err();
+            assert!(
+                loop_start.elapsed() < Duration::from_millis(1_000),
+                "connect_tcp must fail promptly, took {:?}",
+                loop_start.elapsed()
+            );
+            assert!(
+                matches!(
+                    loop_err,
+                    TransportError::ConnectionTimeout { timeout_ms: 50 }
+                        | TransportError::IpcConnectionFailed { .. }
+                ),
+                "unexpected error: {loop_err:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn test_connect_default_uses_default_timeout() {
+            assert_eq!(DEFAULT_CONNECT_TIMEOUT, Duration::from_secs(5));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+
+            let addr = TransportAddress::tcp("127.0.0.1", port);
+            let (res, _accepted) = tokio::join!(connect_default(&addr), listener.accept());
+            let stream = res.unwrap();
+            assert_eq!(stream.transport_name(), "tcp");
         }
 
         #[tokio::test]

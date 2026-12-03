@@ -88,8 +88,8 @@ impl PyDccLauncher {
 
         let inner = Arc::clone(&self.inner);
         let rt = runtime()?;
-        let info = rt
-            .block_on(inner.launch_with_options(&config, &launch_options))
+        let info = py
+            .detach(|| rt.block_on(inner.launch_with_options(&config, &launch_options)))
             .map_err(map_process_err)?;
 
         let d = PyDict::new(py);
@@ -108,7 +108,7 @@ impl PyDccLauncher {
     /// timeout_ms : int, optional
     ///     Milliseconds to wait for the process to exit (default 5000).
     #[pyo3(signature = (name, timeout_ms=5000))]
-    pub fn terminate(&self, name: &str, timeout_ms: u64) -> PyResult<()> {
+    pub fn terminate(&self, py: Python<'_>, name: &str, timeout_ms: u64) -> PyResult<()> {
         // Raise immediately if the process is not tracked.
         if self.inner.pid_of(name).is_none() {
             return Err(PyRuntimeError::new_err(format!(
@@ -118,12 +118,12 @@ impl PyDccLauncher {
         let inner = Arc::clone(&self.inner);
         let name = name.to_string();
         let rt = runtime()?;
-        rt.block_on(inner.terminate(&name, timeout_ms))
+        py.detach(|| rt.block_on(inner.terminate(&name, timeout_ms)))
             .map_err(map_process_err)
     }
 
     /// Forcefully kill the named process.
-    pub fn kill(&self, name: &str) -> PyResult<()> {
+    pub fn kill(&self, py: Python<'_>, name: &str) -> PyResult<()> {
         // Raise immediately if the process is not tracked.
         if self.inner.pid_of(name).is_none() {
             return Err(PyRuntimeError::new_err(format!(
@@ -133,7 +133,8 @@ impl PyDccLauncher {
         let inner = Arc::clone(&self.inner);
         let name = name.to_string();
         let rt = runtime()?;
-        rt.block_on(inner.kill(&name)).map_err(map_process_err)
+        py.detach(|| rt.block_on(inner.kill(&name)))
+            .map_err(map_process_err)
     }
 
     /// Return the PID of the named running child, or `None`.

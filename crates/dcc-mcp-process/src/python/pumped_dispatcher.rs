@@ -1,17 +1,24 @@
 //! `PyPumpedDispatcher` — thread-affinity aware dispatcher with cooperative
-//! main-thread pump, plus the `parse_affinity` / `outcome_to_dict`
-//! helpers shared only with this binding.
+//! main-thread pump, plus the `parse_affinity` helper.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use parking_lot::RwLock;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen_derive::{gen_stub_pyclass, gen_stub_pymethods};
 
-use super::helpers::{map_process_err, runtime};
-use crate::dispatcher::{ActionOutcome, HostDispatcher, JobRequest, ThreadAffinity};
+use super::helpers::{DEFAULT_SUBMIT_TIMEOUT_MS, map_process_err, outcome_to_dict, runtime};
+use crate::dispatcher::{HostDispatcher, JobRequest, ThreadAffinity};
 use crate::error::ProcessError;
 use crate::pump::PumpedDispatcher;
+
+/// Maximum distinct `named:<thread>` affinities cached by [`intern_thread_name`].
+const MAX_INTERNED_THREAD_NAMES: usize = 1024;
 
 /// Thread-affinity aware dispatcher with cooperative main-thread pump.
 ///
@@ -62,7 +69,7 @@ impl PyPumpedDispatcher {
     ///
     /// Returns a dict with ``processed`` and ``remaining`` counts.
     pub fn pump<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let stats = self.inner.pump();
+        let stats = py.detach(|| self.inner.pump());
         let d = PyDict::new(py);
         d.set_item("processed", stats.processed)?;
         d.set_item("remaining", stats.remaining)?;
@@ -80,9 +87,8 @@ impl PyPumpedDispatcher {
         py: Python<'py>,
         budget_ms: u64,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let stats = self
-            .inner
-            .pump_with_budget(std::time::Duration::from_millis(budget_ms));
+        let budget = Duration::from_millis(budget_ms);
+        let stats = py.detach(|| self.inner.pump_with_budget(budget));
         let d = PyDict::new(py);
         d.set_item("processed", stats.processed)?;
         d.set_item("remaining", stats.remaining)?;
@@ -100,30 +106,48 @@ impl PyPumpedDispatcher {
     /// affinity : str, optional
     ///     ``"any"`` (default), ``"main"``, or ``"named:ThreadName"``.
     ///     Main/named jobs are drained by ``pump()``; any jobs run on Tokio.
-    #[pyo3(signature = (action_name, payload=None, affinity="any"))]
+    /// timeout_ms : int, optional
+    ///     Maximum milliseconds to wait for completion before raising
+    ///     ``TimeoutError`` (default 30000).
+    #[pyo3(signature = (action_name, payload=None, affinity="any", timeout_ms=None))]
     pub fn submit<'py>(
         &self,
         py: Python<'py>,
         action_name: &str,
         payload: Option<String>,
         affinity: &str,
+        timeout_ms: Option<u64>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let aff = parse_affinity(affinity)?;
+        let effective_timeout_ms = timeout_ms.unwrap_or(DEFAULT_SUBMIT_TIMEOUT_MS);
 
         let payload_val = payload.unwrap_or_default();
         let req = JobRequest::new(
             action_name,
             aff,
             Box::new(move || Ok(serde_json::Value::String(payload_val))),
-        );
+        )
+        .with_timeout_ms(effective_timeout_ms);
 
         let rt = runtime()?;
         let inner = self.inner.clone();
+        let request_id = action_name.to_string();
 
-        let outcome = rt
-            .block_on(async {
-                let rx = inner.submit(req);
-                rx.await.map_err(|e| ProcessError::internal(e.to_string()))
+        let outcome = py
+            .detach(|| {
+                rt.block_on(async move {
+                    let rx = inner.submit(req);
+                    match tokio::time::timeout(Duration::from_millis(effective_timeout_ms), rx)
+                        .await
+                    {
+                        Ok(Ok(outcome)) => Ok(outcome),
+                        Ok(Err(e)) => Err(ProcessError::internal(e.to_string())),
+                        Err(_) => Err(ProcessError::DispatchTimeout {
+                            request_id,
+                            timeout_ms: effective_timeout_ms,
+                        }),
+                    }
+                })
             })
             .map_err(map_process_err)?;
 
@@ -182,6 +206,34 @@ impl PyPumpedDispatcher {
     }
 }
 
+fn intern_thread_name_in(
+    lock: &RwLock<HashMap<String, &'static str>>,
+    name: &str,
+    max_entries: usize,
+) -> PyResult<&'static str> {
+    if let Some(&interned) = lock.read().get(name) {
+        return Ok(interned);
+    }
+    let mut map = lock.write();
+    if let Some(&interned) = map.get(name) {
+        return Ok(interned);
+    }
+    if map.len() >= max_entries {
+        return Err(PyValueError::new_err(format!(
+            "too many distinct named thread affinities (max {max_entries})"
+        )));
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    map.insert(name.to_owned(), leaked);
+    Ok(leaked)
+}
+
+fn intern_thread_name(name: &str) -> PyResult<&'static str> {
+    static CACHE: OnceLock<RwLock<HashMap<String, &'static str>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    intern_thread_name_in(lock, name, MAX_INTERNED_THREAD_NAMES)
+}
+
 fn parse_affinity(s: &str) -> PyResult<ThreadAffinity> {
     let lower = s.to_ascii_lowercase();
     if lower == "any" {
@@ -189,10 +241,12 @@ fn parse_affinity(s: &str) -> PyResult<ThreadAffinity> {
     } else if lower == "main" {
         Ok(ThreadAffinity::Main)
     } else if let Some(name) = lower.strip_prefix("named:") {
-        // Leak the string to get &'static str — acceptable for thread names
-        // which are typically a small fixed set.
-        let static_str: &'static str = Box::leak(name.to_string().into_boxed_str());
-        Ok(ThreadAffinity::Named(static_str))
+        if name.is_empty() {
+            return Err(PyValueError::new_err(
+                "named thread affinity requires a non-empty name: 'named:ThreadName'",
+            ));
+        }
+        Ok(ThreadAffinity::Named(intern_thread_name(name)?))
     } else {
         Err(PyValueError::new_err(format!(
             "affinity must be one of: 'any', 'main', 'named:ThreadName'; got '{s}'"
@@ -200,18 +254,27 @@ fn parse_affinity(s: &str) -> PyResult<ThreadAffinity> {
     }
 }
 
-fn outcome_to_dict<'py>(py: Python<'py>, outcome: ActionOutcome) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    d.set_item("request_id", outcome.request_id)?;
-    d.set_item("affinity", outcome.affinity.to_string())?;
-    d.set_item("success", outcome.success)?;
-    match outcome.output {
-        Some(v) => d.set_item("output", v.to_string())?,
-        None => d.set_item("output", py.None())?,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intern_thread_name_reuses_entries_and_enforces_cap() {
+        let cache = RwLock::new(HashMap::new());
+        let first = intern_thread_name_in(&cache, "maya-viewport", 2).unwrap();
+        let second = intern_thread_name_in(&cache, "maya-viewport", 2).unwrap();
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(cache.read().len(), 1);
+
+        let _houdini = intern_thread_name_in(&cache, "houdini-cook", 2).unwrap();
+        assert_eq!(cache.read().len(), 2);
+
+        // Existing entry still succeeds even at cap.
+        let again = intern_thread_name_in(&cache, "maya-viewport", 2).unwrap();
+        assert!(std::ptr::eq(first, again));
+
+        // New distinct entry past cap is rejected cleanly.
+        let err = intern_thread_name_in(&cache, "blender-render", 2).unwrap_err();
+        assert!(err.to_string().contains("too many distinct"));
     }
-    match outcome.error {
-        Some(e) => d.set_item("error", e)?,
-        None => d.set_item("error", py.None())?,
-    }
-    Ok(d)
 }

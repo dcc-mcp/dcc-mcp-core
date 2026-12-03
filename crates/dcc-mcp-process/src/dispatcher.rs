@@ -213,6 +213,9 @@ impl HostDispatcher for StandaloneDispatcher {
             "dispatching standalone job"
         );
         handle.spawn(async move {
+            if tx.is_closed() {
+                return;
+            }
             let _ = tx.send(req.execute());
         });
 
@@ -304,5 +307,31 @@ mod tests {
         assert!(!outcome.success);
         let error = outcome.error.unwrap_or_default();
         assert!(error.contains("No active Tokio runtime"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_standalone_dispatcher_skips_stale_job_when_rx_dropped() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dispatcher = StandaloneDispatcher::new();
+        let executed = Arc::new(AtomicBool::new(false));
+        let executed_clone = Arc::clone(&executed);
+        let req = JobRequest::any(
+            "req-dropped",
+            Box::new(move || {
+                executed_clone.store(true, Ordering::SeqCst);
+                Ok(json!(true))
+            }),
+        );
+
+        let rx = dispatcher.submit(req);
+        // Drop receiver before yielding to the spawned task on current_thread runtime.
+        drop(rx);
+        tokio::task::yield_now().await;
+        assert!(
+            !executed.load(Ordering::SeqCst),
+            "stale job must not execute after receiver is dropped"
+        );
     }
 }

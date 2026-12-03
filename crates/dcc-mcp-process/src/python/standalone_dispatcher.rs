@@ -1,12 +1,14 @@
 //! `PyStandaloneDispatcher` — reference host dispatcher for non-DCC environments.
 
+use std::time::Duration;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen_derive::{gen_stub_pyclass, gen_stub_pymethods};
 
-use super::helpers::{map_process_err, runtime};
+use super::helpers::{DEFAULT_SUBMIT_TIMEOUT_MS, map_process_err, outcome_to_dict, runtime};
 use crate::dispatcher::{HostDispatcher, JobRequest, StandaloneDispatcher, ThreadAffinity};
 use crate::error::ProcessError;
 
@@ -42,13 +44,17 @@ impl PyStandaloneDispatcher {
     ///     ``"any"`` (default) or ``"main"``.
     ///     Standalone dispatcher only supports ``"any"``; ``"main"`` will
     ///     return an error outcome.
-    #[pyo3(signature = (action_name, payload=None, affinity="any"))]
+    /// timeout_ms : int, optional
+    ///     Maximum milliseconds to wait for completion before raising
+    ///     ``TimeoutError`` (default 30000).
+    #[pyo3(signature = (action_name, payload=None, affinity="any", timeout_ms=None))]
     pub fn submit<'py>(
         &self,
         py: Python<'py>,
         action_name: &str,
         payload: Option<String>,
         affinity: &str,
+        timeout_ms: Option<u64>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let affinity = match affinity.to_ascii_lowercase() {
             s if s == "any" => ThreadAffinity::Any,
@@ -59,34 +65,37 @@ impl PyStandaloneDispatcher {
                 ));
             }
         };
+        let effective_timeout_ms = timeout_ms.unwrap_or(DEFAULT_SUBMIT_TIMEOUT_MS);
 
         let payload_val = payload.unwrap_or_default();
         let req = JobRequest::new(
             action_name,
             affinity,
             Box::new(move || Ok(serde_json::Value::String(payload_val))),
-        );
+        )
+        .with_timeout_ms(effective_timeout_ms);
         let rt = runtime()?;
-        let outcome = rt
-            .block_on(async {
-                let rx = self.inner.submit(req);
-                rx.await.map_err(|e| ProcessError::internal(e.to_string()))
+        let inner = self.inner.clone();
+        let request_id = action_name.to_string();
+        let outcome = py
+            .detach(|| {
+                rt.block_on(async move {
+                    let rx = inner.submit(req);
+                    match tokio::time::timeout(Duration::from_millis(effective_timeout_ms), rx)
+                        .await
+                    {
+                        Ok(Ok(outcome)) => Ok(outcome),
+                        Ok(Err(e)) => Err(ProcessError::internal(e.to_string())),
+                        Err(_) => Err(ProcessError::DispatchTimeout {
+                            request_id,
+                            timeout_ms: effective_timeout_ms,
+                        }),
+                    }
+                })
             })
             .map_err(map_process_err)?;
 
-        let d = PyDict::new(py);
-        d.set_item("request_id", outcome.request_id)?;
-        d.set_item("affinity", outcome.affinity.to_string())?;
-        d.set_item("success", outcome.success)?;
-        match outcome.output {
-            Some(v) => d.set_item("output", v.to_string())?,
-            None => d.set_item("output", py.None())?,
-        }
-        match outcome.error {
-            Some(e) => d.set_item("error", e)?,
-            None => d.set_item("error", py.None())?,
-        }
-        Ok(d)
+        outcome_to_dict(py, outcome)
     }
 
     /// Return supported affinity values.

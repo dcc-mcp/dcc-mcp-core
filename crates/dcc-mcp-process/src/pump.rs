@@ -155,7 +155,7 @@ impl std::fmt::Debug for PumpedDispatcher {
 
 impl HostDispatcher for PumpedDispatcher {
     fn submit(&self, req: JobRequest) -> oneshot::Receiver<ActionOutcome> {
-        let (tx, rx) = oneshot::channel();
+        let (mut tx, rx) = oneshot::channel();
 
         match req.affinity {
             ThreadAffinity::Main | ThreadAffinity::Named(_) => {
@@ -165,6 +165,9 @@ impl HostDispatcher for PumpedDispatcher {
                 // Dispatch the job to the main-thread pump.
                 // The closure captures `req.task` and `tx`.
                 self.pump.dispatch(move || {
+                    if tx.is_closed() {
+                        return;
+                    }
                     let outcome = req.execute();
                     let _ = tx.send(outcome);
                 });
@@ -179,16 +182,21 @@ impl HostDispatcher for PumpedDispatcher {
                 // Delegate to the standalone (Tokio) dispatcher.
                 let any_rx = self.any_dispatcher.submit(req);
                 tokio::spawn(async move {
-                    match any_rx.await {
-                        Ok(outcome) => {
-                            let _ = tx.send(outcome);
-                        }
-                        Err(_) => {
-                            let _ = tx.send(ActionOutcome::err(
-                                "unknown".to_string(),
-                                ThreadAffinity::Any,
-                                "PumpedDispatcher: Any worker oneshot dropped",
-                            ));
+                    tokio::select! {
+                        _ = tx.closed() => {}
+                        res = any_rx => {
+                            match res {
+                                Ok(outcome) => {
+                                    let _ = tx.send(outcome);
+                                }
+                                Err(_) => {
+                                    let _ = tx.send(ActionOutcome::err(
+                                        "unknown".to_string(),
+                                        ThreadAffinity::Any,
+                                        "PumpedDispatcher: Any worker oneshot dropped",
+                                    ));
+                                }
+                            }
                         }
                     }
                 });
@@ -325,5 +333,30 @@ mod tests {
 
         d.pump();
         assert_eq!(d.total_processed(), 1);
+    }
+
+    #[test]
+    fn test_pumped_dispatcher_skips_stale_main_job_when_rx_dropped() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let d = PumpedDispatcher::new(Duration::from_millis(100));
+        let executed = Arc::new(AtomicBool::new(false));
+        let executed_clone = Arc::clone(&executed);
+        let req = JobRequest::new(
+            "stale-maya-op",
+            ThreadAffinity::Main,
+            Box::new(move || {
+                executed_clone.store(true, Ordering::SeqCst);
+                Ok(json!("should-not-run"))
+            }),
+        );
+
+        let rx = d.submit(req);
+        drop(rx);
+        d.pump();
+        assert!(
+            !executed.load(Ordering::SeqCst),
+            "stale main-thread job must be skipped when receiver is dropped"
+        );
     }
 }
