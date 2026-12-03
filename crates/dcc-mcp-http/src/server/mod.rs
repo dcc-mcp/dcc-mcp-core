@@ -214,7 +214,10 @@ impl McpServerHandle {
         // lease into the next process incarnation.
         let jobs = Arc::clone(&self.jobs);
         let shutdown = tokio::task::spawn_blocking(move || {
-            jobs.shutdown_persistence(PERSISTENCE_SHUTDOWN_TIMEOUT)
+            let started = std::time::Instant::now();
+            jobs.shutdown_gc(PERSISTENCE_SHUTDOWN_TIMEOUT);
+            let remaining = PERSISTENCE_SHUTDOWN_TIMEOUT.saturating_sub(started.elapsed());
+            jobs.shutdown_persistence(remaining)
         });
         match tokio::time::timeout(PERSISTENCE_SHUTDOWN_TIMEOUT, shutdown).await {
             Ok(Ok(true)) => {}
@@ -915,7 +918,24 @@ mod tests;
 /// persistence but the `job-persist-sqlite` Cargo feature is not
 /// compiled in (issue #328) — we must not silently run without the
 /// persistence the deployment expected.
+fn build_job_gc_config(config: &McpHttpConfig) -> crate::job::JobGcConfig {
+    let mut gc = crate::job::JobGcConfig::default();
+    if let Some(ttl_secs) = config.job.job_ttl_secs {
+        let ttl = std::time::Duration::from_secs(ttl_secs);
+        gc.terminal_ttl = Some(ttl);
+        gc.gc_interval = (ttl / 2).clamp(
+            std::time::Duration::from_millis(100),
+            std::time::Duration::from_secs(60),
+        );
+    }
+    if let Some(cap) = config.job.job_max_terminal_jobs {
+        gc.max_terminal_jobs = Some(cap);
+    }
+    gc
+}
+
 fn build_job_manager(config: &McpHttpConfig) -> HttpResult<Arc<crate::job::JobManager>> {
+    let gc_config = build_job_gc_config(config);
     match &config.job.job_storage_path {
         Some(path) => {
             #[cfg(feature = "job-persist-sqlite")]
@@ -940,16 +960,20 @@ fn build_job_manager(config: &McpHttpConfig) -> HttpResult<Arc<crate::job::JobMa
                             path = %path.display(),
                             "SQLite JobStorage is unreadable at startup; persistence disabled"
                         );
-                        let jobs = Arc::new(crate::job::JobManager::with_offloaded_storage(
+                        let jobs = Arc::new(crate::job::JobManager::with_storage_and_gc_config(
                             Arc::new(storage),
+                            false,
+                            gc_config,
                         ));
                         jobs.disable_persistence_for_storage_error(&error);
                         return Ok(jobs);
                     }
                 }
-                let jobs = Arc::new(crate::job::JobManager::with_offloaded_storage(Arc::new(
-                    storage,
-                )));
+                let jobs = Arc::new(crate::job::JobManager::with_storage_and_gc_config(
+                    Arc::new(storage),
+                    false,
+                    gc_config,
+                ));
                 if let Some(retention_hours) = config.job.job_retention_hours {
                     let hours = retention_hours.min(24 * 365 * 1000) as i64;
                     let cutoff = chrono::Utc::now() - chrono::Duration::hours(hours);
@@ -983,6 +1007,6 @@ fn build_job_manager(config: &McpHttpConfig) -> HttpResult<Arc<crate::job::JobMa
                 )))
             }
         }
-        None => Ok(Arc::new(crate::job::JobManager::new())),
+        None => Ok(Arc::new(crate::job::JobManager::with_gc_config(gc_config))),
     }
 }

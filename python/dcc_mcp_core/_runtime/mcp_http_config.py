@@ -47,6 +47,8 @@ class McpHttpConfig:
     exclude_group_stubs_from_tools_list: bool = False
     job_storage_path: str | None = None
     job_retention_hours: int | None = None
+    job_ttl_secs: int | None = None
+    job_max_terminal_jobs: int | None = None
     sandbox_policy: Any = None
 
     def __init__(
@@ -81,6 +83,10 @@ class McpHttpConfig:
         self.job_storage_path = kwargs.pop("job_storage_path", None)
         raw_retention = kwargs.pop("job_retention_hours", None)
         self.job_retention_hours = int(raw_retention) if raw_retention is not None else None
+        raw_ttl = kwargs.pop("job_ttl_secs", None)
+        self.job_ttl_secs = int(raw_ttl) if raw_ttl is not None else None
+        raw_cap = kwargs.pop("job_max_terminal_jobs", None)
+        self.job_max_terminal_jobs = int(raw_cap) if raw_cap is not None else None
         self.sandbox_policy = kwargs.pop("sandbox_policy", None)
         for key, value in kwargs.items():
             setattr(self, key, value)

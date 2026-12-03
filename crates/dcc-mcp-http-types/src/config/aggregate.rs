@@ -422,6 +422,18 @@ impl McpHttpConfig {
     pub fn set_job_retention_hours(&mut self, v: Option<u64>) {
         self.job.job_retention_hours = v;
     }
+    pub fn job_ttl_secs(&self) -> Option<u64> {
+        self.job.job_ttl_secs
+    }
+    pub fn set_job_ttl_secs(&mut self, v: Option<u64>) {
+        self.job.job_ttl_secs = v;
+    }
+    pub fn job_max_terminal_jobs(&self) -> Option<usize> {
+        self.job.job_max_terminal_jobs
+    }
+    pub fn set_job_max_terminal_jobs(&mut self, v: Option<usize>) {
+        self.job.job_max_terminal_jobs = v;
+    }
     pub fn enable_scheduler(&self) -> bool {
         self.workflow.enable_scheduler
     }
@@ -541,6 +553,18 @@ impl McpHttpConfig {
     /// Builder: prune terminal persisted jobs older than `hours` on startup.
     pub fn with_job_retention_hours(mut self, hours: u64) -> Self {
         self.job.job_retention_hours = Some(hours);
+        self
+    }
+
+    /// Builder: override the automatic background TTL (in seconds) for terminal jobs.
+    pub fn with_job_ttl_secs(mut self, secs: u64) -> Self {
+        self.job.job_ttl_secs = Some(secs);
+        self
+    }
+
+    /// Builder: override the maximum number of terminal jobs retained before auto-GC.
+    pub fn with_job_max_terminal_jobs(mut self, cap: usize) -> Self {
+        self.job.job_max_terminal_jobs = Some(cap);
         self
     }
 

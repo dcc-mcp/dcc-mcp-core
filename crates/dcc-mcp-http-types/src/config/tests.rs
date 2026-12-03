@@ -94,6 +94,8 @@ fn job_config_default_is_in_memory_with_drop_policy() {
     assert!(cfg.job_storage_path.is_none());
     assert_eq!(cfg.job_recovery, JobRecoveryPolicy::Drop);
     assert!(cfg.job_retention_hours.is_none());
+    assert!(cfg.job_ttl_secs.is_none());
+    assert!(cfg.job_max_terminal_jobs.is_none());
 }
 
 #[test]
@@ -104,6 +106,8 @@ fn job_config_serialises_skip_none_storage() {
     let cfg = JobConfig::default();
     let s = serde_json::to_string(&cfg).unwrap();
     assert!(!s.contains("job_storage_path"), "got: {s}");
+    assert!(!s.contains("job_ttl_secs"), "got: {s}");
+    assert!(!s.contains("job_max_terminal_jobs"), "got: {s}");
     assert!(s.contains("\"job_recovery\":\"drop\""), "got: {s}");
 }
 
@@ -113,12 +117,16 @@ fn job_config_round_trips_with_storage_path() {
         job_storage_path: Some(PathBuf::from("/var/lib/dcc/jobs.sqlite")),
         job_recovery: JobRecoveryPolicy::Requeue,
         job_retention_hours: Some(24 * 30),
+        job_ttl_secs: Some(600),
+        job_max_terminal_jobs: Some(128),
     };
     let s = serde_json::to_string(&cfg).unwrap();
     let back: JobConfig = serde_json::from_str(&s).unwrap();
     assert_eq!(back.job_storage_path, cfg.job_storage_path);
     assert_eq!(back.job_recovery, cfg.job_recovery);
     assert_eq!(back.job_retention_hours, cfg.job_retention_hours);
+    assert_eq!(back.job_ttl_secs, cfg.job_ttl_secs);
+    assert_eq!(back.job_max_terminal_jobs, cfg.job_max_terminal_jobs);
 }
 
 #[test]
@@ -131,6 +139,8 @@ fn job_config_accepts_minimal_body() {
     assert!(cfg.job_storage_path.is_none());
     assert_eq!(cfg.job_recovery, JobRecoveryPolicy::Drop);
     assert!(cfg.job_retention_hours.is_none());
+    assert!(cfg.job_ttl_secs.is_none());
+    assert!(cfg.job_max_terminal_jobs.is_none());
 }
 
 // ── WorkflowConfig ─────────────────────────────────────────────────

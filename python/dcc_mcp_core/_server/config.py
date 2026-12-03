@@ -83,6 +83,8 @@ except ImportError:
         exclude_group_stubs_from_tools_list: bool = False
         job_storage_path: str | None = None
         job_retention_hours: int | None = None
+        job_ttl_secs: int | None = None
+        job_max_terminal_jobs: int | None = None
         backend_timeout_ms: int = 120_000
         _job_recovery: str = field(default="drop", repr=False)
 
@@ -243,6 +245,10 @@ def build_mcp_http_config(
     config.bare_tool_names = options.bare_tool_names
     if options.observability.job_retention_hours is not None:
         config.job_retention_hours = options.observability.job_retention_hours
+    if options.observability.job_ttl_secs is not None:
+        config.job_ttl_secs = options.observability.job_ttl_secs
+    if options.observability.job_max_terminal_jobs is not None:
+        config.job_max_terminal_jobs = options.observability.job_max_terminal_jobs
     # Only an explicitly supplied DCC PID creates a second lifetime. When the
     # adapter is embedded, the owner sentinel already follows the DCC process;
     # standalone/headless services intentionally remain unbound.

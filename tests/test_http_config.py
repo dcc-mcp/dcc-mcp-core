@@ -101,3 +101,17 @@ def test_job_retention_hours_is_explicit_and_opt_in() -> None:
     assert cfg.job_retention_hours is None
     cfg.job_retention_hours = 24 * 30
     assert cfg.job_retention_hours == 24 * 30
+
+
+def test_job_gc_knobs_default_none_and_round_trip() -> None:
+    cfg = McpHttpConfig(port=8765)
+    assert cfg.job_ttl_secs is None
+    assert cfg.job_max_terminal_jobs is None
+    cfg.job_ttl_secs = 120
+    cfg.job_max_terminal_jobs = 64
+    assert cfg.job_ttl_secs == 120
+    assert cfg.job_max_terminal_jobs == 64
+    cfg.job_ttl_secs = None
+    cfg.job_max_terminal_jobs = None
+    assert cfg.job_ttl_secs is None
+    assert cfg.job_max_terminal_jobs is None

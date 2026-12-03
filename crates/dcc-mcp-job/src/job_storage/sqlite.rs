@@ -289,7 +289,7 @@ impl JobStorage for SqliteStorage {
             .map_err(|e| JobStorageError::Decode(e.to_string()))?;
         let result_json = row
             .result
-            .as_ref()
+            .as_deref()
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| JobStorageError::Decode(e.to_string()))?;
@@ -444,6 +444,47 @@ impl JobStorage for SqliteStorage {
             )
             .map_err(map_err)?;
         Ok(removed as u64)
+    }
+
+    fn delete_terminal_by_ids(&self, job_ids: &[String]) -> Result<u64, JobStorageError> {
+        if job_ids.is_empty() {
+            return Ok(0);
+        }
+        let _lifecycle = self.ensure_open()?;
+        let mut conn = self.conn.lock();
+        if self.closed.load(Ordering::Acquire) {
+            return Err(JobStorageError::Backend(
+                "job storage is closed after server shutdown".to_string(),
+            ));
+        }
+        let terminal = [
+            status_to_str(JobStatus::Completed),
+            status_to_str(JobStatus::Failed),
+            status_to_str(JobStatus::Cancelled),
+            status_to_str(JobStatus::Interrupted),
+        ];
+        let tx = conn.transaction().map_err(map_err)?;
+        let mut total_removed = 0u64;
+        for chunk in job_ids.chunks(500) {
+            let placeholders: String = (0..chunk.len())
+                .map(|i| format!("?{}", i + 5))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "DELETE FROM jobs WHERE status IN (?1, ?2, ?3, ?4) AND job_id IN ({placeholders})"
+            );
+            let mut params_dyn: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(4 + chunk.len());
+            for status in &terminal {
+                params_dyn.push(status as &dyn rusqlite::ToSql);
+            }
+            for id in chunk {
+                params_dyn.push(id as &dyn rusqlite::ToSql);
+            }
+            let removed = tx.execute(&sql, params_dyn.as_slice()).map_err(map_err)?;
+            total_removed += removed as u64;
+        }
+        tx.commit().map_err(map_err)?;
+        Ok(total_removed)
     }
 }
 
@@ -656,10 +697,10 @@ fn row_to_persisted(row: &rusqlite::Row<'_>) -> rusqlite::Result<PersistedJob> {
         })?),
         None => None,
     };
-    let result: Option<serde_json::Value> = match result_json {
-        Some(s) => Some(serde_json::from_str(&s).map_err(|e| {
+    let result: Option<Arc<serde_json::Value>> = match result_json {
+        Some(s) => Some(Arc::new(serde_json::from_str(&s).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, e.into())
-        })?),
+        })?)),
         None => None,
     };
     let created_at = parse_rfc3339(&created_at_str).map_err(|e| {
@@ -772,7 +813,7 @@ mod tests {
         {
             let mut job = handle.write();
             job.status = JobStatus::Completed;
-            job.result = Some(json!({"ok": true}));
+            job.result = Some(Arc::new(json!({"ok": true})));
             job.started_at = Some(started_at);
             job.completed_at = Some(Utc::now());
             job.updated_at = job.completed_at.unwrap();
@@ -780,7 +821,7 @@ mod tests {
         store.put(&handle.read()).unwrap();
         let got = store.get(&id).unwrap().unwrap();
         assert_eq!(got.status, JobStatus::Completed);
-        assert_eq!(got.result.as_ref().unwrap(), &json!({"ok": true}));
+        assert_eq!(got.result.as_deref(), Some(&json!({"ok": true})));
         assert_eq!(got.started_at, Some(started_at));
         assert_eq!(got.completed_at, Some(got.updated_at));
     }

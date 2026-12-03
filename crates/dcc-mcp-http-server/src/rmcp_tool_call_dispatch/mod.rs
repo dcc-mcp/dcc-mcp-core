@@ -1433,7 +1433,10 @@ mod tests {
             "async main-thread job failed: {:?}",
             job.error
         );
-        assert_eq!(job.result, Some(json!({"ok": true, "lane": "main"})));
+        assert_eq!(
+            job.result.as_deref(),
+            Some(&json!({"ok": true, "lane": "main"}))
+        );
         let handler_meta = seen_meta
             .lock()
             .clone()

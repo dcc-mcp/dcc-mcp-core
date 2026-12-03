@@ -256,13 +256,7 @@ fn spawn_async_registry_dispatch(state: &ServerState, request: AsyncExecutionReq
                 }
             }
             Err(msg) if msg == "CANCELLED" => {
-                if jobs
-                    .get(&spawn_job_id)
-                    .map(|handle| handle.read().status)
-                    .is_some_and(|status| !status.is_terminal())
-                {
-                    let _ = jobs.acknowledge_cancel(&spawn_job_id);
-                }
+                let _ = jobs.acknowledge_cancel(&spawn_job_id);
             }
             Err(msg) => {
                 jobs.fail(

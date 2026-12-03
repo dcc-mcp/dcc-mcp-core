@@ -81,6 +81,16 @@ pub struct JobConfig {
     /// opening the SQLite backend. `None` keeps startup non-destructive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_retention_hours: Option<u64>,
+
+    /// Optional automatic background TTL (in seconds) for terminal jobs.
+    /// `None` uses the `JobManager` default (3600s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_ttl_secs: Option<u64>,
+
+    /// Optional maximum number of terminal jobs retained in memory before
+    /// oldest-terminal eviction. `None` uses the `JobManager` default (1024).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_max_terminal_jobs: Option<usize>,
 }
 
 impl Default for JobConfig {
@@ -89,6 +99,8 @@ impl Default for JobConfig {
             job_storage_path: None,
             job_recovery: JobRecoveryPolicy::Drop,
             job_retention_hours: None,
+            job_ttl_secs: None,
+            job_max_terminal_jobs: None,
         }
     }
 }

@@ -45,6 +45,7 @@
 //! | `job_tests.rs`   | Unit tests (lifecycle, cancellation, invalid transitions, GC, serde) |
 
 mod chunked;
+mod gc;
 mod manager;
 mod persistence;
 mod types;
@@ -53,6 +54,7 @@ mod types;
 mod tests;
 
 pub use chunked::{ChunkedJobRunner, ChunkedStep, ChunkedStepOutput};
+pub use gc::JobGcConfig;
 pub use manager::JobManager;
 pub use persistence::{JobPersistenceState, JobPersistenceStatus};
 pub use types::{Job, JobEvent, JobOutputTarget, JobProgress, JobStatus, JobSubscriber};

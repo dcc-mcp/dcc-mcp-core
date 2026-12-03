@@ -249,7 +249,7 @@ mod tests {
         let job = jobs.get(&pending.job_id).expect("job");
         let job = job.read();
         assert_eq!(job.status, JobStatus::Completed);
-        assert_eq!(job.result, Some(json!({"frame": 1})));
+        assert_eq!(job.result.as_deref(), Some(&json!({"frame": 1})));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

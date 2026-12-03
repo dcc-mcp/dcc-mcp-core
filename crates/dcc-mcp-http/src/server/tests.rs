@@ -714,3 +714,237 @@ fn update_live_extras_merges_values_and_keeps_null_as_tombstone() {
         "unrelated extras must survive"
     );
 }
+
+#[test]
+fn build_job_manager_wires_gc_config_and_shutdown_stops_cleanly() {
+    let config = McpHttpConfig::default()
+        .with_job_ttl_secs(2)
+        .with_job_max_terminal_jobs(8);
+    let jobs = build_job_manager(&config).expect("in-memory job manager builds");
+    let gc = jobs.gc_config();
+    assert_eq!(gc.terminal_ttl, Some(Duration::from_secs(2)));
+    assert_eq!(gc.max_terminal_jobs, Some(8));
+    assert_eq!(gc.gc_interval, Duration::from_secs(1));
+
+    for i in 0..16 {
+        let h = jobs.create(format!("maya__gc_wire_{i}"));
+        let id = h.read().id.clone();
+        jobs.start(&id).unwrap();
+        jobs.complete(&id, serde_json::json!({"i": i})).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if jobs.list().len() <= 8 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        jobs.list().len() <= 8,
+        "expected <= 8 jobs, got {}",
+        jobs.list().len()
+    );
+    jobs.shutdown_gc(Duration::from_millis(250));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_server_handle_shutdown_stops_active_job_gc_cleanly() {
+    let config = McpHttpConfig::default()
+        .with_port(0)
+        .with_job_ttl_secs(1)
+        .with_job_max_terminal_jobs(4);
+    let server = McpHttpServer::new(Arc::new(ToolRegistry::new()), config);
+    let handle = server.start().await.expect("server starts");
+    let jobs = Arc::clone(&handle.jobs);
+    for i in 0..10 {
+        let h = jobs.create(format!("houdini__sim_{i}"));
+        let id = h.read().id.clone();
+        jobs.start(&id).unwrap();
+        jobs.complete(&id, serde_json::json!({"frame": i})).unwrap();
+    }
+    handle.shutdown().await;
+    assert!(jobs.list().len() <= 10);
+}
+
+#[test]
+fn build_job_manager_handles_u64_max_job_ttl_secs_without_panic() {
+    let config = McpHttpConfig::default()
+        .with_job_ttl_secs(u64::MAX)
+        .with_job_max_terminal_jobs(2);
+    let jobs = build_job_manager(&config).expect("u64::MAX job_ttl_secs builds cleanly");
+
+    for (i, tool) in [
+        "maya__export_fbx",
+        "photoshop__flatten_psd",
+        "blender__cycles_still",
+        "houdini__cook_vdb",
+        "unreal__render_seq",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let h = jobs.create(*tool);
+        let id = h.read().id.clone();
+        jobs.start(&id).unwrap();
+        jobs.complete(&id, serde_json::json!({ "i": i })).unwrap();
+    }
+
+    let _ = jobs.run_gc();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if jobs.list().len() <= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        jobs.list().len() <= 2,
+        "expected <= 2 retained jobs, got {}",
+        jobs.list().len()
+    );
+    jobs.shutdown_gc(Duration::from_millis(250));
+}
+
+#[cfg(feature = "job-persist-sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_http_server_burst_100_async_jobs_with_sqlite_keeps_health_and_gc_alive() {
+    use dcc_mcp_actions::{ToolDispatcher, registry::ToolMeta};
+    use dcc_mcp_models::ExecutionMode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("burst_100_jobs.sqlite3");
+
+    let registry = Arc::new(ToolRegistry::new());
+    let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+    let executed = Arc::new(AtomicUsize::new(0));
+    let tools = [
+        ("maya__rig_bake", "maya"),
+        ("blender__cycles_render", "blender"),
+        ("houdini__pyro_sim", "houdini"),
+        ("photoshop__flatten_psd", "photoshop"),
+    ];
+    for (name, dcc) in tools {
+        registry.register_action(ToolMeta {
+            name: name.into(),
+            dcc: dcc.into(),
+            description: format!("Async burst test tool for {dcc}"),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "idx": { "type": "integer" } },
+                "required": ["idx"]
+            }),
+            execution: ExecutionMode::Async,
+            timeout_hint_secs: Some(30),
+            ..Default::default()
+        });
+        let executed = Arc::clone(&executed);
+        let dcc_owned = dcc.to_string();
+        dispatcher.register_handler(name, move |args| {
+            executed.fetch_add(1, Ordering::SeqCst);
+            Ok(serde_json::json!({ "dcc": dcc_owned, "idx": args["idx"] }))
+        });
+    }
+
+    let mut config = McpHttpConfig::default()
+        .with_port(0)
+        .with_job_ttl_secs(3600)
+        .with_job_max_terminal_jobs(10);
+    config.gateway.gateway_port = 0;
+    config.job.job_storage_path = Some(db_path.clone());
+
+    let handle = McpHttpServer::new(registry, config)
+        .with_dispatcher(dispatcher)
+        .start()
+        .await
+        .expect("server starts");
+    let base = format!("http://127.0.0.1:{}", handle.port);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    let mut set = tokio::task::JoinSet::new();
+    for idx in 0..100usize {
+        let client = client.clone();
+        let base = base.clone();
+        let tool_name = tools[idx % tools.len()].0;
+        set.spawn(async move {
+            let resp = client
+                .post(format!("{base}/mcp"))
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", "2025-06-18")
+                .json(&serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("burst-{idx}"),
+                    "method": "tools/call",
+                    "params": { "name": tool_name, "arguments": { "idx": idx } }
+                }))
+                .send()
+                .await
+                .expect("MCP call succeeded");
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body: serde_json::Value = resp.json().await.unwrap();
+            assert!(body.get("error").is_none(), "{body}");
+            assert_ne!(body["result"]["isError"], true, "{body}");
+            body["result"]["structuredContent"]["job_id"]
+                .as_str()
+                .expect("job_id present")
+                .to_string()
+        });
+    }
+    let mut job_ids = Vec::with_capacity(100);
+    while let Some(res) = set.join_next().await {
+        job_ids.push(res.unwrap());
+    }
+    assert_eq!(job_ids.len(), 100);
+
+    let jobs = Arc::clone(&handle.jobs);
+    let storage = jobs.storage().expect("sqlite storage attached");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if executed.load(Ordering::SeqCst) == 100
+            && jobs.list().len() <= 10
+            && storage
+                .list(crate::job_storage::JobFilter::default())
+                .unwrap()
+                .len()
+                <= 10
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(executed.load(Ordering::SeqCst), 100);
+    assert!(
+        jobs.list().len() <= 10,
+        "expected <= 10 in-memory jobs after GC, got {}",
+        jobs.list().len()
+    );
+    assert!(
+        storage
+            .list(crate::job_storage::JobFilter::default())
+            .unwrap()
+            .len()
+            <= 10,
+        "expected <= 10 SQLite rows after GC"
+    );
+
+    let health_resp = client.get(format!("{base}/health")).send().await.unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    let health_json: serde_json::Value = health_resp.json().await.unwrap();
+    assert_eq!(health_json["job_persistence"]["state"], "healthy");
+
+    handle.shutdown().await;
+    drop(storage);
+    drop(jobs);
+
+    let reopened = crate::job_storage::SqliteStorage::open(&db_path).unwrap();
+    assert!(
+        reopened
+            .list(crate::job_storage::JobFilter::default())
+            .unwrap()
+            .len()
+            <= 10
+    );
+}

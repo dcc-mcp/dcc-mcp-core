@@ -189,6 +189,8 @@ class ObservabilityOptions:
     enable_checkpoint_persistence: bool = True
     enable_checkpoint_tools: bool = True
     job_retention_hours: int | None = None
+    job_ttl_secs: int | None = None
+    job_max_terminal_jobs: int | None = None
     checkpoint_path: str | None = None
 
 
@@ -427,6 +429,8 @@ class DccServerOptions:
         enable_checkpoint_persistence: bool = True,
         enable_checkpoint_tools: bool = True,
         job_retention_hours: int | None = None,
+        job_ttl_secs: int | None = None,
+        job_max_terminal_jobs: int | None = None,
         checkpoint_path: str | None = None,
         # diagnostics kwargs
         dcc_pid: int | None = None,
@@ -496,6 +500,8 @@ class DccServerOptions:
             enable_checkpoint_persistence=enable_checkpoint_persistence,
             enable_checkpoint_tools=enable_checkpoint_tools,
             job_retention_hours=job_retention_hours,
+            job_ttl_secs=job_ttl_secs,
+            job_max_terminal_jobs=job_max_terminal_jobs,
             checkpoint_path=checkpoint_path,
         )
         diagnostics = DiagnosticsOptions(

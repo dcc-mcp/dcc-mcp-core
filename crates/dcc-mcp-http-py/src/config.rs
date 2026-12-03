@@ -138,6 +138,10 @@ mod build;
         instance_metadata => instance.instance_metadata: HashMap<String, String> => [get(clone), set],
         /// Enable the scheduler.
         enable_scheduler => workflow.enable_scheduler: bool => [get, set],
+        /// Optional automatic background TTL (in seconds) for terminal jobs.
+        job_ttl_secs => job.job_ttl_secs: Option<u64> => [get, set],
+        /// Optional maximum number of terminal jobs retained before auto-GC.
+        job_max_terminal_jobs => job.job_max_terminal_jobs: Option<usize> => [get, set],
         /// HTTP self-probe timeout in milliseconds.
         self_probe_timeout_ms => server.self_probe_timeout_ms: u64 => [get, set],
     ),
