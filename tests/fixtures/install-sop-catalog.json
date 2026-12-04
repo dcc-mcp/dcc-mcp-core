@@ -98,13 +98,13 @@
   {
     "name": "dcc-mcp-zbrush",
     "dcc_type": "zbrush",
-    "version": "0.2.26",
+    "version": "0.2.34",
     "min_core_version": "0.20.14",
-    "artifact_url": "https://files.pythonhosted.org/packages/57/6a/8d0a1d6b5f28dbe9a41cd4ba5661e96a1903545d3eb041701e76c5c58573/dcc_mcp_zbrush-0.2.26-py3-none-any.whl",
-    "sha256": "d4b5bd94edf1b243b9a46d78502cb166c328b4f2036b88ff255d676291d41a0a",
-    "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-zbrush/1c61bd65cf97ea654f184e13fb75c7ff9f4fc855/install.md",
-    "source_ref": "1c61bd65cf97ea654f184e13fb75c7ff9f4fc855",
-    "release_url": "https://github.com/dcc-mcp/dcc-mcp-zbrush/releases/tag/v0.2.26",
+    "artifact_url": "https://files.pythonhosted.org/packages/8f/8b/52d95d1ed03cf3dd7b9a31c81db20938a6c8d38fef437e0362a9fb0d15f6/dcc_mcp_zbrush-0.2.34-py3-none-any.whl",
+    "sha256": "66bb3e94eeeb711ed83834786124b454a20867a2f008908f290d46c7f56cc9ef",
+    "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-zbrush/49c2aae11f10ff9bd59074ba0f523e5c22c3995d/install.md",
+    "source_ref": "49c2aae11f10ff9bd59074ba0f523e5c22c3995d",
+    "release_url": "https://github.com/dcc-mcp/dcc-mcp-zbrush/releases/tag/v0.2.34",
     "implementation_pr": "https://github.com/dcc-mcp/dcc-mcp-zbrush/pull/71"
   }
 ]
