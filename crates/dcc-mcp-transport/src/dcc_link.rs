@@ -4,8 +4,8 @@
 //! `[u32 len][u8 version tag][u8 type][u64 seq][msgpack body]`.
 //! It provides:
 //! - `DccLinkFrame` encode/decode helpers
-//! - `IpcChannelAdapter` over split `ipckit::AsyncLocalSocketStream` halves
-//! - `GracefulIpcChannelAdapter` with lock-free shutdown wakeup & reentrancy dispatch
+//! - `IpcChannelAdapter` over split local-socket halves
+//! - `GracefulIpcChannelAdapter` with watch-based shutdown wakeup & reentrancy dispatch
 //! - `SocketServerAdapter` over `ipckit::SocketServer`
 
 use std::future::Future;
@@ -184,6 +184,70 @@ impl DccLinkFrame {
 type BoxedReader = Box<dyn AsyncRead + Unpin + Send>;
 type BoxedWriter = Box<dyn AsyncWrite + Unpin + Send>;
 
+/// Wrap an encoded DCC-Link frame in the released ipckit `IpcChannel` envelope:
+/// a 4-byte little-endian outer length prefix followed by the frame bytes.
+fn encode_frame_envelope(frame: &DccLinkFrame) -> TransportResult<Vec<u8>> {
+    let bytes = frame.encode()?;
+    let outer_len = u32::try_from(bytes.len()).map_err(|_| TransportError::FrameTooLarge {
+        size: bytes.len(),
+        max_size: u32::MAX as usize,
+    })?;
+    let mut envelope = Vec::with_capacity(4 + bytes.len());
+    envelope.extend_from_slice(&outer_len.to_le_bytes());
+    envelope.extend_from_slice(&bytes);
+    Ok(envelope)
+}
+
+/// A local-socket stream, independent of the concrete endpoint type.
+type BoxedStream = Box<dyn AsyncReadWrite + Unpin + Send>;
+
+/// Marker trait combining the async read/write halves of a stream.
+trait AsyncReadWrite: AsyncRead + AsyncWrite {}
+impl<T: AsyncRead + AsyncWrite> AsyncReadWrite for T {}
+
+/// A listener accepting DCC-Link streams, regardless of the underlying
+/// endpoint (ipckit namespaced socket or legacy filesystem Unix socket).
+trait Listener: Send + Sync {
+    fn accept_frame(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = TransportResult<BoxedStream>> + Send + '_>,
+    >;
+}
+
+impl Listener for AsyncLocalSocketListener {
+    fn accept_frame(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = TransportResult<BoxedStream>> + Send + '_>,
+    > {
+        Box::pin(async {
+            let stream = self.accept().await.map_err(map_ipckit_err)?;
+            Ok(Box::new(stream) as BoxedStream)
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Listener for tokio::net::UnixListener {
+    fn accept_frame(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = TransportResult<BoxedStream>> + Send + '_>,
+    > {
+        Box::pin(async {
+            let (stream, _) = self.accept().await.map_err(map_io_err)?;
+            Ok(Box::new(stream) as BoxedStream)
+        })
+    }
+}
+
+type BoxedListener = Box<dyn Listener>;
+
+async fn accept_stream(listener: &BoxedListener) -> TransportResult<BoxedStream> {
+    listener.accept_frame().await
+}
+
 fn ipc_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
@@ -213,14 +277,64 @@ where
 }
 
 #[cfg(unix)]
-fn cleanup_stale_unix_socket(name: &str) {
-    let path = if name.starts_with('/') {
+fn unix_socket_path(name: &str) -> std::path::PathBuf {
+    if name.starts_with('/') {
         std::path::PathBuf::from(name)
     } else {
         std::path::PathBuf::from(format!("/tmp/{name}.sock"))
-    };
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Bind a listener for `name`. Short names keep the legacy filesystem endpoint
+/// (`/tmp/{name}.sock`) so upgraded processes interoperate with peers still
+/// running the released version; ipckit's async helper would otherwise use the
+/// abstract namespace on Linux. Absolute paths keep their ipckit mapping.
+#[cfg(unix)]
+async fn bind_local_socket(name: &str) -> TransportResult<BoxedListener> {
+    let path = unix_socket_path(name);
+    // Only remove our own prior socket entry. A non-socket file at this path
+    // must be preserved.
+    cleanup_owned_socket(&path);
+    let listener = tokio::net::UnixListener::bind(&path).map_err(map_io_err)?;
+    Ok(Box::new(listener))
+}
+
+#[cfg(not(unix))]
+async fn bind_local_socket(name: &str) -> TransportResult<BoxedListener> {
+    let listener = AsyncLocalSocketListener::bind(name)
+        .await
+        .map_err(map_ipckit_err)?;
+    Ok(Box::new(listener))
+}
+
+/// Connect to the listener bound by [`bind_local_socket`].
+#[cfg(unix)]
+async fn connect_local_socket(name: &str) -> TransportResult<BoxedStream> {
+    let path = unix_socket_path(name);
+    let stream = tokio::net::UnixStream::connect(&path)
+        .await
+        .map_err(map_io_err)?;
+    Ok(Box::new(stream))
+}
+
+#[cfg(not(unix))]
+async fn connect_local_socket(name: &str) -> TransportResult<BoxedStream> {
+    let stream = AsyncLocalSocketStream::connect(name)
+        .await
+        .map_err(map_ipckit_err)?;
+    Ok(Box::new(stream))
+}
+
+/// Remove a stale filesystem socket entry only when it is actually a socket.
+/// Abstract-namespace names never touch the filesystem, and unrelated files at
+/// a legacy path are preserved (the finding that triggered this check).
+#[cfg(unix)]
+fn cleanup_owned_socket(path: &std::path::Path) {
+    use std::os::unix::fs::FileTypeExt;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_socket() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -250,34 +364,30 @@ async fn read_exact_or_shutdown<R: AsyncRead + Unpin + ?Sized>(
     }
 }
 
-/// Full-duplex adapter over `ipckit::AsyncLocalSocketStream` using DCC-Link framing.
+/// Full-duplex adapter over a local-socket stream using DCC-Link framing.
 ///
 /// The read and write halves are stored under independent `tokio::sync::Mutex`es so
 /// concurrent `send_frame_concurrent` and `recv_frame_concurrent` calls never block
 /// behind each other on Windows or Unix.
 pub struct IpcChannelAdapter {
     is_server: bool,
+    /// Set only for a server that owns a Unix filesystem socket entry to
+    /// remove on drop; `None` for clients and on non-Unix platforms.
     #[cfg(unix)]
-    socket_name: String,
-    listener: AsyncMutex<Option<AsyncLocalSocketListener>>,
+    owned_socket_path: Option<std::path::PathBuf>,
+    listener: AsyncMutex<Option<BoxedListener>>,
     reader: AsyncMutex<Option<BoxedReader>>,
     writer: AsyncMutex<Option<BoxedWriter>>,
 }
 
 impl IpcChannelAdapter {
     pub fn create(name: &str) -> TransportResult<Self> {
-        #[cfg(unix)]
-        cleanup_stale_unix_socket(name);
-
-        let name_owned = name.to_string();
-        let listener =
-            block_on_ipc(async move { AsyncLocalSocketListener::bind(&name_owned).await })
-                .map_err(map_ipckit_err)?;
+        let listener = block_on_ipc(bind_local_socket(name))?;
 
         Ok(Self {
             is_server: true,
             #[cfg(unix)]
-            socket_name: name.to_string(),
+            owned_socket_path: Some(unix_socket_path(name)),
             listener: AsyncMutex::new(Some(listener)),
             reader: AsyncMutex::new(None),
             writer: AsyncMutex::new(None),
@@ -285,15 +395,12 @@ impl IpcChannelAdapter {
     }
 
     pub fn connect(name: &str) -> TransportResult<Self> {
-        let name_owned = name.to_string();
-        let stream =
-            block_on_ipc(async move { AsyncLocalSocketStream::connect(&name_owned).await })
-                .map_err(map_ipckit_err)?;
-        let (r, w) = stream.into_split();
+        let stream = block_on_ipc(connect_local_socket(name))?;
+        let (r, w) = tokio::io::split(stream);
         Ok(Self {
             is_server: false,
             #[cfg(unix)]
-            socket_name: name.to_string(),
+            owned_socket_path: None,
             listener: AsyncMutex::new(None),
             reader: AsyncMutex::new(Some(Box::new(r))),
             writer: AsyncMutex::new(Some(Box::new(w))),
@@ -314,9 +421,13 @@ impl IpcChannelAdapter {
     }
 
     /// Send a DCC-Link frame using only the writer half lock.
+    ///
+    /// The on-wire envelope matches the released `ipckit::IpcChannel::send_bytes`
+    /// format: a 4-byte little-endian outer length prefix followed by the
+    /// DCC-Link encoded frame (which carries its own big-endian inner prefix).
+    /// Keeping the outer prefix is required for mixed-version interoperability.
     pub fn send_frame_concurrent(&self, frame: &DccLinkFrame) -> TransportResult<()> {
-        let bytes = frame.encode()?;
-        block_on_ipc(self.send_bytes_async(bytes))
+        block_on_ipc(self.send_bytes_async(encode_frame_envelope(frame)?))
     }
 
     pub fn recv_frame(&mut self) -> TransportResult<DccLinkFrame> {
@@ -355,18 +466,17 @@ impl IpcChannelAdapter {
 
         let stream = if let Some(ref mut rx) = shutdown_rx {
             tokio::select! {
+                biased;
                 _ = wait_for_shutdown(rx) => {
                     return Err(TransportError::Shutdown);
                 }
-                res = listener.accept() => {
-                    res.map_err(map_ipckit_err)?
-                }
+                res = accept_stream(listener) => res?,
             }
         } else {
-            listener.accept().await.map_err(map_ipckit_err)?
+            accept_stream(listener).await?
         };
 
-        let (r, w) = stream.into_split();
+        let (r, w) = tokio::io::split(stream);
         *self.reader.lock().await = Some(Box::new(r));
         *self.writer.lock().await = Some(Box::new(w));
         *listener_guard = None;
@@ -405,26 +515,33 @@ impl IpcChannelAdapter {
                 reason: "IPC channel is not connected".to_string(),
             })?;
 
-        let mut len_buf = [0u8; 4];
-        read_exact_or_shutdown(reader.as_mut(), &mut len_buf, shutdown_rx.as_mut()).await?;
-
-        let payload_len = u32::from_be_bytes(len_buf) as usize;
-        if payload_len > crate::connector::MAX_FRAME_SIZE as usize {
+        // Outer envelope: 4-byte little-endian length, as written by the
+        // released IpcChannel::send_bytes. Inner DCC-Link framing is decoded
+        // by DccLinkFrame::decode below.
+        let mut outer_len_buf = [0u8; 4];
+        read_exact_or_shutdown(reader.as_mut(), &mut outer_len_buf, shutdown_rx.as_mut()).await?;
+        let outer_len = u32::from_le_bytes(outer_len_buf) as usize;
+        if outer_len > crate::connector::MAX_FRAME_SIZE as usize {
             return Err(TransportError::FrameTooLarge {
-                size: payload_len,
+                size: outer_len,
                 max_size: crate::connector::MAX_FRAME_SIZE as usize,
             });
         }
-        if payload_len < DccLinkFrame::LEGACY_HEADER_LEN {
+        if outer_len < 4 + DccLinkFrame::LEGACY_HEADER_LEN {
+            // Consume the declared payload before returning so the stream does
+            // not resynchronise at an unknown frame boundary.
+            if outer_len > 0 {
+                let mut sink = vec![0u8; outer_len];
+                read_exact_or_shutdown(reader.as_mut(), &mut sink, shutdown_rx.as_mut()).await?;
+            }
             return Err(TransportError::Serialization(
                 "dcc-link frame too short".to_string(),
             ));
         }
 
-        let mut buf = vec![0u8; 4 + payload_len];
-        buf[..4].copy_from_slice(&len_buf);
-        read_exact_or_shutdown(reader.as_mut(), &mut buf[4..], shutdown_rx.as_mut()).await?;
-        DccLinkFrame::decode(&buf)
+        let mut frame_buf = vec![0u8; outer_len];
+        read_exact_or_shutdown(reader.as_mut(), &mut frame_buf, shutdown_rx.as_mut()).await?;
+        DccLinkFrame::decode(&frame_buf)
     }
 }
 
@@ -432,7 +549,9 @@ impl IpcChannelAdapter {
 impl Drop for IpcChannelAdapter {
     fn drop(&mut self) {
         if self.is_server {
-            cleanup_stale_unix_socket(&self.socket_name);
+            if let Some(path) = &self.owned_socket_path {
+                cleanup_owned_socket(path);
+            }
         }
     }
 }
@@ -444,9 +563,10 @@ impl Drop for IpcChannelAdapter {
 /// so that DCC host adapters can safely dispatch work to the main thread
 /// without deadlocking when the caller *is* the main thread.
 ///
-/// Calling [`shutdown`](Self::shutdown) is completely lock-free and immediately
-/// unblocks any concurrent [`recv_frame_concurrent`](Self::recv_frame_concurrent)
-/// or [`wait_for_client_concurrent`](Self::wait_for_client_concurrent) calls.
+/// Calling [`shutdown`](Self::shutdown) does not take any of the adapter's I/O
+/// locks and immediately unblocks concurrent
+/// [`recv_frame_concurrent`](Self::recv_frame_concurrent) and
+/// [`wait_for_client_concurrent`](Self::wait_for_client_concurrent) calls.
 ///
 /// [`bind_affinity_thread`]: GracefulIpcChannelAdapter::bind_affinity_thread
 /// [`submit_reentrant`]: GracefulIpcChannelAdapter::submit_reentrant
@@ -538,7 +658,8 @@ impl GracefulIpcChannelAdapter {
         )
     }
 
-    /// Lock-free graceful shutdown that unblocks waiting receivers and listeners.
+    /// Graceful shutdown that unblocks waiting receivers and listeners without
+    /// taking any adapter I/O locks.
     pub fn shutdown(&self) {
         self.state.shutdown();
         let _ = self.shutdown_tx.send(true);
@@ -708,6 +829,41 @@ mod tests {
     fn dcc_link_type_rejects_unknown_tag() {
         let err = DccLinkType::try_from(255).unwrap_err();
         assert!(err.to_string().contains("unknown DccLinkType"));
+    }
+
+    #[test]
+    fn frame_envelope_keeps_legacy_outer_length_prefix() {
+        // The released IpcChannel::send_bytes writes a 4-byte little-endian
+        // length prefix around the DCC-Link frame. A mixed-version peer must
+        // still be able to read frames written by this adapter.
+        let frame = DccLinkFrame::new(DccLinkType::Call, 42, b"maya-sphere".to_vec());
+        let inner = frame.encode().unwrap();
+        let envelope = encode_frame_envelope(&frame).unwrap();
+        assert_eq!(&envelope[..4], &(inner.len() as u32).to_le_bytes());
+        assert_eq!(&envelope[4..], inner.as_slice());
+        // The inner prefix is big-endian and the version tag still present.
+        assert_eq!(inner[4], VERSION_TAG_FLAG | DCC_LINK_PROTOCOL_VERSION);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn short_name_uses_legacy_filesystem_endpoint() {
+        let name = format!("dcc-link-endpoint-test-{}", std::process::id());
+        let path = unix_socket_path(&name);
+        let _server = IpcChannelAdapter::create(&name).unwrap();
+        assert!(path.exists(), "short names must bind the legacy /tmp path");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_preserves_unrelated_files_at_legacy_path() {
+        let name = format!("dcc-link-cleanup-test-{}", std::process::id());
+        let path = unix_socket_path(&name);
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, b"not a socket").unwrap();
+        cleanup_owned_socket(&path);
+        assert!(path.exists(), "a non-socket file must not be removed");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
