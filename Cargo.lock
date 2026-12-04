@@ -1141,6 +1141,7 @@ checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
 [[package]]
 name = "dcc-buddy-client"
 version = "0.2.0"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#56192f0566224440a00214ab8e0b8d0edfb72b6a"
 dependencies = [
  "dcc-buddy-protocol",
  "serde_json",
@@ -1150,6 +1151,7 @@ dependencies = [
 [[package]]
 name = "dcc-buddy-protocol"
 version = "0.2.0"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#56192f0566224440a00214ab8e0b8d0edfb72b6a"
 dependencies = [
  "serde",
  "serde_json",
