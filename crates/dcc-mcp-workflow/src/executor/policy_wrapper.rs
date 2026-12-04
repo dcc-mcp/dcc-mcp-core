@@ -52,8 +52,9 @@ where
     {
         debug!(step_id = %step.id, key = %rendered_key, "idempotency cache hit");
         let step_out = ingest_output(state, &step.id, cached);
-        state.context.record_step(&step.id, step_out.clone());
-        state.record_output_snapshot(step.id.as_str(), &step_out.output);
+        let out_arc = Arc::clone(&step_out.output);
+        state.context.record_step(&step.id, step_out);
+        state.record_output_snapshot(step.id.as_str(), out_arc);
         return StepOutcome::Ok;
     }
 
@@ -105,15 +106,16 @@ where
         match result {
             Ok(Ok(output)) => {
                 let step_out = ingest_output(state, &step.id, output);
-                state.context.record_step(&step.id, step_out.clone());
-                state.record_output_snapshot(step.id.as_str(), &step_out.output);
+                let out_arc = Arc::clone(&step_out.output);
+                state.context.record_step(&step.id, step_out);
+                state.record_output_snapshot(step.id.as_str(), Arc::clone(&out_arc));
                 if let Some(ref rendered_key) = idem_key {
                     state.idempotency.put(
                         idem_scope,
                         state.workflow_id,
                         rendered_key,
                         step.id.as_str(),
-                        step_out.output.clone(),
+                        out_arc.as_ref().clone(),
                         step.policy.idempotency_ttl_secs,
                     );
                 }

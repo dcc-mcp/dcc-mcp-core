@@ -66,7 +66,7 @@ pub mod prometheus;
 // Convenient root-level re-exports
 pub use error::TelemetryError;
 pub use provider::{init, is_initialized, meter, shutdown, tracer};
-pub use recorder::ToolRecorder;
+pub use recorder::{ActionCounts, ToolRecorder};
 pub use report::{BenchReport, REPORT_SCHEMA_VERSION, StageReport};
 pub use types::{ExporterBackend, LogFormat, TelemetryConfig, ToolMetrics};
 

@@ -55,23 +55,19 @@ impl WorkflowExecutor {
             Value::Null => Vec::new(),
             other => vec![other],
         };
-        let mut agg_outputs: Vec<Value> = Vec::with_capacity(items.len());
+        let mut body_ids = Vec::new();
+        collect_body_step_ids(&body, &mut body_ids);
+        let mut agg_outputs: Vec<HashMap<String, Arc<Value>>> = Vec::with_capacity(items.len());
         for (i, item) in items.into_iter().enumerate() {
             if state.cancel_token.is_cancelled() {
                 return StepOutcome::Cancelled;
             }
-            let _guard = state.context.push_item(&item_name, item.clone());
+            let _guard = state.context.push_item(&item_name, item);
             debug!(step_id = %step.id, index = i, "foreach iteration");
             match Self::drive(state.clone(), body.clone(), default_approve_timeout).await {
                 WorkflowStatus::Completed => {
-                    // Snapshot inner step outputs for this iteration.
-                    let snap = state
-                        .context
-                        .steps_snapshot()
-                        .into_iter()
-                        .map(|(k, v)| (k, v.output))
-                        .collect::<HashMap<_, _>>();
-                    agg_outputs.push(serde_json::to_value(snap).unwrap_or(Value::Null));
+                    // Snapshot only the body's step outputs for this iteration.
+                    agg_outputs.push(state.context.step_outputs_for(&body_ids));
                 }
                 WorkflowStatus::Cancelled => return StepOutcome::Cancelled,
                 WorkflowStatus::Failed => {
@@ -80,11 +76,23 @@ impl WorkflowExecutor {
                 other => return StepOutcome::Failed(format!("foreach reached unexpected {other}")),
             }
         }
-        let out_val = serde_json::json!({"iterations": agg_outputs});
+        let iterations_val = Value::Array(
+            agg_outputs
+                .into_iter()
+                .map(|snap| {
+                    let mut map = serde_json::Map::with_capacity(snap.len());
+                    for (k, v) in snap {
+                        map.insert(k, v.as_ref().clone());
+                    }
+                    Value::Object(map)
+                })
+                .collect(),
+        );
+        let out_arc = Arc::new(serde_json::json!({"iterations": iterations_val}));
         state
             .context
-            .record_step(&step.id, StepOutput::from_value(out_val.clone()));
-        state.record_output_snapshot(step.id.as_str(), &out_val);
+            .record_step(&step.id, StepOutput::from_arc(Arc::clone(&out_arc)));
+        state.record_output_snapshot(step.id.as_str(), out_arc);
         StepOutcome::Ok
     }
 
@@ -125,11 +133,13 @@ impl WorkflowExecutor {
         let any_fail = branch_results
             .iter()
             .any(|s| matches!(s, WorkflowStatus::Failed));
-        let out_val = serde_json::json!({"branch_results": branch_results.iter().map(|s| s.as_str()).collect::<Vec<_>>()});
+        let out_arc = Arc::new(
+            serde_json::json!({"branch_results": branch_results.iter().map(|s| s.as_str()).collect::<Vec<_>>()}),
+        );
         state
             .context
-            .record_step(&step.id, StepOutput::from_value(out_val.clone()));
-        state.record_output_snapshot(step.id.as_str(), &out_val);
+            .record_step(&step.id, StepOutput::from_arc(Arc::clone(&out_arc)));
+        state.record_output_snapshot(step.id.as_str(), out_arc);
         if any_cancel {
             return StepOutcome::Cancelled;
         }
@@ -202,14 +212,14 @@ impl WorkflowExecutor {
             }
         };
 
-        let out_val = serde_json::json!({
+        let out_arc = Arc::new(serde_json::json!({
             "approved": response.approved,
             "reason": response.reason,
-        });
+        }));
         state
             .context
-            .record_step(&step.id, StepOutput::from_value(out_val.clone()));
-        state.record_output_snapshot(step.id.as_str(), &out_val);
+            .record_step(&step.id, StepOutput::from_arc(Arc::clone(&out_arc)));
+        state.record_output_snapshot(step.id.as_str(), out_arc);
         if response.approved {
             StepOutcome::Ok
         } else {
@@ -242,17 +252,45 @@ impl WorkflowExecutor {
         };
         let truthy = is_truthy(&result);
         let branch = if truthy { then } else { else_steps };
-        let out_val =
-            serde_json::json!({"condition": result, "taken": if truthy {"then"} else {"else"}});
+        let out_arc = Arc::new(
+            serde_json::json!({"condition": result, "taken": if truthy {"then"} else {"else"}}),
+        );
         state
             .context
-            .record_step(&step.id, StepOutput::from_value(out_val.clone()));
-        state.record_output_snapshot(step.id.as_str(), &out_val);
+            .record_step(&step.id, StepOutput::from_arc(Arc::clone(&out_arc)));
+        state.record_output_snapshot(step.id.as_str(), out_arc);
         match Self::drive(state.clone(), branch, default_approve_timeout).await {
             WorkflowStatus::Completed => StepOutcome::Ok,
             WorkflowStatus::Cancelled => StepOutcome::Cancelled,
             WorkflowStatus::Failed => StepOutcome::Failed("branch body failed".to_string()),
             other => StepOutcome::Failed(format!("branch body reached unexpected {other}")),
+        }
+    }
+}
+
+fn collect_body_step_ids(steps: &[Step], out: &mut Vec<String>) {
+    let mut stack: Vec<&[Step]> = vec![steps];
+    while let Some(slice) = stack.pop() {
+        for s in slice {
+            out.push(s.id.0.clone());
+            match &s.kind {
+                StepKind::Foreach { steps, .. } | StepKind::Parallel { steps }
+                    if !steps.is_empty() =>
+                {
+                    stack.push(steps);
+                }
+                StepKind::Branch {
+                    then, else_steps, ..
+                } => {
+                    if !then.is_empty() {
+                        stack.push(then);
+                    }
+                    if !else_steps.is_empty() {
+                        stack.push(else_steps);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }

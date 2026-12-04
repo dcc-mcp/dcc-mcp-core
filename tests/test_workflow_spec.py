@@ -110,3 +110,33 @@ def test_workflow_status_value_is_lowercase() -> None:
     s = dcc_mcp_core.WorkflowStatus("running")
     assert s.value == "running"
     assert str(s) == "running"
+
+
+def test_nested_workflow_exceeding_max_step_depth_raises_value_error() -> None:
+    def build_yaml(depth: int) -> str:
+        lines = ["name: deep_multi_dcc", "steps:"]
+        for i in range(depth):
+            indent = "  " * (i + 1)
+            lines.append(f"{indent}- id: loop_{i}")
+            lines.append(f"{indent}  kind: foreach")
+            lines.append(f'{indent}  items: "$.inputs.items"')
+            lines.append(f"{indent}  as: item")
+            lines.append(f"{indent}  steps:")
+        leaf_indent = "  " * (depth + 1)
+        lines.append(f"{leaf_indent}- id: leaf")
+        lines.append(f"{leaf_indent}  tool: maya__export_fbx")
+        return "\n".join(lines)
+
+    # A spec just below the limit must parse AND validate cleanly. MAX_STEP_DEPTH
+    # is 32, which is deliberately below serde_yaml_ng's hardcoded recursion
+    # budget so the depth check is reachable from YAML input.
+    ok_spec = dcc_mcp_core.WorkflowSpec.from_yaml_str(build_yaml(31))
+    ok_spec.validate()
+
+    # Parsing a spec one level too deep must still succeed; only validate()
+    # may reject it. Splitting the two assertions proves the MaxDepthExceeded
+    # validation branch is exercised rather than a generic YAML parse error.
+    deep_spec = dcc_mcp_core.WorkflowSpec.from_yaml_str(build_yaml(33))
+
+    with pytest.raises(ValueError, match="nesting depth exceeds maximum"):
+        deep_spec.validate()

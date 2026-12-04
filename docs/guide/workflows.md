@@ -36,6 +36,18 @@ steps:
 See the examples in `examples/workflows/` (to be added alongside the
 executor PR) for full end-to-end demos.
 
+### Step nesting limit
+
+`WorkflowSpec::validate()` rejects step trees deeper than **32 levels**
+(`MAX_STEP_DEPTH`). Depth is counted from the top-level `steps` list: each
+nested `steps` block under a `foreach`, `parallel`, or `branch` step adds one
+level. A spec at the limit validates; one level deeper fails with
+`ValidationError::MaxDepthExceeded`. The limit is deliberately below the YAML
+parser's own recursion budget so that deeply nested YAML still parses and
+reaches this validation error rather than a generic parse error. Specs that
+previously relied on 33–64 levels of nesting must be flattened or split into
+smaller workflows.
+
 ## Step policies (issue #353)
 
 Every step may declare an optional **policy** block that controls how the

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -7,8 +8,8 @@ use dcc_mcp_actions::EventBus;
 use dcc_mcp_actions::events::EventEnvelope;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::sync::{Semaphore, mpsc};
+use tokio::task::JoinSet;
 
 const ENV_WEBHOOKS_CONFIG: &str = "DCC_MCP_WEBHOOKS_CONFIG";
 const ENV_DCC_MCP_ETC_DIR: &str = "DCC_MCP_ETC_DIR";
@@ -16,8 +17,10 @@ const ENV_WECOM_WEBHOOK_URL: &str = "DCC_MCP_WECOM_WEBHOOK_URL";
 const ENV_WECOM_EVENTS: &str = "DCC_MCP_WECOM_EVENTS";
 const ENV_WECOM_TEMPLATE: &str = "DCC_MCP_WECOM_TEMPLATE";
 const DEFAULT_QUEUE_CAPACITY: usize = 1024;
+const DEFAULT_MAX_CONCURRENT_DELIVERIES: usize = 8;
 const DEFAULT_ATTEMPTS: usize = 3;
 const DEFAULT_TIMEOUT_MS: u64 = 2_000;
+const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 2_000;
 const DEFAULT_BACKOFF_MS: &[u64] = &[200, 1_000, 5_000];
 const DELIVERY_FAILED_EVENT: &str = "webhook.delivery_failed";
 const DEFAULT_WECOM_TEMPLATE: &str = "DCC-MCP $event\nDCC: $dcc-type\nTool: $tool-slug\nURL: $url";
@@ -59,6 +62,8 @@ struct DeliveryConfig {
     timeout_ms: u64,
     #[serde(default = "default_backoff_ms_vec")]
     backoff_ms: Vec<u64>,
+    #[serde(default = "default_max_concurrency")]
+    max_concurrency: usize,
 }
 
 impl Default for DeliveryConfig {
@@ -67,6 +72,7 @@ impl Default for DeliveryConfig {
             attempts: default_attempts(),
             timeout_ms: default_timeout_ms(),
             backoff_ms: default_backoff_ms_vec(),
+            max_concurrency: default_max_concurrency(),
         }
     }
 }
@@ -76,6 +82,7 @@ struct DeliveryPolicy {
     attempts: usize,
     timeout: Duration,
     backoff: Vec<Duration>,
+    max_concurrency: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -104,14 +111,17 @@ struct FilterRule {
 
 #[derive(Clone, Debug)]
 struct DeliveryTask {
-    webhook: EventWebhook,
-    event: EventEnvelope,
+    webhook: Arc<EventWebhook>,
+    event: Arc<EventEnvelope>,
+    event_value: Option<Arc<Value>>,
 }
+
+type WebhookTarget = (Arc<EventWebhook>, mpsc::Sender<DeliveryTask>);
 
 pub(crate) struct EventWebhookRuntime {
     bus: EventBus,
     subscriptions: Vec<(String, u64)>,
-    worker: JoinHandle<()>,
+    workers: JoinSet<()>,
 }
 
 impl EventWebhookRuntime {
@@ -139,7 +149,10 @@ impl EventWebhookRuntime {
     }
 
     fn from_document(bus: EventBus, document: WebhookConfigDocument) -> Result<Self> {
-        let webhooks = resolve_webhooks(document.webhooks)?;
+        let webhooks: Vec<Arc<EventWebhook>> = resolve_webhooks(document.webhooks)?
+            .into_iter()
+            .map(Arc::new)
+            .collect();
         if webhooks.is_empty() {
             tracing::warn!(
                 env = ENV_WEBHOOKS_CONFIG,
@@ -147,23 +160,65 @@ impl EventWebhookRuntime {
             );
         }
 
-        let (tx, rx) = mpsc::channel(document.queue_capacity.max(1));
-        let mut subscriptions = Vec::new();
-        for webhook in &webhooks {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_millis(DEFAULT_CONNECT_TIMEOUT_MS))
+            .timeout(Duration::from_millis(DEFAULT_TIMEOUT_MS))
+            .build()
+            .context("failed to build webhook HTTP client")?;
+
+        let queue_capacity = document.queue_capacity.max(1);
+        let mut workers = JoinSet::new();
+        let mut senders: Vec<WebhookTarget> = Vec::with_capacity(webhooks.len());
+
+        for webhook in webhooks {
+            let (tx, rx) = mpsc::channel(queue_capacity);
+            workers.spawn(run_webhook_worker(
+                client.clone(),
+                bus.clone(),
+                Arc::clone(&webhook),
+                rx,
+            ));
+            senders.push((webhook, tx));
+        }
+
+        let mut pattern_order: Vec<String> = Vec::new();
+        let mut by_pattern: HashMap<String, Vec<WebhookTarget>> = HashMap::new();
+        for (webhook, tx) in senders {
             for event_name in &webhook.events {
-                let event_pattern = event_name.clone();
-                let sender = tx.clone();
-                let webhook = webhook.clone();
-                let subscription_id = bus.subscribe_event(event_pattern.clone(), move |event| {
-                    if event.name.starts_with("webhook.") {
-                        return;
+                if !by_pattern.contains_key(event_name) {
+                    pattern_order.push(event_name.clone());
+                }
+                by_pattern
+                    .entry(event_name.clone())
+                    .or_default()
+                    .push((Arc::clone(&webhook), tx.clone()));
+            }
+        }
+
+        let mut subscriptions = Vec::with_capacity(pattern_order.len());
+        for event_pattern in pattern_order {
+            let targets = by_pattern.remove(&event_pattern).unwrap_or_default();
+            let subscription_id = bus.subscribe_event(event_pattern.clone(), move |event| {
+                if event.name.starts_with("webhook.") {
+                    return;
+                }
+                let needs_value = targets
+                    .iter()
+                    .any(|(webhook, _)| !webhook.filters.is_empty());
+                let event_value = needs_value.then(|| Arc::new(event.to_value()));
+                let mut shared_event: Option<Arc<EventEnvelope>> = None;
+
+                for (webhook, sender) in &targets {
+                    if !webhook.matches_with_value(event_value.as_deref()) {
+                        continue;
                     }
-                    if !webhook.matches(event) {
-                        return;
-                    }
+                    let shared = shared_event
+                        .get_or_insert_with(|| Arc::new(event.clone()))
+                        .clone();
                     let task = DeliveryTask {
-                        webhook: webhook.clone(),
-                        event: event.clone(),
+                        webhook: Arc::clone(webhook),
+                        event: shared,
+                        event_value: event_value.clone(),
                     };
                     if let Err(err) = sender.try_send(task) {
                         tracing::warn!(
@@ -174,17 +229,15 @@ impl EventWebhookRuntime {
                             "event webhook delivery queue is full; dropping event"
                         );
                     }
-                });
-                subscriptions.push((event_pattern, subscription_id));
-            }
+                }
+            });
+            subscriptions.push((event_pattern, subscription_id));
         }
-        drop(tx);
 
-        let worker = tokio::spawn(run_delivery_worker(bus.clone(), rx));
         Ok(Self {
             bus,
             subscriptions,
-            worker,
+            workers,
         })
     }
 }
@@ -194,32 +247,67 @@ impl Drop for EventWebhookRuntime {
         for (event_name, subscriber_id) in self.subscriptions.drain(..) {
             let _ = self.bus.unsubscribe_event(&event_name, subscriber_id);
         }
-        self.worker.abort();
+        self.workers.abort_all();
     }
 }
 
-async fn run_delivery_worker(bus: EventBus, mut rx: mpsc::Receiver<DeliveryTask>) {
-    let client = reqwest::Client::new();
-    while let Some(task) = rx.recv().await {
-        let client = client.clone();
-        let bus = bus.clone();
-        tokio::spawn(async move {
-            deliver_with_retries(&client, &bus, task).await;
-        });
+async fn run_webhook_worker(
+    client: reqwest::Client,
+    bus: EventBus,
+    webhook: Arc<EventWebhook>,
+    mut rx: mpsc::Receiver<DeliveryTask>,
+) {
+    let semaphore = Arc::new(Semaphore::new(webhook.delivery.max_concurrency));
+    let mut in_flight: JoinSet<()> = JoinSet::new();
+
+    loop {
+        tokio::select! {
+            biased;
+            Some(_) = in_flight.join_next(), if !in_flight.is_empty() => {}
+            maybe_task = rx.recv() => {
+                let Some(task) = maybe_task else {
+                    break;
+                };
+                // Acquire permit before spawning so bounded `mpsc` backpressure engages
+                // when all `max_concurrency` slots are occupied by a slow endpoint.
+                let permit = loop {
+                    tokio::select! {
+                        biased;
+                        Some(_) = in_flight.join_next(), if !in_flight.is_empty() => {}
+                        res = semaphore.clone().acquire_owned() => {
+                            match res {
+                                Ok(p) => break p,
+                                Err(_) => return,
+                            }
+                        }
+                    }
+                };
+                let client = client.clone();
+                let bus = bus.clone();
+                in_flight.spawn(async move {
+                    let _permit = permit;
+                    deliver_with_retries(&client, &bus, task).await;
+                });
+            }
+        }
     }
+
+    while in_flight.join_next().await.is_some() {}
 }
 
 async fn deliver_with_retries(client: &reqwest::Client, bus: &EventBus, task: DeliveryTask) {
+    let body = task
+        .webhook
+        .render_payload(&task.event, task.event_value.as_deref());
     let mut last_error = String::new();
     for attempt in 1..=task.webhook.delivery.attempts {
-        let body = task.webhook.render_payload(&task.event);
         let mut request = client
             .post(&task.webhook.url)
             .timeout(task.webhook.delivery.timeout)
             .header("content-type", "application/json")
             .header("x-dcc-mcp-event-id", task.event.id.as_str())
             .header("x-dcc-mcp-event-name", task.event.name.as_str())
-            .body(body);
+            .body(body.clone());
         for (name, value) in &task.webhook.headers {
             request = request.header(name, value);
         }
@@ -265,20 +353,29 @@ async fn deliver_with_retries(client: &reqwest::Client, bus: &EventBus, task: De
 }
 
 impl EventWebhook {
-    fn matches(&self, event: &EventEnvelope) -> bool {
+    fn matches_with_value(&self, event_value: Option<&Value>) -> bool {
         if self.filters.is_empty() {
             return true;
         }
-        let event_value = event.to_value();
-        self.filters.iter().any(|rule| rule.matches(&event_value))
+        let Some(event_value) = event_value else {
+            return false;
+        };
+        self.filters.iter().any(|rule| rule.matches(event_value))
     }
 
-    fn render_payload(&self, event: &EventEnvelope) -> String {
-        let event_value = event.to_value();
+    fn render_payload(&self, event: &EventEnvelope, cached_value: Option<&Value>) -> String {
+        let owned;
+        let event_value = match cached_value {
+            Some(v) => v,
+            None => {
+                owned = event.to_value();
+                &owned
+            }
+        };
         match self.kind {
             WebhookKind::Generic => match &self.payload_template {
-                Some(template) => render_template(template, &event_value),
-                None => serde_json::to_string(&event_value).unwrap_or_else(|_| "{}".to_string()),
+                Some(template) => render_template(template, event_value),
+                None => serde_json::to_string(event_value).unwrap_or_else(|_| "{}".to_string()),
             },
             WebhookKind::WeCom => {
                 let template = self
@@ -287,7 +384,7 @@ impl EventWebhook {
                     .or(self.payload_template.as_deref())
                     .unwrap_or(DEFAULT_WECOM_TEMPLATE);
                 let content =
-                    render_dollar_template(&render_template(template, &event_value), &event_value);
+                    render_dollar_template(&render_template(template, event_value), event_value);
                 serde_json::to_string(&json!({
                     "msgtype": "markdown",
                     "markdown": {
@@ -308,6 +405,9 @@ impl DeliveryPolicy {
         if config.timeout_ms == 0 {
             bail!("delivery.timeout_ms must be at least 1");
         }
+        if config.max_concurrency == 0 {
+            bail!("delivery.max_concurrency must be at least 1");
+        }
         let backoff_ms = if config.backoff_ms.is_empty() {
             default_backoff_ms_vec()
         } else {
@@ -317,6 +417,7 @@ impl DeliveryPolicy {
             attempts: config.attempts,
             timeout: Duration::from_millis(config.timeout_ms),
             backoff: backoff_ms.into_iter().map(Duration::from_millis).collect(),
+            max_concurrency: config.max_concurrency,
         })
     }
 
@@ -697,6 +798,14 @@ fn default_backoff_ms_vec() -> Vec<u64> {
     DEFAULT_BACKOFF_MS.to_vec()
 }
 
+fn default_max_concurrency() -> usize {
+    DEFAULT_MAX_CONCURRENT_DELIVERIES
+}
+
+#[cfg(test)]
+#[path = "event_webhooks_tests.rs"]
+mod extra_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,7 +921,7 @@ mod tests {
             }),
         );
 
-        let payload: Value = serde_json::from_str(&webhook.render_payload(&event)).unwrap();
+        let payload: Value = serde_json::from_str(&webhook.render_payload(&event, None)).unwrap();
 
         assert_eq!(payload["msgtype"], "markdown");
         assert_eq!(
@@ -1001,6 +1110,7 @@ webhooks:
                     attempts: 1,
                     timeout_ms: 1_000,
                     backoff_ms: vec![1],
+                    max_concurrency: DEFAULT_MAX_CONCURRENT_DELIVERIES,
                 },
                 filters: vec![HashMap::from([(
                     "source.dcc_type".to_string(),
@@ -1061,6 +1171,7 @@ webhooks:
                     attempts: 1,
                     timeout_ms: 1_000,
                     backoff_ms: vec![1],
+                    max_concurrency: DEFAULT_MAX_CONCURRENT_DELIVERIES,
                 },
                 filters: Vec::new(),
                 payload_template: None,

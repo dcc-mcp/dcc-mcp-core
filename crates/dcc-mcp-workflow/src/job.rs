@@ -77,20 +77,31 @@ impl WorkflowJob {
 }
 
 fn count_steps(spec: &WorkflowSpec) -> u32 {
-    fn count(steps: &[crate::spec::Step]) -> u32 {
-        steps
-            .iter()
-            .map(|s| {
-                1 + match &s.kind {
-                    crate::spec::StepKind::Foreach { steps, .. }
-                    | crate::spec::StepKind::Parallel { steps } => count(steps),
-                    crate::spec::StepKind::Branch {
-                        then, else_steps, ..
-                    } => count(then) + count(else_steps),
-                    _ => 0,
+    let mut total: u32 = 0;
+    let mut stack: Vec<&[crate::spec::Step]> = vec![&spec.steps];
+    while let Some(slice) = stack.pop() {
+        for s in slice {
+            total = total.saturating_add(1);
+            match &s.kind {
+                crate::spec::StepKind::Foreach { steps, .. }
+                | crate::spec::StepKind::Parallel { steps }
+                    if !steps.is_empty() =>
+                {
+                    stack.push(steps);
                 }
-            })
-            .sum()
+                crate::spec::StepKind::Branch {
+                    then, else_steps, ..
+                } => {
+                    if !then.is_empty() {
+                        stack.push(then);
+                    }
+                    if !else_steps.is_empty() {
+                        stack.push(else_steps);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
-    count(&spec.steps)
+    total
 }

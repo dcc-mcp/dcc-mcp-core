@@ -80,10 +80,10 @@ impl WorkflowExecutor {
 
         // Persist initial row.
         #[cfg(feature = "job-persist-sqlite")]
-        if let Some(storage) = &state.storage {
-            if let Err(e) = storage.insert_workflow(workflow_id, root_job_id, &spec, &inputs) {
-                warn!(error = %e, "workflow storage insert failed");
-            }
+        if let Some(storage) = &state.storage
+            && let Err(e) = storage.insert_workflow(workflow_id, root_job_id, &spec, &inputs)
+        {
+            warn!(error = %e, "workflow storage insert failed");
         }
 
         // Initial pending emit.
@@ -226,16 +226,12 @@ impl WorkflowExecutor {
                     );
                     #[cfg(feature = "job-persist-sqlite")]
                     if let Some(ref s) = state.storage {
-                        let out = state
-                            .context
-                            .step(step_id.as_str())
-                            .map(|o| o.output)
-                            .unwrap_or(Value::Null);
+                        let out = state.context.step(step_id.as_str()).map(|o| o.output);
                         let _ = s.upsert_step(
                             state.workflow_id,
                             step_id.as_str(),
                             "completed",
-                            Some(&out),
+                            Some(out.as_deref().unwrap_or(&Value::Null)),
                             None,
                         );
                     }

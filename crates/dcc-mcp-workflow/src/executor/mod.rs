@@ -102,7 +102,7 @@ pub struct RunState {
     completed: Arc<parking_lot::Mutex<u32>>,
     /// Snapshot accumulator so the executor can expose `step_outputs` to
     /// the outer MCP tool at any time.
-    outputs_snapshot: Arc<parking_lot::RwLock<HashMap<String, Value>>>,
+    outputs_snapshot: Arc<parking_lot::RwLock<HashMap<String, Arc<Value>>>>,
     /// Step ids whose cached output is already in `context` and which
     /// the executor must skip (issue #565). Empty for fresh runs.
     preloaded_steps: Arc<std::collections::HashSet<String>>,
@@ -139,10 +139,10 @@ impl RunState {
         self.target_dcc.as_deref()
     }
 
-    fn record_output_snapshot(&self, step_id: &str, output: &Value) {
+    fn record_output_snapshot(&self, step_id: &str, output: Arc<Value>) {
         self.outputs_snapshot
             .write()
-            .insert(step_id.to_string(), output.clone());
+            .insert(step_id.to_string(), output);
     }
 
     /// Snapshot of every step's output for persistence. Clones the inner
@@ -150,9 +150,9 @@ impl RunState {
     #[allow(dead_code)]
     fn outputs_json(&self) -> Value {
         let map = self.outputs_snapshot.read().clone();
-        let mut out = serde_json::Map::new();
+        let mut out = serde_json::Map::with_capacity(map.len());
         for (k, v) in map {
-            out.insert(k, v);
+            out.insert(k, v.as_ref().clone());
         }
         Value::Object(out)
     }

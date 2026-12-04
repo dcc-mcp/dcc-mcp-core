@@ -9,6 +9,20 @@ use uuid::Uuid;
 use crate::error::{ValidationError, WorkflowError};
 use crate::policy::{RawStepPolicy, StepPolicy};
 
+/// Maximum step nesting depth permitted in a [`WorkflowSpec`].
+///
+/// This must stay below the YAML parser's own recursion budget: `serde_yaml_ng`
+/// (used by [`WorkflowSpec::from_yaml`]) hardcodes a 128-level limit and each
+/// `foreach` level consumes two of those levels, so a depth of 32 leaves ample
+/// headroom for the parser to succeed and for this validation to be the one
+/// that rejects overly deep specs (rather than a generic parse error).
+///
+/// This is a public contract change: step trees with 33–64 nesting levels that
+/// were previously accepted are now rejected with
+/// [`ValidationError::MaxDepthExceeded`]. Such specs must be flattened or split
+/// into smaller workflows. See `docs/guide/workflows.md`.
+pub const MAX_STEP_DEPTH: usize = 32;
+
 // ── Newtype ids ──────────────────────────────────────────────────────────
 
 /// Unique identifier for a [`WorkflowSpec`] instance (runtime job).
@@ -443,39 +457,62 @@ impl WorkflowSpec {
                 }
             }
         }
-        collect_step_ids(&self.steps, &mut known);
+        collect_step_ids(&self.steps, &mut known)?;
 
         let mut seen = HashSet::new();
         for step in &self.steps {
-            validate_step(step, &mut seen, &known)?;
+            validate_step(step, &mut seen, &known, 0)?;
         }
         Ok(())
     }
 }
 
-fn collect_step_ids(steps: &[Step], out: &mut HashSet<String>) {
-    for s in steps {
-        out.insert(s.id.0.clone());
-        match &s.kind {
-            StepKind::Foreach { steps, .. } | StepKind::Parallel { steps } => {
-                collect_step_ids(steps, out);
+fn collect_step_ids(steps: &[Step], out: &mut HashSet<String>) -> Result<(), ValidationError> {
+    let mut stack: Vec<(&[Step], usize)> = vec![(steps, 0)];
+    while let Some((slice, depth)) = stack.pop() {
+        for s in slice {
+            if depth >= MAX_STEP_DEPTH {
+                return Err(ValidationError::MaxDepthExceeded {
+                    step_id: s.id.0.clone(),
+                    max_depth: MAX_STEP_DEPTH,
+                });
             }
-            StepKind::Branch {
-                then, else_steps, ..
-            } => {
-                collect_step_ids(then, out);
-                collect_step_ids(else_steps, out);
+            out.insert(s.id.0.clone());
+            match &s.kind {
+                StepKind::Foreach { steps, .. } | StepKind::Parallel { steps }
+                    if !steps.is_empty() =>
+                {
+                    stack.push((steps, depth + 1));
+                }
+                StepKind::Branch {
+                    then, else_steps, ..
+                } => {
+                    if !else_steps.is_empty() {
+                        stack.push((else_steps, depth + 1));
+                    }
+                    if !then.is_empty() {
+                        stack.push((then, depth + 1));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
+    Ok(())
 }
 
 fn validate_step(
     step: &Step,
     seen: &mut HashSet<String>,
     known_idents: &HashSet<String>,
+    depth: usize,
 ) -> Result<(), ValidationError> {
+    if depth >= MAX_STEP_DEPTH {
+        return Err(ValidationError::MaxDepthExceeded {
+            step_id: step.id.0.clone(),
+            max_depth: MAX_STEP_DEPTH,
+        });
+    }
     if step.id.0.is_empty() {
         return Err(ValidationError::EmptyStepId);
     }
@@ -502,12 +539,12 @@ fn validate_step(
         StepKind::Foreach { items, steps, .. } => {
             validate_jsonpath(&step.id.0, items)?;
             for child in steps {
-                validate_step(child, seen, known_idents)?;
+                validate_step(child, seen, known_idents, depth + 1)?;
             }
         }
         StepKind::Parallel { steps } => {
             for child in steps {
-                validate_step(child, seen, known_idents)?;
+                validate_step(child, seen, known_idents, depth + 1)?;
             }
         }
         StepKind::Branch {
@@ -517,10 +554,10 @@ fn validate_step(
         } => {
             validate_jsonpath(&step.id.0, on)?;
             for child in then {
-                validate_step(child, seen, known_idents)?;
+                validate_step(child, seen, known_idents, depth + 1)?;
             }
             for child in else_steps {
-                validate_step(child, seen, known_idents)?;
+                validate_step(child, seen, known_idents, depth + 1)?;
             }
         }
         StepKind::Approve { .. } => {}

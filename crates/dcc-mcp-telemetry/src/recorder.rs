@@ -6,10 +6,11 @@
 //! durations so callers can query aggregated statistics without going through
 //! an OTLP backend.
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dashmap::DashMap;
 use parking_lot::Mutex;
 
 use opentelemetry::metrics::{Counter, Histogram};
@@ -25,7 +26,7 @@ use crate::types::{ToolMetrics, span_keys};
 /// action so we can compute approximate P95/P99 without a full histogram.
 #[derive(Debug, Default)]
 struct DurationStore {
-    samples: Vec<f64>, // milliseconds
+    samples: VecDeque<f64>, // milliseconds
 }
 
 impl DurationStore {
@@ -33,11 +34,12 @@ impl DurationStore {
 
     fn push(&mut self, ms: f64) {
         if self.samples.len() >= Self::MAX_SAMPLES {
-            self.samples.remove(0);
+            self.samples.pop_front();
         }
-        self.samples.push(ms);
+        self.samples.push_back(ms);
     }
 
+    #[cfg(test)]
     fn avg(&self) -> f64 {
         if self.samples.is_empty() {
             return 0.0;
@@ -45,25 +47,64 @@ impl DurationStore {
         self.samples.iter().sum::<f64>() / self.samples.len() as f64
     }
 
+    #[cfg(test)]
     fn percentile(&self, pct: f64) -> f64 {
         if self.samples.is_empty() {
             return 0.0;
         }
-        let mut sorted = self.samples.clone();
+        let mut sorted: Vec<f64> = self.samples.iter().copied().collect();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let idx = ((pct / 100.0) * sorted.len() as f64).ceil() as usize;
         sorted[idx.min(sorted.len()).saturating_sub(1)]
+    }
+
+    fn avg_and_p95_p99(&self) -> (f64, f64, f64) {
+        if self.samples.is_empty() {
+            return (0.0, 0.0, 0.0);
+        }
+        let len = self.samples.len();
+        let sum: f64 = self.samples.iter().sum();
+        let avg = sum / len as f64;
+        let mut sorted: Vec<f64> = self.samples.iter().copied().collect();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p95_idx = ((95.0 / 100.0) * len as f64).ceil() as usize;
+        let p99_idx = ((99.0 / 100.0) * len as f64).ceil() as usize;
+        let p95 = sorted[p95_idx.min(len).saturating_sub(1)];
+        let p99 = sorted[p99_idx.min(len).saturating_sub(1)];
+        (avg, p95, p99)
     }
 }
 
 // ── Per-Action state ──────────────────────────────────────────────────────────
 
+/// The three counters are kept under a single lock so readers observe a
+/// mutually consistent snapshot: `invocation_count == success + failure` always
+/// holds, which is what `ToolMetrics::success_rate` and the Prometheus
+/// reconciliation rely on.
+#[derive(Debug, Default, Clone, Copy)]
+struct Counts {
+    invocation: u64,
+    success: u64,
+    failure: u64,
+}
+
 #[derive(Debug, Default)]
 struct ActionState {
-    invocation_count: u64,
-    success_count: u64,
-    failure_count: u64,
-    durations: DurationStore,
+    counts: Mutex<Counts>,
+    durations: Mutex<DurationStore>,
+}
+
+/// Lightweight per-action invocation counters without duration percentiles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionCounts {
+    /// Action name.
+    pub action_name: String,
+    /// Total number of invocations started.
+    pub invocation_count: u64,
+    /// Number of successful completions.
+    pub success_count: u64,
+    /// Number of failed or dropped completions.
+    pub failure_count: u64,
 }
 
 // ── ToolRecorder ────────────────────────────────────────────────────────────
@@ -89,8 +130,8 @@ pub struct ToolRecorder {
     failure_counter: Counter<u64>,
     /// OpenTelemetry histogram for action execution duration.
     duration_histogram: Histogram<f64>,
-    /// In-memory per-action state for summary queries.
-    state: Arc<Mutex<HashMap<String, ActionState>>>,
+    /// Sharded per-action state for summary queries.
+    state: Arc<DashMap<String, Arc<ActionState>>>,
 }
 
 impl ToolRecorder {
@@ -115,8 +156,19 @@ impl ToolRecorder {
                 .with_description("Action execution duration in milliseconds")
                 .with_unit("ms")
                 .build(),
-            state: Arc::new(Mutex::new(HashMap::new())),
+            state: Arc::new(DashMap::new()),
         }
+    }
+
+    fn get_or_insert_action(&self, action_name: &str) -> Arc<ActionState> {
+        if let Some(entry) = self.state.get(action_name) {
+            return Arc::clone(entry.value());
+        }
+        let entry = self
+            .state
+            .entry(action_name.to_string())
+            .or_insert_with(|| Arc::new(ActionState::default()));
+        Arc::clone(entry.value())
     }
 
     /// Begin timing an action execution.
@@ -131,11 +183,8 @@ impl ToolRecorder {
         ];
         self.invocation_counter.add(1, &attrs);
 
-        {
-            let mut state = self.state.lock();
-            let entry = state.entry(action_name.to_string()).or_default();
-            entry.invocation_count += 1;
-        }
+        let action_state = self.get_or_insert_action(action_name);
+        action_state.counts.lock().invocation += 1;
 
         RecordingGuard {
             action_name: action_name.to_string(),
@@ -171,45 +220,78 @@ impl ToolRecorder {
             self.failure_counter.add(1, &attrs);
         }
 
-        let mut state = self.state.lock();
-        let entry = state.entry(action_name.to_string()).or_default();
-        if success {
-            entry.success_count += 1;
-        } else {
-            entry.failure_count += 1;
+        let action_state = self.get_or_insert_action(action_name);
+        {
+            let mut counts = action_state.counts.lock();
+            if success {
+                counts.success += 1;
+            } else {
+                counts.failure += 1;
+            }
         }
-        entry.durations.push(ms);
+        action_state.durations.lock().push(ms);
     }
 
     /// Get aggregated metrics for a specific action.
     ///
     /// Returns `None` if no invocations have been recorded for that action.
     pub fn metrics(&self, action_name: &str) -> Option<ToolMetrics> {
-        let state = self.state.lock();
-        state.get(action_name).map(|s| ToolMetrics {
+        let action_state = self.state.get(action_name).map(|e| Arc::clone(e.value()))?;
+        let counts = *action_state.counts.lock();
+        let (avg_duration_ms, p95_duration_ms, p99_duration_ms) =
+            action_state.durations.lock().avg_and_p95_p99();
+        Some(ToolMetrics {
             action_name: action_name.to_string(),
-            invocation_count: s.invocation_count,
-            success_count: s.success_count,
-            failure_count: s.failure_count,
-            avg_duration_ms: s.durations.avg(),
-            p95_duration_ms: s.durations.percentile(95.0),
-            p99_duration_ms: s.durations.percentile(99.0),
+            invocation_count: counts.invocation,
+            success_count: counts.success,
+            failure_count: counts.failure,
+            avg_duration_ms,
+            p95_duration_ms,
+            p99_duration_ms,
         })
     }
 
     /// Get aggregated metrics for all recorded actions.
     pub fn all_metrics(&self) -> Vec<ToolMetrics> {
-        let state = self.state.lock();
-        state
+        let snapshot: Vec<(String, Arc<ActionState>)> = self
+            .state
             .iter()
-            .map(|(name, s)| ToolMetrics {
-                action_name: name.clone(),
-                invocation_count: s.invocation_count,
-                success_count: s.success_count,
-                failure_count: s.failure_count,
-                avg_duration_ms: s.durations.avg(),
-                p95_duration_ms: s.durations.percentile(95.0),
-                p99_duration_ms: s.durations.percentile(99.0),
+            .map(|e| (e.key().clone(), Arc::clone(e.value())))
+            .collect();
+        snapshot
+            .into_iter()
+            .map(|(name, action_state)| {
+                let counts = *action_state.counts.lock();
+                let (avg_duration_ms, p95_duration_ms, p99_duration_ms) =
+                    action_state.durations.lock().avg_and_p95_p99();
+                ToolMetrics {
+                    action_name: name,
+                    invocation_count: counts.invocation,
+                    success_count: counts.success,
+                    failure_count: counts.failure,
+                    avg_duration_ms,
+                    p95_duration_ms,
+                    p99_duration_ms,
+                }
+            })
+            .collect()
+    }
+
+    /// Return a consistent snapshot of invocation/success/failure counts
+    /// without sorting durations. The three values come from one lock so
+    /// `invocation == success + failure` holds for every returned entry.
+    pub fn action_counts(&self) -> Vec<ActionCounts> {
+        self.state
+            .iter()
+            .map(|e| {
+                let s = e.value();
+                let counts = *s.counts.lock();
+                ActionCounts {
+                    action_name: e.key().clone(),
+                    invocation_count: counts.invocation,
+                    success_count: counts.success,
+                    failure_count: counts.failure,
+                }
             })
             .collect()
     }
@@ -218,7 +300,7 @@ impl ToolRecorder {
     ///
     /// The projection materialises [`ToolMetrics::success_rate`] as a field so
     /// downstream trend tooling does not have to recompute it. Stage order
-    /// follows the in-memory hash map and is therefore unspecified; sort the
+    /// follows the in-memory map and is therefore unspecified; sort the
     /// result when output stability matters.
     pub fn report(&self) -> BenchReport {
         BenchReport::from_metrics(self.all_metrics().iter())
@@ -226,8 +308,7 @@ impl ToolRecorder {
 
     /// Reset all in-memory statistics (does not affect OpenTelemetry counters).
     pub fn reset(&self) {
-        let mut state = self.state.lock();
-        state.clear();
+        self.state.clear();
     }
 }
 
@@ -413,6 +494,43 @@ mod tests {
             recorder.start("act", "maya").finish(true);
             recorder.reset();
             assert!(recorder.metrics("act").is_none());
+        }
+
+        #[test]
+        fn duration_store_vecdeque_wraparound_and_single_sort() {
+            let mut store = DurationStore::default();
+            for i in 1..=2500 {
+                store.push(i as f64);
+            }
+            assert_eq!(store.samples.len(), DurationStore::MAX_SAMPLES);
+            // Oldest 1476 samples evicted; remaining window is 1477..=2500.
+            assert!((store.samples[0] - 1477.0).abs() < f64::EPSILON);
+            let (avg, p95, p99) = store.avg_and_p95_p99();
+            assert!((avg - store.avg()).abs() < 1e-9);
+            assert!((p95 - store.percentile(95.0)).abs() < 1e-9);
+            assert!((p99 - store.percentile(99.0)).abs() < 1e-9);
+            assert!(p95 <= p99);
+        }
+
+        #[test]
+        fn action_counts_tracks_multi_dcc_actions_without_sorting() {
+            let recorder = make_recorder();
+            recorder.start("maya__create_sphere", "maya").finish(true);
+            recorder.start("blender__render", "blender").finish(true);
+            recorder.start("blender__render", "blender").finish(false);
+            recorder.start("unreal__cook", "unreal").finish(true);
+
+            let counts = recorder.action_counts();
+            assert_eq!(counts.len(), 3);
+            let by_name: std::collections::HashMap<_, _> = counts
+                .into_iter()
+                .map(|c| (c.action_name.clone(), c))
+                .collect();
+            assert_eq!(by_name["maya__create_sphere"].success_count, 1);
+            assert_eq!(by_name["blender__render"].invocation_count, 2);
+            assert_eq!(by_name["blender__render"].success_count, 1);
+            assert_eq!(by_name["blender__render"].failure_count, 1);
+            assert_eq!(by_name["unreal__cook"].success_count, 1);
         }
     }
 }

@@ -1067,3 +1067,138 @@ mod resume_tests {
         );
     }
 }
+
+#[tokio::test]
+async fn foreach_snapshots_only_body_steps_excluding_prior_steps() {
+    let mock = Arc::new(MockToolCaller::new());
+    mock.add("maya__export_scene", |_| Ok(json!({"scene": "base.ma"})));
+    mock.add("blender__import_fbx", |args| {
+        Ok(json!({"imported": args["file"]}))
+    });
+    let seen_iterations = Arc::new(parking_lot::Mutex::new(Value::Null));
+    let seen_c = Arc::clone(&seen_iterations);
+    mock.add("unreal__publish", move |args| {
+        *seen_c.lock() = args["iters"].clone();
+        Ok(json!({"published": true}))
+    });
+
+    let exe = WorkflowExecutor::builder().tool_caller(mock).build();
+    let spec = spec_with_steps(vec![
+        tool_step("prior_export", "maya__export_scene", Value::Null),
+        Step {
+            id: StepId("loop".into()),
+            kind: StepKind::Foreach {
+                items: "$.inputs.shots".to_string(),
+                r#as: "shot".to_string(),
+                steps: vec![tool_step(
+                    "import",
+                    "blender__import_fbx",
+                    json!({"file": "{{shot}}"}),
+                )],
+            },
+            policy: PolicyStepPolicy::default(),
+        },
+        tool_step(
+            "publish",
+            "unreal__publish",
+            json!({"iters": "{{steps.loop.output.iterations}}"}),
+        ),
+    ]);
+
+    let h = exe
+        .run(spec, json!({"shots": ["shot_01.ma", "shot_02.ma"]}), None)
+        .unwrap();
+    assert_eq!(h.wait().await, WorkflowStatus::Completed);
+
+    let iters = seen_iterations.lock().clone();
+    let arr = iters.as_array().expect("iterations must be an array");
+    assert_eq!(arr.len(), 2);
+    for (idx, expected) in ["shot_01.ma", "shot_02.ma"].iter().enumerate() {
+        let obj = arr[idx]
+            .as_object()
+            .expect("iteration snapshot must be object");
+        assert!(obj.contains_key("import"));
+        assert!(
+            !obj.contains_key("prior_export"),
+            "prior step must not leak into foreach iteration snapshot: {obj:?}"
+        );
+        assert_eq!(obj["import"]["imported"], json!(expected));
+    }
+}
+
+#[tokio::test]
+async fn nested_foreach_snapshots_scoped_correctly_across_dccs() {
+    let mock = Arc::new(MockToolCaller::new());
+    mock.add("maya__setup", |_| Ok(json!({"rig": "biped"})));
+    mock.add("unreal__cook_lod", |args| {
+        Ok(json!({"asset": args["asset"], "lod": args["lod"]}))
+    });
+    let captured = Arc::new(parking_lot::Mutex::new(Value::Null));
+    let cap_c = Arc::clone(&captured);
+    mock.add("unreal__report", move |args| {
+        *cap_c.lock() = args["outer"].clone();
+        Ok(json!({"ok": true}))
+    });
+
+    let exe = WorkflowExecutor::builder().tool_caller(mock).build();
+    let inner_loop = Step {
+        id: StepId("inner_loop".into()),
+        kind: StepKind::Foreach {
+            items: "$.inputs.lods".to_string(),
+            r#as: "lod".to_string(),
+            steps: vec![tool_step(
+                "cook",
+                "unreal__cook_lod",
+                json!({"asset": "{{asset}}", "lod": "{{lod}}"}),
+            )],
+        },
+        policy: PolicyStepPolicy::default(),
+    };
+    let outer_loop = Step {
+        id: StepId("outer_loop".into()),
+        kind: StepKind::Foreach {
+            items: "$.inputs.assets".to_string(),
+            r#as: "asset".to_string(),
+            steps: vec![inner_loop],
+        },
+        policy: PolicyStepPolicy::default(),
+    };
+    let spec = spec_with_steps(vec![
+        tool_step("maya_init", "maya__setup", Value::Null),
+        outer_loop,
+        tool_step(
+            "summarize",
+            "unreal__report",
+            json!({"outer": "{{steps.outer_loop.output.iterations}}"}),
+        ),
+    ]);
+
+    let h = exe
+        .run(
+            spec,
+            json!({
+                "assets": ["hero", "prop", "env"],
+                "lods": [0, 1, 2],
+            }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(h.wait().await, WorkflowStatus::Completed);
+
+    let outer = captured.lock().clone();
+    let outer_arr = outer.as_array().unwrap();
+    assert_eq!(outer_arr.len(), 3);
+    for (i, asset) in ["hero", "prop", "env"].iter().enumerate() {
+        let snap = outer_arr[i].as_object().unwrap();
+        assert!(!snap.contains_key("maya_init"));
+        assert!(snap.contains_key("inner_loop"));
+        let inner_iters = snap["inner_loop"]["iterations"].as_array().unwrap();
+        assert_eq!(inner_iters.len(), 3);
+        for (lod, inner_iter) in inner_iters.iter().enumerate() {
+            let inner_snap = inner_iter.as_object().unwrap();
+            assert!(!inner_snap.contains_key("maya_init"));
+            assert_eq!(inner_snap["cook"]["asset"], json!(asset));
+            assert_eq!(inner_snap["cook"]["lod"], json!(lod));
+        }
+    }
+}
