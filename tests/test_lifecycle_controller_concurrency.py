@@ -383,9 +383,11 @@ def test_obsolete_start_does_not_shutdown_newer_handle() -> None:
     # a one-shot generation bump right after A commits its handle but before
     # it re-acquires the lock for the supersession check. The bump models a
     # concurrent stop() (which invalidates A) + start() C (which installs C).
-    # Patch the static supersession check to flip the owner handle to C
-    # exactly once, on the first post-commit evaluation (3rd call overall).
-    original_sup = LifecycleController._start_superseded
+    # Shadow the supersession check on this instance only, so no class-level
+    # descriptor is ever mutated (the suite runs many start() tests in one
+    # xdist worker; a class-level patch would poison later tests).
+    original_sup = LifecycleController.__dict__["_start_superseded"].__func__
+    descriptor_before = LifecycleController.__dict__["_start_superseded"]
     checks = {"n": 0}
 
     def _interleaved_sup(owner_arg, generation):
@@ -398,11 +400,8 @@ def test_obsolete_start_does_not_shutdown_newer_handle() -> None:
             return True
         return original_sup(owner_arg, generation)
 
-    LifecycleController._start_superseded = staticmethod(_interleaved_sup)
-    try:
-        result = ctrl.start(install_atexit_hook=False)
-    finally:
-        LifecycleController._start_superseded = original_sup
+    ctrl._start_superseded = staticmethod(_interleaved_sup)
+    result = ctrl.start(install_atexit_hook=False)
 
     # A saw itself superseded -> returned None. Critically, the newer
     # handle C is neither shut down nor cleared by the obsolete start A.
@@ -410,3 +409,9 @@ def test_obsolete_start_does_not_shutdown_newer_handle() -> None:
     assert owner._handle is handle_c
     assert "C" not in shutdown_targets
     handle_c.shutdown.assert_not_called()
+
+    # Class-level descriptor is untouched; a fresh instance calls the
+    # original staticmethod with the normal (owner, generation) signature.
+    assert LifecycleController.__dict__["_start_superseded"] is descriptor_before
+    fresh = LifecycleController(_make_fake_owner("houdini", gateway_port=0))
+    assert fresh._start_superseded(fresh._owner, 0) is False
