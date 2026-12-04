@@ -239,14 +239,22 @@ class LifecycleController:
             finally:
                 self._run_quit_hooks()
         finally:
-            host_error_capture = getattr(owner, "_host_error_capture", None)
-            if host_error_capture is not None:
-                with contextlib.suppress(Exception):
-                    host_error_capture.close()
-            # Teardown is complete (or failed). Either way the guard must be
-            # released so a subsequent start() can run; _stopping + the bumped
-            # generation keep the fail-closed semantics during teardown.
-            _set_stop_in_progress(owner, False)
+            # Even if an auxiliary cleanup raises, the guard must be released
+            # or every later start() is blocked forever. Use a nested finally
+            # so the release cannot be skipped by whatever happens above.
+            try:
+                host_error_capture = getattr(owner, "_host_error_capture", None)
+                if host_error_capture is not None:
+                    # Auxiliary cleanup must never mask the primary teardown
+                    # outcome — align with the startup path which suppresses
+                    # BaseException (SystemExit/KeyboardInterrupt included).
+                    with contextlib.suppress(BaseException):
+                        host_error_capture.close()
+            finally:
+                # Teardown is complete (or failed). Either way the guard must
+                # be released so a subsequent start() can run; _stopping + the
+                # bumped generation keep fail-closed semantics during teardown.
+                _set_stop_in_progress(owner, False)
 
     # -- gateway runtime metadata ---------------------------------------------
 

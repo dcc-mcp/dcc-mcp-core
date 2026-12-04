@@ -322,3 +322,32 @@ def test_stop_releases_guard_when_admission_close_raises() -> None:
     handle = ctrl.start(install_atexit_hook=False)
     assert handle is not None
     ctrl.stop()
+
+
+def test_stop_releases_guard_when_capture_close_raises_baseexception() -> None:
+    """A BaseException (SystemExit/KeyboardInterrupt) from the auxiliary
+    host_error_capture.close() must not escape before the stop-in-progress
+    guard is released; otherwise start() is blocked forever. The stop path
+    aligns with the startup cleanup which suppresses BaseException.
+    """
+    owner = _make_fake_owner("maya", gateway_port=0)
+    owner._server = SimpleNamespace(start=lambda: MagicMock())
+
+    def _close_raises():
+        raise SystemExit("capture close boom")
+
+    owner._host_error_capture = SimpleNamespace(close=_close_raises)
+    ctrl = LifecycleController(owner)
+
+    # Auxiliary cleanup swallows the BaseException; stop() completes.
+    ctrl.stop()
+
+    from dcc_mcp_core._server.runtime import _is_stop_in_progress
+
+    assert _is_stop_in_progress(owner) is False
+
+    # Clear the poison so a fresh start can proceed.
+    owner._host_error_capture = None
+    handle = ctrl.start(install_atexit_hook=False)
+    assert handle is not None
+    ctrl.stop()
