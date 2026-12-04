@@ -21,6 +21,7 @@ tracing = { workspace = true }
 parking_lot = { workspace = true }
 dashmap = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { workspace = true }
 # /tunnels admin endpoint + WebSocket frontend transport. http1-only mirrors
 # `dcc-mcp-http`'s feature set so the relay does not pull in `h2`.

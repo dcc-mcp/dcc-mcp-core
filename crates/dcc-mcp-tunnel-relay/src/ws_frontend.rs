@@ -52,6 +52,8 @@ use crate::registry::TunnelRegistry;
 
 const HTTP_PROXY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HTTP_RESPONSE_HEADER_BYTES: usize = 64 * 1024;
+const MAX_HTTP_PROXY_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+const READ_CHUNK: usize = 32 * 1024;
 
 /// Build the WebSocket frontend router. Exposed for tests so they can
 /// run it inside an in-process `axum::serve` without binding a real port.
@@ -82,7 +84,7 @@ async fn proxy_http(
     headers: HeaderMap,
     Path((tunnel_id, _path)): Path<(String, String)>,
     State(reg): State<Arc<TunnelRegistry>>,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let Some(entry) = reg.get(&tunnel_id) else {
         warn!(%tunnel_id, "http frontend selected unknown tunnel");
@@ -91,6 +93,14 @@ async fn proxy_http(
     let handle = Arc::clone(&entry.handle);
     drop(entry);
 
+    let body = match axum::body::to_bytes(body, MAX_HTTP_PROXY_REQUEST_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            warn!(%tunnel_id, error = %e, "http tunnel proxy request body rejected");
+            return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response();
+        }
+    };
+
     match proxy_http_once(handle, tunnel_id.clone(), method, uri, headers, body).await {
         Ok(response) => response,
         Err((status, message)) => {
@@ -98,6 +108,61 @@ async fn proxy_http(
             (status, message).into_response()
         }
     }
+}
+
+struct SessionGuard {
+    handle: Arc<crate::TunnelHandle>,
+    session_id: SessionId,
+    armed: bool,
+}
+
+impl SessionGuard {
+    fn new(handle: Arc<crate::TunnelHandle>, session_id: SessionId) -> Self {
+        Self {
+            handle,
+            session_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.handle.try_send(Frame::CloseSession {
+                session_id: self.session_id,
+                reason: CloseReason::ClientGone,
+            });
+            self.handle.close_session(self.session_id);
+        }
+    }
+}
+
+async fn send_chunked_data(
+    handle: &crate::TunnelHandle,
+    session_id: SessionId,
+    bytes: &[u8],
+) -> Result<(), (StatusCode, String)> {
+    for chunk in bytes.chunks(READ_CHUNK) {
+        if handle
+            .send(Frame::Data {
+                session_id,
+                payload: chunk.to_vec(),
+            })
+            .await
+            .is_err()
+        {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "tunnel agent disconnected while sending request".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn proxy_http_once(
@@ -109,6 +174,7 @@ async fn proxy_http_once(
     body: Bytes,
 ) -> Result<Response, (StatusCode, String)> {
     let (session_id, mut inbox_rx) = handle.open_session(SESSION_INBOX_QUEUE);
+    let session_guard = SessionGuard::new(Arc::clone(&handle), session_id);
     debug!(%tunnel_id, session_id, "http frontend session opened");
 
     if handle
@@ -119,28 +185,15 @@ async fn proxy_http_once(
         .await
         .is_err()
     {
-        handle.close_session(session_id);
         return Err((
             StatusCode::BAD_GATEWAY,
             "tunnel agent disconnected".to_string(),
         ));
     }
 
-    let request_bytes = build_http_request(&tunnel_id, &method, &uri, &headers, &body)?;
-    if handle
-        .send(Frame::Data {
-            session_id,
-            payload: request_bytes,
-        })
-        .await
-        .is_err()
-    {
-        handle.close_session(session_id);
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            "tunnel agent disconnected while sending request".to_string(),
-        ));
-    }
+    let head_bytes = build_http_request_head(&tunnel_id, &method, &uri, &headers, body.len())?;
+    send_chunked_data(&handle, session_id, &head_bytes).await?;
+    send_chunked_data(&handle, session_id, &body).await?;
 
     // Half-close the request side after the complete HTTP request is queued.
     // The agent forwards this as a TCP write-half shutdown to the local MCP
@@ -159,6 +212,7 @@ async fn proxy_http_once(
         handle,
         session_id,
     };
+    session_guard.disarm();
 
     let mut builder = Response::builder().status(head.status);
     for (name, value) in head.headers {
@@ -289,22 +343,22 @@ fn parse_http_response_head(
     })
 }
 
-fn build_http_request(
+fn build_http_request_head(
     tunnel_id: &str,
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
-    body: &Bytes,
+    body_len: usize,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let path = upstream_path_from_uri(tunnel_id, uri);
-    let mut out = Vec::with_capacity(256 + body.len());
+    let mut out = Vec::with_capacity(256);
     out.extend_from_slice(method.as_str().as_bytes());
     out.extend_from_slice(b" ");
     out.extend_from_slice(path.as_bytes());
     out.extend_from_slice(b" HTTP/1.1\r\n");
     out.extend_from_slice(b"Host: dcc-mcp-tunnel-backend\r\n");
     out.extend_from_slice(b"Connection: close\r\n");
-    out.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
+    out.extend_from_slice(format!("Content-Length: {body_len}\r\n").as_bytes());
 
     for (name, value) in headers {
         let lower = name.as_str().to_ascii_lowercase();
@@ -323,7 +377,6 @@ fn build_http_request(
         out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(body);
     Ok(out)
 }
 
@@ -386,7 +439,17 @@ async fn serve_socket(socket: WebSocket, tunnel_id: String, handle: Arc<crate::T
     // agent → ws client.
     let writer_task = tokio::spawn(async move {
         while let Some(bytes) = inbox_rx.recv().await {
-            if sink.send(Message::Binary(bytes.into())).await.is_err() {
+            if sink.feed(Message::Binary(bytes.into())).await.is_err() {
+                break;
+            }
+            let mut failed = false;
+            while let Ok(more) = inbox_rx.try_recv() {
+                if sink.feed(Message::Binary(more.into())).await.is_err() {
+                    failed = true;
+                    break;
+                }
+            }
+            if failed || sink.flush().await.is_err() {
                 break;
             }
         }
@@ -404,14 +467,34 @@ async fn serve_socket(socket: WebSocket, tunnel_id: String, handle: Arc<crate::T
     while let Some(msg) = stream.next().await {
         match msg {
             Ok(Message::Binary(payload)) => {
-                if handle
-                    .send(Frame::Data {
-                        session_id,
-                        payload: payload.to_vec(),
-                    })
-                    .await
-                    .is_err()
-                {
+                let mut send_failed = false;
+                if payload.is_empty() {
+                    if handle
+                        .send(Frame::Data {
+                            session_id,
+                            payload: Vec::new(),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        send_failed = true;
+                    }
+                } else {
+                    for chunk in payload.chunks(READ_CHUNK) {
+                        if handle
+                            .send(Frame::Data {
+                                session_id,
+                                payload: chunk.to_vec(),
+                            })
+                            .await
+                            .is_err()
+                        {
+                            send_failed = true;
+                            break;
+                        }
+                    }
+                }
+                if send_failed {
                     break;
                 }
             }

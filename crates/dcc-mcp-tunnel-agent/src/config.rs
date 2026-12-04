@@ -84,6 +84,32 @@ pub struct AgentConfig {
 
     /// What to do when the relay leg drops.
     pub reconnect: ReconnectPolicy,
+
+    /// Timeout for dialing the relay TCP socket or the local DCC target.
+    /// `Duration::ZERO` disables the timeout. Default: 10 s.
+    pub connect_timeout: Duration,
+
+    /// Timeout for writing `Register` and reading `RegisterAck` during the
+    /// agent handshake. `Duration::ZERO` disables the timeout. Default: 10 s.
+    pub handshake_timeout: Duration,
+
+    /// Idle read timeout on the main relay frame loop. When non-zero, any
+    /// silence longer than `read_timeout` (taking into account echoed
+    /// `Frame::Heartbeat`s from the relay) disconnects and lets the
+    /// reconnect loop re-establish a healthy socket. `Duration::ZERO`
+    /// disables the timeout. Default: 45 s.
+    pub read_timeout: Duration,
+
+    /// Hard cap on concurrently multiplexed sessions inside this agent.
+    /// `0` disables the cap. Default: 128.
+    pub max_concurrent_sessions: usize,
+
+    /// Timeout for each `Data` frame write toward the relay from a backend
+    /// pump. On expiry the session is closed with `CloseSession(BackendGone)`
+    /// so the relay releases the frontend inbox instead of leaving the
+    /// remote client hanging. `Duration::ZERO` disables the timeout.
+    /// Default: 10 s.
+    pub backend_write_timeout: Duration,
 }
 
 impl AgentConfig {
@@ -108,6 +134,11 @@ impl AgentConfig {
             local_target: local_target.into(),
             heartbeat_interval: Duration::from_secs(10),
             reconnect: ReconnectPolicy::default(),
+            connect_timeout: Duration::from_secs(10),
+            handshake_timeout: Duration::from_secs(10),
+            read_timeout: Duration::from_secs(45),
+            max_concurrent_sessions: 128,
+            backend_write_timeout: Duration::from_secs(10),
         }
     }
 }

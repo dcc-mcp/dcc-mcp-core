@@ -24,4 +24,4 @@ pub mod transport;
 
 pub use client::{ClientError, Registered, run_once};
 pub use config::{AgentConfig, ReconnectPolicy};
-pub use reconnect::{ReconnectExit, run_with_reconnect};
+pub use reconnect::{ReconnectExit, jittered_delay, run_with_reconnect};

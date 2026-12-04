@@ -31,16 +31,27 @@ pub const MAX_FRAME_BYTES: u32 = 8 * 1024 * 1024;
 /// transport. The returned buffer always starts with the 4-byte length
 /// prefix, so it can be passed straight to `write_all`.
 pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
-    let body = rmp_serde::to_vec_named(frame)?;
-    let len = u32::try_from(body.len())
+    let initial_cap = match frame {
+        Frame::Data { payload, .. } => payload.len().saturating_add(48),
+        _ => 128,
+    };
+    let mut out = Vec::with_capacity(initial_cap);
+    out.extend_from_slice(&[0_u8; 4]);
+    rmp_serde::encode::write_named(&mut out, frame)?;
+    let body_len = out.len() - 4;
+    let len = u32::try_from(body_len)
         .map_err(|_| ProtocolError::FrameTooLarge(u32::MAX, MAX_FRAME_BYTES))?;
     if len > MAX_FRAME_BYTES {
         return Err(ProtocolError::FrameTooLarge(len, MAX_FRAME_BYTES));
     }
-    let mut out = Vec::with_capacity(4 + body.len());
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(&body);
+    out[..4].copy_from_slice(&len.to_be_bytes());
     Ok(out)
+}
+
+/// Decode a single [`Frame`] directly from an already-framed messagepack
+/// body slice (without the 4-byte length prefix).
+pub fn decode_body(body: &[u8]) -> Result<Frame, ProtocolError> {
+    Ok(rmp_serde::from_slice(body)?)
 }
 
 /// Decode a single frame from `buf`. The buffer must start with the
@@ -67,7 +78,7 @@ pub fn decode(buf: &[u8]) -> Result<(Frame, usize), ProtocolError> {
             have: buf.len(),
         });
     }
-    let frame: Frame = rmp_serde::from_slice(&buf[4..total])?;
+    let frame = decode_body(&buf[4..total])?;
     Ok((frame, total))
 }
 
@@ -197,6 +208,44 @@ mod tests {
         match decode(&bytes) {
             Err(ProtocolError::FrameTooLarge(got, max)) => {
                 assert_eq!(got, MAX_FRAME_BYTES + 1);
+                assert_eq!(max, MAX_FRAME_BYTES);
+            }
+            other => panic!("expected FrameTooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn data_frame_uses_serde_bytes_without_wire_bloat() {
+        let payload = vec![0xFF_u8; 4096];
+        let frame = Frame::Data {
+            session_id: 99,
+            payload: payload.clone(),
+        };
+        let encoded = encode(&frame).expect("encode 4 KiB 0xFF payload");
+        // Without serde_bytes, each 0xFF encodes as 2 MsgPack bytes (0xcc 0xff = 8192+ bytes).
+        // With #[serde(with = "serde_bytes")], it uses MsgPack `bin` (~4096 + ~30 bytes header).
+        assert!(
+            encoded.len() < 4150,
+            "expected compact bin wire encoding (<4150 bytes), got {}",
+            encoded.len()
+        );
+        let (decoded, consumed) = decode(&encoded).expect("decode full frame");
+        assert_eq!(consumed, encoded.len());
+        assert_eq!(decoded, frame);
+
+        let body_decoded = decode_body(&encoded[4..]).expect("decode_body directly");
+        assert_eq!(body_decoded, frame);
+    }
+
+    #[test]
+    fn encode_rejects_frame_exceeding_max_bytes() {
+        let oversized = Frame::Data {
+            session_id: 1,
+            payload: vec![0xAB_u8; MAX_FRAME_BYTES as usize + 1],
+        };
+        match encode(&oversized) {
+            Err(ProtocolError::FrameTooLarge(got, max)) => {
+                assert!(got > MAX_FRAME_BYTES);
                 assert_eq!(max, MAX_FRAME_BYTES);
             }
             other => panic!("expected FrameTooLarge, got {other:?}"),

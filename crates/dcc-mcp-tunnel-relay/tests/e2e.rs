@@ -67,18 +67,36 @@ async fn spawn_http_backend() -> std::net::SocketAddr {
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut tmp = [0u8; 1024];
-                loop {
+                let header_end = loop {
                     let n = match sock.read(&mut tmp).await {
                         Ok(0) => return,
                         Ok(n) => n,
                         Err(_) => return,
                     };
                     buf.extend_from_slice(&tmp[..n]);
-                    if buf.windows(4).any(|window| window == b"\r\n\r\n") {
-                        break;
+                    if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break pos;
+                    }
+                };
+                let request = String::from_utf8_lossy(&buf[..header_end]);
+                let content_len: usize = request
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0);
+                let mut body_received = buf.len() - (header_end + 4);
+                while body_received < content_len {
+                    match sock.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => body_received += n,
                     }
                 }
-                let request = String::from_utf8_lossy(&buf);
                 let path = request
                     .lines()
                     .next()
@@ -112,6 +130,7 @@ async fn frontend_round_trips_through_relay_to_local_echo() {
         base_url: "tcp://localhost:0".into(),
         stale_timeout: Duration::from_secs(60),
         max_tunnels: 0,
+        ..RelayConfig::default()
     };
     let relay = RelayServer::start(
         cfg,
@@ -133,20 +152,14 @@ async fn frontend_round_trips_through_relay_to_local_echo() {
     };
     let token = auth::issue(&claims, SECRET).unwrap();
 
-    let agent_cfg = AgentConfig {
-        relay_url: agent_addr.to_string(),
-        token,
-        dcc: "maya".into(),
-        capabilities: vec!["scene.read".into()],
-        instance_id: Some("2d86aa74-9b19-49a4-a166-92b3f47ed84a".into()),
-        capabilities_fingerprint: Some("fp-e2e".into()),
-        adapter_version: Some("dcc_mcp_maya = 0.3.0".into()),
-        scene: Some("shot.ma".into()),
-        agent_version: "e2e/0.0".into(),
-        local_target: echo.to_string(),
-        heartbeat_interval: Duration::from_secs(5),
-        reconnect: dcc_mcp_tunnel_agent::ReconnectPolicy::default(),
-    };
+    let mut agent_cfg = AgentConfig::new(agent_addr.to_string(), token, "maya", echo.to_string());
+    agent_cfg.capabilities = vec!["scene.read".into()];
+    agent_cfg.instance_id = Some("2d86aa74-9b19-49a4-a166-92b3f47ed84a".into());
+    agent_cfg.capabilities_fingerprint = Some("fp-e2e".into());
+    agent_cfg.adapter_version = Some("dcc_mcp_maya = 0.3.0".into());
+    agent_cfg.scene = Some("shot.ma".into());
+    agent_cfg.agent_version = "e2e/0.0".into();
+    agent_cfg.heartbeat_interval = Duration::from_secs(5);
     let agent_task = tokio::spawn(async move { run_once(agent_cfg).await });
 
     // Wait for the registry to see the tunnel — much faster than polling

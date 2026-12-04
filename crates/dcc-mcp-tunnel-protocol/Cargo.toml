@@ -9,6 +9,7 @@ description = "Wire protocol shared by dcc-mcp-tunnel-relay (server) and dcc-mcp
 
 [dependencies]
 serde = { workspace = true }
+serde_bytes = { workspace = true }
 rmp-serde = { workspace = true }
 thiserror = { workspace = true }
 jsonwebtoken = { workspace = true }

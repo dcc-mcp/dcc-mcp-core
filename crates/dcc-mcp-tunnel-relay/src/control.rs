@@ -13,8 +13,9 @@
 //! 7. On EOF or error, evict from the registry, drop the handle so
 //!    `frame_rx` closes, and let the writer task wind down.
 
+use std::future::Future;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -23,7 +24,7 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use dcc_mcp_tunnel_protocol::{
-    ErrorCode, Frame, RegisterAck, RegisterRequest, auth, frame::PROTOCOL_VERSION,
+    CloseReason, ErrorCode, Frame, RegisterAck, RegisterRequest, auth, frame::PROTOCOL_VERSION,
 };
 
 use crate::config::RelayConfig;
@@ -39,6 +40,25 @@ pub const AGENT_FRAME_QUEUE: usize = 32;
 /// Bound on each per-session inbox handed back to a frontend client.
 pub const SESSION_INBOX_QUEUE: usize = 32;
 
+/// Maximum time the shared per-tunnel `read_loop` waits for a saturated
+/// per-session inbox before declaring the session stalled and closing it
+/// to preserve sibling sessions (head-of-line isolation).
+const SESSION_INBOX_SEND_TIMEOUT: Duration = Duration::from_millis(250);
+
+async fn run_with_optional_timeout<F, T>(
+    duration: Duration,
+    fut: F,
+) -> Result<T, tokio::time::error::Elapsed>
+where
+    F: Future<Output = T>,
+{
+    if duration.is_zero() {
+        Ok(fut.await)
+    } else {
+        tokio::time::timeout(duration, fut).await
+    }
+}
+
 /// Drive a freshly-accepted agent connection through registration and
 /// then loop on its read half until disconnect. Errors are logged, never
 /// propagated — the relay treats per-tunnel failures as routine churn.
@@ -48,26 +68,32 @@ where
 {
     let (mut reader, mut writer) = tokio::io::split(stream);
 
-    let req = match read_frame(&mut reader).await {
-        Ok(Some(Frame::Register(req))) => req,
-        Ok(Some(other)) => {
-            let _ = reject(
-                &mut writer,
-                ErrorCode::ProtocolMismatch,
-                format!("expected Register first, got {other:?}"),
-            )
-            .await;
-            return;
-        }
-        Ok(None) => {
-            debug!("agent closed before sending Register");
-            return;
-        }
-        Err(e) => {
-            warn!(error = %e, "failed to read Register frame");
-            return;
-        }
-    };
+    let req =
+        match run_with_optional_timeout(config.handshake_timeout, read_frame(&mut reader)).await {
+            Ok(Ok(Some(Frame::Register(req)))) => req,
+            Ok(Ok(Some(other))) => {
+                let _ = reject(
+                    &mut writer,
+                    config.handshake_timeout,
+                    ErrorCode::ProtocolMismatch,
+                    format!("expected Register first, got {other:?}"),
+                )
+                .await;
+                return;
+            }
+            Ok(Ok(None)) => {
+                debug!("agent closed before sending Register");
+                return;
+            }
+            Ok(Err(e)) => {
+                warn!(error = %e, "failed to read Register frame");
+                return;
+            }
+            Err(_) => {
+                warn!("timed out waiting for agent Register frame");
+                return;
+            }
+        };
 
     let accepted = match accept(&mut writer, &req, &registry, &config).await {
         Some(acc) => acc,
@@ -82,24 +108,55 @@ where
 
     let writer_task = {
         let tunnel_id = tunnel_id.clone();
+        let cancel = handle.cancel_token().clone();
         tokio::spawn(async move {
-            while let Some(frame) = frame_rx.recv().await {
-                if let Err(e) = write_frame(&mut writer, &frame).await {
-                    warn!(%tunnel_id, error = %e, "agent writer failed");
-                    return;
+            loop {
+                let maybe_frame = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        debug!(%tunnel_id, "agent writer cancelled");
+                        break;
+                    }
+                    res = frame_rx.recv() => res,
+                };
+                let Some(frame) = maybe_frame else {
+                    break;
+                };
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        debug!(%tunnel_id, "agent writer cancelled mid-write");
+                        break;
+                    }
+                    res = write_frame(&mut writer, &frame) => {
+                        if let Err(e) = res {
+                            warn!(%tunnel_id, error = %e, "agent writer failed");
+                            cancel.cancel();
+                            return;
+                        }
+                    }
                 }
             }
             let _ = writer.shutdown().await;
         })
     };
 
-    if let Err(e) = read_loop(&mut reader, &handle, &registry, &tunnel_id).await {
+    if let Err(e) = read_loop(
+        &mut reader,
+        &handle,
+        &registry,
+        &tunnel_id,
+        config.stale_timeout,
+    )
+    .await
+    {
         debug!(%tunnel_id, error = %e, "agent read loop terminated");
     }
 
-    // Dropping our `Arc<TunnelHandle>` and removing the registry row drops
-    // every `frame_tx` clone, which closes `frame_rx` and lets the writer
-    // task return cleanly.
+    // Cancel tasks, drop all session inboxes, and remove the registry row
+    // so both `writer_task` and any attached frontend sessions exit promptly.
+    handle.cancel();
+    handle.close_all_sessions();
     drop(handle);
     let removed = registry.remove(&tunnel_id);
     let _ = writer_task.await;
@@ -126,6 +183,7 @@ where
     if req.protocol_version != PROTOCOL_VERSION {
         let _ = reject(
             writer,
+            config.handshake_timeout,
             ErrorCode::ProtocolMismatch,
             format!(
                 "agent protocol_version={} relay={}",
@@ -139,13 +197,20 @@ where
         Ok(c) => c,
         Err(e) => {
             warn!(error = %e, dcc = %req.dcc, "agent token rejected");
-            let _ = reject(writer, ErrorCode::AuthFailed, e.to_string()).await;
+            let _ = reject(
+                writer,
+                config.handshake_timeout,
+                ErrorCode::AuthFailed,
+                e.to_string(),
+            )
+            .await;
             return None;
         }
     };
     if !claims.allowed_dcc.is_empty() && !claims.allowed_dcc.iter().any(|d| d == &req.dcc) {
         let _ = reject(
             writer,
+            config.handshake_timeout,
             ErrorCode::DccNotAllowed,
             format!("token only allows: {}", claims.allowed_dcc.join(", ")),
         )
@@ -155,6 +220,7 @@ where
     if config.max_tunnels != 0 && registry.len() >= config.max_tunnels {
         let _ = reject(
             writer,
+            config.handshake_timeout,
             ErrorCode::Internal,
             format!("relay at capacity ({} tunnels)", config.max_tunnels),
         )
@@ -187,10 +253,18 @@ where
         error_code: None,
         message: None,
     });
-    if let Err(e) = write_frame(writer, &ack).await {
-        warn!(error = %e, "failed to write RegisterAck");
-        registry.remove(&tunnel_id);
-        return None;
+    match run_with_optional_timeout(config.handshake_timeout, write_frame(writer, &ack)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            warn!(error = %e, "failed to write RegisterAck");
+            registry.remove(&tunnel_id);
+            return None;
+        }
+        Err(_) => {
+            warn!(%tunnel_id, "timed out writing RegisterAck");
+            registry.remove(&tunnel_id);
+            return None;
+        }
     }
     Some(Accepted {
         tunnel_id,
@@ -199,7 +273,12 @@ where
     })
 }
 
-async fn reject<W>(writer: &mut W, code: ErrorCode, message: String) -> Result<(), FrameIoError>
+async fn reject<W>(
+    writer: &mut W,
+    handshake_timeout: Duration,
+    code: ErrorCode,
+    message: String,
+) -> Result<(), FrameIoError>
 where
     W: AsyncWrite + Unpin,
 {
@@ -210,8 +289,16 @@ where
         error_code: Some(code),
         message: Some(message),
     });
-    write_frame(writer, &frame).await?;
-    let _ = writer.shutdown().await;
+    match run_with_optional_timeout(handshake_timeout, write_frame(writer, &frame)).await {
+        Ok(res) => res?,
+        Err(_) => {
+            return Err(FrameIoError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "timed out writing rejection RegisterAck",
+            )));
+        }
+    }
+    let _ = run_with_optional_timeout(handshake_timeout, writer.shutdown()).await;
     Ok(())
 }
 
@@ -220,35 +307,77 @@ async fn read_loop<R>(
     handle: &Arc<TunnelHandle>,
     registry: &Arc<TunnelRegistry>,
     tunnel_id: &str,
+    stale_timeout: Duration,
 ) -> Result<(), FrameIoError>
 where
     R: AsyncRead + Unpin,
 {
-    while let Some(frame) = read_frame(reader).await? {
+    let cancel = handle.cancel_token().clone();
+    loop {
+        let read_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                debug!(%tunnel_id, "agent read loop cancelled");
+                return Ok(());
+            }
+            res = run_with_optional_timeout(stale_timeout, read_frame(reader)) => match res {
+                Ok(inner) => inner,
+                Err(_) => {
+                    debug!(%tunnel_id, "agent read loop idle timeout");
+                    return Ok(());
+                }
+            },
+        };
+        let Some(frame) = read_res? else {
+            return Ok(());
+        };
         match frame {
             Frame::Heartbeat => {
-                if let Some(entry) = registry.get(&tunnel_id.to_string()) {
+                if let Some(entry) = registry.get(tunnel_id) {
                     entry.touch();
                 }
+                let _ = handle.try_send(Frame::Heartbeat);
             }
             Frame::Data {
                 session_id,
                 payload,
             } => {
-                if let Some(inbox) = handle.session_inbox(session_id)
-                    && inbox.send(payload).await.is_err()
-                {
-                    handle.close_session(session_id);
+                if let Some(entry) = registry.get(tunnel_id) {
+                    entry.touch();
+                }
+                if let Some(inbox) = handle.session_inbox(session_id) {
+                    let send_failed = match inbox.try_send(payload) {
+                        Ok(()) => false,
+                        Err(mpsc::error::TrySendError::Closed(_)) => true,
+                        Err(mpsc::error::TrySendError::Full(payload)) => !matches!(
+                            tokio::time::timeout(SESSION_INBOX_SEND_TIMEOUT, inbox.send(payload))
+                                .await,
+                            Ok(Ok(()))
+                        ),
+                    };
+                    if send_failed {
+                        debug!(%tunnel_id, session_id, "session inbox stalled or closed; closing session");
+                        handle.close_session(session_id);
+                        let _ = handle.try_send(Frame::CloseSession {
+                            session_id,
+                            reason: CloseReason::IdleTimeout,
+                        });
+                    }
                 }
             }
             Frame::CloseSession { session_id, .. } => {
+                if let Some(entry) = registry.get(tunnel_id) {
+                    entry.touch();
+                }
                 handle.close_session(session_id);
             }
             Frame::Error { code, message, .. } => {
+                if let Some(entry) = registry.get(tunnel_id) {
+                    entry.touch();
+                }
                 warn!(%tunnel_id, ?code, %message, "agent reported error");
             }
             other => debug!(%tunnel_id, ?other, "unexpected frame from agent; ignoring"),
         }
     }
-    Ok(())
 }

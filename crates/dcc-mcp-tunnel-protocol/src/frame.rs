@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// the JWT claim shape changes. The agent reports its supported version in
 /// [`RegisterRequest::protocol_version`]; the relay rejects any value other
 /// than its own with [`ErrorCode::ProtocolMismatch`].
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Opaque tunnel identifier. Issued by the relay during registration.
 ///
@@ -178,6 +178,7 @@ pub enum Frame {
         /// Session this byte chunk belongs to.
         session_id: SessionId,
         /// Opaque payload — the relay never inspects MCP message bodies.
+        #[serde(with = "serde_bytes")]
         payload: Vec<u8>,
     },
 

@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 
 use dcc_mcp_tunnel_protocol::{CloseReason, Frame, TunnelId};
 
+use crate::config::RelayConfig;
 use crate::control::SESSION_INBOX_QUEUE;
 use crate::registry::TunnelRegistry;
 
@@ -36,12 +37,33 @@ pub async fn handle_frontend<S>(stream: S, registry: Arc<TunnelRegistry>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    handle_frontend_with_config(stream, registry, Arc::new(RelayConfig::default())).await;
+}
+
+/// Drive a freshly-accepted frontend connection using the relay's timeouts.
+pub(crate) async fn handle_frontend_with_config<S>(
+    stream: S,
+    registry: Arc<TunnelRegistry>,
+    config: Arc<RelayConfig>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let handshake_timeout = config.handshake_timeout;
     let (mut reader, writer) = tokio::io::split(stream);
 
-    let tunnel_id = match read_select_tunnel(&mut reader).await {
-        Ok(id) => id,
-        Err(e) => {
+    let preamble = if handshake_timeout.is_zero() {
+        Ok(read_select_tunnel(&mut reader).await)
+    } else {
+        tokio::time::timeout(handshake_timeout, read_select_tunnel(&mut reader)).await
+    };
+    let tunnel_id = match preamble {
+        Ok(Ok(id)) => id,
+        Ok(Err(e)) => {
             debug!(error = %e, "frontend preamble read failed");
+            return;
+        }
+        Err(_) => {
+            warn!("timed out waiting for frontend select_tunnel preamble");
             return;
         }
     };
@@ -71,10 +93,24 @@ where
 
     // agent → frontend: drain the per-session inbox into the writer.
     let writer_handle = Arc::clone(&handle);
+    let writer_cancel = handle.cancel_token().clone();
     let writer_task = tokio::spawn(async move {
         let mut writer = writer;
-        while let Some(bytes) = inbox_rx.recv().await {
-            if writer.write_all(&bytes).await.is_err() {
+        loop {
+            let maybe_bytes = tokio::select! {
+                biased;
+                _ = writer_cancel.cancelled() => break,
+                bytes = inbox_rx.recv() => bytes,
+            };
+            let Some(bytes) = maybe_bytes else {
+                break;
+            };
+            let write_res = tokio::select! {
+                biased;
+                _ = writer_cancel.cancelled() => break,
+                res = writer.write_all(&bytes) => res,
+            };
+            if write_res.is_err() {
                 break;
             }
         }
@@ -90,21 +126,44 @@ where
         writer_handle.close_session(session_id);
     });
 
-    // frontend → agent: chunk the reader into `Data` frames.
+    // frontend → agent: chunk the reader into `Data` frames. Both the
+    // cancellation token (tunnel eviction / agent disconnect) and the idle
+    // timeout interrupt `read()` so a half-open frontend never pins a
+    // `max_connections` permit forever.
+    let read_cancel = handle.cancel_token().clone();
+    let idle_timeout = config.frontend_idle_timeout;
     let mut buf = vec![0u8; READ_CHUNK];
     loop {
-        match reader.read(&mut buf).await {
+        let read_res = tokio::select! {
+            biased;
+            _ = read_cancel.cancelled() => {
+                debug!(%tunnel_id, session_id, "frontend read cancelled by tunnel teardown");
+                break;
+            }
+            res = async {
+                if idle_timeout.is_zero() {
+                    Ok(reader.read(&mut buf).await)
+                } else {
+                    tokio::time::timeout(idle_timeout, reader.read(&mut buf)).await
+                }
+            } => match res {
+                Ok(inner) => inner,
+                Err(_) => {
+                    debug!(%tunnel_id, session_id, "frontend idle read timeout");
+                    break;
+                }
+            },
+        };
+        match read_res {
             Ok(0) => break,
             Ok(n) => {
                 let payload = buf[..n].to_vec();
-                if handle
-                    .send(Frame::Data {
-                        session_id,
-                        payload,
-                    })
-                    .await
-                    .is_err()
-                {
+                let send_res = tokio::select! {
+                    biased;
+                    _ = read_cancel.cancelled() => break,
+                    res = handle.send(Frame::Data { session_id, payload }) => res,
+                };
+                if send_res.is_err() {
                     break;
                 }
             }

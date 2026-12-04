@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use dashmap::DashMap;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use dcc_mcp_tunnel_protocol::{Frame, SessionId};
 
@@ -64,6 +65,10 @@ pub struct TunnelHandle {
     /// with still-active sessions are statistically impossible at the
     /// MVP's per-tunnel session ceiling.
     next_session: AtomicU32,
+
+    /// Per-tunnel cancellation token triggered on eviction or control-plane
+    /// teardown so both `read_loop` and `writer_task` exit promptly.
+    cancel: CancellationToken,
 }
 
 impl TunnelHandle {
@@ -73,6 +78,7 @@ impl TunnelHandle {
             frame_tx,
             sessions: DashMap::new(),
             next_session: AtomicU32::new(1),
+            cancel: CancellationToken::new(),
         }
     }
 
@@ -118,9 +124,25 @@ impl TunnelHandle {
     }
 
     /// Number of currently-open sessions on this tunnel — used by
-    /// `/tunnels` listings and by the eviction sweeper to skip tunnels
-    /// that still have active traffic.
+    /// `/tunnels` listings.
     pub fn session_count(&self) -> usize {
         self.sessions.len()
+    }
+
+    /// Signal the tunnel's control-plane read and write tasks to terminate.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Borrow the tunnel's cancellation token.
+    #[must_use]
+    pub fn cancel_token(&self) -> &CancellationToken {
+        &self.cancel
+    }
+
+    /// Drop every active per-session inbox so attached frontend tasks wake
+    /// up and tear down immediately on tunnel eviction or disconnect.
+    pub fn close_all_sessions(&self) {
+        self.sessions.clear();
     }
 }

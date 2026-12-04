@@ -57,6 +57,7 @@ let relay = RelayServer::start(
         base_url: "wss://relay.example.com".into(),
         stale_timeout: Duration::from_secs(45),
         max_tunnels: 0,
+        ..RelayConfig::default()
     },
     "0.0.0.0:9001".parse()?, // agent 监听端口
     "0.0.0.0:9002".parse()?, // 前端监听端口
