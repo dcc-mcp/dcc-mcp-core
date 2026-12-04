@@ -14,6 +14,7 @@ PYTHON_ROOT = ROOT / "python"
 PACKAGE_DIR = PYTHON_ROOT / "dcc_mcp_core"
 DIST = ROOT / "dist"
 _NATIVE_SUFFIXES = frozenset({".dll", ".dylib", ".pdb", ".pyd", ".so"})
+_DIST_INFO_LICENSE_FILES = ("LICENSE", "NOTICE")
 
 
 def _ensure_wheel() -> None:
@@ -60,8 +61,17 @@ def _is_lite_payload_file(path: Path) -> bool:
     return path.is_file() and "__pycache__" not in path.parts and path.suffix.lower() not in _NATIVE_SUFFIXES
 
 
-def main() -> int:
-    """Assemble a pure-Python wheel from ``python/dcc_mcp_core``."""
+def _write_dist_info_licenses(wf, dist_info: str, root: Path = ROOT) -> None:
+    """Bundle repository LICENSE and NOTICE into ``.dist-info/licenses/``."""
+    for name in _DIST_INFO_LICENSE_FILES:
+        source = root / name
+        if not source.is_file():
+            raise FileNotFoundError(f"required wheel license file not found: {source}")
+        wf.write(str(source), f"{dist_info}/licenses/{name}")
+
+
+def build_wheel(out_dir: Path | None = None, root: Path = ROOT) -> Path:
+    """Assemble a pure-Python wheel from ``python/dcc_mcp_core`` and return its path."""
     _ensure_wheel()
     from wheel.wheelfile import WheelFile
 
@@ -69,8 +79,9 @@ def main() -> int:
     dist_name = "dcc_mcp_core"
     dist_info = f"{dist_name}-{version}.dist-info"
     wheel_name = f"{dist_name}-{version}-py3-none-any.whl"
-    DIST.mkdir(parents=True, exist_ok=True)
-    wheel_path = DIST / wheel_name
+    target_dir = DIST if out_dir is None else out_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    wheel_path = target_dir / wheel_name
 
     metadata = EmailMessage()
     metadata["Metadata-Version"] = "2.1"
@@ -88,18 +99,27 @@ def main() -> int:
         "".join(f"{name} = {target}\n" for name, target in sorted(console_scripts.items()))
     )
 
+    python_root = root / "python"
+    package_dir = python_root / "dcc_mcp_core"
     with WheelFile(str(wheel_path), "w") as wf:
-        for file_path in sorted(PACKAGE_DIR.rglob("*")):
+        for file_path in sorted(package_dir.rglob("*")):
             if not _is_lite_payload_file(file_path):
                 continue
-            arcname = file_path.relative_to(PYTHON_ROOT).as_posix()
+            arcname = file_path.relative_to(python_root).as_posix()
             wf.write(str(file_path), arcname)
 
         wf.writestr(f"{dist_info}/METADATA", metadata.as_string())
         wf.writestr(f"{dist_info}/WHEEL", wheel_meta)
         if console_scripts:
             wf.writestr(f"{dist_info}/entry_points.txt", entry_points)
+        _write_dist_info_licenses(wf, dist_info, root=root)
 
+    return wheel_path
+
+
+def main() -> int:
+    """Assemble a pure-Python wheel from ``python/dcc_mcp_core``."""
+    wheel_path = build_wheel()
     print(f"Built wheel: {wheel_path}")
     return 0
 
