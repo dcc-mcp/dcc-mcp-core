@@ -561,12 +561,7 @@ pub async fn handle_v1_search(
     });
     let raw_query = body.get("query").and_then(Value::as_str);
     let raw_dcc = body.get("dcc_type").and_then(Value::as_str);
-    crate::gateway::buddy::emit_search_begin(
-        &gs.buddy,
-        session_id.as_deref(),
-        raw_query,
-        raw_dcc,
-    );
+    crate::gateway::buddy::emit_search_begin(&gs.buddy, session_id.as_deref(), raw_query, raw_dcc);
     let query = match parse_and_resolve_search_payload(&gs, &body).await {
         Ok(query) => query,
         Err(err) => {
