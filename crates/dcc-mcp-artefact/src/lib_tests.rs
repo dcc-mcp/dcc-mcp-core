@@ -136,6 +136,26 @@ fn hash_file_matches_bytes() {
 }
 
 #[test]
+fn fs_store_path_body_round_trips() {
+    // A `Path` source is copied into the canonical body with a write-capable
+    // handle so the sync succeeds on Windows (read-only handles cannot be
+    // flushed there). The stored bytes must match the source file.
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("source.bin");
+    let payload = b"payload-bytes";
+    fs::write(&src, payload).unwrap();
+
+    let store_root = tmp.path().join("store");
+    let store = FilesystemArtefactStore::new_in(&store_root).unwrap();
+    let fr = put_file(&store, &src, Some("application/octet-stream".to_string())).unwrap();
+
+    let body = store.get(&fr.uri).unwrap().expect("artefact missing");
+    assert_eq!(body.into_bytes().unwrap(), payload);
+    assert_eq!(fr.mime.as_deref(), Some("application/octet-stream"));
+    store.shutdown();
+}
+
+#[test]
 fn put_with_options_persists_metadata_and_correlation() {
     let store = InMemoryArtefactStore::new();
     let fr = store

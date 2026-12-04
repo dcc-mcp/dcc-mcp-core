@@ -69,6 +69,10 @@ fn should_invalidate_session(
         || current_dims.1 == 0
 }
 
+// Only called by the Windows `capture_dxgi` path (or by tests); the module is
+// compiled on every platform, so suppress dead_code on other targets without
+// gating the function out and orphaning its shared image imports.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 fn encode_dxgi_pixels(
     mut raw_bgra: Vec<u8>,
     width: u32,

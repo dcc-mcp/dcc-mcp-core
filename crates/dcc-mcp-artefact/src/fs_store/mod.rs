@@ -59,7 +59,9 @@ impl StoreInner {
             }
             BodySource::Path(src) => {
                 fs::copy(src, &tmp)?;
-                let f = fs::File::open(&tmp)?;
+                // `sync_all` on a read-only handle fails with ERROR_ACCESS_DENIED
+                // on Windows; reopen with write access so the copy is flushed.
+                let f = fs::OpenOptions::new().write(true).open(&tmp)?;
                 f.sync_all()?;
             }
         }
