@@ -125,11 +125,11 @@ pub const GATEWAY_SENTINEL_DCC_TYPE: &str = "__gateway__";
 /// package version).
 pub const SERVER_BINARY_VERSION_METADATA_KEY: &str = "dcc_mcp_server_version";
 
-/// Metadata key describing whether a backend runs as a standalone process or
-/// is attached to a GUI DCC host.
+/// Metadata key for the backend's declared instance type.
 ///
-/// Producers should publish either `"standalone"` or `"gui"`. Consumers must
-/// preserve unknown values for forward compatibility.
+/// Known tags are `"gui"`, `"standalone"`, and `"headless-worker"`.
+/// The tag is independent of dispatch readiness and gateway startup policy.
+/// Consumers preserve future tags for forward compatibility.
 pub const INSTANCE_TYPE_METADATA_KEY: &str = "dcc_mcp_instance_type";
 
 /// Interpret a discovery entry using application policy from `dcc-mcp-models`.
@@ -531,6 +531,15 @@ impl ServiceEntry {
     pub fn with_adapter_dcc(mut self, dcc: impl Into<String>) -> Self {
         self.adapter_dcc = Some(dcc.into());
         self
+    }
+
+    /// Runtime type declared by the producer, or `None` when no tag was supplied.
+    #[must_use]
+    pub fn instance_type(&self) -> Option<&str> {
+        self.metadata
+            .get(INSTANCE_TYPE_METADATA_KEY)
+            .map(|tag| tag.trim())
+            .filter(|tag| !tag.is_empty())
     }
 
     /// Stamp the launch this process belongs to (RFC-0007 §3.2).

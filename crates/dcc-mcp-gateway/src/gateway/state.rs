@@ -873,7 +873,6 @@ fn lifecycle_json(e: &ServiceEntry) -> Value {
             "root_path",
         ],
     );
-    let instance_type = first_metadata_value(&e.metadata, &["dcc_mcp_instance_type"]);
 
     json!({
         "role": role,
@@ -884,7 +883,7 @@ fn lifecycle_json(e: &ServiceEntry) -> Value {
         "host_pid": e.host_pid,
         "dcc_pid": e.host_pid,
         "host_bound": e.host_pid.is_some(),
-        "instance_type": instance_type,
+        "instance_type": e.instance_type(),
         "sidecar_pid": sidecar_pid,
         "supports_safe_stop": sidecar_pid.is_some() || safe_stop_url.is_some(),
         "safe_stop_url": safe_stop_url,
