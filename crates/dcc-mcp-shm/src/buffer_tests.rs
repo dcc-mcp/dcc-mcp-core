@@ -34,6 +34,38 @@ mod test_create {
         let data = buf.read().unwrap();
         assert!(data.is_empty());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_create_succeeds_with_cross_process_access() {
+        // Permission widening must never make buffer creation fail. Some
+        // platforms (e.g. macOS) reject fchmod on a shared-memory descriptor;
+        // there creation must still succeed and remain usable by its owner.
+        let id = short_id();
+        let buf = SharedBuffer::create_with_id(&id, 256).unwrap();
+        buf.write(b"cross-process").unwrap();
+
+        // A second handle opened by descriptor can read the same payload,
+        // which is the contract cross-user / cross-process sharing relies on.
+        let desc = BufferDescriptor::from_buffer(&buf).unwrap();
+        let reopened = SharedBuffer::open(&desc.name, &desc.id).unwrap();
+        assert_eq!(reopened.read().unwrap(), b"cross-process");
+
+        // On Linux, where fchmod on shm is honoured, confirm the segment was
+        // actually widened to 0666 so the cross-user case stays fixed.
+        #[cfg(target_os = "linux")]
+        {
+            use std::ffi::CString;
+
+            let c_name = CString::new(format!("/{}", buf.name())).unwrap();
+            let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0) };
+            assert!(fd >= 0, "created segment must be openable by name");
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::fstat(fd, &mut stat) }, 0);
+            unsafe { libc::close(fd) };
+            assert_eq!(stat.st_mode & 0o777, 0o666);
+        }
+    }
 }
 
 mod test_write_read {
@@ -217,6 +249,33 @@ mod test_gc {
             "abandoned init must be reclaimed"
         );
         drop(guard);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_cross_user_sentinel_directory_mode() {
+        use crate::sentinel::{ensure_sentinel_dir, sentinel_dir_mode_ok};
+        use std::os::unix::fs::PermissionsExt;
+
+        // A directory already set to 1777 by another user must be accepted
+        // without attempting an EPERM-producing chmod.
+        assert!(sentinel_dir_mode_ok(0o1777));
+        assert!(sentinel_dir_mode_ok(0o3777));
+        assert!(!sentinel_dir_mode_ok(0o777)); // missing sticky bit
+        assert!(!sentinel_dir_mode_ok(0o755));
+
+        assert!(ensure_sentinel_dir());
+        let meta = std::fs::metadata(sentinel_dir()).unwrap();
+        assert!(sentinel_dir_mode_ok(meta.permissions().mode() & 0o7777));
+    }
+
+    #[test]
+    fn test_gc_orphans_public_paths_compile() {
+        // Both the historical module path and the crate-root re-export must
+        // remain available on every platform, including Windows.
+        let via_module: fn(Duration) -> usize = super::gc_orphans;
+        let via_root: fn(Duration) -> usize = crate::gc_orphans;
+        let _ = (via_module, via_root);
     }
 
     #[cfg(unix)]

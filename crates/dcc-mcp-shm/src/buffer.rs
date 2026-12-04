@@ -57,7 +57,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{ShmError, ShmResult};
-#[cfg(unix)]
 pub use crate::gc::gc_orphans;
 
 // ── Header stored at byte 0 of the shared region ────────────────────────────
@@ -319,6 +318,37 @@ fn lock_shm_within<'a>(
     mutex
         .try_lock_for(remaining)
         .ok_or_else(|| ShmError::Internal("timed out waiting for local SharedBuffer lock".into()))
+}
+
+/// ipckit creates POSIX shm objects with mode `0666 & ~umask`; a common
+/// umask of 022 would leave a segment unwritable by another user. Since we
+/// just created the object, open it once by name and widen its mode through
+/// the descriptor.
+///
+/// Widening is best-effort: some platforms (notably macOS) reject `fchmod`
+/// on a shared-memory descriptor. Failing a create because the mode could
+/// not be widened would make every buffer unusable there, so on those
+/// platforms the segment keeps its default mode and remains usable by its
+/// owner. Linux, where cross-user sharing is the common case, honours the
+/// call and gets the intended `0666` mode.
+#[cfg(unix)]
+fn widen_shm_permissions(seg_name: &str) {
+    use std::ffi::CString;
+
+    let name = format!("/{seg_name}");
+    let Ok(c_name) = CString::new(name) else {
+        return;
+    };
+    // SAFETY: `c_name` is a valid NUL-terminated name of the object we just
+    // created under the exclusive sentinel lock.
+    let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0o666) };
+    if fd < 0 {
+        return;
+    }
+    unsafe {
+        libc::fchmod(fd, 0o666);
+        libc::close(fd);
+    }
 }
 
 /// Acquire the writer slot: CAS a stable lock word to an active one that
@@ -690,6 +720,9 @@ impl SharedBuffer {
                 });
             }
         };
+
+        #[cfg(unix)]
+        widen_shm_permissions(&seg_name);
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
