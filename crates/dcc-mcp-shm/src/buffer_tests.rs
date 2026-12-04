@@ -221,6 +221,33 @@ mod test_gc {
 
     #[cfg(unix)]
     #[test]
+    fn test_cross_user_sentinel_directory_mode() {
+        use crate::sentinel::{ensure_sentinel_dir, sentinel_dir_mode_ok};
+        use std::os::unix::fs::PermissionsExt;
+
+        // A directory already set to 1777 by another user must be accepted
+        // without attempting an EPERM-producing chmod.
+        assert!(sentinel_dir_mode_ok(0o1777));
+        assert!(sentinel_dir_mode_ok(0o3777));
+        assert!(!sentinel_dir_mode_ok(0o777)); // missing sticky bit
+        assert!(!sentinel_dir_mode_ok(0o755));
+
+        assert!(ensure_sentinel_dir());
+        let meta = std::fs::metadata(sentinel_dir()).unwrap();
+        assert!(sentinel_dir_mode_ok(meta.permissions().mode() & 0o7777));
+    }
+
+    #[test]
+    fn test_gc_orphans_public_paths_compile() {
+        // Both the historical module path and the crate-root re-export must
+        // remain available on every platform, including Windows.
+        let via_module: fn(Duration) -> usize = super::gc_orphans;
+        let via_root: fn(Duration) -> usize = crate::gc_orphans;
+        let _ = (via_module, via_root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_sentinel_never_follows_symlink() {
         use std::os::unix::fs::symlink;
 
