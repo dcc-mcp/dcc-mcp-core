@@ -26,7 +26,7 @@ use dcc_mcp_jsonrpc::{
     complete_modern_result, error_codes,
 };
 
-use crate::mcp_tool_list_builder::{assemble_modern_tool_list, slice_tools_page};
+use crate::mcp_tool_list_builder::{assemble_modern_tool_list_arc, slice_tools_slice};
 use crate::rmcp_registry_context::RegistryContext;
 use crate::rmcp_tool_call_dispatch::dispatch_rmcp_tool_call;
 use crate::server_state::ServerState;
@@ -286,13 +286,13 @@ impl StatelessMcpService {
     ///
     /// No session context: session_id is always `None` in stateless mode.
     async fn handle_tools_list(&self, id: Value, req: &JsonRpcRequest) -> Value {
-        let full = assemble_modern_tool_list(&self.state);
+        let full = assemble_modern_tool_list_arc(&self.state);
         let cursor = req
             .params
             .as_ref()
             .and_then(|p| p.get("cursor"))
             .and_then(Value::as_str);
-        let (page, next_cursor) = slice_tools_page(full, cursor);
+        let (page, next_cursor) = slice_tools_slice(&full, cursor);
         let tools: Vec<Value> = page
             .iter()
             .map(|t| serde_json::to_value(t).unwrap_or(Value::Null))

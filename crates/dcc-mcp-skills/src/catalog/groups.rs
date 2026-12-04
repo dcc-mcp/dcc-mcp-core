@@ -31,6 +31,9 @@ impl SkillCatalog {
             self.notify_after_group_change_hook(group_name, true);
             self.notify_after_scoped_group_change_hook(group_name, true);
         }
+        if inserted || count > 0 {
+            self.bump_generation();
+        }
         count
     }
 
@@ -56,8 +59,11 @@ impl SkillCatalog {
         if !removed_keys.is_empty() {
             self.notify_after_group_change_hook(group_name, false);
         }
-        for key in removed_keys {
-            self.notify_after_scoped_group_change_hook(&key, false);
+        for key in &removed_keys {
+            self.notify_after_scoped_group_change_hook(key, false);
+        }
+        if !removed_keys.is_empty() || count > 0 {
+            self.bump_generation();
         }
         count
     }
@@ -72,6 +78,9 @@ impl SkillCatalog {
         if inserted {
             self.notify_after_group_change_hook(group_name, true);
             self.notify_after_scoped_group_change_hook(&key, true);
+        }
+        if inserted || count > 0 {
+            self.bump_generation();
         }
         count
     }
@@ -106,6 +115,9 @@ impl SkillCatalog {
         }
         if legacy_active || removed {
             self.notify_after_group_change_hook(group_name, false);
+        }
+        if legacy_active || removed || count > 0 {
+            self.bump_generation();
         }
         count
     }

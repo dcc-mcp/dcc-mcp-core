@@ -20,13 +20,11 @@ fn parse_protocol_version(raw: &str) -> ProtocolVersion {
 /// Build negotiated server capabilities + session flags from client params.
 pub(crate) fn build_initialize_result(
     state: &ServerState,
-    session_id: &str,
+    session_id: Option<&str>,
     params: &InitializeRequestParams,
     skills_extension_enabled: bool,
 ) -> InitializeResult {
     let negotiated = negotiate_protocol_version(Some(params.protocol_version.as_str()));
-
-    let _ = state.sessions.set_protocol_version(session_id, negotiated);
 
     let client_wants_delta = params
         .capabilities
@@ -36,14 +34,18 @@ pub(crate) fn build_initialize_result(
         .and_then(|d| d.get("enabled"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let _ = state
-        .sessions
-        .set_supports_delta_tools(session_id, client_wants_delta);
 
     let client_supports_roots = params.capabilities.roots.is_some();
-    let _ = state
-        .sessions
-        .set_supports_roots(session_id, client_supports_roots);
+
+    if let Some(sid) = session_id {
+        let _ = state.sessions.set_protocol_version(sid, negotiated);
+        let _ = state
+            .sessions
+            .set_supports_delta_tools(sid, client_wants_delta);
+        let _ = state
+            .sessions
+            .set_supports_roots(sid, client_supports_roots);
+    }
 
     let mut result = InitializeResult::new(server_capabilities(
         state,
@@ -63,7 +65,7 @@ pub(crate) fn build_initialize_result(
 /// Lenient parse for clients that omit `protocolVersion` (falls back to latest).
 pub(crate) fn build_initialize_result_from_value(
     state: &ServerState,
-    session_id: &str,
+    session_id: Option<&str>,
     params: Option<&Value>,
     skills_extension_enabled: bool,
 ) -> InitializeResult {

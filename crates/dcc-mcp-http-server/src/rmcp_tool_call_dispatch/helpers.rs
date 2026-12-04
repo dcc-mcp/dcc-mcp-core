@@ -272,11 +272,32 @@ fn record_native_image_error(rich: &mut serde_json::Map<String, Value>, message:
 
 pub(crate) fn dispatch_err_result(tool_name: &str, msg: impl Into<String>) -> CallToolResult {
     let err_msg = msg.into();
-    if let Some((code, detail)) = err_msg
+    // `DispatchError::HandlerError`'s Display impl prefixes messages with
+    // "handler error: ". The synchronous thread-routed path stringifies the
+    // error before it reaches us, so look through that prefix to keep
+    // structured codes (SPLIT_PHASE, TIMEOUT) intact on the wire.
+    let code_msg = err_msg.strip_prefix("handler error: ").unwrap_or(&err_msg);
+    if let Some((code, detail)) = code_msg
         .split_once(": ")
         .filter(|(prefix, _)| prefix.starts_with(crate::split_phase::SPLIT_PHASE_ERROR_PREFIX))
     {
         let envelope = ToolCallErrorEnvelope::new("instance", code, detail);
+        let structured = serde_json::from_str::<Value>(&envelope.to_json()).ok();
+        return CallToolResult {
+            content: vec![ToolContent::Text {
+                text: envelope.to_json(),
+            }],
+            structured_content: structured,
+            is_error: true,
+            meta: None,
+        };
+    }
+    if let Some(detail) = code_msg.strip_prefix("TIMEOUT: ") {
+        let envelope = ToolCallErrorEnvelope::new(
+            "instance",
+            dcc_mcp_protocols::error_envelope::codes::TIMEOUT,
+            detail,
+        );
         let structured = serde_json::from_str::<Value>(&envelope.to_json()).ok();
         return CallToolResult {
             content: vec![ToolContent::Text {

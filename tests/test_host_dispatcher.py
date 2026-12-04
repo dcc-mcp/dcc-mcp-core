@@ -344,3 +344,28 @@ def test_standalone_host_rejects_invalid_config() -> None:
         StandaloneHost(QueueDispatcher(), tick_interval=0)
     with pytest.raises(ValueError, match="max_jobs_per_tick"):
         StandaloneHost(QueueDispatcher(), max_jobs_per_tick=0)
+
+
+def test_default_queue_dispatcher_enforces_finite_capacity() -> None:
+    """QueueDispatcher() defaults to a finite 1024-slot cap (R2-Rob-35)."""
+    d = QueueDispatcher()
+    try:
+        handles = [d.post(lambda i=idx: i) for idx in range(1024)]
+        assert d.pending() == 1024
+
+        overflow = d.post(lambda: 9999)
+        with pytest.raises(DispatchError) as excinfo:
+            overflow.wait(timeout=1.0)
+        assert "overloaded" in str(excinfo.value).lower() or "queue" in str(excinfo.value).lower()
+
+        outcome = d.tick(max_jobs=1024)
+        assert outcome.jobs_executed == 1024
+        assert d.pending() == 0
+        assert handles[0].wait(timeout=1.0) == 0
+        assert handles[-1].wait(timeout=1.0) == 1023
+
+        after = d.post(lambda: "recovered")
+        assert d.tick(max_jobs=4).jobs_executed == 1
+        assert after.wait(timeout=1.0) == "recovered"
+    finally:
+        d.shutdown()

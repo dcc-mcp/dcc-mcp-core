@@ -35,7 +35,7 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde_json::Value;
 use tracing::{debug, warn};
 
-use crate::mcp_tool_list_builder::{assemble_full_tool_list, slice_tools_page};
+use crate::mcp_tool_list_builder::{assemble_full_tool_list_arc, slice_tools_slice};
 use crate::rmcp_adapter;
 use crate::rmcp_initialize::{build_initialize_result, build_initialize_result_from_value};
 use crate::rmcp_providers::ProviderError;
@@ -53,17 +53,27 @@ use dcc_mcp_jsonrpc::RESOURCE_NOT_ENABLED_ERROR;
 pub struct DccMcpHandler {
     state: ServerState,
     registry_context: Arc<RegistryContext>,
+    stateful_sessions: bool,
 }
 
 impl DccMcpHandler {
     /// Create a new handler instance backed by the given server state and
-    /// registry context.
+    /// registry context (stateless by default; enable [`Self::with_stateful_sessions`]
+    /// when `legacy_session_mode` is active).
     #[must_use]
     pub fn new(state: ServerState, registry_context: Arc<RegistryContext>) -> Self {
         Self {
             state,
             registry_context,
+            stateful_sessions: false,
         }
+    }
+
+    /// Enable or disable per-`initialize` `McpSession` allocation (`R1-Low-2`).
+    #[must_use]
+    pub fn with_stateful_sessions(mut self, enabled: bool) -> Self {
+        self.stateful_sessions = enabled;
+        self
     }
 
     fn merge_call_meta(
@@ -139,11 +149,16 @@ impl ServerHandler for DccMcpHandler {
             if context.peer.peer_info().is_none() {
                 context.peer.set_peer_info(request.clone());
             }
-            let sid = self.state.sessions.create();
-            let _ = self.state.sessions.mark_initialized(&sid);
+            let sid = if self.stateful_sessions {
+                let sid = self.state.sessions.create();
+                let _ = self.state.sessions.mark_initialized(&sid);
+                Some(sid)
+            } else {
+                None
+            };
             Ok(build_initialize_result(
                 &self.state,
-                &sid,
+                sid.as_deref(),
                 &request,
                 self.registry_context.skill_provider.is_some(),
             ))
@@ -157,11 +172,16 @@ impl ServerHandler for DccMcpHandler {
     ) -> impl Future<Output = Result<CustomResult, McpError>> + Send + '_ {
         async move {
             if request.method == "initialize" {
-                let sid = self.state.sessions.create();
-                let _ = self.state.sessions.mark_initialized(&sid);
+                let sid = if self.stateful_sessions {
+                    let sid = self.state.sessions.create();
+                    let _ = self.state.sessions.mark_initialized(&sid);
+                    Some(sid)
+                } else {
+                    None
+                };
                 let result = build_initialize_result_from_value(
                     &self.state,
-                    &sid,
+                    sid.as_deref(),
                     request.params.as_ref(),
                     self.registry_context.skill_provider.is_some(),
                 );
@@ -196,9 +216,9 @@ impl ServerHandler for DccMcpHandler {
         async move {
             let session_id: Option<&str> = None;
             let include_output_schema = true;
-            let full = assemble_full_tool_list(&self.state, include_output_schema, session_id);
+            let full = assemble_full_tool_list_arc(&self.state, include_output_schema, session_id);
             let cursor = request.as_ref().and_then(|p| p.cursor.as_deref());
-            let (page, next_cursor) = slice_tools_page(full, cursor);
+            let (page, next_cursor) = slice_tools_slice(&full, cursor);
             let tools: Vec<RmcpTool> = page.iter().map(rmcp_adapter::tool_to_rmcp).collect();
 
             debug!(count = tools.len(), "rmcp: listed assembled tools");
@@ -212,7 +232,7 @@ impl ServerHandler for DccMcpHandler {
     fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CallToolResponse, McpError>> + Send + '_ {
         async move {
             let tool_name = request.name.as_ref();
@@ -231,8 +251,14 @@ impl ServerHandler for DccMcpHandler {
                     .and_then(|v| serde_json::from_value(v).ok()),
                 _ => None,
             };
-            let call_meta =
-                Self::merge_call_meta(call_meta_from_rmcp(request.meta.as_ref()), legacy_meta);
+            // rmcp moves wire `_meta` into RequestContext before invoking us.
+            // Retain request.meta for direct typed calls, then the existing
+            // arguments._meta fallback (including its null/OR semantics).
+            let request_meta = Self::merge_call_meta(
+                call_meta_from_rmcp(Some(&context.meta)),
+                call_meta_from_rmcp(request.meta.as_ref()),
+            );
+            let call_meta = Self::merge_call_meta(request_meta, legacy_meta);
             let dispatch_result = dispatch_rmcp_tool_call(
                 &self.state,
                 &self.registry_context,
@@ -699,3 +725,7 @@ fn prompt_diagnostics_meta(diagnostics: Option<Value>) -> Option<MetaObject> {
     );
     Some(meta)
 }
+
+#[cfg(test)]
+#[path = "rmcp_handler/tests.rs"]
+mod tests;

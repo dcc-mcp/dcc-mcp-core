@@ -10,9 +10,13 @@ mod thread_route;
 #[cfg(feature = "mcp-2026-07-28")]
 pub(crate) use schema::{stateless_wire_tool, warn_invalid_parameter_schema};
 
-pub use thread_route::{ThreadRoutingDispatch, dispatch_action_with_thread_routing};
+pub use thread_route::{
+    ThreadRoutingDispatch, dispatch_action_with_thread_routing,
+    dispatch_action_with_thread_routing_with_timeout,
+};
 pub(crate) use thread_route::{
-    dispatch_action_with_thread_routing_cancellable, use_main_thread_route,
+    dispatch_action_with_thread_routing_cancellable_with_timeout, format_timeout_error,
+    resolve_dispatch_timeout, use_main_thread_route, wait_timeout,
 };
 
 use serde_json::Value;
@@ -248,6 +252,7 @@ async fn dispatch_registry_tool(
         None,
         action_meta.thread_affinity,
         action_meta.enforce_thread_affinity,
+        action_meta.timeout_hint_secs,
     )
     .await;
 

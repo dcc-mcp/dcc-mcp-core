@@ -91,6 +91,24 @@ struct ResourceRegistryInner {
     /// Cache of resources declared by loaded skills via
     /// `metadata.dcc-mcp.resources`.
     skill_resources: Arc<RwLock<SkillResourceState>>,
+    /// Cancellation + abort handle for the background `wire_audit_log` task
+    /// (`R2-Rob-33`). Guarded by a mutex so re-wiring or server shutdown
+    /// cleanly stops any prior watcher.
+    audit_task: parking_lot::Mutex<
+        Option<(
+            tokio_util::sync::CancellationToken,
+            tokio::task::AbortHandle,
+        )>,
+    >,
+}
+
+impl Drop for ResourceRegistryInner {
+    fn drop(&mut self) {
+        if let Some((cancel, abort)) = self.audit_task.get_mut().take() {
+            cancel.cancel();
+            abort.abort();
+        }
+    }
 }
 
 impl ResourceRegistry {
@@ -144,6 +162,7 @@ impl ResourceRegistry {
             artefact_enabled,
             artefact_store: store.clone(),
             skill_resources: skill_resources.clone(),
+            audit_task: parking_lot::Mutex::new(None),
         });
         let registry = Self { inner };
         if enabled {
@@ -257,28 +276,60 @@ impl ResourceRegistry {
     /// reflects its contents and fires `notifications/resources/updated`
     /// on append.
     pub fn wire_audit_log(&self, log: Arc<dcc_mcp_sandbox::AuditLog>) {
-        // Replace the stub audit producer with a live one bound to this
-        // AuditLog. Also spawn a background task that forwards append
-        // notifications to subscribed sessions.
-        {
-            let mut producers = self.inner.producers.write();
-            if let Some(slot) = producers.iter_mut().find(|p| p.scheme() == "audit") {
-                *slot = Arc::new(AuditProducer::new(log.clone()));
-            } else {
-                producers.push(Arc::new(AuditProducer::new(log.clone())));
-            }
+        // Hold the producer lock across the entire rewire: producer swap and
+        // watcher swap must be one atomic operation. Otherwise two concurrent
+        // re-wires can interleave as P(A),P(B),W(B),W(A), leaving the reader
+        // bound to log B while the watcher observes log A — B's appends would
+        // never notify and A's appends would fire stale notifications.
+        // `list()`/`read()` also take `producers.read()`, so they never see a
+        // half-swapped state. No path takes these locks in reverse order.
+        let mut producers = self.inner.producers.write();
+        let mut guard = self.inner.audit_task.lock();
+        if let Some(slot) = producers.iter_mut().find(|p| p.scheme() == "audit") {
+            *slot = Arc::new(AuditProducer::new(log.clone()));
+        } else {
+            producers.push(Arc::new(AuditProducer::new(log.clone())));
         }
         // Subscribe synchronously so the receiver is installed before
         // `wire_audit_log` returns — otherwise a `record()` call that
         // fires immediately after wiring can race the spawned task and
         // be dropped on the floor.
+        //
+        // Stop / subscribe / spawn / store all happen under one lock so two
+        // concurrent re-wires cannot leave an untracked watcher firing
+        // duplicate notifications.
+        if let Some((cancel, abort)) = guard.take() {
+            cancel.cancel();
+            abort.abort();
+        }
         let mut rx = log.watch();
-        let notifier = self.clone();
-        tokio::spawn(async move {
-            while rx.recv().await.is_ok() {
-                notifier.notify_updated("audit://recent");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let cancel_bg = cancel.clone();
+        let weak = Arc::downgrade(&self.inner);
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel_bg.cancelled() => break,
+                    recv = rx.recv() => match recv {
+                        Ok(()) => {
+                            let Some(inner) = weak.upgrade() else { break; };
+                            let _ = inner.updated_tx.send("audit://recent".to_string());
+                        }
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            tracing::warn!(
+                                skipped,
+                                "audit log broadcast lagged; continuing watcher"
+                            );
+                            let Some(inner) = weak.upgrade() else { break; };
+                            let _ = inner.updated_tx.send("audit://recent".to_string());
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
             }
         });
+        *guard = Some((cancel, handle.abort_handle()));
     }
 
     /// Enumerate all resources advertised in `resources/list`.

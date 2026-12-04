@@ -1549,6 +1549,7 @@ dependencies = [
  "dcc-mcp-skills",
  "dcc-mcp-telemetry",
  "dcc-mcp-workflow",
+ "futures-util",
  "parking_lot",
  "rmcp",
  "serde",

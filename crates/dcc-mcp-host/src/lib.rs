@@ -80,9 +80,11 @@ pub enum DispatchError {
     Shutdown,
     /// The dispatcher's queue was full and did not drain within the
     /// configured send timeout. Callers should retry after
-    /// `retry_after_secs`. This variant only fires when a
-    /// capacity-bounded dispatcher is explicitly configured via
-    /// [`QueueDispatcher::with_capacity`] or [`BlockingDispatcher::with_capacity`].
+    /// `retry_after_secs`. This fires whenever the configured capacity is
+    /// reached — including the [`DEFAULT_QUEUE_CAPACITY`] bound used by
+    /// [`QueueDispatcher::new`] / [`BlockingDispatcher::new`]. An unbounded
+    /// queue is available via [`QueueDispatcher::with_capacity(0)`] or
+    /// [`BlockingDispatcher::with_capacity(0)`].
     ///
     /// Introduced in #715 to give orchestrators a stable, unambiguous
     /// signal that the backend is alive but saturated (as opposed to
@@ -226,74 +228,44 @@ impl<T: DccDispatcher + ?Sized> DccDispatcherExt for T {}
 /// Handle to a posted job. Awaiting it yields the job's return value
 /// once the main thread ticks, or [`DispatchError`] on failure.
 pub struct PostHandle<R> {
-    inner: oneshot::Receiver<Result<R, DispatchError>>,
+    inner: PostHandleInner<R>,
+}
+
+enum PostHandleInner<R> {
+    Typed(oneshot::Receiver<Result<R, DispatchError>>),
+    Boxed(oneshot::Receiver<Result<BoxedResult, DispatchError>>),
 }
 
 impl<R> PostHandle<R> {
     fn new(rx: oneshot::Receiver<Result<R, DispatchError>>) -> Self {
-        Self { inner: rx }
+        Self {
+            inner: PostHandleInner::Typed(rx),
+        }
     }
 }
 
 impl PostHandle<BoxedResult> {
     /// Convert a type-erased [`PostHandle<BoxedResult>`] (as produced
     /// by [`DccDispatcher::post_boxed`]) into a typed
-    /// [`PostHandle<R>`] by attaching an adapter task that performs
-    /// the runtime downcast.
+    /// [`PostHandle<R>`] by performing the runtime downcast directly
+    /// inside [`Future::poll`].
     ///
     /// Used by [`DccDispatcherExt::post`] so users holding
     /// `Arc<dyn DccDispatcher>` still get the ergonomic typed
-    /// return. The conversion is infallible in practice — the
-    /// extension trait is the only way to feed data in, and it
-    /// guarantees the boxed payload is `R` — but we still surface a
-    /// [`DispatchError::ResultDropped`] if the adapter channel is
-    /// torn down.
+    /// return without spawning a per-call adapter task or OS thread.
     fn downcasting<R>(self) -> PostHandle<R>
     where
         R: Send + 'static,
     {
-        let (tx, rx) = oneshot::channel::<Result<R, DispatchError>>();
-        // Spawn an adapter task only if we're inside a tokio runtime.
-        // When called from inside `DccDispatcherExt::post`, the caller
-        // is typically on a tokio worker (HTTP hot path) or inside a
-        // `tokio::runtime::Handle::block_on` (Python bindings), so a
-        // runtime is almost always present. In the rare non-runtime
-        // case we fall back to `std::thread::spawn` so the handle
-        // still resolves correctly.
-        let inner = self.inner;
-        let forward = async move {
-            let outcome = match inner.await {
-                Ok(Ok(boxed)) => match boxed.downcast::<R>() {
-                    Ok(concrete) => Ok(*concrete),
-                    Err(_) => Err(DispatchError::Panic(
-                        "post_boxed payload downcast failed — internal bug".to_string(),
-                    )),
-                },
-                Ok(Err(err)) => Err(err),
-                Err(_) => Err(DispatchError::ResultDropped),
-            };
-            let _ = tx.send(outcome);
-        };
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(forward);
-            }
-            Err(_) => {
-                std::thread::spawn(move || {
-                    // Minimal current-thread runtime for the adapter.
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_time()
-                        .build()
-                        .expect("failed to build fallback runtime for PostHandle downcast");
-                    rt.block_on(forward);
-                });
-            }
+        match self.inner {
+            PostHandleInner::Typed(rx) | PostHandleInner::Boxed(rx) => PostHandle {
+                inner: PostHandleInner::Boxed(rx),
+            },
         }
-        PostHandle::new(rx)
     }
 }
 
-impl<R> Future for PostHandle<R> {
+impl<R: 'static> Future for PostHandle<R> {
     type Output = Result<R, DispatchError>;
 
     fn poll(
@@ -301,14 +273,27 @@ impl<R> Future for PostHandle<R> {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
         use std::task::Poll;
-        match std::pin::Pin::new(&mut self.inner).poll(cx) {
-            Poll::Pending => Poll::Pending,
-            // The sender closed without delivering — either shutdown
-            // dropped the queue or the tick thread dropped the sender.
-            // Surface a stable error so callers don't get an anonymous
-            // `RecvError`.
-            Poll::Ready(Err(_)) => Poll::Ready(Err(DispatchError::ResultDropped)),
-            Poll::Ready(Ok(v)) => Poll::Ready(v),
+        match &mut self.inner {
+            PostHandleInner::Typed(rx) => match std::pin::Pin::new(rx).poll(cx) {
+                Poll::Pending => Poll::Pending,
+                // The sender closed without delivering — either shutdown
+                // dropped the queue or the tick thread dropped the sender.
+                // Surface a stable error so callers don't get an anonymous
+                // `RecvError`.
+                Poll::Ready(Err(_)) => Poll::Ready(Err(DispatchError::ResultDropped)),
+                Poll::Ready(Ok(v)) => Poll::Ready(v),
+            },
+            PostHandleInner::Boxed(rx) => match std::pin::Pin::new(rx).poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Err(_)) => Poll::Ready(Err(DispatchError::ResultDropped)),
+                Poll::Ready(Ok(Err(err))) => Poll::Ready(Err(err)),
+                Poll::Ready(Ok(Ok(boxed))) => match boxed.downcast::<R>() {
+                    Ok(concrete) => Poll::Ready(Ok(*concrete)),
+                    Err(_) => Poll::Ready(Err(DispatchError::Panic(
+                        "post_boxed payload downcast failed — internal bug".to_string(),
+                    ))),
+                },
+            },
         }
     }
 }
@@ -533,6 +518,15 @@ enum EnqueueReject {
     },
 }
 
+/// Default bounded queue capacity for [`QueueDispatcher::new`] and
+/// [`BlockingDispatcher::new`] (`R2-Rob-35`).
+///
+/// Prevents unbounded memory growth when a DCC host main thread stalls.
+/// Callers that genuinely require an unbounded queue can opt in via
+/// [`QueueDispatcher::with_capacity(0)`] or
+/// [`BlockingDispatcher::with_capacity(0)`].
+pub const DEFAULT_QUEUE_CAPACITY: usize = 1024;
+
 struct Shared {
     /// Sender half. Cloned into every [`QueueDispatcher::post`] call.
     tx: mpsc::UnboundedSender<Enqueued>,
@@ -544,10 +538,9 @@ struct Shared {
     rx: tokio::sync::Mutex<mpsc::UnboundedReceiver<Enqueued>>,
     pending: AtomicUsize,
     shutdown: AtomicBool,
-    /// Hard capacity cap. `0` means unbounded (the
-    /// [`QueueDispatcher::new`] default; matches today's behaviour).
-    /// Any non-zero value activates the
-    /// [`DispatchError::QueueOverloaded`] path (issue #715).
+    /// Hard capacity cap. `0` means unbounded (explicitly requested via
+    /// [`QueueDispatcher::with_capacity(0)`]). Any non-zero value
+    /// activates the [`DispatchError::QueueOverloaded`] path (issue #715).
     capacity: usize,
     total_enqueued: AtomicU64,
     total_dequeued: AtomicU64,
@@ -563,7 +556,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Arc<Self> {
-        Self::with_capacity(0)
+        Self::with_capacity(DEFAULT_QUEUE_CAPACITY)
     }
 
     fn with_capacity(capacity: usize) -> Arc<Self> {
@@ -586,16 +579,31 @@ impl Shared {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(EnqueueReject::Shutdown(job));
         }
-        // Bounded-mode capacity check. The load / store race with a
-        // concurrent drain is acceptable: `pending` is advisory and
-        // "slightly over cap on a burst" is fine.
-        if self.capacity > 0 && self.pending.load(Ordering::Acquire) >= self.capacity {
-            self.total_rejected.fetch_add(1, Ordering::Release);
-            return Err(EnqueueReject::Overloaded {
-                job,
-                depth: self.pending.load(Ordering::Acquire),
-                capacity: self.capacity,
-            });
+        // Atomic slot reservation in bounded mode so concurrent posters
+        // never overshoot `self.capacity`.
+        if self.capacity > 0 {
+            let mut cur = self.pending.load(Ordering::Acquire);
+            loop {
+                if cur >= self.capacity {
+                    self.total_rejected.fetch_add(1, Ordering::Release);
+                    return Err(EnqueueReject::Overloaded {
+                        job,
+                        depth: cur,
+                        capacity: self.capacity,
+                    });
+                }
+                match self.pending.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(observed) => cur = observed,
+                }
+            }
+        } else {
+            self.pending.fetch_add(1, Ordering::Release);
         }
         let envelope = Enqueued {
             job,
@@ -603,12 +611,14 @@ impl Shared {
         };
         match self.tx.send(envelope) {
             Ok(()) => {
-                self.pending.fetch_add(1, Ordering::Release);
                 self.total_enqueued.fetch_add(1, Ordering::Release);
                 self.submit_times.lock().push_back(Instant::now());
                 Ok(())
             }
-            Err(mpsc::error::SendError(env)) => Err(EnqueueReject::Shutdown(env.job)),
+            Err(mpsc::error::SendError(env)) => {
+                self.pending.fetch_sub(1, Ordering::Release);
+                Err(EnqueueReject::Shutdown(env.job))
+            }
         }
     }
 
@@ -793,11 +803,14 @@ impl Default for QueueDispatcher {
 }
 
 impl QueueDispatcher {
-    /// Construct a fresh dispatcher with an empty queue.
+    /// Construct a fresh dispatcher with the default bounded queue
+    /// capacity ([`DEFAULT_QUEUE_CAPACITY`]).
     ///
-    /// The queue is **unbounded** — matches the historical behaviour.
-    /// Prefer [`Self::with_capacity`] for DCC hosts where the
-    /// idle/tick callback can legitimately starve (#715).
+    /// When the queue reaches capacity, further [`Self::post`] calls
+    /// surface [`DispatchError::QueueOverloaded`] immediately so a
+    /// stalled host main thread cannot cause unbounded memory growth.
+    /// Callers that require an unbounded queue must opt in explicitly via
+    /// [`Self::with_capacity(0)`].
     pub fn new() -> Self {
         Self {
             shared: Shared::new(),
@@ -810,8 +823,7 @@ impl QueueDispatcher {
     /// surface [`DispatchError::QueueOverloaded`] immediately — callers
     /// can distinguish this from [`DispatchError::Shutdown`] and decide
     /// whether to retry after `retry_after_secs`. `capacity = 0`
-    /// degrades to the unbounded [`Self::new`] behaviour so operators
-    /// can disable the cap without a code change.
+    /// explicitly opts into unbounded queueing.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             shared: Shared::with_capacity(capacity),
@@ -1105,7 +1117,7 @@ mod tests {
     /// the total observed value matches the sum 0..3200.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_posters_do_not_deadlock_or_lose_jobs() {
-        let d = Arc::new(QueueDispatcher::new());
+        let d = Arc::new(QueueDispatcher::with_capacity(0));
         let total = Arc::new(AtomicU64::new(0));
         let mut handles = Vec::new();
         const WORKERS: u64 = 32;
@@ -1336,8 +1348,14 @@ mod tests {
         assert!(pre.oldest_wait_ms.is_some());
         assert!(pre.wait_p50_ms.is_none());
         assert_eq!(
-            pre.capacity, None,
-            "unbounded dispatcher reports capacity=None"
+            pre.capacity,
+            Some(DEFAULT_QUEUE_CAPACITY),
+            "default dispatcher reports DEFAULT_QUEUE_CAPACITY"
+        );
+        assert_eq!(
+            QueueDispatcher::with_capacity(0).stats().capacity,
+            None,
+            "explicit unbounded dispatcher reports capacity=None"
         );
 
         // Pump both jobs from the main thread.

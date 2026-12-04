@@ -58,7 +58,9 @@ pub use dynamic_tools::{
 pub use execution_contract::{
     ExecutionContractIssue, ExecutionContractReport, probe_skill_execution_contracts,
 };
-pub use executor::{DccExecutorHandle, DeferredExecutor, ExecutorError, ExecutorQueueStats};
+pub use executor::{
+    DccExecutorHandle, DeferredExecutor, ExecutorError, ExecutorQueueStats, ExecutorTimeoutError,
+};
 pub use handlers::{build_core_tools, build_core_tools_inner};
 pub use host_bridge::{
     DEFAULT_BRIDGE_QUEUE_DEPTH, dispatcher_to_executor_handle,

@@ -42,6 +42,7 @@ tracing = { workspace = true }
 chrono = { version = "0.4", features = ["serde"] }
 tokio = { workspace = true }
 tokio-util = { version = "0.7", features = ["rt"] }
+futures-util = { workspace = true }
 dashmap = { workspace = true }
 parking_lot = { workspace = true }
 uuid = { workspace = true }

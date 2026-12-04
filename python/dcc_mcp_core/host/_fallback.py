@@ -10,6 +10,11 @@ from typing import Callable
 
 from dcc_mcp_core.errors import DccMcpError
 
+# Mirrors the native ``DEFAULT_QUEUE_CAPACITY`` so the pure-Python fallback
+# enforces the same backpressure bound as the Rust dispatcher. ``0`` opts
+# into an unbounded queue on both runtimes.
+DEFAULT_QUEUE_CAPACITY = 1024
+
 
 class DispatchError(DccMcpError, RuntimeError):
     """Fallback dispatch error raised by the Python host dispatcher."""
@@ -67,12 +72,13 @@ class PostHandle:
 class QueueDispatcher:
     """Pure-Python dispatcher that runs callables when ticked."""
 
-    def __init__(self) -> None:
+    def __init__(self, capacity: int | None = None) -> None:
         self._lock = threading.Lock()
         self._condition = threading.Condition(self._lock)
         self._queue: deque[tuple[int, Callable[[], Any], PostHandle]] = deque()
         self._next_job_id = 0
         self._shutdown = False
+        self._capacity = DEFAULT_QUEUE_CAPACITY if capacity is None else max(capacity, 0)
 
     def post(self, fn: Callable[[], Any]) -> PostHandle:
         if not callable(fn):
@@ -80,6 +86,8 @@ class QueueDispatcher:
         with self._condition:
             if self._shutdown:
                 raise DispatchError("shutdown")
+            if self._capacity > 0 and len(self._queue) >= self._capacity:
+                raise DispatchError(f"queue-overloaded: depth={len(self._queue)}/{self._capacity}; retry in 1s")
             job_id = self._next_job_id
             self._next_job_id += 1
             handle = PostHandle(self, job_id)
@@ -125,6 +133,10 @@ class QueueDispatcher:
     def is_shutdown(self) -> bool:
         with self._condition:
             return self._shutdown
+
+    def pending(self) -> int:
+        with self._condition:
+            return len(self._queue)
 
 
 class BlockingDispatcher(QueueDispatcher):

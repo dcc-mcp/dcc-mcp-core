@@ -251,10 +251,18 @@ impl PyQueueDispatcher {
 #[pymethods]
 impl PyQueueDispatcher {
     /// Construct a fresh dispatcher with an empty queue.
+    ///
+    /// `capacity=0` opts into an unbounded queue (the pre-bound default);
+    /// any positive value bounds the pending queue. When omitted, the
+    /// default bound (`DEFAULT_QUEUE_CAPACITY`) applies.
     #[new]
-    fn new() -> Self {
+    #[pyo3(signature = (capacity=None))]
+    fn new(capacity: Option<usize>) -> Self {
         Self {
-            inner: Arc::new(QueueDispatcher::new()),
+            inner: Arc::new(match capacity {
+                Some(cap) => QueueDispatcher::with_capacity(cap),
+                None => QueueDispatcher::new(),
+            }),
         }
     }
 
@@ -327,10 +335,17 @@ impl PyBlockingDispatcher {
 #[pymethods]
 impl PyBlockingDispatcher {
     /// Construct a fresh headless dispatcher.
+    ///
+    /// `capacity=0` opts into an unbounded queue; any positive value bounds
+    /// the pending queue. When omitted, the default bound applies.
     #[new]
-    fn new() -> Self {
+    #[pyo3(signature = (capacity=None))]
+    fn new(capacity: Option<usize>) -> Self {
         Self {
-            inner: Arc::new(BlockingDispatcher::new()),
+            inner: Arc::new(match capacity {
+                Some(cap) => BlockingDispatcher::with_capacity(cap),
+                None => BlockingDispatcher::new(),
+            }),
         }
     }
 
@@ -431,7 +446,7 @@ mod tests {
     #[test]
     fn py_round_trip_returns_int() {
         with_py(|py| {
-            let d = PyQueueDispatcher::new();
+            let d = PyQueueDispatcher::new(None);
             let lambda = py.eval(c"lambda: 42", None, None).unwrap().unbind();
             let handle = d.post(lambda);
             // Drive the tick from another thread so `wait` actually
@@ -455,7 +470,7 @@ mod tests {
     #[test]
     fn py_exception_surfaces_as_dispatch_error() {
         with_py(|py| {
-            let d = PyQueueDispatcher::new();
+            let d = PyQueueDispatcher::new(None);
             let lambda = py
                 .eval(
                     c"lambda: (_ for _ in ()).throw(ValueError('boom'))",
@@ -484,7 +499,7 @@ mod tests {
     #[test]
     fn py_wait_timeout_raises_dispatch_error() {
         with_py(|py| {
-            let d = PyQueueDispatcher::new();
+            let d = PyQueueDispatcher::new(None);
             let lambda = py.eval(c"lambda: 0", None, None).unwrap().unbind();
             let handle = d.post(lambda);
             // Never tick. Wait with a tiny timeout.
@@ -499,7 +514,7 @@ mod tests {
     #[test]
     fn py_shutdown_cancels_pending() {
         with_py(|py| {
-            let d = PyQueueDispatcher::new();
+            let d = PyQueueDispatcher::new(None);
             let lambda = py.eval(c"lambda: 1", None, None).unwrap().unbind();
             let handle = d.post(lambda);
             d.shutdown();

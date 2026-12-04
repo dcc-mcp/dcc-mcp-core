@@ -276,3 +276,126 @@ async fn queue_stats_track_enqueue_dequeue_and_age() {
     assert!(post.oldest_wait_ms.is_none(), "oldest cleared after drain");
     assert!(post.wait_p50_ms.is_some(), "p50 populated from sample");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn execute_typed_with_timeout_returns_timeout_when_pump_stalled() {
+    let _exec = DeferredExecutor::new(4);
+    let handle = _exec.handle();
+
+    let err = handle
+        .execute_typed_with_timeout(Some(Duration::from_millis(25)), || 42_usize)
+        .await
+        .expect_err("stalled pump must time out");
+    assert_eq!(err, ExecutorTimeoutError::Timeout { timeout_ms: 25 });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn execute_typed_with_timeout_bounds_enqueue_wait_on_saturated_queue() {
+    let _exec = DeferredExecutor::with_send_timeout(2, Duration::from_millis(1_000));
+    let handle = _exec.handle();
+
+    let h1 = handle.clone();
+    let h2 = handle.clone();
+    let t1 = tokio::spawn(async move { h1.execute_typed(|| 1_usize).await });
+    let t2 = tokio::spawn(async move { h2.execute_typed(|| 2_usize).await });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while handle.pending() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("two tasks enter saturated queue");
+
+    let started = std::time::Instant::now();
+    let err = handle
+        .execute_typed_with_timeout(Some(Duration::from_millis(100)), || 3_usize)
+        .await
+        .expect_err("saturated stalled queue must honor caller timeout");
+    let elapsed = started.elapsed();
+
+    assert_eq!(err, ExecutorTimeoutError::Timeout { timeout_ms: 100 });
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "expected timeout near 100ms (not send_timeout=1000ms), elapsed={elapsed:?}"
+    );
+
+    drop(_exec);
+    let _ = t1.await;
+    let _ = t2.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timed_out_queued_task_is_skipped_when_pump_finally_drains() {
+    // A timeout must stop execution, not just stop waiting: if the caller
+    // timed out while the job waited in the queue, the main-thread pump must
+    // skip the closure so no late DCC side effect occurs.
+    let mut exec = DeferredExecutor::new(8);
+    let handle = exec.handle();
+    let invoked = Arc::new(AtomicBool::new(false));
+    let flag = invoked.clone();
+
+    let err = handle
+        .execute_typed_with_timeout(Some(Duration::from_millis(20)), move || {
+            flag.store(true, Ordering::Release);
+            42_usize
+        })
+        .await
+        .expect_err("stalled pump must time out");
+    assert_eq!(err, ExecutorTimeoutError::Timeout { timeout_ms: 20 });
+
+    // Let the deadline lapse, then drive the pump — the stale task must be
+    // skipped rather than producing a side effect nobody observes.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let _ = exec.poll_pending();
+    assert!(
+        !invoked.load(Ordering::Acquire),
+        "timed-out queued task must not execute when the pump drains it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn execute_typed_with_timeout_zero_returns_timeout_immediately() {
+    let _exec = DeferredExecutor::new(2);
+    let handle = _exec.handle();
+
+    let err = handle
+        .execute_typed_with_timeout(Some(Duration::ZERO), || 1_usize)
+        .await
+        .expect_err("zero duration must time out immediately");
+    assert_eq!(err, ExecutorTimeoutError::Timeout { timeout_ms: 0 });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn execute_typed_with_timeout_surfaces_queue_overloaded_when_send_timeout_shorter() {
+    let _exec = DeferredExecutor::with_send_timeout(2, Duration::from_millis(40));
+    let handle = _exec.handle();
+
+    let h1 = handle.clone();
+    let h2 = handle.clone();
+    let t1 = tokio::spawn(async move { h1.execute_typed(|| 1_usize).await });
+    let t2 = tokio::spawn(async move { h2.execute_typed(|| 2_usize).await });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while handle.pending() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("two tasks enter saturated queue");
+
+    let err = handle
+        .execute_typed_with_timeout(Some(Duration::from_millis(500)), || 3_usize)
+        .await
+        .expect_err("shorter send_timeout must surface QueueOverloaded");
+    assert!(matches!(
+        err,
+        ExecutorTimeoutError::Executor(ExecutorError::QueueOverloaded {
+            depth: 2,
+            capacity: 2,
+            ..
+        })
+    ));
+
+    drop(_exec);
+    let _ = t1.await;
+    let _ = t2.await;
+}

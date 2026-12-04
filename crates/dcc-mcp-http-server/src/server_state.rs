@@ -71,6 +71,26 @@ pub const ROOTS_REFRESH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Timeout for `elicitation/create` round-trips.
 pub const ELICITATION_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Default per-tool-call execution timeout in milliseconds (matches
+/// `ServerConfig::default().request_timeout_ms`).
+pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
+
+/// Cache key covering every source that can affect the assembled `tools/list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ToolListCacheKey {
+    pub server_generation: u64,
+    pub registry_generation: u64,
+    pub catalog_generation: u64,
+    pub include_output_schema: bool,
+}
+
+/// Shared immutable `tools/list` cache entry stored on [`ServerState`].
+#[derive(Debug, Clone)]
+pub(crate) struct CachedToolList {
+    pub key: ToolListCacheKey,
+    pub tools: Arc<[dcc_mcp_jsonrpc::McpTool]>,
+}
+
 /// Runtime state shared by HTTP handlers but independent of axum routing.
 #[derive(Clone)]
 pub struct ServerState {
@@ -110,6 +130,13 @@ pub struct ServerState {
     pub registry_generation: Arc<AtomicU64>,
     /// Whether per-session tool-list cache is enabled.
     pub enable_tool_cache: bool,
+    /// Per-call execution timeout in milliseconds (`0` disables timeout).
+    pub request_timeout_ms: u64,
+    /// Shared stateless/base cache for assembled `tools/list` (`R1-P1-13`).
+    pub(crate) tool_list_cache: Arc<parking_lot::RwLock<Option<CachedToolList>>>,
+    /// Shared stateless cache for MCP `2026-07-28` modern `tools/list` (`R1-P1-13`).
+    #[cfg(feature = "mcp-2026-07-28")]
+    pub(crate) modern_tool_list_cache: Arc<parking_lot::RwLock<Option<CachedToolList>>>,
     /// Optional Prometheus exporter.
     #[cfg(feature = "prometheus")]
     pub prometheus: Option<dcc_mcp_telemetry::PrometheusExporter>,
@@ -143,6 +170,10 @@ impl ServerState {
                 job_notifier: JobNotifier::new(sessions, true),
                 registry_generation: Arc::new(AtomicU64::new(0)),
                 enable_tool_cache: true,
+                request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
+                tool_list_cache: Arc::new(parking_lot::RwLock::new(None)),
+                #[cfg(feature = "mcp-2026-07-28")]
+                modern_tool_list_cache: Arc::new(parking_lot::RwLock::new(None)),
                 #[cfg(feature = "prometheus")]
                 prometheus: None,
             },
@@ -159,6 +190,11 @@ impl ServerState {
     pub fn bump_registry_generation(&self) {
         let prev = self.registry_generation.fetch_add(1, Ordering::Relaxed);
         tracing::debug!(prev_generation = prev, "registry generation bumped");
+        *self.tool_list_cache.write() = None;
+        #[cfg(feature = "mcp-2026-07-28")]
+        {
+            *self.modern_tool_list_cache.write() = None;
+        }
         self.sessions.invalidate_all_tool_list_snapshots();
     }
 
@@ -301,6 +337,13 @@ impl ServerStateBuilder {
     #[must_use]
     pub fn with_tool_cache_enabled(mut self, enable_tool_cache: bool) -> Self {
         self.state.enable_tool_cache = enable_tool_cache;
+        self
+    }
+
+    /// Set the default per-tool-call request timeout in milliseconds (`0` disables).
+    #[must_use]
+    pub fn with_request_timeout_ms(mut self, request_timeout_ms: u64) -> Self {
+        self.state.request_timeout_ms = request_timeout_ms;
         self
     }
 

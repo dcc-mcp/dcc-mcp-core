@@ -229,6 +229,7 @@ impl SkillCatalog {
             ),
         );
         self.refresh_dependency_states();
+        self.bump_generation();
         self.load_skill(&skill_name)
     }
 
@@ -651,6 +652,7 @@ impl SkillCatalog {
             entry.registered_tools = registered.clone();
         }
         self.loaded.insert(skill_name.to_string());
+        self.bump_generation();
         self.notify_after_load_hook(skill_name, metadata, &registered);
 
         let handler_mode = match (&self.dispatcher, &*self.script_executor.read()) {
@@ -746,6 +748,7 @@ impl SkillCatalog {
             entry.registered_tools.clear();
         }
         self.loaded.remove(skill_name);
+        self.bump_generation();
 
         self.emit_skill_event(
             "skill.unloaded",
@@ -779,6 +782,7 @@ impl SkillCatalog {
         let removed = self.entries.remove(skill_name).is_some();
         if removed {
             self.refresh_dependency_states();
+            self.bump_generation();
         }
         removed
     }
@@ -796,6 +800,7 @@ impl SkillCatalog {
         self.entries.clear();
         self.skipped.clear();
         self.dcc_shards.clear();
+        self.bump_generation();
     }
 
     /// Replay a persisted set of loaded skills + active groups (#1405).

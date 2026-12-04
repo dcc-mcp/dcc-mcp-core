@@ -13,7 +13,9 @@ use dcc_mcp_models::{ThreadAffinity, is_valid_progress_token};
 use crate::job_aware_invoker::attach_job_id_to_meta;
 use crate::server_state::ServerState;
 
-use crate::rmcp_tool_call_dispatch::use_main_thread_route;
+use crate::rmcp_tool_call_dispatch::{
+    format_timeout_error, resolve_dispatch_timeout, use_main_thread_route, wait_timeout,
+};
 
 /// Where a launch's arguments say its outputs will land, if they say at all.
 ///
@@ -30,6 +32,7 @@ pub(super) struct AsyncDispatchConfig {
     pub progress_token: Option<Value>,
     pub thread_affinity: ThreadAffinity,
     pub enforce_thread_affinity: bool,
+    pub timeout_hint_secs: Option<u32>,
 }
 
 struct AsyncExecutionRequest {
@@ -40,6 +43,7 @@ struct AsyncExecutionRequest {
     call_meta: Option<Value>,
     thread_affinity: ThreadAffinity,
     enforce_thread_affinity: bool,
+    timeout_hint_secs: Option<u32>,
 }
 
 fn dispatch_job_context(job_id: &str, cancel_token: &CancellationToken) -> DispatchJobContext {
@@ -70,6 +74,7 @@ pub(super) fn async_dispatch_config(
         progress_token,
         thread_affinity: action_meta.thread_affinity,
         enforce_thread_affinity: action_meta.enforce_thread_affinity,
+        timeout_hint_secs: action_meta.timeout_hint_secs,
     })
 }
 
@@ -132,10 +137,17 @@ async fn run_async_execution_lane(
         call_meta,
         thread_affinity,
         enforce_thread_affinity,
+        timeout_hint_secs,
     } = request;
+    let timeout = resolve_dispatch_timeout(timeout_hint_secs, state.request_timeout_ms);
     let call_meta = attach_job_id_to_meta(call_meta, &job_id);
     let dispatcher = state.dispatcher.as_ref().clone();
     let use_main_thread = use_main_thread_route(thread_affinity, state.executor.is_some());
+    // Derive a per-dispatch child token: a timeout cancels *this execution*
+    // (so the handler stops and the deferred submission is skipped) without
+    // cancelling the parent job token, which is owned by the client and would
+    // otherwise turn the timeout into a CANCELLED acknowledgement.
+    let dispatch_token = cancel_token.child_token();
     let standalone_main = state.features.standalone_main_thread_execution
         && matches!(thread_affinity, ThreadAffinity::Main);
 
@@ -161,10 +173,10 @@ async fn run_async_execution_lane(
         let dispatch_name = resolved_name.clone();
         let dispatch_params = call_params.clone();
         let dispatch = dispatcher.clone();
-        let job_context = dispatch_job_context(&job_id, &cancel_token);
+        let job_context = dispatch_job_context(&job_id, &dispatch_token);
         let response = executor.submit_deferred_typed(
             &resolved_name,
-            cancel_token.clone(),
+            dispatch_token.clone(),
             Box::new(move || {
                 with_dispatch_job_context(job_context, || {
                     dcc_mcp_actions::with_thread_affinity(ThreadAffinity::Main, || {
@@ -174,24 +186,42 @@ async fn run_async_execution_lane(
             }),
         );
 
-        let outcome = match response.await {
-            Ok(Ok(result)) => {
-                crate::split_phase::resolve_output(result.output, Some(cancel_token.clone())).await
+        let result = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => {
+                dispatch_token.cancel();
+                return Err("CANCELLED".to_string());
             }
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(_) => Err("CANCELLED".to_string()),
+            _ = wait_timeout(timeout) => {
+                // Stop the pending/running deferred task: the executor skips it
+                // if still queued, and a cooperative handler sees the job
+                // context cancelled so it avoids further scene mutations.
+                dispatch_token.cancel();
+                return Err(format_timeout_error(&resolved_name, timeout));
+            }
+            res = response => match res {
+                Ok(Ok(result)) => Ok(result.output),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("CANCELLED".to_string()),
+            }
         };
-        if cancel_token.is_cancelled() {
+        let outcome = match result {
+            Ok(output) => {
+                crate::split_phase::resolve_output(output, Some(dispatch_token.clone())).await
+            }
+            Err(err) => Err(err),
+        };
+        if dispatch_token.is_cancelled() || cancel_token.is_cancelled() {
             Err("CANCELLED".to_string())
         } else {
             outcome
         }
     } else {
         let dispatch = dispatcher;
-        let dispatch_name = resolved_name;
+        let dispatch_name = resolved_name.clone();
         let dispatch_params = call_params;
-        let dispatch_cancel = cancel_token.clone();
-        let job_context = dispatch_job_context(&job_id, &cancel_token);
+        let dispatch_cancel = dispatch_token.clone();
+        let job_context = dispatch_job_context(&job_id, &dispatch_token);
         let blocking = tokio::task::spawn_blocking(move || {
             if dispatch_cancel.is_cancelled() {
                 return Err("CANCELLED".to_string());
@@ -209,18 +239,33 @@ async fn run_async_execution_lane(
                 .map(|result| result.output)
                 .map_err(|err| err.to_string())
         });
+        // Keep an abort handle so a timeout/cancel does not detach the
+        // blocking task; cooperative handlers observe the job context.
+        let blocking_abort = blocking.abort_handle();
 
-        let outcome = blocking
-            .await
-            .map_err(|err| err.to_string())
-            .and_then(|inner| inner);
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => {
+                dispatch_token.cancel();
+                blocking_abort.abort();
+                return Err("CANCELLED".to_string());
+            }
+            _ = wait_timeout(timeout) => {
+                dispatch_token.cancel();
+                blocking_abort.abort();
+                return Err(format_timeout_error(&resolved_name, timeout));
+            }
+            res = blocking => res
+                .map_err(|err| err.to_string())
+                .and_then(|inner| inner),
+        };
         let outcome = match outcome {
             Ok(output) => {
-                crate::split_phase::resolve_output(output, Some(cancel_token.clone())).await
+                crate::split_phase::resolve_output(output, Some(dispatch_token.clone())).await
             }
             Err(err) => Err(err),
         };
-        if cancel_token.is_cancelled() {
+        if dispatch_token.is_cancelled() || cancel_token.is_cancelled() {
             Err("CANCELLED".to_string())
         } else {
             outcome
@@ -316,10 +361,105 @@ pub(super) async fn dispatch_async_registry_tool(
             call_meta,
             thread_affinity: cfg.thread_affinity,
             enforce_thread_affinity: cfg.enforce_thread_affinity,
+            timeout_hint_secs: cfg.timeout_hint_secs,
         },
     );
 
     build_pending_envelope(&job_id, cfg.parent_job_id)
+}
+
+#[cfg(test)]
+mod timeout_cancellation_tests {
+    use super::*;
+    use dcc_mcp_actions::{ToolDispatcher, registry::ToolMeta};
+    use dcc_mcp_skills::SkillCatalog;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// A timed-out async worker dispatch must cancel its per-dispatch token so
+    /// a cooperative handler stops producing DCC side effects, and the caller
+    /// gets a TIMEOUT rather than a late success (R2 review finding).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn async_worker_timeout_cancels_dispatch_and_returns_timeout() {
+        let registry = dcc_mcp_actions::registry::ToolRegistry::new();
+        registry.register_action(ToolMeta {
+            name: "async__slow".into(),
+            dcc: "maya".into(),
+            thread_affinity: dcc_mcp_models::ThreadAffinity::Any,
+            enabled: true,
+            ..Default::default()
+        });
+        let dispatcher = Arc::new(ToolDispatcher::new(registry.clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::new(registry.clone()),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(Arc::new(registry), dispatcher, catalog)
+            .with_request_timeout_ms(50)
+            .build();
+
+        let side_effect = Arc::new(AtomicUsize::new(0));
+        let saw_cancel = Arc::new(AtomicBool::new(false));
+        {
+            let side_effect = side_effect.clone();
+            let saw_cancel = saw_cancel.clone();
+            state.dispatcher.register_handler("async__slow", move |_| {
+                side_effect.fetch_add(1, Ordering::SeqCst);
+                // Cooperatively observe cancellation via the dispatch job context.
+                let deadline = std::time::Instant::now() + Duration::from_secs(2);
+                while std::time::Instant::now() < deadline {
+                    if dcc_mcp_actions::current_dispatch_job_context()
+                        .is_some_and(|ctx| ctx.is_cancelled())
+                    {
+                        saw_cancel.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(json!({"done": true}))
+            });
+        }
+
+        let cancel_token = CancellationToken::new();
+        let result = run_async_execution_lane(
+            &state,
+            AsyncExecutionRequest {
+                job_id: "async-job-1".into(),
+                cancel_token: cancel_token.clone(),
+                resolved_name: "async__slow".into(),
+                call_params: Value::Null,
+                call_meta: None,
+                thread_affinity: dcc_mcp_models::ThreadAffinity::Any,
+                enforce_thread_affinity: false,
+                timeout_hint_secs: None,
+            },
+        )
+        .await;
+
+        let err = result.expect_err("timeout must fail the async lane");
+        assert!(err.contains("TIMEOUT"), "expected TIMEOUT, got {err}");
+        // The dispatch token is a child of cancel_token; cancelling it on
+        // timeout must not cancel the parent job token.
+        assert!(
+            !cancel_token.is_cancelled(),
+            "timeout must not cancel the owning job token"
+        );
+        // Give the cooperative handler time to observe the cancellation.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            saw_cancel.load(Ordering::SeqCst),
+            "cooperative handler must observe dispatch cancellation after timeout"
+        );
+    }
+
+    #[test]
+    fn sync_dispatch_without_job_never_exposes_a_job_context() {
+        // Without a real async job, current_job_id() must stay None; a tool
+        // name must never be fabricated as a job id (R2 review finding).
+        let ctx = dcc_mcp_actions::current_dispatch_job_context();
+        assert!(ctx.is_none());
+    }
 }
 
 #[cfg(test)]

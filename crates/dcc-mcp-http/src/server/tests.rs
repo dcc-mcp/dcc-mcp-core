@@ -948,3 +948,161 @@ async fn mcp_http_server_burst_100_async_jobs_with_sqlite_keeps_health_and_gc_al
             <= 10
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resource_update_forwarder_survives_broadcast_lag() {
+    let resources = crate::resources::ResourceRegistry::new(true, false);
+    let sessions = SessionManager::new();
+    let sid = sessions.create();
+    let mut sse_rx = sessions.subscribe(&sid).expect("session sse receiver");
+    assert!(resources.subscribe(&sid, "scene://current"));
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let handle =
+        background_impl::spawn_resource_update_forwarder(true, &resources, &sessions, &cancel)
+            .expect("forwarder spawned");
+
+    // ResourceRegistry::updated_tx has capacity 64; sending 128 updates before
+    // yielding forces RecvError::Lagged inside the forwarder.
+    for _ in 0..128 {
+        resources.notify_updated("scene://current");
+    }
+    tokio::task::yield_now().await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    while sse_rx.try_recv().is_ok() {}
+
+    // Forwarder must still be alive and forward new notifications.
+    resources.notify_updated("scene://current");
+    let event = tokio::time::timeout(Duration::from_secs(2), sse_rx.recv())
+        .await
+        .expect("forwarder survived lag")
+        .expect("sse event");
+    assert!(
+        event.contains("notifications/resources/updated"),
+        "unexpected sse payload: {event}"
+    );
+
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("forwarder exited on cancel")
+        .expect("forwarder join ok");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_shutdown_cancels_all_background_tasks_without_leaks() {
+    let registry = Arc::new(ToolRegistry::new());
+    let resources = crate::resources::ResourceRegistry::new(true, false);
+    let audit_log = Arc::new(dcc_mcp_sandbox::AuditLog::new());
+    resources.wire_audit_log(audit_log);
+    let weak_registry = Arc::downgrade(&registry);
+
+    let mut config = McpHttpConfig::default();
+    config.server.port = 0;
+    config.features.enable_resources = true;
+    config.session.session_ttl_secs = 60;
+    #[cfg(feature = "prometheus")]
+    {
+        config.telemetry.enable_prometheus = true;
+    }
+
+    let handle = McpHttpServer::new(registry, config)
+        .with_resources(resources.clone())
+        .start()
+        .await
+        .expect("server starts");
+
+    // Shutdown must cancel and drain all background tasks cleanly.
+    handle.shutdown().await;
+    tokio::task::yield_now().await;
+    assert!(
+        weak_registry.upgrade().is_none(),
+        "background tasks must not retain strong ToolRegistry references after shutdown"
+    );
+
+    // Dropping the caller's ResourceRegistry should also release it completely.
+    drop(resources);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_registry_audit_watcher_survives_server_shutdown() {
+    // The audit watcher belongs to the shared ResourceRegistry, not to a
+    // server handle. A server shutdown (or restart) must not stop it —
+    // otherwise a second start() would never notify `audit://recent` again.
+    let registry = Arc::new(ToolRegistry::new());
+    let resources = crate::resources::ResourceRegistry::new(true, false);
+    let audit_log = Arc::new(dcc_mcp_sandbox::AuditLog::new());
+    resources.wire_audit_log(audit_log.clone());
+
+    let mut config = McpHttpConfig::default();
+    config.server.port = 0;
+    config.features.enable_resources = true;
+
+    let handle = McpHttpServer::new(registry.clone(), config.clone())
+        .with_resources(resources.clone())
+        .start()
+        .await
+        .expect("server starts");
+    handle.shutdown().await;
+
+    // The watcher must still be alive on the shared registry after shutdown.
+    let mut rx = resources.watch_updates();
+    audit_log.record(dcc_mcp_sandbox::AuditEntry::new(
+        None,
+        "test",
+        "{}",
+        std::time::Duration::from_millis(1),
+        dcc_mcp_sandbox::AuditOutcome::Success,
+    ));
+    let uri = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("audit watcher survived shutdown")
+        .expect("recv ok");
+    assert_eq!(uri, "audit://recent");
+
+    // A second start() reusing the same registry must also see notifications.
+    let handle2 = McpHttpServer::new(registry, config)
+        .with_resources(resources.clone())
+        .start()
+        .await
+        .expect("server restarts");
+    let mut rx2 = resources.watch_updates();
+    audit_log.record(dcc_mcp_sandbox::AuditEntry::new(
+        None,
+        "test",
+        "{}",
+        std::time::Duration::from_millis(1),
+        dcc_mcp_sandbox::AuditOutcome::Success,
+    ));
+    let uri2 = tokio::time::timeout(std::time::Duration::from_secs(2), rx2.recv())
+        .await
+        .expect("audit watcher fires after restart")
+        .expect("recv ok");
+    assert_eq!(uri2, "audit://recent");
+    handle2.shutdown().await;
+}
+
+#[cfg(feature = "prometheus")]
+#[test]
+fn prometheus_exporter_reports_exact_registry_len() {
+    let registry = Arc::new(ToolRegistry::new());
+    registry.register_action(dcc_mcp_actions::ToolMeta {
+        name: "create_sphere".to_string(),
+        dcc: "maya".to_string(),
+        ..Default::default()
+    });
+    registry.register_action(dcc_mcp_actions::ToolMeta {
+        name: "extrude_mesh".to_string(),
+        dcc: "blender".to_string(),
+        ..Default::default()
+    });
+    let mut config = McpHttpConfig::default();
+    config.telemetry.enable_prometheus = true;
+    let exporter = background_impl::build_prometheus_exporter(&config, registry.as_ref())
+        .expect("exporter created");
+    let rendered = exporter.render().expect("metrics render");
+    assert!(
+        rendered.contains("dcc_mcp_registered_tools 2"),
+        "expected dcc_mcp_registered_tools 2, got:\n{rendered}"
+    );
+}
