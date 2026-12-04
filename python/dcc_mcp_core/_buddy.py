@@ -12,6 +12,7 @@ listening, all calls resolve to a cached no-op that never blocks or raises.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -19,6 +20,7 @@ from pathlib import Path
 import queue
 import socket
 import sys
+import tempfile
 import threading
 from typing import Any
 from typing import Callable
@@ -44,13 +46,52 @@ def is_disabled_by_env() -> bool:
     return val in {"1", "true", "yes"}
 
 
+def _shorten_unix_socket_path(path: str) -> str:
+    """Keep POSIX AF_UNIX socket paths within sockaddr_un.sun_path limits."""
+    if sys.platform == "win32" or path.startswith("\\\\.\\pipe\\"):
+        return path
+    encoded = path.encode("utf-8", errors="surrogateescape")
+    if len(encoded) <= 103:
+        return path
+    digest = hashlib.sha256(encoded).hexdigest()[:16]
+    try:
+        tmp_base = tempfile.gettempdir().rstrip("/\\")
+    except Exception:
+        tmp_base = "/tmp"
+    candidate = "{}/dcc-buddy-{}.sock".format(tmp_base or "/tmp", digest)
+    if len(candidate.encode("utf-8", errors="surrogateescape")) <= 103:
+        return candidate
+    return "/tmp/dcc-buddy-{}.sock".format(digest)
+
+
 def resolve_endpoint() -> str:
-    """Resolve the active IPC endpoint, honoring ``DCC_BUDDY_ENDPOINT``."""
+    """Resolve the active IPC endpoint safely even in rootless Docker/CI containers."""
     raw = os.environ.get(ENV_ENDPOINT, "").strip()
     target = raw if raw else DEFAULT_ENDPOINT
     if target.startswith("~/"):
-        return str(Path(target).expanduser())
-    return target
+        rest = target[2:]
+        home = ""
+        for var in ("HOME", "USERPROFILE"):
+            val = os.environ.get(var, "").strip().rstrip("/\\")
+            if val:
+                home = val
+                break
+        if not home:
+            with contextlib.suppress(Exception):
+                expanded = str(Path("~").expanduser()).strip().rstrip("/\\")
+                if expanded and not expanded.startswith("~"):
+                    home = expanded
+        if home:
+            return _shorten_unix_socket_path("{}/{}".format(home, rest))
+        xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip().rstrip("/\\")
+        if xdg:
+            return _shorten_unix_socket_path("{}/{}".format(xdg, rest))
+        try:
+            tmp_base = tempfile.gettempdir().rstrip("/\\")
+        except Exception:
+            tmp_base = "/tmp"
+        return _shorten_unix_socket_path("{}/{}".format(tmp_base or "/tmp", rest.lstrip(".")))
+    return _shorten_unix_socket_path(target)
 
 
 def _default_session_id(dcc_name: str = "dcc") -> str:
@@ -202,7 +243,39 @@ class _UnixSocketTransport(_BaseTransport):
             self._sock = None
 
 
+class _IpckitFrameTransport(_BaseTransport):
+    """Adapter over native ``ipckit.LocalFrameStream`` when installed."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write_frame(self, jsonl: str) -> None:
+        if self._stream is None:
+            raise OSError("ipckit stream closed")
+        self._stream.write_all_timeout(jsonl.encode("utf-8"), _WIN_WRITE_TIMEOUT_MS)
+
+    def close(self) -> None:
+        if self._stream is not None:
+            with contextlib.suppress(Exception):
+                close_fn = getattr(self._stream, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            self._stream = None
+
+
 def _connect_os_transport(endpoint: str) -> _BaseTransport:
+    try:
+        import ipckit as _ipckit  # type: ignore[import-not-found]
+
+        frame_cls = getattr(_ipckit, "LocalFrameStream", None)
+        if frame_cls is not None and hasattr(frame_cls, "connect"):
+            connect_ms = _WIN_PIPE_WAIT_MS if sys.platform == "win32" else int(_POSIX_CONNECT_TIMEOUT_SECS * 1000)
+            return _IpckitFrameTransport(frame_cls.connect(endpoint, connect_ms))
+    except ImportError:
+        pass
+    except Exception as exc:
+        raise OSError("ipckit LocalFrameStream connect failed") from exc
+
     if sys.platform == "win32":
         return _WinPipeTransport(endpoint)
     return _UnixSocketTransport(endpoint)
@@ -221,14 +294,22 @@ class _StdlibBuddyClient:
         self._connected = transport is not None
         self._queue = None  # type: Optional[queue.Queue]
         if self._connected and transport is not None:
-            self._queue = queue.Queue(maxsize=_QUEUE_CAPACITY)
+            q: queue.Queue = queue.Queue(maxsize=_QUEUE_CAPACITY)
             worker = threading.Thread(
                 target=self._emit_worker,
-                args=(transport, self._queue),
+                args=(transport, q),
                 name="dcc-buddy-core-emit",
                 daemon=True,
             )
-            worker.start()
+            try:
+                worker.start()
+                self._queue = q
+            except Exception:
+                # Container pids.max exhaustion or restricted runtime: never raise!
+                self._connected = False
+                self._endpoint = None
+                with contextlib.suppress(Exception):
+                    transport.close()
 
     @classmethod
     def noop(cls) -> _StdlibBuddyClient:
@@ -236,14 +317,14 @@ class _StdlibBuddyClient:
 
     @classmethod
     def try_connect(cls, endpoint: str | None = None) -> _StdlibBuddyClient:
-        if is_disabled_by_env():
-            return cls.noop()
-        target = endpoint if endpoint is not None else resolve_endpoint()
         try:
+            if is_disabled_by_env():
+                return cls.noop()
+            target = endpoint if endpoint is not None else resolve_endpoint()
             transport = _connect_os_transport(target)
-        except (OSError, ValueError):
+            return cls(endpoint=target, transport=transport)
+        except Exception:
             return cls.noop()
-        return cls(endpoint=target, transport=transport)
 
     @property
     def is_connected(self) -> bool:

@@ -392,3 +392,77 @@ def test_windows_named_pipe_transport_connects_and_writes(monkeypatch: pytest.Mo
         },
     }
 
+
+def test_rootless_docker_missing_home_and_expanduser_runtime_error_is_safe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pathlib import Path
+
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
+    monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "~/.dcc-mcp/buddy.sock")
+    monkeypatch.setitem(sys.modules, "dcc_buddy", None)
+    monkeypatch.setitem(sys.modules, "ipckit", None)
+
+    def _boom(_self: Path) -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "expanduser", _boom)
+
+    resolved = _buddy.resolve_endpoint()
+    assert not resolved.startswith("~")
+    client = _buddy.get_buddy_client()
+    assert client.is_connected is False
+    assert dcc_buddy_emit("busy", session="cloud-docker", detail="headless") is False
+
+
+def test_thread_spawn_failure_under_pids_limit_degrades_to_noop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = _RecordingTransport()
+
+    def _no_threads(_self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", _no_threads)
+    client = _buddy._StdlibBuddyClient(endpoint="mock://pids-limit", transport=transport)
+    assert client.is_connected is False
+    assert client.endpoint is None
+    assert client.emit({"type": "status", "session": "s1", "status": "busy"}) is False
+
+
+def test_ipckit_local_frame_stream_fast_path_when_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    written: list[tuple[bytes, int]] = []
+
+    class _FakeStream:
+        @classmethod
+        def connect(cls, endpoint: str, timeout_ms: int) -> "_FakeStream":
+            assert endpoint == "mock://ipckit"
+            assert timeout_ms > 0
+            return cls()
+
+        def write_all_timeout(self, payload: bytes, timeout_ms: int) -> None:
+            written.append((payload, timeout_ms))
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setitem(sys.modules, "dcc_buddy", None)
+    monkeypatch.setitem(sys.modules, "ipckit", SimpleNamespace(LocalFrameStream=_FakeStream))
+    monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
+    monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "mock://ipckit")
+
+    assert dcc_buddy_emit("done", session="ipckit-py", detail="ok") is True
+    deadline = time.monotonic() + 2.0
+    while not written and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(written) == 1
+    frame = json.loads(written[0][0].decode("utf-8").strip())
+    assert frame["event"]["session"] == "ipckit-py"
+    assert frame["event"]["status"] == "done"
+
+
