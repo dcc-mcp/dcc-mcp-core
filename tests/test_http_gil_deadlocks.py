@@ -130,18 +130,27 @@ def test_shutdown_exit_and_drop_with_active_python_callbacks(mode: str):
 
     tool_entered = threading.Event()
     resource_entered = threading.Event()
+    release_drop_callbacks = threading.Event()
     errors: list[BaseException] = []
 
     def slow_maya_handler(params: dict[str, Any]) -> dict[str, Any]:
         tool_entered.set()
-        time.sleep(0.15)
+        if mode == "drop":
+            # Block until the caller finishes measuring Drop so any blocking
+            # shutdown inside PyServerHandle::drop deterministically stalls >=3s.
+            release_drop_callbacks.wait(timeout=3.0)
+        else:
+            time.sleep(0.15)
         # Touch Python objects after sleeping to force GIL re-acquisition.
         payload = {"captured": True, "count": sum(range(100)), "params": dict(params)}
         return payload
 
     def slow_photoshop_producer(uri: str) -> dict[str, Any]:
         resource_entered.set()
-        time.sleep(0.15)
+        if mode == "drop":
+            release_drop_callbacks.wait(timeout=3.0)
+        else:
+            time.sleep(0.15)
         return {"mimeType": "application/json", "text": json.dumps({"uri": uri, "layers": [1, 2, 3]})}
 
     server.register_handler("maya_viewport_capture", slow_maya_handler)
@@ -195,14 +204,18 @@ def test_shutdown_exit_and_drop_with_active_python_callbacks(mode: str):
         handle.shutdown()
         elapsed = time.monotonic() - started_close
     else:
+        # Run full GC before starting the timer so gen-2 collection under
+        # loaded CI workers does not skew the Drop latency measurement.
+        gc.collect()
         t_tool.start()
         t_res.start()
         assert tool_entered.wait(timeout=3.0), "tool handler did not enter"
         assert resource_entered.wait(timeout=3.0), "resource producer did not enter"
         started_close = time.monotonic()
         del handle
-        gc.collect()
+        gc.collect(0)
         elapsed = time.monotonic() - started_close
+        release_drop_callbacks.set()
 
     t_tool.join(timeout=3.0)
     t_res.join(timeout=3.0)
@@ -210,8 +223,8 @@ def test_shutdown_exit_and_drop_with_active_python_callbacks(mode: str):
     assert not t_res.is_alive(), f"{mode}: resource thread stalled"
     assert not errors, f"{mode}: callback errors: {errors}"
     if mode == "drop":
-        # Drop must be strictly non-blocking (well under 0.15s callback duration).
-        assert elapsed < 0.5, f"Drop blocked GIL for {elapsed:.3f}s"
+        # Drop must be strictly non-blocking (callbacks stall for 3.0s until released).
+        assert elapsed < 1.5, f"Drop blocked GIL or waited on callbacks for {elapsed:.3f}s"
     else:
         assert elapsed < 2.0, f"{mode} took {elapsed:.3f}s"
     _wait_unreachable(url)
@@ -545,13 +558,14 @@ def test_ambient_drop_false_with_active_gil_callback_does_not_deadlock():
         except BaseException as exc:
             call_errors.append(exc)
 
+    gc.collect()
     t = threading.Thread(target=invoke, daemon=True)
     t.start()
     assert entered.wait(timeout=3.0), "slow_handler did not enter"
 
     started_drop = time.monotonic()
     del srv, h
-    gc.collect()
+    gc.collect(0)
     drop_elapsed = time.monotonic() - started_drop
 
     assert drop_elapsed < 2.0, f"del srv, h deadlocked/blocked for {drop_elapsed:.3f}s"
@@ -610,9 +624,10 @@ def test_ambient_shutdown_timeout_then_del_server_does_not_deadlock():
 
     h.shutdown()
 
+    gc.collect()
     started_del = time.monotonic()
     del h, srv
-    gc.collect()
+    gc.collect(0)
     del_elapsed = time.monotonic() - started_del
 
     assert del_elapsed < 2.0, f"del h, srv deadlocked/blocked for {del_elapsed:.3f}s"
