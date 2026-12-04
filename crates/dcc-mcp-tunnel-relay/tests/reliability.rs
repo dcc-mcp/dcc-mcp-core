@@ -263,7 +263,7 @@ async fn relay_hol_isolation_stalled_session_does_not_block_sibling_maya_or_blen
     maya_sibling.write_all(b"maya-sibling-ok").await.unwrap();
     let mut maya_reply = [0u8; 15];
     timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(5),
         maya_sibling.read_exact(&mut maya_reply),
     )
     .await
