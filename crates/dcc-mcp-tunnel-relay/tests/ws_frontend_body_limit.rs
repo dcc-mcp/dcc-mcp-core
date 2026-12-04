@@ -371,3 +371,63 @@ async fn ws_frontend_concurrent_multi_dcc_stress_test() {
     relay.shutdown();
     agent_task.abort();
 }
+
+/// A caller configuring a body limit above the protocol frame ceiling must not
+/// be able to push the tunnel into `FrameTooLarge` (which stops the shared
+/// writer). The router clamps the limit to a single-frame-safe value; this
+/// test verifies both the clamp constant and the observable boundary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ws_frontend_body_limit_above_frame_ceiling_is_clamped() {
+    use dcc_mcp_tunnel_protocol::MAX_FRAME_BYTES;
+
+    assert!(
+        ws_frontend::MAX_SAFE_REQUEST_BODY_BYTES < MAX_FRAME_BYTES as usize,
+        "clamped body limit must stay below the tunnel frame ceiling"
+    );
+
+    let (relay, tunnel_id, agent_task) = setup_relay_with_tunnel("maya").await;
+    // Request a limit well above the 8 MiB frame ceiling; it must be clamped.
+    let configured_limit = 32 * 1024 * 1024;
+    let (ws_addr, ws_join) =
+        spawn_ws_frontend(Arc::clone(&relay.registry), Some(configured_limit)).await;
+
+    let oversized = ws_frontend::MAX_SAFE_REQUEST_BODY_BYTES + 1;
+    let stream = tokio::net::TcpStream::connect(ws_addr).await.unwrap();
+    let (mut reader, mut writer) = stream.into_split();
+    let header = format!(
+        "POST /tunnel/{tunnel_id}/v1/call HTTP/1.1\r\nHost: {ws_addr}\r\nContent-Type: application/json\r\nContent-Length: {oversized}\r\nConnection: close\r\n\r\n"
+    );
+    writer.write_all(header.as_bytes()).await.unwrap();
+    let write_task = tokio::spawn(async move {
+        let _ = writer.write_all(&vec![b'x'; oversized]).await;
+    });
+    let mut resp_buf = Vec::new();
+    reader.read_to_end(&mut resp_buf).await.unwrap();
+    write_task.abort();
+    let status_line = String::from_utf8_lossy(&resp_buf);
+    assert!(
+        status_line.starts_with("HTTP/1.1 413 "),
+        "body above the clamped limit must be rejected with 413, got: {}",
+        status_line.lines().next().unwrap_or("")
+    );
+
+    // A body within the clamp must still forward through the tunnel intact:
+    // proves the clamp value itself is safe and did not disable the route.
+    let within = 512 * 1024;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let ok_resp = client
+        .post(&format!("http://{ws_addr}/tunnel/{tunnel_id}/v1/call"))
+        .header("content-type", "application/json")
+        .body(padded_json("maya", within))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+
+    ws_join.abort();
+    relay.shutdown();
+    agent_task.abort();
+}

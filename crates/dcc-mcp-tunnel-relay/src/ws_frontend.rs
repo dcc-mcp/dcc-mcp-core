@@ -46,7 +46,7 @@ use tokio::net::TcpListener;
 use tower_http::limit::RequestBodyLimitLayer;
 use tracing::{debug, info, warn};
 
-use dcc_mcp_tunnel_protocol::{CloseReason, Frame, SessionId};
+use dcc_mcp_tunnel_protocol::{CloseReason, Frame, MAX_FRAME_BYTES, SessionId};
 
 use crate::control::SESSION_INBOX_QUEUE;
 use crate::registry::TunnelRegistry;
@@ -55,6 +55,19 @@ const HTTP_PROXY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HTTP_RESPONSE_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_PROXY_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 const READ_CHUNK: usize = 32 * 1024;
+
+/// Headroom reserved inside the 8 MiB tunnel frame for the serialized HTTP
+/// request line, forwarded headers and the MessagePack envelope. This is well
+/// above hyper's default header limits, so clamping the body to the remaining
+/// budget keeps every forwarded request within a single frame.
+const REQUEST_FRAME_HEADROOM_BYTES: usize = 64 * 1024;
+
+/// Largest HTTP request body the tunnel frontend can forward in a single
+/// `Frame::Data`. A configured limit above this value is clamped down to it:
+/// letting a larger body through would build a frame the codec rejects, which
+/// stops the tunnel's shared writer and breaks every later session on it.
+pub const MAX_SAFE_REQUEST_BODY_BYTES: usize =
+    MAX_FRAME_BYTES as usize - REQUEST_FRAME_HEADROOM_BYTES;
 
 /// Default maximum HTTP request body size accepted by the tunnel relay frontend (4 MiB).
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -67,17 +80,19 @@ pub fn router(registry: Arc<TunnelRegistry>) -> Router {
 }
 
 /// Build the WebSocket and HTTP proxy frontend router with an explicit request
-/// body size limit.
+/// body size limit. The limit is clamped to [`MAX_SAFE_REQUEST_BODY_BYTES`] so
+/// no accepted body can produce a frame larger than the protocol ceiling.
 pub fn router_with_body_limit(
     registry: Arc<TunnelRegistry>,
     max_request_body_bytes: usize,
 ) -> Router {
+    let limit = max_request_body_bytes.min(MAX_SAFE_REQUEST_BODY_BYTES);
     Router::new()
         .route("/tunnel/{id}", get(upgrade))
         .route("/tunnel/{id}/{*path}", any(proxy_http))
         .with_state(registry)
         .layer(DefaultBodyLimit::disable())
-        .layer(RequestBodyLimitLayer::new(max_request_body_bytes))
+        .layer(RequestBodyLimitLayer::new(limit))
 }
 
 async fn upgrade(
