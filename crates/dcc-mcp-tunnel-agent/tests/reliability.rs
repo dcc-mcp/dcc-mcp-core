@@ -479,3 +479,92 @@ async fn rapid_open_and_close_session_error_does_not_leak_backend_sockets() {
     backend_task.abort();
     let _ = timeout(Duration::from_secs(2), agent_task).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backend_write_failure_still_sends_close_session() {
+    // A local backend that accepts a connection but never reads makes the
+    // relay -> backend write_all eventually stall. With a short
+    // backend_write_timeout, `abort_pump` is taken and `relay_pump.abort()`
+    // would skip its own CloseSession(BackendGone) cleanup. The fix must emit
+    // CloseSession on this path so the relay releases the session instead of
+    // leaving the remote client hanging.
+    let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend_listener.local_addr().unwrap();
+    let backend_task = tokio::spawn(async move {
+        let (sock, _) = backend_listener.accept().await.unwrap();
+        // Hold the socket open but never read, so the agent's writes to it
+        // eventually block after the receive buffer fills.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        drop(sock);
+    });
+
+    let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay_listener.local_addr().unwrap();
+
+    let mut cfg = AgentConfig::new(
+        relay_addr.to_string(),
+        "tok",
+        "maya",
+        backend_addr.to_string(),
+    );
+    cfg.heartbeat_interval = Duration::ZERO;
+    cfg.read_timeout = Duration::from_secs(5);
+    cfg.connect_timeout = Duration::from_secs(2);
+    cfg.backend_write_timeout = Duration::from_millis(150);
+    let agent_task = tokio::spawn(run_once(cfg));
+
+    let (mut sock, _) = relay_listener.accept().await.unwrap();
+    let _ = read_frame(&mut sock).await.unwrap().unwrap();
+    write_frame(&mut sock, &ack_ok("write-fail")).await.unwrap();
+    write_frame(
+        &mut sock,
+        &Frame::OpenSession {
+            session_id: 7 as SessionId,
+            client_info: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Push enough data toward the backend to fill its receive buffer and
+    // force the write_all timeout, then read the CloseSession the agent must
+    // emit even though the relay pump itself was aborted.
+    let close = timeout(Duration::from_secs(5), async {
+        for _ in 0..128 {
+            if write_frame(
+                &mut sock,
+                &Frame::Data {
+                    session_id: 7,
+                    payload: vec![0x7F; 64 * 1024],
+                },
+            )
+            .await
+            .is_err()
+            {
+                break;
+            }
+        }
+        loop {
+            match read_frame(&mut sock).await {
+                Ok(Some(Frame::CloseSession {
+                    session_id: 7,
+                    reason,
+                })) => return Some(reason),
+                Ok(Some(_)) => continue,
+                Ok(None) | Err(_) => return None,
+            }
+        }
+    })
+    .await
+    .expect("agent must send CloseSession on backend write failure")
+    .expect("expected CloseSession frame");
+
+    assert!(
+        matches!(close, CloseReason::BackendGone),
+        "expected CloseSession(BackendGone) for session 7, got {close:?}"
+    );
+
+    drop(sock);
+    backend_task.abort();
+    let _ = timeout(Duration::from_secs(2), agent_task).await;
+}

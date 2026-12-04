@@ -28,7 +28,6 @@ const SESSION_INBOX_QUEUE: usize = 32;
 const READ_CHUNK: usize = 32 * 1024;
 const SESSION_INBOX_SEND_TIMEOUT: Duration = Duration::from_millis(250);
 const HEARTBEAT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const BACKEND_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -284,13 +283,16 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                 let writer = Arc::clone(&writer_for_dispatch);
                 let sessions = Arc::clone(&sessions_for_dispatch);
                 let tunnel_abort_rx = tunnel_abort_rx.clone();
-                let connect_timeout = config.connect_timeout;
+                let timeouts = SessionTimeouts {
+                    connect: config.connect_timeout,
+                    backend_write: config.backend_write_timeout,
+                };
                 tokio::spawn(async move {
                     let _active_guard = active_guard;
                     if let Err(e) = bridge_session(
                         session_id,
                         &local_target,
-                        connect_timeout,
+                        timeouts,
                         rx,
                         writer,
                         force_abort_rx,
@@ -352,10 +354,16 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
     })
 }
 
+/// Per-session timeout budgets, grouped to keep `bridge_session` readable.
+struct SessionTimeouts {
+    connect: Duration,
+    backend_write: Duration,
+}
+
 async fn bridge_session(
     session_id: SessionId,
     local_target: &str,
-    connect_timeout: Duration,
+    timeouts: SessionTimeouts,
     mut inbox: mpsc::Receiver<Vec<u8>>,
     writer: Arc<tokio::sync::Mutex<tokio::io::WriteHalf<TcpStream>>>,
     mut force_abort: watch::Receiver<bool>,
@@ -369,7 +377,7 @@ async fn bridge_session(
         _ = wait_aborted(&mut force_abort) => {
             return Ok(());
         }
-        res = run_with_optional_timeout(connect_timeout, TcpStream::connect(local_target)) => res,
+        res = run_with_optional_timeout(timeouts.connect, TcpStream::connect(local_target)) => res,
     };
     let backend = match connect_res {
         Ok(Ok(stream)) => stream,
@@ -401,7 +409,7 @@ async fn bridge_session(
                 Ok(0) => break,
                 Ok(n) => {
                     let payload = buf[..n].to_vec();
-                    let write_res = tokio::time::timeout(BACKEND_WRITE_TIMEOUT, async {
+                    let write_res = run_with_optional_timeout(timeouts.backend_write, async {
                         let mut w = writer_for_relay.lock().await;
                         write_frame(
                             &mut *w,
@@ -462,7 +470,7 @@ async fn bridge_session(
                 abort_pump = true;
                 break;
             }
-            res = tokio::time::timeout(BACKEND_WRITE_TIMEOUT, backend_writer.write_all(&bytes)) => res,
+            res = run_with_optional_timeout(timeouts.backend_write, backend_writer.write_all(&bytes)) => res,
         };
         if !matches!(write_res, Ok(Ok(()))) {
             abort_pump = true;
@@ -471,9 +479,26 @@ async fn bridge_session(
     }
     if abort_pump {
         relay_pump.abort();
+        // The relay leg is still healthy here: the local backend stalled or
+        // failed to accept bytes. `relay_pump` was aborted, so its own
+        // `CloseSession(BackendGone)` cleanup never runs. Send it here so the
+        // relay releases the frontend session inbox instead of leaving the
+        // remote client hanging indefinitely (or degraded to a 502).
+        let _ = tokio::time::timeout(HEARTBEAT_WRITE_TIMEOUT, async {
+            let mut w = writer.lock().await;
+            let _ = write_frame(
+                &mut *w,
+                &Frame::CloseSession {
+                    session_id,
+                    reason: CloseReason::BackendGone,
+                },
+            )
+            .await;
+        })
+        .await;
         drop(backend_writer);
     } else {
-        let _ = tokio::time::timeout(BACKEND_WRITE_TIMEOUT, backend_writer.shutdown()).await;
+        let _ = run_with_optional_timeout(timeouts.backend_write, backend_writer.shutdown()).await;
     }
     let _ = relay_pump.await;
     Ok(())

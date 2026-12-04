@@ -103,6 +103,13 @@ pub struct AgentConfig {
     /// Hard cap on concurrently multiplexed sessions inside this agent.
     /// `0` disables the cap. Default: 128.
     pub max_concurrent_sessions: usize,
+
+    /// Timeout for each `Data` frame write toward the relay from a backend
+    /// pump. On expiry the session is closed with `CloseSession(BackendGone)`
+    /// so the relay releases the frontend inbox instead of leaving the
+    /// remote client hanging. `Duration::ZERO` disables the timeout.
+    /// Default: 10 s.
+    pub backend_write_timeout: Duration,
 }
 
 impl AgentConfig {
@@ -131,6 +138,7 @@ impl AgentConfig {
             handshake_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(45),
             max_concurrent_sessions: 128,
+            backend_write_timeout: Duration::from_secs(10),
         }
     }
 }

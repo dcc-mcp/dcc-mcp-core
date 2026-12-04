@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use crate::config::RelayConfig;
 use crate::control::handle_agent;
-use crate::data::handle_frontend_with_timeout;
+use crate::data::handle_frontend_with_config;
 use crate::eviction::spawn_eviction_loop;
 use crate::registry::TunnelRegistry;
 
@@ -116,9 +116,7 @@ impl RelayServer {
             Arc::clone(&registry),
             Arc::clone(&config),
             conn_semaphore,
-            move |s, reg, cfg| {
-                Box::pin(handle_frontend_with_timeout(s, reg, cfg.handshake_timeout))
-            },
+            move |s, reg, cfg| Box::pin(handle_frontend_with_config(s, reg, cfg)),
         );
 
         let sweep_interval =

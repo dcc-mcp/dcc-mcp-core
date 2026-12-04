@@ -46,6 +46,13 @@ pub struct RelayConfig {
     /// `agent_listener` and `frontend_listener`. `0` disables the cap.
     /// Default: 1024.
     pub max_connections: usize,
+
+    /// Maximum time a raw-TCP frontend connection may stay silent after the
+    /// `select_tunnel` handshake and before it sends any bytes to the agent.
+    /// Bounds how long a half-open frontend can pin one of the
+    /// `max_connections` permits. `Duration::ZERO` disables the timeout.
+    /// Default: 300 s.
+    pub frontend_idle_timeout: Duration,
 }
 
 impl Default for RelayConfig {
@@ -62,6 +69,7 @@ impl Default for RelayConfig {
             max_tunnels: 0,
             handshake_timeout: Duration::from_secs(10),
             max_connections: 1024,
+            frontend_idle_timeout: Duration::from_secs(300),
         }
     }
 }

@@ -791,3 +791,104 @@ async fn http_half_close_respects_agent_max_concurrent_sessions() {
     agent_task.abort();
     relay.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn evicted_frontend_releases_connection_permit() {
+    // A stalled agent plus an attached frontend session hold both permits
+    // (max_connections = 2). When the stale tunnel is torn down, the
+    // frontend read loop must observe the cancellation token and return its
+    // permit instead of pinning it forever with a blocking read.
+    let cfg = RelayConfig {
+        jwt_secret: SECRET.to_vec(),
+        stale_timeout: Duration::from_millis(300),
+        max_connections: 2,
+        ..RelayConfig::default()
+    };
+    let relay = RelayServer::start(
+        cfg,
+        "127.0.0.1:0".parse().unwrap(),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+
+    // Stalled agent: complete Register then go silent.
+    let mut stalled_agent = TcpStream::connect(relay.agent_addr).await.unwrap();
+    write_frame(
+        &mut stalled_agent,
+        &Frame::Register(RegisterRequest {
+            protocol_version: PROTOCOL_VERSION,
+            token: mint_token(&["maya"]),
+            dcc: "maya".into(),
+            capabilities: vec![],
+            agent_version: "stalled/0.1".into(),
+            instance_id: None,
+            capabilities_fingerprint: None,
+            adapter_version: None,
+            scene: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let ack = match read_frame(&mut stalled_agent).await.unwrap().unwrap() {
+        Frame::RegisterAck(ack) => ack,
+        other => panic!("expected RegisterAck, got {other:?}"),
+    };
+    assert!(ack.ok);
+    let tunnel_id = ack.tunnel_id.unwrap();
+
+    // Frontend session occupies the second permit.
+    let mut frontend = TcpStream::connect(relay.frontend_addr).await.unwrap();
+    write_select_tunnel(&mut frontend, &tunnel_id)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if relay
+                .registry
+                .get(&tunnel_id)
+                .is_some_and(|e| e.handle.session_count() == 1)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("session should be registered");
+
+    // Third connection must be rejected while both permits are held.
+    let mut excess = TcpStream::connect(relay.frontend_addr).await.unwrap();
+    let mut buf = [0u8; 16];
+    let excess_res = timeout(Duration::from_secs(1), excess.read(&mut buf))
+        .await
+        .expect("excess connection should close while semaphore is full");
+    assert!(matches!(excess_res, Ok(0) | Err(_)));
+    drop(excess);
+
+    // Wait for the tunnel to be torn down (idle read timeout or sweeper).
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if relay.registry.get(&tunnel_id).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("stalled tunnel must be evicted");
+
+    // The frontend permit must be released: a new connection now stays open
+    // waiting for its handshake instead of being dropped immediately.
+    let mut allowed = TcpStream::connect(relay.frontend_addr).await.unwrap();
+    let stay_open = timeout(Duration::from_millis(150), allowed.read(&mut buf)).await;
+    assert!(
+        stay_open.is_err(),
+        "connection permit must be released after frontend teardown"
+    );
+
+    drop(frontend);
+    drop(stalled_agent);
+    drop(allowed);
+    relay.shutdown();
+}

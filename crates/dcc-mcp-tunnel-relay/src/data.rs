@@ -11,19 +11,15 @@
 //! stack.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::{debug, info, warn};
 
 use dcc_mcp_tunnel_protocol::{CloseReason, Frame, TunnelId};
 
+use crate::config::RelayConfig;
 use crate::control::SESSION_INBOX_QUEUE;
 use crate::registry::TunnelRegistry;
-
-/// Default handshake timeout used by [`handle_frontend`] when no explicit
-/// [`crate::RelayConfig::handshake_timeout`] is supplied.
-const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum tunnel-id length accepted in the `select_tunnel` preamble.
 /// Prevents an attacker from forcing a huge allocation by sending a giant
@@ -41,18 +37,18 @@ pub async fn handle_frontend<S>(stream: S, registry: Arc<TunnelRegistry>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    handle_frontend_with_timeout(stream, registry, DEFAULT_HANDSHAKE_TIMEOUT).await;
+    handle_frontend_with_config(stream, registry, Arc::new(RelayConfig::default())).await;
 }
 
-/// Drive a freshly-accepted frontend connection with an explicit
-/// `handshake_timeout` on the `select_tunnel` preamble.
-pub(crate) async fn handle_frontend_with_timeout<S>(
+/// Drive a freshly-accepted frontend connection using the relay's timeouts.
+pub(crate) async fn handle_frontend_with_config<S>(
     stream: S,
     registry: Arc<TunnelRegistry>,
-    handshake_timeout: Duration,
+    config: Arc<RelayConfig>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let handshake_timeout = config.handshake_timeout;
     let (mut reader, writer) = tokio::io::split(stream);
 
     let preamble = if handshake_timeout.is_zero() {
@@ -97,10 +93,24 @@ pub(crate) async fn handle_frontend_with_timeout<S>(
 
     // agent → frontend: drain the per-session inbox into the writer.
     let writer_handle = Arc::clone(&handle);
+    let writer_cancel = handle.cancel_token().clone();
     let writer_task = tokio::spawn(async move {
         let mut writer = writer;
-        while let Some(bytes) = inbox_rx.recv().await {
-            if writer.write_all(&bytes).await.is_err() {
+        loop {
+            let maybe_bytes = tokio::select! {
+                biased;
+                _ = writer_cancel.cancelled() => break,
+                bytes = inbox_rx.recv() => bytes,
+            };
+            let Some(bytes) = maybe_bytes else {
+                break;
+            };
+            let write_res = tokio::select! {
+                biased;
+                _ = writer_cancel.cancelled() => break,
+                res = writer.write_all(&bytes) => res,
+            };
+            if write_res.is_err() {
                 break;
             }
         }
@@ -116,21 +126,44 @@ pub(crate) async fn handle_frontend_with_timeout<S>(
         writer_handle.close_session(session_id);
     });
 
-    // frontend → agent: chunk the reader into `Data` frames.
+    // frontend → agent: chunk the reader into `Data` frames. Both the
+    // cancellation token (tunnel eviction / agent disconnect) and the idle
+    // timeout interrupt `read()` so a half-open frontend never pins a
+    // `max_connections` permit forever.
+    let read_cancel = handle.cancel_token().clone();
+    let idle_timeout = config.frontend_idle_timeout;
     let mut buf = vec![0u8; READ_CHUNK];
     loop {
-        match reader.read(&mut buf).await {
+        let read_res = tokio::select! {
+            biased;
+            _ = read_cancel.cancelled() => {
+                debug!(%tunnel_id, session_id, "frontend read cancelled by tunnel teardown");
+                break;
+            }
+            res = async {
+                if idle_timeout.is_zero() {
+                    Ok(reader.read(&mut buf).await)
+                } else {
+                    tokio::time::timeout(idle_timeout, reader.read(&mut buf)).await
+                }
+            } => match res {
+                Ok(inner) => inner,
+                Err(_) => {
+                    debug!(%tunnel_id, session_id, "frontend idle read timeout");
+                    break;
+                }
+            },
+        };
+        match read_res {
             Ok(0) => break,
             Ok(n) => {
                 let payload = buf[..n].to_vec();
-                if handle
-                    .send(Frame::Data {
-                        session_id,
-                        payload,
-                    })
-                    .await
-                    .is_err()
-                {
+                let send_res = tokio::select! {
+                    biased;
+                    _ = read_cancel.cancelled() => break,
+                    res = handle.send(Frame::Data { session_id, payload }) => res,
+                };
+                if send_res.is_err() {
                     break;
                 }
             }
