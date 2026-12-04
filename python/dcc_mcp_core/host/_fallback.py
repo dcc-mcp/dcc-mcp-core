@@ -87,9 +87,7 @@ class QueueDispatcher:
             if self._shutdown:
                 raise DispatchError("shutdown")
             if self._capacity > 0 and len(self._queue) >= self._capacity:
-                raise DispatchError(
-                    f"queue-overloaded: depth={len(self._queue)}/{self._capacity}; retry in 1s"
-                )
+                raise DispatchError(f"queue-overloaded: depth={len(self._queue)}/{self._capacity}; retry in 1s")
             job_id = self._next_job_id
             self._next_job_id += 1
             handle = PostHandle(self, job_id)

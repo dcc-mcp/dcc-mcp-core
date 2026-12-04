@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn py_round_trip_returns_int() {
         with_py(|py| {
-            let d = PyQueueDispatcher::new();
+            let d = PyQueueDispatcher::new(None);
             let lambda = py.eval(c"lambda: 42", None, None).unwrap().unbind();
             let handle = d.post(lambda);
             // Drive the tick from another thread so `wait` actually
@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn py_exception_surfaces_as_dispatch_error() {
         with_py(|py| {
-            let d = PyQueueDispatcher::new();
+            let d = PyQueueDispatcher::new(None);
             let lambda = py
                 .eval(
                     c"lambda: (_ for _ in ()).throw(ValueError('boom'))",
@@ -499,7 +499,7 @@ mod tests {
     #[test]
     fn py_wait_timeout_raises_dispatch_error() {
         with_py(|py| {
-            let d = PyQueueDispatcher::new();
+            let d = PyQueueDispatcher::new(None);
             let lambda = py.eval(c"lambda: 0", None, None).unwrap().unbind();
             let handle = d.post(lambda);
             // Never tick. Wait with a tiny timeout.
@@ -514,7 +514,7 @@ mod tests {
     #[test]
     fn py_shutdown_cancels_pending() {
         with_py(|py| {
-            let d = PyQueueDispatcher::new();
+            let d = PyQueueDispatcher::new(None);
             let lambda = py.eval(c"lambda: 1", None, None).unwrap().unbind();
             let handle = d.post(lambda);
             d.shutdown();
