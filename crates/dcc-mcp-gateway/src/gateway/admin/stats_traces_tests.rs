@@ -90,6 +90,7 @@ mod endpoint_contracts {
             semantic_search_enabled: false,
             #[cfg(feature = "admin-persist-sqlite")]
             admin_sqlite_lane: None,
+            buddy: dcc_buddy_client::BuddyClient::noop(),
         }
     }
 

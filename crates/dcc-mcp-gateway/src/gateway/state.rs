@@ -340,9 +340,18 @@ pub struct GatewayState {
     /// `--no-admin` is passed.
     #[cfg(feature = "admin-persist-sqlite")]
     pub admin_sqlite_lane: Option<crate::gateway::admin::sqlite_lane::AdminSqliteLane>,
+
+    /// Optional non-blocking `dcc-buddy` companion IPC client (`< 2 ns` no-op when absent).
+    pub buddy: dcc_buddy_client::BuddyClient,
 }
 
 impl GatewayState {
+    /// Override the `dcc-buddy` client (primarily for deterministic integration tests).
+    #[must_use]
+    pub fn with_buddy_client(mut self, buddy: dcc_buddy_client::BuddyClient) -> Self {
+        self.buddy = buddy;
+        self
+    }
     // ── Sub-state accessors (issue #839) ───────────────────────────────────
     //
     // These return zero-cost typed views over the subset of fields each

@@ -7,6 +7,7 @@ from typing import Callable
 
 from dcc_mcp_core.lifecycle_hooks import HookContext
 from dcc_mcp_core.lifecycle_hooks import HookEvent
+from dcc_mcp_core.lifecycle_hooks import emit_buddy_for_hook
 
 
 class LifecycleEventDispatcher:
@@ -36,17 +37,17 @@ class LifecycleEventDispatcher:
         """
         event = event if isinstance(event, HookEvent) else HookEvent(event)
         event_payload = dict(payload or {})
+        context = HookContext(
+            event=event,
+            dcc_name=self._dcc_name,
+            session_id=session_id,
+            payload=event_payload,
+        )
         hooks = self._hooks_getter()
         if hooks is None:
+            emit_buddy_for_hook(context)
             return event_payload
-        hooks.dispatch(
-            HookContext(
-                event=event,
-                dcc_name=self._dcc_name,
-                session_id=session_id,
-                payload=event_payload,
-            )
-        )
+        hooks.dispatch(context)
         return event_payload
 
 

@@ -137,6 +137,7 @@ fn test_gateway_state() -> GatewayState {
         gateway_metrics: Arc::new(crate::gateway::event_log::GatewayMetrics::new()),
         #[cfg(feature = "admin-persist-sqlite")]
         admin_sqlite_lane: None,
+        buddy: dcc_buddy_client::BuddyClient::noop(),
     }
 }
 

@@ -134,6 +134,7 @@ pub(crate) async fn make_gateway_state(
         semantic_search_enabled: false,
         #[cfg(feature = "admin-persist-sqlite")]
         admin_sqlite_lane: None,
+        buddy: dcc_buddy_client::BuddyClient::noop(),
     }
 }
 
@@ -477,6 +478,7 @@ pub(crate) async fn gateway_state_with_instances(
         semantic_search_enabled: false,
         #[cfg(feature = "admin-persist-sqlite")]
         admin_sqlite_lane: None,
+        buddy: dcc_buddy_client::BuddyClient::noop(),
     };
     (state, dir, ids)
 }

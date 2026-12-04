@@ -596,6 +596,22 @@ dcc-mcp-server update check
 dcc-mcp-server update apply
 ```
 
+Manage companion components (`dcc-cua` and `dcc-buddy`) on demand:
+
+```bash
+dccmcp components status dcc-buddy
+dccmcp components ensure dcc-buddy   # installs/repairs dcc-buddy-daemon (user consent required)
+```
+
+**DCC Buddy (`dcc-buddy-daemon`) status bridging**: When `dcc-buddy-daemon` (or
+the **DCC Buddy** desktop app) is running on `\\.\pipe\dcc-buddy-v1` /
+`~/.dcc-mcp/buddy.sock`, `dcc-mcp-gateway` (`/v1/search`, `/v1/call`, health
+probe loop), `dccmcp` (`search`, `call`, `ensure`), and Python adapters
+(`dcc_mcp_core._buddy.dcc_buddy_emit` / `dcc_buddy.emit()`) automatically emit
+Protocol v2 `Status` (`idle|capture|search|busy|connecting|done|failed`) and
+`Orav` events. When absent or `DCC_BUDDY_DISABLE=1` is set, all client hooks
+no-op in `< 2 ns`.
+
 Use marketplace commands for skills:
 
 ```bash

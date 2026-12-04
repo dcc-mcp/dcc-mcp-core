@@ -188,6 +188,10 @@ jsonwebtoken = { version = "10.3", default-features = false, features = ["rust_c
 # via modelcontextprotocol/rust-sdk.
 rmcp = { version = "3.4.1", features = ["transport-streamable-http-server"] }
 
+# Visual companion IPC protocol & client (`dcc-buddy`).
+dcc-buddy-protocol = { git = "https://github.com/dcc-mcp/dcc-buddy.git", branch = "main" }
+dcc-buddy-client = { git = "https://github.com/dcc-mcp/dcc-buddy.git", branch = "main" }
+
 # Type-stub generation (opt-in via `stub-gen` feature). Used only by the
 # `stub_gen` binary target — never pulled into wheels or library consumers.
 pyo3-stub-gen = "0.23"

@@ -554,15 +554,32 @@ pub async fn handle_v1_search(
         Some(&body),
         body.get("meta").or_else(|| body.get("_meta")),
     );
-    let query = match parse_and_resolve_search_payload(&gs, &body).await {
-        Ok(query) => query,
-        Err(err) => return resolve_instance_negotiated_response(&headers, &body, err),
-    };
     let session_id = session_id_from_headers(&headers).or_else(|| {
         agent_context
             .as_ref()
             .and_then(|ctx| ctx.session_id.clone())
     });
+    let raw_query = body.get("query").and_then(Value::as_str);
+    let raw_dcc = body.get("dcc_type").and_then(Value::as_str);
+    crate::gateway::buddy::emit_search_begin(
+        &gs.buddy,
+        session_id.as_deref(),
+        raw_query,
+        raw_dcc,
+    );
+    let query = match parse_and_resolve_search_payload(&gs, &body).await {
+        Ok(query) => query,
+        Err(err) => {
+            crate::gateway::buddy::emit_search_end(
+                &gs.buddy,
+                session_id.as_deref(),
+                false,
+                raw_query,
+                raw_dcc,
+            );
+            return resolve_instance_negotiated_response(&headers, &body, err);
+        }
+    };
     crate::gateway::capability::search_response::execute_rest_search_flow(
         &gs,
         &headers,
@@ -1046,6 +1063,14 @@ pub async fn handle_v1_call(
 
     // Single-call path (backward compatible).
     let Some(slug) = body.get("tool_slug").and_then(Value::as_str) else {
+        let session_id = session_id_from_headers(&headers);
+        crate::gateway::buddy::emit_call_end(
+            &gs.buddy,
+            session_id.as_deref(),
+            "v1/call",
+            false,
+            None,
+        );
         let metadata = RestResponseMetadata::from_trace_context(&trace_context)
             .with_index_generation(index_generation(&gs.capability_index));
         return service_error_response_with_metadata(
@@ -1063,6 +1088,14 @@ pub async fn handle_v1_call(
     let arguments = match dcc_mcp_jsonrpc::coerce_tool_arguments_object(args) {
         Ok(v) => v,
         Err(msg) => {
+            let session_id = session_id_from_headers(&headers);
+            crate::gateway::buddy::emit_call_end(
+                &gs.buddy,
+                session_id.as_deref(),
+                slug,
+                false,
+                None,
+            );
             let metadata = RestResponseMetadata::from_trace_context(&trace_context)
                 .with_index_generation(index_generation(&gs.capability_index));
             return service_error_response_with_metadata(
