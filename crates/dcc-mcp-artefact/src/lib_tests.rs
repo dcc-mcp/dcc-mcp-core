@@ -137,9 +137,8 @@ fn hash_file_matches_bytes() {
 
 #[test]
 fn fs_store_path_body_round_trips() {
-    // A `Path` source is copied into the canonical body with a write-capable
-    // handle so the sync succeeds on Windows (read-only handles cannot be
-    // flushed there). The stored bytes must match the source file.
+    // Path bodies are read into a snapshot once, then hashed and written from
+    // the same bytes: no copy of a read-only source and no hash/copy TOCTOU.
     let tmp = tempdir().unwrap();
     let src = tmp.path().join("source.bin");
     let payload = b"payload-bytes";
@@ -153,6 +152,130 @@ fn fs_store_path_body_round_trips() {
     assert_eq!(body.into_bytes().unwrap(), payload);
     assert_eq!(fr.mime.as_deref(), Some("application/octet-stream"));
     store.shutdown();
+}
+
+#[test]
+fn fs_store_path_body_read_only_source_still_stores() {
+    // Regression: a read-only source must still be storable. Copying the source
+    // into a temp file with inherited permissions failed on Windows with
+    // PermissionDenied when reopening the copy for a write-handle sync.
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("readonly.bin");
+    let payload = b"readonly-source-payload";
+    fs::write(&src, payload).unwrap();
+    let mut perms = fs::metadata(&src).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&src, perms.clone()).unwrap();
+
+    let store = FilesystemArtefactStore::new_in(tmp.path().join("store")).unwrap();
+    let result = put_file(&store, &src, None);
+
+    #[allow(clippy::permissions_set_readonly_false)]
+    let mut restore = perms;
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        restore.set_readonly(false);
+    }
+    fs::set_permissions(&src, restore).unwrap();
+
+    let fr = result.expect("read-only source must be storable");
+    assert_eq!(
+        store.get(&fr.uri).unwrap().unwrap().into_bytes().unwrap(),
+        payload
+    );
+    store.shutdown();
+}
+
+#[test]
+fn fs_store_path_body_hash_and_bytes_are_from_one_snapshot() {
+    // Regression: the digest, size and stored body must all come from a single
+    // read of the source. Mutating the source between hashing and writing must
+    // not produce an artefact whose bytes disagree with its sha256 URI.
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("changing.bin");
+    let first = b"first-snapshot-bytes";
+    let changed = b"second-snapshot!!!";
+    fs::write(&src, first).unwrap();
+
+    let store = FilesystemArtefactStore::new_in(tmp.path().join("store")).unwrap();
+    let fr = put_file(&store, &src, None).unwrap();
+    // Overwrite the source after the store has snapshotted it.
+    fs::write(&src, changed).unwrap();
+
+    let body = store.get(&fr.uri).unwrap().unwrap().into_bytes().unwrap();
+    assert_eq!(body, first);
+    assert_eq!(fr.size_bytes, Some(first.len() as u64));
+    // The stored body must match the digest embedded in the URI.
+    assert_eq!(
+        fr.uri,
+        format!("artefact://sha256/{}", hash_bytes_sha256(&body))
+    );
+    store.shutdown();
+}
+
+#[test]
+fn fs_store_peer_shortened_ttl_is_visible_to_all_readers() {
+    // Regression: writer shortens the TTL of an existing artefact while the
+    // reader's cached mtime is unchanged. get/head/list must all observe the
+    // shorter expiry instead of masking it with a stale cached FileRef.
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let writer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let reader = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let payload = b"peer-ttl-shortening";
+    let original = writer
+        .put_with_options(
+            ArtefactBody::Inline(payload.to_vec()),
+            ArtefactPutOptions {
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(reader.head(&original.uri).unwrap().is_some());
+
+    // Simulate a peer store rewriting the sidecar in place with an
+    // already-expired TTL (same hex + key, body unchanged). `put` dedups and
+    // intentionally skips rewriting a live sidecar, so write the JSON directly
+    // the way a peer's TTL-refresh/expiry path would.
+    let hex = original.sha256_hex().unwrap();
+    let prefix = format!("{hex}.");
+    let sidecar = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some("json")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix) || n == format!("{hex}.json"))
+        })
+        .expect("sidecar must exist");
+    let mut shortened: FileRef = original.clone();
+    shortened.expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
+    fs::write(&sidecar, serde_json::to_vec(&shortened).unwrap()).unwrap();
+
+    assert!(
+        reader.head(&original.uri).unwrap().is_none(),
+        "head() must observe the peer's shortened TTL"
+    );
+    assert!(
+        reader.get(&original.uri).unwrap().is_none(),
+        "get() must observe the peer's shortened TTL"
+    );
+    let listed: Vec<String> = reader
+        .list(ArtefactFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|fr| fr.uri)
+        .collect();
+    assert!(
+        !listed.contains(&original.uri),
+        "list() must observe the peer's shortened TTL"
+    );
+    writer.shutdown();
+    reader.shutdown();
 }
 
 #[test]

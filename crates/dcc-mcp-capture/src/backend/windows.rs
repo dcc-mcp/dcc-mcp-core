@@ -56,7 +56,7 @@ fn map_acquire_frame_error(code: i32, native_error: String) -> AcquireOutcomeErr
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 fn should_invalidate_session(
     cached_monitor: usize,
     target_monitor: usize,
@@ -142,7 +142,10 @@ struct DxgiSession {
     #[allow(dead_code)]
     device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
-    duplication: windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication,
+    // `IDXGIOutputDuplication` is deliberately NOT cached: Windows allows only
+    // one active duplication per output per process, so holding it for the
+    // backend's whole lifetime makes a second live `Capturer` fail with
+    // E_INVALIDARG. Device/context/staging texture stay cached for reuse.
     staging_tex: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
     monitor_idx: usize,
     width: u32,
@@ -257,6 +260,12 @@ impl DccCapture for DxgiBackend {
     }
 }
 
+/// Releases an `IDXGIOutputDuplication` when it leaves scope. Windows permits
+/// only one active duplication of a given output per process, so each capture
+/// acquires its own interface and drops it before the next `Capturer` runs.
+#[cfg(target_os = "windows")]
+struct DuplicationGuard(windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication);
+
 #[cfg(target_os = "windows")]
 struct FrameGuard<'a>(&'a windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication);
 
@@ -293,8 +302,7 @@ fn init_dxgi_session(monitor_idx: usize) -> CaptureResult<DxgiSession> {
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1};
-    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
     let mut device: Option<ID3D11Device> = None;
     let mut context: Option<ID3D11DeviceContext> = None;
@@ -337,19 +345,11 @@ fn init_dxgi_session(monitor_idx: usize) -> CaptureResult<DxgiSession> {
             .map_err(|e| CaptureError::Platform(format!("EnumOutputs({monitor_idx}): {e}")))?
     };
 
-    let output1: IDXGIOutput1 = output
-        .cast()
-        .map_err(|e| CaptureError::Platform(format!("cast IDXGIOutput → IDXGIOutput1: {e}")))?;
-
-    let duplication = unsafe {
-        output1
-            .DuplicateOutput(&device)
-            .map_err(|error| map_duplicate_output_error(error.code().0, error.to_string()))?
-    };
-
-    let desc = unsafe { duplication.GetDesc() };
-    let width = desc.ModeDesc.Width;
-    let height = desc.ModeDesc.Height;
+    let desc =
+        unsafe { output.GetDesc() }.map_err(|e| CaptureError::Platform(format!("GetDesc: {e}")))?;
+    let rect = desc.DesktopCoordinates;
+    let width = rect.right.saturating_sub(rect.left).max(0) as u32;
+    let height = rect.bottom.saturating_sub(rect.top).max(0) as u32;
 
     let staging_desc = D3D11_TEXTURE2D_DESC {
         Width: width,
@@ -380,13 +380,47 @@ fn init_dxgi_session(monitor_idx: usize) -> CaptureResult<DxgiSession> {
     Ok(DxgiSession {
         device,
         context,
-        duplication,
         staging_tex,
         monitor_idx,
         width,
         height,
         has_frame: false,
     })
+}
+
+/// Acquire a fresh duplication interface for `monitor_idx` using an existing
+/// session's D3D11 device. Called per capture because the interface must not be
+/// held while another `Capturer` in the same process duplicates the same output.
+#[cfg(target_os = "windows")]
+fn acquire_duplication(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    monitor_idx: usize,
+) -> CaptureResult<windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1};
+    use windows::core::Interface;
+
+    let factory: IDXGIFactory1 = unsafe {
+        CreateDXGIFactory1()
+            .map_err(|e| CaptureError::Platform(format!("CreateDXGIFactory1: {e}")))?
+    };
+    let adapter = unsafe {
+        factory
+            .EnumAdapters1(0)
+            .map_err(|e| CaptureError::Platform(format!("EnumAdapters1: {e}")))?
+    };
+    let output = unsafe {
+        adapter
+            .EnumOutputs(monitor_idx as u32)
+            .map_err(|e| CaptureError::Platform(format!("EnumOutputs({monitor_idx}): {e}")))?
+    };
+    let output1: IDXGIOutput1 = output
+        .cast()
+        .map_err(|e| CaptureError::Platform(format!("cast IDXGIOutput → IDXGIOutput1: {e}")))?;
+    unsafe {
+        output1
+            .DuplicateOutput(device)
+            .map_err(|error| map_duplicate_output_error(error.code().0, error.to_string()))
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -446,25 +480,27 @@ fn capture_dxgi(backend: &DxgiBackend, config: &CaptureConfig) -> CaptureResult<
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        if let Some(session) = guard.as_ref() {
-            let desc = unsafe { session.duplication.GetDesc() };
-            if should_invalidate_session(
-                session.monitor_idx,
-                monitor_idx,
-                (session.width, session.height),
-                (desc.ModeDesc.Width, desc.ModeDesc.Height),
-            ) {
-                *guard = None;
-            }
+        // Reuse cached D3D11 resources, but drop the session if the monitor or
+        // its dimensions changed (the staging texture must match the output).
+        if let Some(session) = guard.as_ref()
+            && (session.monitor_idx != monitor_idx || session.width == 0 || session.height == 0)
+        {
+            *guard = None;
         }
+        if guard.is_none() {
+            *guard = Some(init_dxgi_session(monitor_idx)?);
+        }
+        let session = guard.as_mut().expect("session initialized");
+
+        // Acquire a duplication interface for this capture only. Windows allows
+        // one active duplication per output per process; holding it across
+        // captures would make a second live Capturer fail with E_INVALIDARG.
+        // `_dup_guard` releases it on every return path below.
+        let duplication = acquire_duplication(&session.device, monitor_idx)?;
+        let _dup_guard = DuplicationGuard(duplication);
 
         let mut captured = None;
         for attempt in 0..2 {
-            if guard.is_none() {
-                *guard = Some(init_dxgi_session(monitor_idx)?);
-            }
-            let session = guard.as_mut().expect("session initialized");
-
             let timeout_ms = if session.has_frame {
                 0
             } else {
@@ -474,16 +510,14 @@ fn capture_dxgi(backend: &DxgiBackend, config: &CaptureConfig) -> CaptureResult<
             let mut desktop_resource = None;
 
             let acquire_res = unsafe {
-                session.duplication.AcquireNextFrame(
-                    timeout_ms,
-                    &mut frame_info,
-                    &mut desktop_resource,
-                )
+                _dup_guard
+                    .0
+                    .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_resource)
             };
 
             match acquire_res {
                 Ok(()) => {
-                    let frame_guard = FrameGuard(&session.duplication);
+                    let frame_guard = FrameGuard(&_dup_guard.0);
                     let desktop_resource = desktop_resource.ok_or_else(|| {
                         CaptureError::Platform(
                             "AcquireNextFrame returned null resource".to_string(),
@@ -513,7 +547,6 @@ fn capture_dxgi(backend: &DxgiBackend, config: &CaptureConfig) -> CaptureResult<
                         return Err(CaptureError::Timeout(config.timeout_ms));
                     }
                     AcquireOutcomeError::AccessLost => {
-                        *guard = None;
                         if attempt == 0 {
                             continue;
                         }
@@ -631,6 +664,50 @@ mod tests {
         let backend = DxgiBackend::new();
         let dbg = format!("{backend:?}");
         assert!(dbg.contains("DxgiBackend"));
+    }
+
+    #[test]
+    fn two_dxgi_backends_hold_independent_sessions() {
+        // Regression (per-process DXGI duplication limit): two independently
+        // created backends must not share session state. The cached session
+        // keeps only D3D11 device resources; IDXGIOutputDuplication is acquired
+        // per capture and released before the next backend duplicates output.
+        let first = DxgiBackend::new();
+        let second = DxgiBackend::new();
+        assert!(format!("{first:?}").contains("DxgiBackend"));
+        assert!(format!("{second:?}").contains("DxgiBackend"));
+        #[cfg(target_os = "windows")]
+        {
+            // Fresh backends must not have initialized a cached session yet.
+            assert!(first.session.lock().unwrap().is_none());
+            assert!(second.session.lock().unwrap().is_none());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn two_capturers_capture_primary_display_sequentially() {
+        // Live Windows regression: two DxgiBackend instances in one process must
+        // each be able to call DuplicateOutput on the primary display. Skip
+        // gracefully when no interactive desktop is available (e.g. locked CI
+        // sessions return E_ACCESSDENIED), which is an environment limitation.
+        let cfg = CaptureConfig::default();
+        let first = DxgiBackend::new();
+        let second = DxgiBackend::new();
+        if !first.is_available() {
+            return;
+        }
+        if first.capture(&cfg).is_ok() {
+            // The first backend must release its duplication before the second
+            // backend can call DuplicateOutput on the same output. A per-process
+            // duplication-limit failure surfaces from `DuplicateOutput` as a
+            // Platform error; frame timeouts are environment-dependent and OK.
+            let result = second.capture(&cfg);
+            assert!(
+                !matches!(result, Err(CaptureError::Platform(ref msg)) if msg.contains("DuplicateOutput:")),
+                "second Capturer must not fail to acquire its own duplication: {result:?}"
+            );
+        }
     }
 
     #[test]

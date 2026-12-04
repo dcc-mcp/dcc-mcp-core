@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::{
     ArtefactBody, ArtefactError, ArtefactFilter, ArtefactPutOptions, ArtefactResult, ArtefactStore,
     ArtefactStoreLimits, FileRef, apply_filter, atomic_write_bytes, hash_bytes_sha256,
-    hash_file_sha256, make_file_ref, make_uri_sha256, parse_sha256_uri,
+    make_file_ref, make_uri_sha256, parse_sha256_uri,
 };
 
 use self::gc::GcHandle;
@@ -43,7 +43,7 @@ impl StoreInner {
         Ok(())
     }
 
-    fn write_body_if_missing(&self, hex: &str, source: BodySource<'_>) -> ArtefactResult<()> {
+    fn write_body_if_missing(&self, hex: &str, bytes: &[u8]) -> ArtefactResult<()> {
         let target = body_path(&self.root, hex);
         if target.exists() {
             return Ok(());
@@ -51,19 +51,10 @@ impl StoreInner {
         let tmp = self
             .root
             .join(format!(".tmp-{}.part", Uuid::new_v4().simple()));
-        match source {
-            BodySource::Inline(bytes) => {
-                let mut f = fs::File::create(&tmp)?;
-                f.write_all(bytes)?;
-                f.sync_all()?;
-            }
-            BodySource::Path(src) => {
-                fs::copy(src, &tmp)?;
-                // `sync_all` on a read-only handle fails with ERROR_ACCESS_DENIED
-                // on Windows; reopen with write access so the copy is flushed.
-                let f = fs::OpenOptions::new().write(true).open(&tmp)?;
-                f.sync_all()?;
-            }
+        {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
         }
         match fs::rename(&tmp, &target) {
             Ok(()) => Ok(()),
@@ -267,11 +258,6 @@ impl StoreInner {
     }
 }
 
-enum BodySource<'a> {
-    Inline(&'a [u8]),
-    Path(&'a Path),
-}
-
 enum HeadLookup {
     Live(Box<FileRef>, Option<String>),
     AllExpired,
@@ -357,32 +343,22 @@ impl FilesystemArtefactStore {
         body: ArtefactBody,
         options: ArtefactPutOptions,
     ) -> ArtefactResult<FileRef> {
-        let (hex, size, inline_bytes, source_path) = match body {
-            ArtefactBody::Inline(bytes) => {
-                let len = bytes.len() as u64;
-                if let Some(max_body) = self.inner.limits.max_body_bytes
-                    && len > max_body
-                {
-                    return Err(ArtefactError::LimitExceeded(format!(
-                        "{len} bytes exceeds max_body_bytes={max_body}"
-                    )));
-                }
-                let hex = hash_bytes_sha256(&bytes);
-                (hex, len, Some(bytes), None)
-            }
-            ArtefactBody::Path(path) => {
-                let len = fs::metadata(&path)?.len();
-                if let Some(max_body) = self.inner.limits.max_body_bytes
-                    && len > max_body
-                {
-                    return Err(ArtefactError::LimitExceeded(format!(
-                        "{len} bytes exceeds max_body_bytes={max_body}"
-                    )));
-                }
-                let hex = hash_file_sha256(&path)?;
-                (hex, len, None, Some(path))
-            }
+        // Read a path source exactly once so the digest, stored size and body
+        // bytes all come from the same snapshot. This handles read-only sources
+        // (no exclusive copy target needed) and closes the hash/copy TOCTOU gap.
+        let bytes = match body {
+            ArtefactBody::Inline(bytes) => bytes,
+            ArtefactBody::Path(path) => fs::read(&path)?,
         };
+        let size = bytes.len() as u64;
+        if let Some(max_body) = self.inner.limits.max_body_bytes
+            && size > max_body
+        {
+            return Err(ArtefactError::LimitExceeded(format!(
+                "{size} bytes exceeds max_body_bytes={max_body}"
+            )));
+        }
+        let hex = hash_bytes_sha256(&bytes);
 
         let uri = make_uri_sha256(&hex);
         let sidecar_key = options.logical_sidecar_key();
@@ -410,13 +386,7 @@ impl FilesystemArtefactStore {
             index.remove_entry(&hex, sidecar_key.as_deref(), None);
         }
 
-        if let Some(ref bytes) = inline_bytes {
-            self.inner
-                .write_body_if_missing(&hex, BodySource::Inline(bytes))?;
-        } else if let Some(ref path) = source_path {
-            self.inner
-                .write_body_if_missing(&hex, BodySource::Path(path))?;
-        }
+        self.inner.write_body_if_missing(&hex, &bytes)?;
 
         let file_ref = make_file_ref(
             uri,
@@ -437,6 +407,26 @@ impl FilesystemArtefactStore {
     fn is_live_on_disk(&self, hex: &str, key: Option<&str>) -> bool {
         body_path(&self.inner.root, hex).exists()
             && sidecar_path_for_key(&self.inner.root, hex, key).exists()
+    }
+
+    /// Re-read the on-disk sidecar for a cached live entry so a peer store that
+    /// shortens (or refreshes) the TTL within the same directory-mtime window is
+    /// observed instead of being masked by a stale in-memory `FileRef`.
+    /// Returns `None` when the sidecar is unreadable, expired, or its body is
+    /// gone; callers then reload the whole hex from disk.
+    fn live_ref_from_disk(
+        &self,
+        hex: &str,
+        key: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Option<FileRef> {
+        let path = sidecar_path_for_key(&self.inner.root, hex, key);
+        let bytes = fs::read(&path).ok()?;
+        let disk_ref: FileRef = serde_json::from_slice(&bytes).ok()?;
+        if disk_ref.is_expired_at(now) || !body_path(&self.inner.root, hex).exists() {
+            return None;
+        }
+        Some(disk_ref)
     }
 
     fn reload_hex_and_lookup_live(
@@ -484,7 +474,7 @@ impl ArtefactStore for FilesystemArtefactStore {
 
         let is_present = match lookup {
             HeadLookup::Live(_, key) => {
-                if self.is_live_on_disk(hex, key.as_deref()) {
+                if self.live_ref_from_disk(hex, key.as_deref(), now).is_some() {
                     true
                 } else {
                     self.reload_hex_and_lookup_live(hex, now)?.is_some()
@@ -530,9 +520,9 @@ impl ArtefactStore for FilesystemArtefactStore {
         };
 
         match lookup {
-            HeadLookup::Live(fr, key) => {
-                if self.is_live_on_disk(hex, key.as_deref()) {
-                    Ok(Some(*fr))
+            HeadLookup::Live(_, key) => {
+                if let Some(fr) = self.live_ref_from_disk(hex, key.as_deref(), now) {
+                    Ok(Some(fr))
                 } else {
                     self.reload_hex_and_lookup_live(hex, now)
                 }
@@ -600,8 +590,18 @@ impl ArtefactStore for FilesystemArtefactStore {
             for (hex, entries) in &index.by_hex {
                 let mut body_checked = None;
                 for entry in entries {
-                    let fr = &entry.file_ref;
-                    if fr.is_expired_at(now) || !apply_filter(fr, &filter) {
+                    // Re-read the sidecar so a peer store shortening the TTL in
+                    // the same mtime window is not masked by the cached FileRef.
+                    let sidecar_path =
+                        sidecar_path_for_key(&self.inner.root, hex, entry.sidecar_key.as_deref());
+                    let fr = match fs::read(&sidecar_path)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<FileRef>(&bytes).ok())
+                    {
+                        Some(disk_ref) => disk_ref,
+                        None => continue,
+                    };
+                    if fr.is_expired_at(now) || !apply_filter(&fr, &filter) {
                         continue;
                     }
                     let body_ok = *body_checked
@@ -610,11 +610,7 @@ impl ArtefactStore for FilesystemArtefactStore {
                         missing_hexes.push(hex.clone());
                         break;
                     }
-                    if sidecar_path_for_key(&self.inner.root, hex, entry.sidecar_key.as_deref())
-                        .exists()
-                    {
-                        results.push(fr.clone());
-                    }
+                    results.push(fr);
                 }
             }
         }
