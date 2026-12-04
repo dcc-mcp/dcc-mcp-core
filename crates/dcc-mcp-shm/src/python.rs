@@ -376,11 +376,10 @@ fn py_gc_orphans(py: Python<'_>, max_age_secs: f64) -> PyResult<usize> {
             "max_age_secs must be a finite, non-negative number",
         ));
     }
-    // Cap at a duration Duration can represent (u64::MAX seconds) so the
-    // conversion can never panic on a large but finite float.
-    let max_secs = u64::MAX as f64;
-    let clamped_secs = max_age_secs.min(max_secs);
-    let max_age = Duration::from_secs_f64(clamped_secs);
+    // `u64::MAX as f64` rounds up to 2^64, which `from_secs_f64` cannot
+    // represent and panics on. Use the fallible conversion instead.
+    let max_age = Duration::try_from_secs_f64(max_age_secs)
+        .map_err(|_| PyValueError::new_err("max_age_secs is out of range"))?;
     Ok(py.detach(|| gc_orphans(max_age)))
 }
 

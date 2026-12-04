@@ -57,6 +57,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{ShmError, ShmResult};
+#[cfg(unix)]
+pub use crate::gc::gc_orphans;
 
 // ── Header stored at byte 0 of the shared region ────────────────────────────
 
@@ -304,6 +306,19 @@ fn deadline_from(timeout: Duration) -> Instant {
         // wait loops alive without introducing a panic path.
         Instant::now() + Duration::from_secs(24 * 60 * 60 * 365 * 100)
     })
+}
+
+/// Acquire the local mutex with a bounded wait so a zero/short timeout is not
+/// defeated by another clone holding the guard while it waits on the
+/// cross-process seqlock. The deadline is computed before this call.
+fn lock_shm_within<'a>(
+    mutex: &'a parking_lot::Mutex<SharedMemory>,
+    deadline: Instant,
+) -> ShmResult<parking_lot::MutexGuard<'a, SharedMemory>> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    mutex
+        .try_lock_for(remaining)
+        .ok_or_else(|| ShmError::Internal("timed out waiting for local SharedBuffer lock".into()))
 }
 
 /// Acquire the writer slot: CAS a stable lock word to an active one that
@@ -616,13 +631,18 @@ impl SharedBuffer {
         };
 
         #[cfg(unix)]
-        if let Some(file) = sentinel_lock.as_mut() {
-            use std::io::Write;
+        if let (Some(file), Some(_path)) = (sentinel_lock.as_mut(), sentinel_path.as_ref()) {
+            // An existing mapping must not have its READY marker overwritten:
+            // duplicate creates must fail and leave the live segment's
+            // sentinel state intact.
+            if SharedMemory::open(&seg_name).is_ok() {
+                return Err(ShmError::AlreadyExists { name: id.clone() });
+            }
             // Record the creator under the exclusive sentinel lock BEFORE the
             // mapping exists, so GC can tell an abandoned initialization from
             // an unrelated zero-filled mapping with the same name prefix.
-            let state = format!("INIT:{}", std::process::id());
-            if file.write_all(state.as_bytes()).is_err() {
+            // `write_sentinel_state` truncates any previous marker.
+            if write_sentinel_state(file, &format!("INIT:{}", std::process::id())).is_err() {
                 return Err(ShmError::Internal(
                     "unable to write shared-memory sentinel state".into(),
                 ));
@@ -642,18 +662,22 @@ impl SharedBuffer {
                     // so remove the sentinel while we STILL hold its exclusive
                     // lock, verifying the inode first so a waiting creator
                     // cannot attach to a replaced file.
-                    if let (Some(file), Some(path)) = (sentinel_lock, sentinel_path) {
-                        if !already_exists {
-                            use std::os::unix::fs::MetadataExt;
-                            let same_inode = file
-                                .metadata()
-                                .ok()
-                                .zip(std::fs::metadata(&path).ok())
-                                .map(|(fd, at)| fd.dev() == at.dev() && fd.ino() == at.ino())
-                                .unwrap_or(false);
-                            if same_inode {
-                                let _ = std::fs::remove_file(&path);
+                    if let (Some(mut file), Some(path)) = (sentinel_lock, sentinel_path) {
+                        if already_exists {
+                            // A racing creator won. Restore the marker for the
+                            // surviving mapping; our INIT must not make GC
+                            // treat its zero-magic window as our orphan.
+                            if let Ok(existing) = SharedMemory::open(&seg_name)
+                                && let Ok(header) = unsafe { header_ref(&existing) }
+                            {
+                                let owner = header.owner_pid.load(Ordering::Acquire);
+                                if owner != 0 {
+                                    let _ =
+                                        write_sentinel_state(&mut file, &format!("READY:{owner}"));
+                                }
                             }
+                        } else if crate::sentinel::sentinel_inode_matches(&file, &path) {
+                            let _ = std::fs::remove_file(&path);
                         }
                         // Dropping the file releases the lock last.
                         drop(file);
@@ -702,8 +726,12 @@ impl SharedBuffer {
         }
 
         #[cfg(unix)]
-        if let Some(file) = sentinel_lock.as_mut() {
-            write_sentinel_state(file, &format!("READY:{}", std::process::id()));
+        if let Some(file) = sentinel_lock.as_mut()
+            && write_sentinel_state(file, &format!("READY:{}", std::process::id())).is_err()
+        {
+            return Err(ShmError::Internal(
+                "unable to publish shared-memory sentinel state".into(),
+            ));
         }
 
         // Downgrade from exclusive (held across create + header publish) to
@@ -962,7 +990,7 @@ impl SharedBuffer {
         // is blocked on a cross-process writer must not be able to stall this
         // read indefinitely with a zero/short timeout.
         let deadline = deadline_from(timeout);
-        let shm = self.inner.shm.lock();
+        let shm = lock_shm_within(&self.inner.shm, deadline)?;
         // SAFETY: `shm` is locked and `magic` is checked with `Acquire`.
         let header = unsafe { Self::validated_header(&shm)? };
         let mut out = Vec::new();
@@ -1040,7 +1068,7 @@ impl SharedBuffer {
     /// Returns the number of bytes currently stored (from header, seqlock-consistent).
     pub fn data_len(&self) -> ShmResult<usize> {
         let deadline = deadline_from(DEFAULT_SEQLOCK_TIMEOUT);
-        let shm = self.inner.shm.lock();
+        let shm = lock_shm_within(&self.inner.shm, deadline)?;
         // SAFETY: `shm` is locked and `magic` is checked with `Acquire`.
         let header = unsafe { Self::validated_header(&shm)? };
         let mut spins = 0u32;

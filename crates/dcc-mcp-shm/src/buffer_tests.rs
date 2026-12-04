@@ -5,7 +5,7 @@ use crate::gc::gc_orphans;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::gc::segment_age;
 #[cfg(unix)]
-use crate::sentinel::sentinel_lock_path;
+use crate::sentinel::{sentinel_dir, sentinel_lock_path};
 
 mod test_create {
     use super::*;
@@ -179,7 +179,8 @@ mod test_gc {
         fn drop(&mut self) {
             use std::ffi::CString;
             let _ = std::fs::remove_file(&self.sentinel);
-            if let Ok(name) = CString::new(self.name.as_str()) {
+            let unlink_name = format!("/{}", self.name.trim_start_matches('/'));
+            if let Ok(name) = CString::new(unlink_name) {
                 let _ = unsafe { libc::shm_unlink(name.as_ptr()) };
             }
         }
@@ -192,6 +193,7 @@ mod test_gc {
         // before publishing magic, with an INIT marker naming a dead PID.
         let name = segment_name(&short_id());
         let sentinel = sentinel_lock_path(&name);
+        std::fs::create_dir_all(sentinel_dir()).unwrap();
         std::fs::write(&sentinel, format!("INIT:{}", u32::MAX)).unwrap();
         let shm = SharedMemory::create(&name, HEADER_SIZE + 128).unwrap();
         let guard = RawSegmentGuard {
@@ -219,11 +221,41 @@ mod test_gc {
 
     #[cfg(unix)]
     #[test]
+    fn test_sentinel_never_follows_symlink() {
+        use std::os::unix::fs::symlink;
+
+        std::fs::create_dir_all(sentinel_dir()).unwrap();
+        let name = segment_name(&short_id());
+        let sentinel = sentinel_lock_path(&name);
+        let target = std::env::temp_dir().join(format!("dcc-mcp-shm-target-{}", short_id()));
+        std::fs::write(&target, b"original").unwrap();
+        let _ = std::fs::remove_file(&sentinel);
+        symlink(&target, &sentinel).unwrap();
+
+        // Opening for lock must refuse to follow the symlink.
+        if let crate::sentinel::SentinelAcquire::Held(_, _) =
+            crate::sentinel::acquire_sentinel_lock(&name, libc::LOCK_EX | libc::LOCK_NB)
+        {
+            panic!("a symlinked sentinel must never be locked")
+        }
+        // The symlink target must not have been chmod'ed or overwritten.
+        let meta = std::fs::metadata(&target).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_ne!(meta.permissions().mode() & 0o777, 0o666);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+
+        let _ = std::fs::remove_file(&sentinel);
+        let _ = std::fs::remove_file(&target);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn test_gc_preserves_unmarked_zero_magic_mapping() {
         // A zero-filled ds_* mapping with no INIT marker is unrelated to us;
         // GC must not unlink it even with max_age == ZERO.
         let name = segment_name(&short_id());
         let sentinel = sentinel_lock_path(&name);
+        std::fs::create_dir_all(sentinel_dir()).unwrap();
         std::fs::write(&sentinel, b"").unwrap();
         let shm = SharedMemory::create(&name, HEADER_SIZE + 128).unwrap();
         let guard = RawSegmentGuard {

@@ -15,7 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::buffer::{HEADER_MAGIC, SEGMENT_PREFIX, header_ref, ipc_not_found, is_header_expired};
 #[cfg(unix)]
-use crate::sentinel::{sentinel_dir, sentinel_init_pid, sentinel_lock_path};
+use crate::sentinel::{
+    ensure_sentinel_dir, sentinel_dir, sentinel_init_pid, sentinel_inode_matches,
+    sentinel_lock_path,
+};
 
 #[cfg(unix)]
 pub(crate) fn is_pid_alive_unix(pid: u32) -> bool {
@@ -74,26 +77,21 @@ enum SentinelProbe {
 /// the original had already gone.
 #[cfg(unix)]
 fn probe_sentinel_lock(seg_name: &str) -> SentinelProbe {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::io::AsRawFd;
 
-    let _ = std::fs::create_dir_all(sentinel_dir());
+    if !ensure_sentinel_dir() {
+        return SentinelProbe::InUse;
+    }
     let path = sentinel_lock_path(seg_name);
     // Retry a few times: a racing GC may replace the sentinel file between our
     // open and flock, in which case the inode check below fails and we re-open.
     for _ in 0..4 {
-        let file = match std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(0o666)
-            .open(&path)
-        {
+        let file = match crate::sentinel::open_sentinel_no_follow(&path) {
             Ok(f) => f,
             Err(_) => return SentinelProbe::InUse,
         };
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o666));
 
         // `flock` can be interrupted by a signal; retry on EINTR instead of
         // misclassifying the probe as "another handle is in use".
@@ -107,12 +105,8 @@ fn probe_sentinel_lock(seg_name: &str) -> SentinelProbe {
         if rc != 0 {
             return SentinelProbe::InUse;
         }
-        // Verify the descriptor we locked is still the file at `path`. Without
-        // this, GC could hold a stale inode and unlink a replacement segment.
-        if let (Ok(fd_meta), Ok(path_meta)) = (file.metadata(), std::fs::metadata(&path))
-            && fd_meta.dev() == path_meta.dev()
-            && fd_meta.ino() == path_meta.ino()
-        {
+        // Verify the descriptor we locked is still a real file at `path`.
+        if sentinel_inode_matches(&file, &path) {
             return SentinelProbe::Acquired(file, path);
         }
     }
@@ -261,23 +255,24 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
         return false;
     }
 
-    let created_at_secs = header.created_at_secs;
-    let ttl_secs = header.ttl_secs;
-    let expired_by_ttl = is_header_expired(created_at_secs, ttl_secs);
-    let age = segment_age(created_at_secs);
-    let expired_by_age = ttl_secs == 0 && age.is_some_and(|age| age >= max_age);
-    // Half-initialized mappings have no trustworthy timestamp: the sentinel's
-    // own modification time is the only reliable age signal. With max_age == ZERO
-    // (explicit GC) the dead-owner sentinel is already proof enough.
-    let abandoned_init = half_initialized
-        && (max_age.is_zero()
-            || std::fs::metadata(&guard.path)
+    // Half-initialized mappings have NO trustworthy header timestamp: an
+    // uninitialized `created_at_secs == 0` must never make them look older than
+    // `max_age`. Only the sentinel mtime (or explicit ZERO) governs their age.
+    let expired = if half_initialized {
+        max_age.is_zero()
+            || std::fs::symlink_metadata(&guard.path)
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age >= max_age));
-
-    if !expired_by_ttl && !expired_by_age && !abandoned_init {
+                .is_some_and(|age| age >= max_age)
+    } else {
+        let created_at_secs = header.created_at_secs;
+        let ttl_secs = header.ttl_secs;
+        let expired_by_ttl = is_header_expired(created_at_secs, ttl_secs);
+        let age = segment_age(created_at_secs);
+        expired_by_ttl || (ttl_secs == 0 && age.is_some_and(|age| age >= max_age))
+    };
+    if !expired {
         return false;
     }
 
