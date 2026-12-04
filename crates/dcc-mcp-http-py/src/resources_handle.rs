@@ -90,7 +90,7 @@ impl ResourceProducer for PythonProducer {
     }
 
     fn list(&self) -> Vec<McpResource> {
-        if let Some(resources) = Python::attach(|py| {
+        if let Some(resources) = Python::try_attach(|py| {
             let bound = self.callable.bind(py);
             let Ok(list_resources) = bound.getattr("list_resources") else {
                 return None;
@@ -112,7 +112,9 @@ impl ResourceProducer for PythonProducer {
                     None
                 }
             }
-        }) {
+        })
+        .flatten()
+        {
             return resources;
         }
 
@@ -132,13 +134,18 @@ impl ResourceProducer for PythonProducer {
     }
 
     fn read(&self, uri: &str) -> ResourceResult<ProducerContent> {
-        Python::attach(|py| {
+        Python::try_attach(|py| {
             let result = self
                 .callable
                 .call1(py, (uri,))
                 .map_err(|e| ResourceError::Read(format!("python producer error: {e}")))?;
             let bound = result.bind(py);
             decode_producer_return(bound, uri)
+        })
+        .unwrap_or_else(|| {
+            Err(ResourceError::Read(
+                "Python interpreter is shutting down".to_string(),
+            ))
         })
     }
 }

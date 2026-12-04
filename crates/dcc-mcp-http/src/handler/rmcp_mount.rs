@@ -253,7 +253,7 @@ async fn dispatch_request(
     }
     if matches!(version.as_deref(), None | Some("2025-11-25"))
         && method.is_none()
-        && let Some(response) = legacy_skill_response(&parsed, &server_state)
+        && let Some(response) = legacy_skill_response(&parsed, &server_state).await
     {
         return Ok(response);
     }
@@ -399,7 +399,7 @@ async fn dispatch_legacy_request(
     };
     let request_value = serde_json::from_slice::<Value>(&body).ok();
     if let Some(value) = request_value.as_ref()
-        && let Some(response) = legacy_skill_response(value, &server_state)
+        && let Some(response) = legacy_skill_response(value, &server_state).await
     {
         return Ok(response);
     }
@@ -449,35 +449,52 @@ fn accepted_empty_response() -> Response<Body> {
         .expect("valid acknowledgement response")
 }
 
-fn legacy_skill_response(
+async fn legacy_skill_response(
     request: &Value,
-    state: &dcc_mcp_http_server::ServerState,
+    state: &Arc<dcc_mcp_http_server::ServerState>,
 ) -> Option<Response<Body>> {
     let method = request.get("method").and_then(Value::as_str)?;
-    let provider = SkillCatalogProvider;
+    if !matches!(
+        method,
+        "skills/list" | "skills/get" | "resources/directory/read"
+    ) {
+        return None;
+    }
+    let method = method.to_string();
     let id = request.get("id").cloned().unwrap_or(Value::Null);
-    let result = match method {
-        "skills/list" => serde_json::to_value(provider.list_skills(&state.catalog))
-            .map_err(|error| error.to_string()),
-        "skills/get" => {
-            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-            let params: dcc_mcp_jsonrpc::GetSkillParams = serde_json::from_value(params).ok()?;
-            provider
-                .get_skill(&params.uri, &state.catalog)
-                .map_err(|error| error.to_string())
-                .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string()))
-        }
-        "resources/directory/read" => {
-            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-            let params: dcc_mcp_jsonrpc::ReadResourceDirectoryParams =
-                serde_json::from_value(params).ok()?;
-            provider
-                .read_skill_directory(&params.uri, &state.catalog)
-                .map_err(|error| error.to_string())
-                .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string()))
-        }
-        _ => return None,
-    };
+    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+    let catalog = state.catalog.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let provider = SkillCatalogProvider;
+        let result = match method.as_str() {
+            "skills/list" => serde_json::to_value(provider.list_skills(&catalog))
+                .map_err(|error| error.to_string()),
+            "skills/get" => {
+                let params: dcc_mcp_jsonrpc::GetSkillParams =
+                    serde_json::from_value(params).ok()?;
+                provider
+                    .get_skill(&params.uri, &catalog)
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| {
+                        serde_json::to_value(value).map_err(|error| error.to_string())
+                    })
+            }
+            "resources/directory/read" => {
+                let params: dcc_mcp_jsonrpc::ReadResourceDirectoryParams =
+                    serde_json::from_value(params).ok()?;
+                provider
+                    .read_skill_directory(&params.uri, &catalog)
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| {
+                        serde_json::to_value(value).map_err(|error| error.to_string())
+                    })
+            }
+            _ => return None,
+        };
+        Some(result)
+    })
+    .await
+    .unwrap_or_else(|error| Some(Err(format!("skill request task failed: {error}"))))?;
     let response = match result {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err(message) => json!({

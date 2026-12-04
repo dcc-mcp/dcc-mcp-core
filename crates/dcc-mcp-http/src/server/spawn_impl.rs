@@ -68,12 +68,7 @@ async fn spawn_ambient(
     });
 
     if config.server.self_probe_timeout_ms > 0 {
-        let probe_host = if config.server.host.is_unspecified() {
-            "127.0.0.1".to_string()
-        } else {
-            config.server.host.to_string()
-        };
-        let probe_addr = format!("{probe_host}:{port}");
+        let probe_addr = probe_bind_addr(config, &actual_bind, port);
         if !self_probe(&probe_addr, config.server.self_probe_timeout_ms).await {
             let _ = shutdown_tx.send(true);
             let _ = join.await;
@@ -95,7 +90,7 @@ async fn spawn_dedicated(
     router: Router,
     config: &McpHttpConfig,
     actual_bind: String,
-    _port: u16,
+    port: u16,
     shutdown_tx: watch::Sender<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> HttpResult<(Option<JoinHandle<()>>, Option<std::thread::JoinHandle<()>>)> {
@@ -106,12 +101,17 @@ async fn spawn_dedicated(
 
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), std::io::Error>>(1);
     let self_probe_timeout_ms = config.server.self_probe_timeout_ms;
-    let probe_bind = actual_bind.clone();
+    let probe_addr = probe_bind_addr(config, &actual_bind, port);
 
+    let worker_threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2);
     let thread = std::thread::Builder::new()
-        .name(format!("dcc-mcp-http-{}", _port))
+        .name(format!("dcc-mcp-http-{port}"))
         .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_current_thread()
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(worker_threads)
+                .thread_name(format!("dcc-mcp-http-{port}-w"))
                 .enable_all()
                 .build()
             {
@@ -172,10 +172,10 @@ async fn spawn_dedicated(
         }
     }
 
-    if self_probe_timeout_ms > 0 && !self_probe(&probe_bind, self_probe_timeout_ms).await {
+    if self_probe_timeout_ms > 0 && !self_probe(&probe_addr, self_probe_timeout_ms).await {
         let _ = shutdown_tx.send(true);
         return Err(HttpError::BindFailed {
-            addr: probe_bind,
+            addr: actual_bind,
             source: std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "dedicated listener self-probe failed (issue #303 guard)",
@@ -184,6 +184,25 @@ async fn spawn_dedicated(
     }
 
     Ok((None, Some(thread)))
+}
+
+fn normalize_probe_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V4(v4) if v4.is_unspecified() => {
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        }
+        std::net::IpAddr::V6(v6) if v6.is_unspecified() => {
+            std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+        }
+        other => other,
+    }
+}
+
+pub(crate) fn probe_bind_addr(config: &McpHttpConfig, actual_bind: &str, port: u16) -> String {
+    if let Ok(addr) = actual_bind.parse::<std::net::SocketAddr>() {
+        return std::net::SocketAddr::new(normalize_probe_ip(addr.ip()), addr.port()).to_string();
+    }
+    std::net::SocketAddr::new(normalize_probe_ip(config.server.host), port).to_string()
 }
 
 async fn self_probe(probe_addr: &str, timeout_ms: u64) -> bool {

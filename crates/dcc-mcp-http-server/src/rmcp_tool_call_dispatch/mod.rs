@@ -74,32 +74,22 @@ pub async fn dispatch_rmcp_tool_call(
 
     match tool_name {
         "list_roots" => Ok(handle_list_roots(state, session_id)),
-        "list_skills" => Ok(handle_list_skills(state, &arguments_value)),
-        "get_skill_info" => Ok(handle_get_skill_info(state, &arguments_value)),
-        "load_skill" => Ok(handle_load_skill(
-            state,
-            registry_ctx,
-            &arguments_value,
-            session_id,
-        )),
-        "unload_skill" => Ok(handle_unload_skill(
-            state,
-            registry_ctx,
-            &arguments_value,
-            session_id,
-        )),
-        "search_skills" => Ok(handle_search_skills(state, &arguments_value)),
-        "activate_tool_group" => Ok(handle_activate_tool_group(
-            state,
-            &arguments_value,
-            session_id,
-        )),
-        "deactivate_tool_group" => Ok(handle_deactivate_tool_group(
-            state,
-            &arguments_value,
-            session_id,
-        )),
-        "search_tools" => Ok(handle_search_tools(state, &arguments_value)),
+        "list_skills" => Ok(handle_list_skills(state, &arguments_value).await),
+        "get_skill_info" => Ok(handle_get_skill_info(state, &arguments_value).await),
+        "load_skill" => {
+            Ok(handle_load_skill(state, registry_ctx, &arguments_value, session_id).await)
+        }
+        "unload_skill" => {
+            Ok(handle_unload_skill(state, registry_ctx, &arguments_value, session_id).await)
+        }
+        "search_skills" => Ok(handle_search_skills(state, &arguments_value).await),
+        "activate_tool_group" => {
+            Ok(handle_activate_tool_group(state, &arguments_value, session_id).await)
+        }
+        "deactivate_tool_group" => {
+            Ok(handle_deactivate_tool_group(state, &arguments_value, session_id).await)
+        }
+        "search_tools" => Ok(handle_search_tools(state, &arguments_value).await),
         "jobs_get_status" => Ok(handle_jobs_get_status(state, &arguments_value)),
         "jobs_poll_contract" => Ok(handle_jobs_poll_contract(state, &arguments_value)),
         "jobs_cleanup" => Ok(handle_jobs_cleanup(state, &arguments_value).await),

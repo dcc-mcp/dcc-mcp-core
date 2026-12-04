@@ -411,3 +411,142 @@ async fn wire_audit_log_stops_when_registry_dropped() {
         AuditOutcome::Success,
     ));
 }
+
+#[test]
+fn list_allows_reentrant_add_producer_without_deadlock() {
+    struct ReentrantPhotoshopProducer {
+        registry: ResourceRegistry,
+        added: std::sync::atomic::AtomicBool,
+    }
+
+    impl ResourceProducer for ReentrantPhotoshopProducer {
+        fn scheme(&self) -> &str {
+            "photoshop"
+        }
+
+        fn list(&self) -> Vec<McpResource> {
+            if !self.added.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                struct BlenderMaterialProducer;
+                impl ResourceProducer for BlenderMaterialProducer {
+                    fn scheme(&self) -> &str {
+                        "blender"
+                    }
+                    fn list(&self) -> Vec<McpResource> {
+                        vec![McpResource {
+                            uri: "blender://materials/principled".to_string(),
+                            name: "Principled BSDF".to_string(),
+                            description: None,
+                            mime_type: Some("application/json".to_string()),
+                        }]
+                    }
+                    fn read(&self, uri: &str) -> ResourceResult<ProducerContent> {
+                        Ok(ProducerContent::Text {
+                            uri: uri.to_string(),
+                            mime_type: "application/json".to_string(),
+                            text: "{}".to_string(),
+                        })
+                    }
+                }
+                self.registry
+                    .add_producer(Arc::new(BlenderMaterialProducer));
+            }
+            vec![McpResource {
+                uri: "photoshop://document/layers".to_string(),
+                name: "Photoshop Layers".to_string(),
+                description: None,
+                mime_type: Some("application/json".to_string()),
+            }]
+        }
+
+        fn read(&self, uri: &str) -> ResourceResult<ProducerContent> {
+            Ok(ProducerContent::Text {
+                uri: uri.to_string(),
+                mime_type: "application/json".to_string(),
+                text: "{\"layers\":[]}".to_string(),
+            })
+        }
+    }
+
+    let reg = ResourceRegistry::new(true, false);
+    reg.add_producer(Arc::new(ReentrantPhotoshopProducer {
+        registry: reg.clone(),
+        added: std::sync::atomic::AtomicBool::new(false),
+    }));
+
+    let first: Vec<String> = reg.list().into_iter().map(|r| r.uri).collect();
+    assert!(first.iter().any(|u| u == "photoshop://document/layers"));
+
+    let second: Vec<String> = reg.list().into_iter().map(|r| r.uri).collect();
+    assert!(second.iter().any(|u| u == "blender://materials/principled"));
+}
+
+#[test]
+fn concurrent_list_and_add_producer_stress() {
+    struct DccProducer {
+        scheme: String,
+        uri: String,
+    }
+
+    impl ResourceProducer for DccProducer {
+        fn scheme(&self) -> &str {
+            &self.scheme
+        }
+
+        fn list(&self) -> Vec<McpResource> {
+            std::thread::yield_now();
+            vec![McpResource {
+                uri: self.uri.clone(),
+                name: self.scheme.clone(),
+                description: None,
+                mime_type: Some("application/json".to_string()),
+            }]
+        }
+
+        fn read(&self, uri: &str) -> ResourceResult<ProducerContent> {
+            Ok(ProducerContent::Text {
+                uri: uri.to_string(),
+                mime_type: "application/json".to_string(),
+                text: "{}".to_string(),
+            })
+        }
+    }
+
+    let reg = ResourceRegistry::new(true, false);
+    for (scheme, uri) in [
+        ("maya", "maya://scene/rig"),
+        ("photoshop", "photoshop://doc/comp"),
+        ("blender", "blender://scene/camera"),
+    ] {
+        reg.add_producer(Arc::new(DccProducer {
+            scheme: scheme.to_string(),
+            uri: uri.to_string(),
+        }));
+    }
+
+    let mut handles = Vec::new();
+    for writer_id in 0..4 {
+        let reg = reg.clone();
+        handles.push(std::thread::spawn(move || {
+            let schemes = ["maya", "photoshop", "blender"];
+            for iter in 0..200 {
+                let base = schemes[(writer_id + iter) % schemes.len()];
+                reg.add_producer(Arc::new(DccProducer {
+                    scheme: format!("{base}-{writer_id}-{iter}"),
+                    uri: format!("{base}://stress/{writer_id}/{iter}"),
+                }));
+            }
+        }));
+    }
+    for _ in 0..8 {
+        let reg = reg.clone();
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..200 {
+                let listed = reg.list();
+                assert!(listed.iter().any(|r| r.uri == "maya://scene/rig"));
+            }
+        }));
+    }
+    for h in handles {
+        h.join().expect("resource stress thread panicked");
+    }
+}

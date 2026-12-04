@@ -253,6 +253,19 @@ fn peer(headers: &HeaderMap) -> Option<SocketAddr> {
     Some(SocketAddr::new(ip, 0))
 }
 
+async fn run_blocking<F, T>(f: F) -> Result<T, Response>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(|err| {
+        service_error_to_response(ServiceError::new(
+            ServiceErrorKind::Internal,
+            format!("blocking handler task failed: {err}"),
+        ))
+    })
+}
+
 async fn handle_list_skills(State(cfg): State<SkillRestConfig>, headers: HeaderMap) -> Response {
     let rid = request_id(&headers);
     let principal = match principal_or_error(&cfg, peer(&headers), &headers, &rid) {
@@ -260,7 +273,15 @@ async fn handle_list_skills(State(cfg): State<SkillRestConfig>, headers: HeaderM
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    let entries = cfg.service.list_skills(true);
+    let entries = match run_blocking({
+        let cfg = cfg.clone();
+        move || cfg.service.list_skills(true)
+    })
+    .await
+    {
+        Ok(entries) => entries,
+        Err(resp) => return resp,
+    };
     emit_audit(
         &cfg,
         &rid,
@@ -309,7 +330,15 @@ async fn handle_search(
     };
     let req = body.map(|Json(r)| r).unwrap_or_default();
     let started = std::time::Instant::now();
-    let resp = cfg.service.search(&req);
+    let resp = match run_blocking({
+        let cfg = cfg.clone();
+        move || cfg.service.search(&req)
+    })
+    .await
+    {
+        Ok(resp) => resp,
+        Err(resp) => return resp,
+    };
     let total = resp.total;
     let etag = search_response_etag(total, &resp.hits);
     let etag_header = HeaderValue::from_str(&etag).ok();
@@ -359,12 +388,22 @@ async fn handle_load_skill(
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    match cfg.service.load_skill(&req) {
+    let skill_name = req.skill_name.clone();
+    let res = match run_blocking({
+        let cfg = cfg.clone();
+        move || cfg.service.load_skill(&req)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+    match res {
         Ok(resp) => {
             emit_audit(
                 &cfg,
                 &rid,
-                &req.skill_name,
+                &skill_name,
                 "POST /v1/load_skill",
                 &principal.subject,
                 AuditOutcome::Success,
@@ -385,7 +424,7 @@ async fn handle_load_skill(
             emit_audit(
                 &cfg,
                 &rid,
-                &req.skill_name,
+                &skill_name,
                 "POST /v1/load_skill",
                 &principal.subject,
                 AuditOutcome::Failure(
@@ -412,12 +451,22 @@ async fn handle_unload_skill(
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    match cfg.service.unload_skill(&req) {
+    let skill_name = req.skill_name.clone();
+    let res = match run_blocking({
+        let cfg = cfg.clone();
+        move || cfg.service.unload_skill(&req)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+    match res {
         Ok(resp) => {
             emit_audit(
                 &cfg,
                 &rid,
-                &req.skill_name,
+                &skill_name,
                 "POST /v1/unload_skill",
                 &principal.subject,
                 AuditOutcome::Success,
@@ -438,7 +487,7 @@ async fn handle_unload_skill(
             emit_audit(
                 &cfg,
                 &rid,
-                &req.skill_name,
+                &skill_name,
                 "POST /v1/unload_skill",
                 &principal.subject,
                 AuditOutcome::Failure(
@@ -465,12 +514,22 @@ async fn handle_describe(
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    match cfg.service.describe(&req) {
+    let slug = req.tool_slug.0.clone();
+    let res = match run_blocking({
+        let cfg = cfg.clone();
+        move || cfg.service.describe(&req)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+    match res {
         Ok(r) => {
             emit_audit(
                 &cfg,
                 &rid,
-                req.tool_slug.as_str(),
+                &slug,
                 "POST /v1/describe",
                 &principal.subject,
                 AuditOutcome::Success,
@@ -486,7 +545,7 @@ async fn handle_describe(
             emit_audit(
                 &cfg,
                 &rid,
-                req.tool_slug.as_str(),
+                &slug,
                 "POST /v1/describe",
                 &principal.subject,
                 AuditOutcome::Failure(kind_str),
@@ -512,7 +571,16 @@ async fn handle_describe_path(
         include_schema: true,
     };
     let started = std::time::Instant::now();
-    match cfg.service.describe(&req) {
+    let res = match run_blocking({
+        let cfg = cfg.clone();
+        move || cfg.service.describe(&req)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+    match res {
         Ok(r) => {
             emit_audit(
                 &cfg,
@@ -717,8 +785,16 @@ async fn handle_context(State(cfg): State<SkillRestConfig>, headers: HeaderMap) 
         Ok(p) => p,
         Err(r) => return *r,
     };
-    let snap = cfg.service.context_snapshot();
     let started = std::time::Instant::now();
+    let snap = match run_blocking({
+        let cfg = cfg.clone();
+        move || cfg.service.context_snapshot()
+    })
+    .await
+    {
+        Ok(snap) => snap,
+        Err(resp) => return resp,
+    };
     emit_audit(
         &cfg,
         &rid,
@@ -744,27 +820,14 @@ async fn handle_list_resources(State(cfg): State<SkillRestConfig>, headers: Head
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    let service = cfg.service.clone();
-    let entries = match tokio::task::spawn_blocking(move || service.resources().list()).await {
+    let entries = match run_blocking({
+        let cfg = cfg.clone();
+        move || cfg.service.resources().list()
+    })
+    .await
+    {
         Ok(entries) => entries,
-        Err(err) => {
-            emit_audit(
-                &cfg,
-                &rid,
-                "",
-                "GET /v1/resources",
-                &principal.subject,
-                AuditOutcome::Failure("internal".into()),
-                started,
-            );
-            return service_error_to_response(
-                ServiceError::new(
-                    ServiceErrorKind::Internal,
-                    format!("blocking resource list task failed: {err}"),
-                )
-                .with_request_id(rid),
-            );
-        }
+        Err(resp) => return resp,
     };
     emit_audit(
         &cfg,
@@ -793,31 +856,17 @@ async fn handle_read_resource(
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    let service = cfg.service.clone();
-    let uri_owned = uri.clone();
-    let read_result =
-        match tokio::task::spawn_blocking(move || service.resources().read(&uri_owned)).await {
-            Ok(res) => res,
-            Err(err) => {
-                emit_audit(
-                    &cfg,
-                    &rid,
-                    &uri,
-                    "GET /v1/resources/{uri}",
-                    &principal.subject,
-                    AuditOutcome::Failure("internal".into()),
-                    started,
-                );
-                return service_error_to_response(
-                    ServiceError::new(
-                        ServiceErrorKind::Internal,
-                        format!("blocking resource read task failed: {err}"),
-                    )
-                    .with_request_id(rid),
-                );
-            }
-        };
-    match read_result {
+    let res = match run_blocking({
+        let cfg = cfg.clone();
+        let uri = uri.clone();
+        move || cfg.service.resources().read(&uri)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+    match res {
         Ok(payload) => {
             emit_audit(
                 &cfg,
@@ -860,7 +909,18 @@ async fn handle_list_prompts(State(cfg): State<SkillRestConfig>, headers: Header
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    let entries = cfg.service.prompts().list();
+    let (entries, diagnostics) = match run_blocking({
+        let cfg = cfg.clone();
+        move || {
+            let prompts = cfg.service.prompts();
+            (prompts.list(), prompts.diagnostics())
+        }
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
     emit_audit(
         &cfg,
         &rid,
@@ -870,7 +930,6 @@ async fn handle_list_prompts(State(cfg): State<SkillRestConfig>, headers: Header
         AuditOutcome::Success,
         started,
     );
-    let diagnostics = cfg.service.prompts().diagnostics();
     let mut body = json!({"total": entries.len(), "prompts": entries, "request_id": rid});
     if let Some(diagnostics) = diagnostics {
         body["diagnostics"] = diagnostics;
@@ -914,7 +973,17 @@ async fn handle_get_prompt(
         None => json!({}),
     };
     let started = std::time::Instant::now();
-    match cfg.service.prompts().get(&name, &arguments) {
+    let res = match run_blocking({
+        let cfg = cfg.clone();
+        let name = name.clone();
+        move || cfg.service.prompts().get(&name, &arguments)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
+    };
+    match res {
         Ok(payload) => {
             emit_audit(
                 &cfg,

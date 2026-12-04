@@ -512,7 +512,7 @@ pub fn py_create_skill_server(
         dispatcher,
         catalog,
         config: cfg,
-        runtime: Arc::new(runtime),
+        runtime: Some(Arc::new(runtime)),
         live_meta,
         resources,
         prompts,

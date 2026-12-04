@@ -240,35 +240,47 @@ impl DispatcherInvoker {
                 .registry()
                 .get_action_arc(action_name, None)
                 .is_some_and(|meta| matches!(meta.thread_affinity, ThreadAffinity::Main));
-        let outcome = with_execution_context(exec_ctx, || {
-            let dispatch = || {
-                let dispatched = if standalone_main {
-                    with_thread_affinity(ThreadAffinity::Main, || {
-                        self.dispatcher.dispatch(action_name, params, meta)
-                    })
-                } else {
-                    self.dispatcher.dispatch(action_name, params, meta)
+        let dispatcher = Arc::clone(&self.dispatcher);
+        let action_name = action_name.to_string();
+        let cancellation_for_blocking = cancellation.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            with_execution_context(exec_ctx, || {
+                let dispatch = || {
+                    let dispatched = if standalone_main {
+                        with_thread_affinity(ThreadAffinity::Main, || {
+                            dispatcher.dispatch(&action_name, params, meta)
+                        })
+                    } else {
+                        dispatcher.dispatch(&action_name, params, meta)
+                    };
+                    match dispatched {
+                        Ok(r) => Ok(CallOutcome {
+                            slug: ToolSlug(r.action.clone()),
+                            output: r.output,
+                            validation_skipped: r.validation_skipped,
+                        }),
+                        Err(err) => Err(dispatch_error_to_service_error(err)),
+                    }
                 };
-                match dispatched {
-                    Ok(r) => Ok(CallOutcome {
-                        slug: ToolSlug(r.action.clone()),
-                        output: r.output,
-                        validation_skipped: r.validation_skipped,
-                    }),
-                    Err(err) => Err(dispatch_error_to_service_error(err)),
-                }
-            };
 
-            match cancellation.as_ref() {
-                Some(cancellation) if cancellation.cancel_token().is_cancelled() => Err(
-                    ServiceError::new(ServiceErrorKind::BackendError, "CANCELLED"),
-                ),
-                Some(cancellation) => {
-                    with_dispatch_job_context(cancellation.dispatch_job_context(), dispatch)
+                match cancellation_for_blocking.as_ref() {
+                    Some(cancellation) if cancellation.cancel_token().is_cancelled() => Err(
+                        ServiceError::new(ServiceErrorKind::BackendError, "CANCELLED"),
+                    ),
+                    Some(cancellation) => {
+                        with_dispatch_job_context(cancellation.dispatch_job_context(), dispatch)
+                    }
+                    None => dispatch(),
                 }
-                None => dispatch(),
-            }
-        })?;
+            })
+        })
+        .await
+        .map_err(|err| {
+            ServiceError::new(
+                ServiceErrorKind::Internal,
+                format!("REST dispatch blocking task failed: {err}"),
+            )
+        })??;
         let mut outcome = outcome;
         outcome.output = resolve_split_phase_output(outcome.output, cancellation.as_ref()).await?;
         Ok(outcome)

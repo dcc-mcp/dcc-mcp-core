@@ -9,6 +9,72 @@ use std::time::Duration;
 #[cfg(feature = "stub-gen")]
 use pyo3_stub_gen_derive::{gen_stub_pyclass, gen_stub_pymethods};
 
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct SafeRuntimeDrop(Option<Arc<Runtime>>);
+
+impl Drop for SafeRuntimeDrop {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            drop_runtime_safely(rt);
+        }
+    }
+}
+
+fn shutdown_handle_detached(handle: McpServerHandle, runtime: Arc<Runtime>) {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        // Cannot call runtime.block_on() directly on an active Tokio thread.
+        // Signal immediately and run bounded graceful shutdown on a helper thread.
+        handle.signal_shutdown();
+        tracing::warn!(
+            "McpServerHandle.shutdown() called from inside an active Tokio runtime; \
+             signalled shutdown and offloaded graceful drain"
+        );
+        let rt_guard = SafeRuntimeDrop(Some(runtime));
+        if let Err(err) = std::thread::Builder::new()
+            .name("dcc-mcp-http-shutdown".into())
+            .spawn(move || {
+                if let Some(rt) = rt_guard.0.as_ref() {
+                    let _ = rt.block_on(async {
+                        tokio::time::timeout(SHUTDOWN_TIMEOUT, handle.shutdown()).await
+                    });
+                }
+                drop(rt_guard);
+            })
+        {
+            tracing::error!(%err, "failed to spawn detached shutdown thread");
+        }
+        return;
+    }
+    if runtime
+        .block_on(async { tokio::time::timeout(SHUTDOWN_TIMEOUT, handle.shutdown()).await })
+        .is_err()
+    {
+        tracing::error!(
+            timeout_secs = SHUTDOWN_TIMEOUT.as_secs(),
+            "McpServerHandle shutdown timed out"
+        );
+    }
+    drop_runtime_safely(runtime);
+}
+
+/// Drop a shared Tokio [`Runtime`] without ever running `Runtime::drop()`
+/// synchronously on the caller's thread (neither while holding the Python GIL
+/// nor inside an active Tokio runtime).
+pub(crate) fn drop_runtime_safely(rt: Arc<Runtime>) {
+    match Arc::try_unwrap(rt) {
+        Ok(raw_rt) => raw_rt.shutdown_background(),
+        Err(shared) => {
+            if let Err(err) = std::thread::Builder::new()
+                .name("dcc-mcp-http-rt-drop".into())
+                .spawn(move || drop(shared))
+            {
+                tracing::error!(%err, "failed to spawn non-blocking runtime drop thread");
+            }
+        }
+    }
+}
+
 /// Handle returned by `McpHttpServer.start()`.
 ///
 /// Example::
@@ -20,7 +86,7 @@ use pyo3_stub_gen_derive::{gen_stub_pyclass, gen_stub_pymethods};
 #[pyclass(name = "McpServerHandle", skip_from_py_object)]
 pub struct PyServerHandle {
     pub(crate) inner: Option<McpServerHandle>,
-    pub(crate) runtime: Arc<Runtime>,
+    pub(crate) runtime: Option<Arc<Runtime>>,
     pub port: u16,
     pub bind_addr: String,
     /// ``True`` if this process won the gateway port competition.
@@ -36,52 +102,66 @@ pub struct PyServerHandle {
     pub(crate) split_phase_store: Option<Arc<dcc_mcp_skills::catalog::execute::SplitPhaseStore>>,
 }
 
-impl PyServerHandle {
-    fn shutdown_inner(&mut self) {
-        if let Some(store) = self.split_phase_store.take() {
-            store.drain();
-        }
-        if let Some(handle) = self.inner.take() {
-            self.runtime.block_on(handle.shutdown());
-        }
-    }
-
-    fn shutdown_on_drop_inner(&mut self) {
-        if let Some(store) = self.split_phase_store.take() {
-            store.drain();
-        }
-        let Some(handle) = self.inner.take() else {
-            return;
-        };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tracing::error!(
-                "McpServerHandle dropped inside a Tokio runtime; graceful shutdown would deadlock, skipping"
-            );
-            return;
-        }
-        match self.runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), handle.shutdown()).await
-        }) {
-            Ok(()) => tracing::warn!(
-                "McpServerHandle dropped without explicit shutdown(); shutdown_on_drop completed"
-            ),
-            Err(_) => tracing::error!("McpServerHandle drop shutdown timed out after 5s"),
-        }
-    }
-}
-
 impl Drop for PyServerHandle {
     fn drop(&mut self) {
-        if self.inner.is_none() {
-            return;
+        let store = self.split_phase_store.take();
+        let handle = self.inner.take();
+        let runtime = self.runtime.take();
+
+        if let Some(store) = store {
+            store.drain();
         }
+
+        let Some(handle) = handle else {
+            // Even after shutdown, avoid dropping the last Arc<Runtime> on a Tokio thread.
+            if let Some(rt) = runtime {
+                drop_runtime_safely(rt);
+            }
+            return;
+        };
+
         if !self.shutdown_on_drop {
             tracing::warn!(
                 "McpServerHandle dropped without explicit shutdown(); call shutdown() or set McpHttpConfig.shutdown_on_drop=True"
             );
+            handle.signal_shutdown();
+            let rt_guard = SafeRuntimeDrop(runtime);
+            if let Err(err) = std::thread::Builder::new()
+                .name("dcc-mcp-http-drop".into())
+                .spawn(move || {
+                    drop(handle);
+                    drop(rt_guard);
+                })
+            {
+                tracing::error!(%err, "failed to spawn non-blocking drop thread");
+            }
             return;
         }
-        self.shutdown_on_drop_inner();
+
+        tracing::warn!(
+            "McpServerHandle dropped without explicit shutdown(); signalling non-blocking shutdown_on_drop"
+        );
+        handle.signal_shutdown();
+        if let Some(rt) = runtime {
+            let rt_guard = SafeRuntimeDrop(Some(rt));
+            if let Err(err) = std::thread::Builder::new()
+                .name("dcc-mcp-http-drop-shutdown".into())
+                .spawn(move || {
+                    if let Some(rt) = rt_guard.0.as_ref()
+                        && rt
+                            .block_on(async {
+                                tokio::time::timeout(SHUTDOWN_TIMEOUT, handle.shutdown()).await
+                            })
+                            .is_err()
+                    {
+                        tracing::error!("McpServerHandle drop shutdown timed out after 5s");
+                    }
+                    drop(rt_guard);
+                })
+            {
+                tracing::error!(%err, "failed to spawn non-blocking drop shutdown thread");
+            }
+        }
     }
 }
 
@@ -106,21 +186,29 @@ impl PyServerHandle {
     }
 
     /// Gracefully shut down the server.
-    fn shutdown(&mut self) {
-        self.shutdown_inner();
+    fn shutdown(mut slf: PyRefMut<'_, Self>) {
+        let py = slf.py();
+        let store = slf.split_phase_store.take();
+        let handle = slf.inner.take();
+        let runtime = slf.runtime.take();
+        // Release the PyCell mutable borrow before detaching the GIL so
+        // concurrent Python readers/signalers cannot hit PyBorrowError.
+        drop(slf);
+        if let Some(store) = store {
+            // Drain any Py<PyAny> continuations while the GIL is held.
+            store.drain();
+        }
+        if let (Some(handle), Some(runtime)) = (handle, runtime) {
+            py.detach(move || shutdown_handle_detached(handle, runtime));
+        }
     }
 
     fn __enter__(slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
         slf
     }
 
-    fn __exit__(
-        mut slf: PyRefMut<'_, Self>,
-        _exc_type: Py<PyAny>,
-        _exc: Py<PyAny>,
-        _tb: Py<PyAny>,
-    ) {
-        slf.shutdown_inner();
+    fn __exit__(slf: PyRefMut<'_, Self>, _exc_type: Py<PyAny>, _exc: Py<PyAny>, _tb: Py<PyAny>) {
+        Self::shutdown(slf);
     }
 
     /// Signal shutdown without blocking.
@@ -271,5 +359,87 @@ impl PyServerHandle {
             self.inner.is_some(),
             self.is_gateway,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_inside_active_tokio_runtime_does_not_panic() {
+        for shutdown_on_drop in [true, false] {
+            let server_rt = Arc::new(build_python_runtime().expect("build server runtime"));
+            let mut config = McpHttpConfig::default();
+            config.server.port = 0;
+            config.server.self_probe_timeout_ms = 0;
+            config.gateway.gateway_port = 0;
+
+            let inner = server_rt
+                .block_on(McpHttpServer::new(Arc::new(ToolRegistry::new()), config).start())
+                .expect("start server");
+
+            let handle = PyServerHandle {
+                port: inner.port,
+                bind_addr: inner.bind_addr.clone(),
+                is_gateway: inner.is_gateway,
+                instance_id: inner.instance_id.map(|id| id.to_string()),
+                inner: Some(inner),
+                runtime: Some(Arc::clone(&server_rt)),
+                live_meta: Arc::new(RwLock::new(LiveMetaInner::default())),
+                shutdown_on_drop,
+                split_phase_store: None,
+            };
+
+            let caller_rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build caller runtime");
+            caller_rt.block_on(async move {
+                assert!(tokio::runtime::Handle::try_current().is_ok());
+                drop(handle);
+            });
+            drop_runtime_safely(server_rt);
+        }
+
+        // Also verify shutdown_handle_detached runs without panicking on tokio::time::timeout.
+        let server_rt = Arc::new(build_python_runtime().expect("build server runtime"));
+        let mut config = McpHttpConfig::default();
+        config.server.port = 0;
+        config.server.self_probe_timeout_ms = 0;
+        config.gateway.gateway_port = 0;
+        let inner = server_rt
+            .block_on(McpHttpServer::new(Arc::new(ToolRegistry::new()), config).start())
+            .expect("start server");
+        shutdown_handle_detached(inner, server_rt);
+    }
+
+    #[test]
+    fn drop_runtime_safely_never_blocks_on_active_blocking_task() {
+        for shared in [false, true] {
+            let rt = Arc::new(build_python_runtime().expect("build runtime"));
+            let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+            let (release_tx, release_rx) = std::sync::mpsc::sync_channel(1);
+            let _task = rt.spawn_blocking(move || {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+            });
+            entered_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("blocking task entered");
+
+            let extra_ref = if shared { Some(Arc::clone(&rt)) } else { None };
+            let started = std::time::Instant::now();
+            drop_runtime_safely(rt);
+            if let Some(extra) = extra_ref {
+                drop_runtime_safely(extra);
+            }
+            assert!(
+                started.elapsed() < Duration::from_millis(200),
+                "drop_runtime_safely blocked for {:?}",
+                started.elapsed()
+            );
+            let _ = release_tx.send(());
+        }
     }
 }

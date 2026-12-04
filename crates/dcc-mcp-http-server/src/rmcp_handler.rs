@@ -299,16 +299,21 @@ impl ServerHandler for DccMcpHandler {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<RmcpListSkillsResult, McpError>> + Send + '_ {
         async move {
-            let Some(provider) = self.registry_context.skill_provider.as_ref() else {
+            let Some(provider) = self.registry_context.skill_provider.clone() else {
                 return Err(McpError::method_not_found::<
                     rmcp::model::ListSkillsRequestMethod,
                 >());
             };
 
-            let mut result = provider.list_skills(&self.state.catalog);
             let offset = self.decode_request_cursor_from_option(
                 request.as_ref().and_then(|params| params.cursor.as_deref()),
             )?;
+            let catalog = self.state.catalog.clone();
+            let mut result = tokio::task::spawn_blocking(move || provider.list_skills(&catalog))
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("list_skills task failed: {error}"), None)
+                })?;
             if offset > result.skills.len() {
                 return Err(McpError::invalid_params(
                     "cursor is past the end of the skill listing",
@@ -331,13 +336,18 @@ impl ServerHandler for DccMcpHandler {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<rmcp::model::GetSkillResult, McpError>> + Send + '_ {
         async move {
-            let Some(provider) = self.registry_context.skill_provider.as_ref() else {
+            let Some(provider) = self.registry_context.skill_provider.clone() else {
                 return Err(McpError::method_not_found::<
                     rmcp::model::GetSkillRequestMethod,
                 >());
             };
-            provider
-                .get_skill(&request.uri, &self.state.catalog)
+            let catalog = self.state.catalog.clone();
+            let uri = request.uri;
+            tokio::task::spawn_blocking(move || provider.get_skill(&uri, &catalog))
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("get_skill task failed: {error}"), None)
+                })?
                 .map_err(|error| provider_error_to_mcp(&error))
                 .and_then(|result| {
                     rmcp_adapter::get_skill_result_to_rmcp(&result)
@@ -352,16 +362,25 @@ impl ServerHandler for DccMcpHandler {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<RmcpReadResourceDirectoryResult, McpError>> + Send + '_ {
         async move {
-            let Some(provider) = self.registry_context.skill_provider.as_ref() else {
+            let Some(provider) = self.registry_context.skill_provider.clone() else {
                 return Err(McpError::method_not_found::<
                     ReadResourceDirectoryRequestMethod,
                 >());
             };
 
-            let mut result = provider
-                .read_skill_directory(&request.uri, &self.state.catalog)
-                .map_err(|error| provider_error_to_mcp(&error))?;
             let offset = self.decode_request_cursor_from_option(request.cursor.as_deref())?;
+            let catalog = self.state.catalog.clone();
+            let uri = request.uri;
+            let mut result =
+                tokio::task::spawn_blocking(move || provider.read_skill_directory(&uri, &catalog))
+                    .await
+                    .map_err(|error| {
+                        McpError::internal_error(
+                            format!("read_resource_directory task failed: {error}"),
+                            None,
+                        )
+                    })?
+                    .map_err(|error| provider_error_to_mcp(&error))?;
             if offset > result.resources.len() {
                 return Err(McpError::invalid_params(
                     "cursor is past the end of the directory listing",
@@ -386,39 +405,7 @@ impl ServerHandler for DccMcpHandler {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<RmcpListResourcesResult, McpError>> + Send + '_ {
-        async {
-            if self.registry_context.resource_provider.is_none()
-                && self.registry_context.skill_provider.is_none()
-            {
-                return Err(McpError::method_not_found::<ListResourcesRequestMethod>());
-            }
-            let registry_context = Arc::clone(&self.registry_context);
-            let catalog = Arc::clone(&self.state.catalog);
-            let mut resources = tokio::task::spawn_blocking(move || {
-                let mut resources = registry_context
-                    .resource_provider
-                    .as_ref()
-                    .map(|provider| provider.list_resources(&catalog))
-                    .unwrap_or_default();
-                if let Some(provider) = registry_context.skill_provider.as_ref() {
-                    resources.extend(provider.list_skill_resources(&catalog));
-                }
-                resources
-            })
-            .await
-            .map_err(|e| McpError::internal_error(format!("blocking task failed: {e}"), None))?;
-
-            resources.sort_by(|a, b| a.uri.cmp(&b.uri));
-            resources.dedup_by(|a, b| a.uri == b.uri);
-            let rmcp_resources: Vec<_> = resources
-                .iter()
-                .map(rmcp_adapter::resource_to_rmcp)
-                .collect();
-
-            debug!(count = rmcp_resources.len(), "rmcp: listed resources");
-
-            Ok(RmcpListResourcesResult::with_all_items(rmcp_resources))
-        }
+        async { self.list_resources_inner().await }
     }
 
     fn read_resource(
@@ -426,45 +413,7 @@ impl ServerHandler for DccMcpHandler {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ReadResourceResponse, McpError>> + Send + '_ {
-        async move {
-            let is_skill_uri = request.uri.starts_with("skill://");
-            if is_skill_uri {
-                let Some(provider) = self.registry_context.skill_provider.clone() else {
-                    return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
-                };
-                let catalog = Arc::clone(&self.state.catalog);
-                let uri = request.uri.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    provider.read_skill_resource(&uri, &catalog)
-                })
-                .await
-                .map_err(|e| {
-                    McpError::internal_error(format!("blocking task failed: {e}"), None)
-                })?;
-                return result
-                    .map(|result| rmcp_adapter::read_result_to_rmcp(&result).into())
-                    .map_err(|error| provider_error_to_mcp(&error));
-            }
-            let Some(provider) = self.registry_context.resource_provider.clone() else {
-                return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
-            };
-            let catalog = Arc::clone(&self.state.catalog);
-            let uri = request.uri.clone();
-            let result =
-                tokio::task::spawn_blocking(move || provider.read_resource(&uri, &catalog))
-                    .await
-                    .map_err(|e| {
-                        McpError::internal_error(format!("blocking task failed: {e}"), None)
-                    })?;
-
-            match result {
-                Ok(result) => Ok(rmcp_adapter::read_result_to_rmcp(&result).into()),
-                Err(e) => {
-                    warn!(uri = %request.uri, error = %e, "rmcp: resource read failed");
-                    Err(provider_error_to_mcp(&e))
-                }
-            }
-        }
+        async move { self.read_resource_inner(request.uri).await }
     }
 
     fn subscribe(
@@ -499,7 +448,7 @@ impl ServerHandler for DccMcpHandler {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<RmcpListPromptsResult, McpError>> + Send + '_ {
         async {
-            let Some(provider) = self.registry_context.prompt_provider.as_ref() else {
+            let Some(provider) = self.registry_context.prompt_provider.clone() else {
                 let mut result = RmcpListPromptsResult::with_all_items(vec![]);
                 result.meta = prompt_diagnostics_meta(Some(serde_json::json!({
                     "enabled": false,
@@ -509,10 +458,23 @@ impl ServerHandler for DccMcpHandler {
                 return Ok(result);
             };
 
-            let prompts = provider.list_prompts(&self.state.catalog);
+            let catalog = self.state.catalog.clone();
+            let (prompts, diagnostics) = tokio::task::spawn_blocking(move || {
+                let prompts = provider.list_prompts(&catalog);
+                let diagnostics = if prompts.is_empty() {
+                    provider.prompt_diagnostics(&catalog)
+                } else {
+                    None
+                };
+                (prompts, diagnostics)
+            })
+            .await
+            .map_err(|error| {
+                McpError::internal_error(format!("list_prompts task failed: {error}"), None)
+            })?;
             let rmcp_prompts: Vec<_> = prompts.iter().map(rmcp_adapter::prompt_to_rmcp).collect();
             let meta = if rmcp_prompts.is_empty() {
-                prompt_diagnostics_meta(provider.prompt_diagnostics(&self.state.catalog))
+                prompt_diagnostics_meta(diagnostics)
             } else {
                 None
             };
@@ -531,7 +493,7 @@ impl ServerHandler for DccMcpHandler {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<GetPromptResponse, McpError>> + Send + '_ {
         async move {
-            let Some(provider) = self.registry_context.prompt_provider.as_ref() else {
+            let Some(provider) = self.registry_context.prompt_provider.clone() else {
                 return Err(McpError::invalid_params("Prompts not enabled", None));
             };
 
@@ -549,10 +511,17 @@ impl ServerHandler for DccMcpHandler {
                 })
                 .collect();
 
-            match provider.get_prompt(&request.name, &args, &self.state.catalog) {
+            let catalog = self.state.catalog.clone();
+            let name = request.name;
+            let name_for_log = name.clone();
+            match tokio::task::spawn_blocking(move || provider.get_prompt(&name, &args, &catalog))
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(format!("get_prompt task failed: {error}"), None)
+                })? {
                 Ok(result) => Ok(rmcp_adapter::get_prompt_result_to_rmcp(&result).into()),
                 Err(e) => {
-                    warn!(name = %request.name, error = %e, "rmcp: get_prompt failed");
+                    warn!(name = %name_for_log, error = %e, "rmcp: get_prompt failed");
                     Err(provider_error_to_mcp(&e))
                 }
             }
@@ -577,11 +546,84 @@ impl ServerHandler for DccMcpHandler {
 }
 
 impl DccMcpHandler {
+    pub(crate) async fn list_resources_inner(&self) -> Result<RmcpListResourcesResult, McpError> {
+        if self.registry_context.resource_provider.is_none()
+            && self.registry_context.skill_provider.is_none()
+        {
+            return Err(McpError::method_not_found::<ListResourcesRequestMethod>());
+        }
+        let resource_provider = self.registry_context.resource_provider.clone();
+        let skill_provider = self.registry_context.skill_provider.clone();
+        let catalog = self.state.catalog.clone();
+        let resources = tokio::task::spawn_blocking(move || {
+            let mut resources = resource_provider
+                .as_ref()
+                .map(|provider| provider.list_resources(&catalog))
+                .unwrap_or_default();
+            if let Some(provider) = skill_provider.as_ref() {
+                resources.extend(provider.list_skill_resources(&catalog));
+            }
+            resources.sort_by(|a, b| a.uri.cmp(&b.uri));
+            resources.dedup_by(|a, b| a.uri == b.uri);
+            resources
+        })
+        .await
+        .map_err(|error| {
+            McpError::internal_error(format!("list_resources task failed: {error}"), None)
+        })?;
+        let rmcp_resources: Vec<_> = resources
+            .iter()
+            .map(rmcp_adapter::resource_to_rmcp)
+            .collect();
+
+        debug!(count = rmcp_resources.len(), "rmcp: listed resources");
+
+        Ok(RmcpListResourcesResult::with_all_items(rmcp_resources))
+    }
+
+    pub(crate) async fn read_resource_inner(
+        &self,
+        uri: String,
+    ) -> Result<ReadResourceResponse, McpError> {
+        if uri.starts_with("skill://") {
+            let Some(provider) = self.registry_context.skill_provider.clone() else {
+                return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
+            };
+            let catalog = self.state.catalog.clone();
+            return tokio::task::spawn_blocking(move || {
+                provider.read_skill_resource(&uri, &catalog)
+            })
+            .await
+            .map_err(|error| {
+                McpError::internal_error(format!("read_resource task failed: {error}"), None)
+            })?
+            .map(|result| rmcp_adapter::read_result_to_rmcp(&result).into())
+            .map_err(|error| provider_error_to_mcp(&error));
+        }
+        let Some(provider) = self.registry_context.resource_provider.clone() else {
+            return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
+        };
+
+        let catalog = self.state.catalog.clone();
+        let uri_for_log = uri.clone();
+        match tokio::task::spawn_blocking(move || provider.read_resource(&uri, &catalog))
+            .await
+            .map_err(|error| {
+                McpError::internal_error(format!("read_resource task failed: {error}"), None)
+            })? {
+            Ok(result) => Ok(rmcp_adapter::read_result_to_rmcp(&result).into()),
+            Err(e) => {
+                warn!(uri = %uri_for_log, error = %e, "rmcp: resource read failed");
+                Err(provider_error_to_mcp(&e))
+            }
+        }
+    }
+
     async fn handle_skills_request(
         &self,
         request: CustomRequest,
     ) -> Result<CustomResult, McpError> {
-        let Some(provider) = self.registry_context.skill_provider.as_ref() else {
+        let Some(provider) = self.registry_context.skill_provider.clone() else {
             return Err(McpError::new(
                 ErrorCode::METHOD_NOT_FOUND,
                 "Skills extension is not enabled",
@@ -590,10 +632,19 @@ impl DccMcpHandler {
         };
         let method = request.method;
         let params = request.params.unwrap_or_else(|| serde_json::json!({}));
+        let catalog = self.state.catalog.clone();
         let mut result = match method.as_str() {
             "skills/list" => {
-                let mut result = provider.list_skills(&self.state.catalog);
                 let offset = self.decode_request_cursor(&params)?;
+                let mut result =
+                    tokio::task::spawn_blocking(move || provider.list_skills(&catalog))
+                        .await
+                        .map_err(|error| {
+                            McpError::internal_error(
+                                format!("skills/list task failed: {error}"),
+                                None,
+                            )
+                        })?;
                 if offset > result.skills.len() {
                     return Err(McpError::invalid_params(
                         "cursor is past the end of the skill listing",
@@ -609,11 +660,17 @@ impl DccMcpHandler {
             "skills/get" => {
                 let params: dcc_mcp_jsonrpc::GetSkillParams = serde_json::from_value(params)
                     .map_err(|_| McpError::invalid_params("Invalid skills/get params", None))?;
-                serde_json::to_value(
-                    provider
-                        .get_skill(&params.uri, &self.state.catalog)
-                        .map_err(|error| provider_error_to_mcp(&error))?,
-                )
+                let skill =
+                    tokio::task::spawn_blocking(move || provider.get_skill(&params.uri, &catalog))
+                        .await
+                        .map_err(|error| {
+                            McpError::internal_error(
+                                format!("skills/get task failed: {error}"),
+                                None,
+                            )
+                        })?
+                        .map_err(|error| provider_error_to_mcp(&error))?;
+                serde_json::to_value(skill)
             }
             "resources/directory/read" => {
                 let params: dcc_mcp_jsonrpc::ReadResourceDirectoryParams =
@@ -621,9 +678,17 @@ impl DccMcpHandler {
                         McpError::invalid_params("Invalid resources/directory/read params", None)
                     })?;
                 let offset = self.decode_request_cursor_from_option(params.cursor.as_deref())?;
-                let mut result = provider
-                    .read_skill_directory(&params.uri, &self.state.catalog)
-                    .map_err(|error| provider_error_to_mcp(&error))?;
+                let mut result = tokio::task::spawn_blocking(move || {
+                    provider.read_skill_directory(&params.uri, &catalog)
+                })
+                .await
+                .map_err(|error| {
+                    McpError::internal_error(
+                        format!("resources/directory/read task failed: {error}"),
+                        None,
+                    )
+                })?
+                .map_err(|error| provider_error_to_mcp(&error))?;
                 if offset > result.resources.len() {
                     return Err(McpError::invalid_params(
                         "cursor is past the end of the directory listing",
@@ -749,3 +814,7 @@ fn prompt_diagnostics_meta(diagnostics: Option<Value>) -> Option<MetaObject> {
 #[cfg(test)]
 #[path = "rmcp_handler/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "rmcp_handler_tests.rs"]
+mod rmcp_handler_tests;

@@ -149,15 +149,33 @@ impl StatelessMcpService {
                         .unwrap_or(Value::Null),
                     );
                 }
-                let outcome = match req.method.as_str() {
-                    "skills/list" => {
-                        super::skills::handle_skills_list(&self.state, req, id.clone())
-                    }
-                    "skills/get" => super::skills::handle_skills_get(&self.state, req, id.clone()),
-                    _ => {
-                        super::skills::handle_resources_directory_read(&self.state, req, id.clone())
-                    }
-                };
+                let state = self.state.clone();
+                let req_owned = req.clone();
+                let id_for_task = id.clone();
+                let outcome =
+                    tokio::task::spawn_blocking(move || match req_owned.method.as_str() {
+                        "skills/list" => {
+                            super::skills::handle_skills_list(&state, &req_owned, id_for_task)
+                        }
+                        "skills/get" => {
+                            super::skills::handle_skills_get(&state, &req_owned, id_for_task)
+                        }
+                        _ => super::skills::handle_resources_directory_read(
+                            &state,
+                            &req_owned,
+                            id_for_task,
+                        ),
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        StatelessDispatchOutcome::Response(
+                            serde_json::to_value(JsonRpcResponse::internal_error(
+                                Some(id),
+                                format!("blocking skill task failed: {error}"),
+                            ))
+                            .unwrap_or(Value::Null),
+                        )
+                    });
                 match outcome {
                     StatelessDispatchOutcome::Response(response) => response,
                     outcome => return outcome,
@@ -166,57 +184,62 @@ impl StatelessMcpService {
             "resources/read" => {
                 // `skill://` reads belong to the extension, which reports its
                 // own invalid-params messages.
-                match super::skills::handle_resources_read(&self.state, req, id.clone()) {
-                    Some(StatelessDispatchOutcome::Response(response)) => response,
-                    Some(outcome) => return outcome,
-                    None => {
-                        let state = self.state.clone();
-                        let registry_context = Arc::clone(&self.registry_context);
-                        let req_owned = req.clone();
-                        let id_owned = id.clone();
-                        let outcome = tokio::task::spawn_blocking(move || {
-                            super::providers::handle_request(
+                let state = self.state.clone();
+                let ctx = self.registry_context.clone();
+                let req_owned = req.clone();
+                let id_for_task = id.clone();
+                let outcome =
+                    tokio::task::spawn_blocking(
+                        move || match super::skills::handle_resources_read(
+                            &state,
+                            &req_owned,
+                            id_for_task.clone(),
+                        ) {
+                            Some(outcome) => outcome,
+                            None => super::providers::handle_request(
                                 &state,
-                                &registry_context,
+                                &ctx,
                                 &req_owned,
-                                id_owned,
-                            )
-                        })
-                        .await;
-                        match outcome {
-                            Ok(StatelessDispatchOutcome::Response(response)) => response,
-                            Ok(outcome) => return outcome,
-                            Err(err) => serde_json::to_value(JsonRpcResponse::internal_error(
-                                Some(id.clone()),
-                                format!("blocking provider task failed: {err}"),
+                                id_for_task,
+                            ),
+                        },
+                    )
+                    .await
+                    .unwrap_or_else(|error| {
+                        StatelessDispatchOutcome::Response(
+                            serde_json::to_value(JsonRpcResponse::internal_error(
+                                Some(id),
+                                format!("blocking resource task failed: {error}"),
                             ))
                             .unwrap_or(Value::Null),
-                        }
-                    }
+                        )
+                    });
+                match outcome {
+                    StatelessDispatchOutcome::Response(response) => response,
+                    outcome => return outcome,
                 }
             }
             "resources/list" | "prompts/list" | "prompts/get" => {
                 let state = self.state.clone();
-                let registry_context = Arc::clone(&self.registry_context);
+                let ctx = self.registry_context.clone();
                 let req_owned = req.clone();
-                let id_owned = id.clone();
+                let id_for_task = id.clone();
                 let outcome = tokio::task::spawn_blocking(move || {
-                    super::providers::handle_request(
-                        &state,
-                        &registry_context,
-                        &req_owned,
-                        id_owned,
-                    )
+                    super::providers::handle_request(&state, &ctx, &req_owned, id_for_task)
                 })
-                .await;
+                .await
+                .unwrap_or_else(|error| {
+                    StatelessDispatchOutcome::Response(
+                        serde_json::to_value(JsonRpcResponse::internal_error(
+                            Some(id),
+                            format!("blocking provider task failed: {error}"),
+                        ))
+                        .unwrap_or(Value::Null),
+                    )
+                });
                 match outcome {
-                    Ok(StatelessDispatchOutcome::Response(response)) => response,
-                    Ok(outcome) => return outcome,
-                    Err(err) => serde_json::to_value(JsonRpcResponse::internal_error(
-                        Some(id.clone()),
-                        format!("blocking provider task failed: {err}"),
-                    ))
-                    .unwrap_or(Value::Null),
+                    StatelessDispatchOutcome::Response(response) => response,
+                    outcome => return outcome,
                 }
             }
             other => {

@@ -334,8 +334,16 @@ impl ResourceRegistry {
 
     /// Enumerate all resources advertised in `resources/list`.
     pub fn list(&self) -> Vec<McpResource> {
+        // Snapshot the producer handles before calling `p.list()` so a
+        // producer callback (e.g. PythonProducer acquiring the GIL or
+        // re-entrantly calling `add_producer()`) cannot deadlock against
+        // `producers.write()`.
+        let producers: Vec<Arc<dyn ResourceProducer>> = {
+            let guard = self.inner.producers.read();
+            guard.iter().cloned().collect()
+        };
         let mut out = Vec::new();
-        for p in self.inner.producers.read().iter() {
+        for p in producers {
             // Artefact producer hides entries when disabled.
             if p.scheme() == "artefact" && !self.inner.artefact_enabled {
                 continue;
