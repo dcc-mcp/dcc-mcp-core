@@ -215,19 +215,84 @@ impl GatewayRunner {
         let registration_active = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let (startup_ready_tx, startup_ready_rx) = tokio::sync::watch::channel(false);
 
+        // Guard `service_key` and any returned `ElectionOutcome` across all
+        // startup `.await`s and early `Err` paths until `GatewayHandle` takes
+        // ownership synchronously at the end of `start()`.
+        struct StartGatewayGuard {
+            registry: Arc<FileRegistry>,
+            service_key: Option<ServiceKey>,
+            registration_token: Option<Arc<RegistrationCancelToken>>,
+            election_outcome: Option<ElectionOutcome>,
+        }
+
+        impl StartGatewayGuard {
+            fn clear_entry(&mut self) {
+                self.service_key = None;
+                self.registration_token = None;
+            }
+
+            fn disarm_and_take_outcome(&mut self) -> Option<ElectionOutcome> {
+                self.clear_entry();
+                self.election_outcome.take()
+            }
+        }
+
+        impl Drop for StartGatewayGuard {
+            fn drop(&mut self) {
+                if let Some(outcome) = self.election_outcome.take() {
+                    let parts = outcome.into_parts();
+                    for abort in parts.listener_aborts {
+                        abort.abort();
+                    }
+                    if let Some(abort) = parts.gateway_abort {
+                        abort.abort();
+                    }
+                    if let Some(abort) = parts.challenger_abort {
+                        abort.abort();
+                    }
+                    if let Some(supervisor) = parts.gateway_supervisor {
+                        supervisor.abort();
+                    }
+                    drop(parts.gateway_thread);
+                    if let Some(key) = parts.sentinel_key {
+                        let _ = self.registry.deregister(&key);
+                    }
+                }
+                let should_deregister = self
+                    .registration_token
+                    .take()
+                    .is_none_or(|token| token.cancel());
+                if should_deregister {
+                    if let Some(key) = self.service_key.take() {
+                        let _ = self.registry.deregister(&key);
+                    }
+                } else {
+                    self.service_key = None;
+                }
+            }
+        }
+
+        let entry_token = RegistrationCancelToken::new();
+        let mut start_guard = StartGatewayGuard {
+            registry: self.registry.clone(),
+            service_key: Some(service_key.clone()),
+            registration_token: Some(entry_token.clone()),
+            election_outcome: None,
+        };
+
         // ── Register in FileRegistry ─────────────────────────────────────
-        self.registry.register_async(entry).await?;
+        self.registry
+            .register_cancellable_async(entry, entry_token)
+            .await?;
         tracing::info!(instance = %service_key.instance_id, "Registered in FileRegistry");
 
         // ── Gateway election ──────────────────────────────────────────────
-        let election_outcome = if self.config.gateway_port > 0 {
-            Some(
-                self.run_election_with_startup_ready(Some(startup_ready_rx))
-                    .await?,
-            )
-        } else {
-            None
-        };
+        if self.config.gateway_port > 0 {
+            let outcome = self
+                .run_election_with_startup_ready(Some(startup_ready_rx))
+                .await?;
+            start_guard.election_outcome = Some(outcome);
+        }
 
         // Startup hygiene runs inside the gateway task group and may race the
         // initial registration. Force a durable readback before trusting the
@@ -242,6 +307,9 @@ impl GatewayRunner {
         if let Some(entry) = observed.as_ref()
             && !same_registration_identity(&self.registry, &registration_template, entry)
         {
+            // Do not delete a replacement row owned by another identity; still
+            // let `start_guard` tear down our own `election_outcome`.
+            start_guard.clear_entry();
             return Err(format!(
                 "FileRegistry identity for {} was replaced during startup",
                 service_key.instance_id
@@ -249,8 +317,10 @@ impl GatewayRunner {
             .into());
         }
         if observed.is_none() {
+            let repair_token = RegistrationCancelToken::new();
+            start_guard.registration_token = Some(repair_token.clone());
             self.registry
-                .register_async(registration_template.clone())
+                .register_cancellable_async(registration_template.clone(), repair_token)
                 .await?;
             observed = self
                 .registry
@@ -259,9 +329,11 @@ impl GatewayRunner {
                 .into_iter()
                 .find(|entry| entry.key() == service_key);
             let Some(entry) = observed.as_ref() else {
+                start_guard.clear_entry();
                 return Err("FileRegistry registration disappeared during startup".into());
             };
             if !same_registration_identity(&self.registry, &registration_template, entry) {
+                start_guard.clear_entry();
                 return Err(format!(
                     "FileRegistry identity for {} changed during registration",
                     service_key.instance_id
@@ -274,6 +346,7 @@ impl GatewayRunner {
             );
         }
         let _ = startup_ready_tx.send(true);
+        let election_outcome = start_guard.disarm_and_take_outcome();
 
         // Start heartbeats only after the forced startup readback/repair has
         // completed. The first Tokio tick is immediate; starting it earlier

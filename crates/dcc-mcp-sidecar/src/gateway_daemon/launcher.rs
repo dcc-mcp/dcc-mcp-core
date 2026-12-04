@@ -242,8 +242,10 @@ async fn try_version_takeover(opts: &EnsureGatewayOptions) -> anyhow::Result<()>
     .await
     {
         tracing::info!("old gateway yielded — spawning new gateway");
-        // The replacement gateway writes its own sentinel; do not delete it.
-        guard.disarm();
+        // Keep `guard` armed across `spawn_gateway_with_lock`: `guard.key` is
+        // only our takeover sentinel's UUID (never the replacement gateway's),
+        // so cancelling or failing during spawn still cleans up our takeover
+        // sentinel.
         return spawn_gateway_with_lock(opts).await;
     }
     // Timeout path: dropping `guard` cancels/deregisters our takeover row.

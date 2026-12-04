@@ -64,6 +64,49 @@ struct PromotionCleanup {
     sentinel_key: Option<ServiceKey>,
 }
 
+/// RAII rollback guard for an `ElectionOutcome` that has not yet been
+/// transferred into `FailoverHandles` and `promotion_guard`.
+///
+/// `ElectionOutcome` is a plain data holder without `Drop`, so cancelling or
+/// panicking while awaiting `failover.write().await` would otherwise drop the
+/// promoted listeners, supervisor, challenger loop, and `__gateway__` sentinel
+/// without cleanup.
+struct ElectionOutcomeGuard {
+    registry: Arc<FileRegistry>,
+    outcome: Option<ElectionOutcome>,
+}
+
+impl ElectionOutcomeGuard {
+    fn new(registry: Arc<FileRegistry>, outcome: ElectionOutcome) -> Self {
+        Self {
+            registry,
+            outcome: Some(outcome),
+        }
+    }
+
+    fn take(&mut self) -> Option<ElectionOutcome> {
+        self.outcome.take()
+    }
+}
+
+impl Drop for ElectionOutcomeGuard {
+    fn drop(&mut self) {
+        if let Some(outcome) = self.outcome.take() {
+            let parts = outcome.into_parts();
+            let mut cleanup = PromotionCleanup {
+                registry: self.registry.clone(),
+                listener_aborts: parts.listener_aborts,
+                gateway_abort: parts.gateway_abort,
+                challenger_abort: parts.challenger_abort,
+                supervisor: parts.gateway_supervisor.as_ref().map(|h| h.abort_handle()),
+                sentinel_key: parts.sentinel_key,
+            };
+            cleanup.cleanup();
+            drop(parts.gateway_thread);
+        }
+    }
+}
+
 impl PromotionCleanup {
     fn cleanup(&mut self) {
         for abort in self.listener_aborts.drain(..) {
@@ -308,23 +351,33 @@ fn spawn_failover_probe_with_settings(
 
             match runner.run_election().await {
                 Ok(outcome) => {
+                    let mut outcome_guard = ElectionOutcomeGuard::new(registry.clone(), outcome);
                     let mut state = failover.write().await;
-                    apply_election_outcome(&mut state, outcome);
-                    if state.is_gateway {
-                        // Arm the synchronous cleanup guard so dropping the
-                        // control (e.g. cancelled/panicked before shutdown)
-                        // still aborts the promoted listener/supervisor and
-                        // deregisters the sentinel.
-                        let cleanup = PromotionCleanup {
-                            registry: registry.clone(),
-                            listener_aborts: state.listener_aborts.clone(),
-                            gateway_abort: state.gateway_abort.clone(),
-                            challenger_abort: state.challenger_abort.clone(),
-                            supervisor: state.gateway_supervisor.as_ref().map(|h| h.abort_handle()),
-                            sentinel_key: state.sentinel_key.clone(),
-                        };
-                        *promotion_guard.lock().unwrap_or_else(|e| e.into_inner()) = Some(cleanup);
-                        tracing::info!(port, "sidecar promoted to gateway after probe failover");
+                    if let Some(outcome) = outcome_guard.take() {
+                        apply_election_outcome(&mut state, outcome);
+                        if state.is_gateway {
+                            // Arm the synchronous cleanup guard so dropping the
+                            // control (e.g. cancelled/panicked before shutdown)
+                            // still aborts the promoted listener/supervisor and
+                            // deregisters the sentinel.
+                            let cleanup = PromotionCleanup {
+                                registry: registry.clone(),
+                                listener_aborts: state.listener_aborts.clone(),
+                                gateway_abort: state.gateway_abort.clone(),
+                                challenger_abort: state.challenger_abort.clone(),
+                                supervisor: state
+                                    .gateway_supervisor
+                                    .as_ref()
+                                    .map(|h| h.abort_handle()),
+                                sentinel_key: state.sentinel_key.clone(),
+                            };
+                            *promotion_guard.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(cleanup);
+                            tracing::info!(
+                                port,
+                                "sidecar promoted to gateway after probe failover"
+                            );
+                        }
                     }
                 }
                 Err(err) => {
@@ -799,14 +852,19 @@ mod tests {
             .expect("stale fixture must drain")
             .unwrap();
 
-        // Wait until the election promotes and writes its __gateway__ sentinel.
+        // Wait until the election promotes, writes its __gateway__ sentinel,
+        // AND the new gateway's /v1/readyz responds 200 OK so `run_election()`
+        // has finished self-probing, disarmed `PromotedGatewayGuard`, and
+        // parked awaiting `failover.write()`.
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if !registry
+                let has_sentinel = !registry
                     .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
                     .await
                     .unwrap()
-                    .is_empty()
+                    .is_empty();
+                if has_sentinel
+                    && probe_gateway_health("127.0.0.1", port, Duration::from_millis(100)).await
                 {
                     break;
                 }
@@ -815,6 +873,9 @@ mod tests {
         })
         .await
         .expect("probe must run election while failover lock is held");
+        // Yield briefly so the probe future advances past `run_election().await`
+        // and parks on `failover.write().await`.
+        tokio::time::sleep(Duration::from_millis(30)).await;
 
         // Abort the probe task while it still owns ElectionOutcome awaiting failover.write().
         probe_abort.abort();

@@ -727,3 +727,74 @@ async fn cancelling_challenger_loop_during_registration_or_promotion_never_leaks
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_gateway_runner_start_at_varied_delays_never_leaks_entries_or_port() {
+    let dccs = ["maya", "blender", "photoshop"];
+    for iter in 0..20usize {
+        let dcc = dccs[iter % dccs.len()];
+        let dir = tempfile::tempdir().unwrap();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let runner = GatewayRunner::new(GatewayConfig {
+            host: "127.0.0.1".to_string(),
+            gateway_port: port,
+            registry_dir: Some(dir.path().to_path_buf()),
+            server_name: "start-cancel-delay-test".to_string(),
+            server_version: "1.0.0".to_string(),
+            adapter_dcc: Some(dcc.to_string()),
+            heartbeat_secs: 0,
+            ..GatewayConfig::default()
+        })
+        .unwrap();
+
+        let entry = ServiceEntry::new(dcc, "127.0.0.1", 0);
+        let task = tokio::spawn(async move {
+            if let Ok(mut handle) = runner.start(entry, None).await {
+                handle.abort_and_wait().await;
+            }
+        });
+
+        let delay = Duration::from_micros(iter as u64 * 1500);
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        task.abort();
+        let _ = task.await;
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let check_registry = Arc::new(FileRegistry::open_async(dir.path()).await.unwrap());
+        let sentinels = check_registry
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert!(
+            sentinels.is_empty(),
+            "iter {iter} ({dcc}, delay={delay:?}) leaked __gateway__ sentinel: {sentinels:?}"
+        );
+        let instances = check_registry
+            .list_instances_async(dcc.to_string())
+            .await
+            .unwrap();
+        assert!(
+            instances.is_empty(),
+            "iter {iter} ({dcc}, delay={delay:?}) leaked instance entry: {instances:?}"
+        );
+        let rebound = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    return listener;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            rebound.is_ok(),
+            "iter {iter} ({dcc}, delay={delay:?}) leaked gateway port {port}"
+        );
+    }
+}
