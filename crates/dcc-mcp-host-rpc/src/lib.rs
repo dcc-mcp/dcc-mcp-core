@@ -92,11 +92,16 @@
 #![deny(missing_docs)]
 
 pub mod commandport;
+pub mod common;
 pub mod qtserver;
 pub mod registry;
 pub mod websocket;
 
 pub use commandport::CommandPortClient;
+pub use common::{
+    DEFAULT_CALL_TIMEOUT, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_WS_FRAME_BYTES,
+    DEFAULT_MAX_WS_MESSAGE_BYTES, HostRpcConfig,
+};
 pub use qtserver::QtServerClient;
 pub use registry::{client_for_uri, parse_scheme, registered_schemes};
 pub use websocket::WebSocketHostRpcClient;
@@ -278,6 +283,22 @@ pub trait HostRpcClient: Send + Sync {
         args: serde_json::Value,
         request_id: &str,
     ) -> Result<serde_json::Value, HostRpcError>;
+
+    /// Dispatch a single tool call with an explicit per-call timeout.
+    ///
+    /// Implementations should bound the full call (lock wait, write, flush,
+    /// and response read) and invalidate a stale connection on expiry.
+    async fn call_with_timeout(
+        &self,
+        action: &str,
+        args: serde_json::Value,
+        request_id: &str,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, HostRpcError> {
+        tokio::time::timeout(timeout, self.call(action, args, request_id))
+            .await
+            .map_err(|_| HostRpcError::Timeout {})?
+    }
 
     /// Dispatch a call with optional trace context. Implementations that do
     /// not have a wire slot for this metadata can rely on the default fallback.

@@ -1,39 +1,10 @@
 //! `WebSocketHostRpcClient` — `HostRpcClient` over JSON-RPC 2.0 WebSocket.
 //!
 //! This transport is for bridge-style DCC plug-ins that cannot host
-//! Python directly. The immediate target is Photoshop UXP: the
-//! `dcc-mcp-server` sidecar owns the MCP/gateway/admin/skills surface,
-//! while the UXP plug-in owns only host API execution and replies over
-//! a WebSocket JSON-RPC channel.
-//!
-//! # Wire format
-//!
-//! Request:
-//!
-//! ```json
-//! {"jsonrpc":"2.0","id":"req-1","method":"dispatch",
-//!  "params":{"action":"photoshop_layers__list",
-//!            "args":{},"request_id":"req-1"}}
-//! ```
-//!
-//! Successful response:
-//!
-//! ```json
-//! {"jsonrpc":"2.0","id":"req-1","result":{"success":true}}
-//! ```
-//!
-//! Error response:
-//!
-//! ```json
-//! {"jsonrpc":"2.0","id":"req-1",
-//!  "error":{"code":-32000,"message":"Photoshop API failed","data":{}}}
-//! ```
-//!
-//! The client is deliberately small and DCC-agnostic. It does not know
-//! Photoshop-specific JS APIs; it only speaks the shared `dispatch`
-//! contract that bridge plug-ins can implement.
+//! Python directly (e.g. Photoshop UXP, Roblox Studio, Figma).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -45,10 +16,12 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, watch};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 
+use crate::common::{HostRpcConfig, wait_until_closed};
 use crate::{HostRpcClient, HostRpcError};
 
 /// URI scheme for plain WebSocket bridge endpoints.
@@ -67,6 +40,9 @@ pub struct WebSocketHostRpcClient {
     state: Arc<Mutex<Option<Connection>>>,
     hello_ack: Arc<Mutex<Option<BridgeHelloAck>>>,
     events: broadcast::Sender<BridgeEvent>,
+    config: HostRpcConfig,
+    closed: Arc<AtomicBool>,
+    close_tx: std::sync::Mutex<watch::Sender<bool>>,
 }
 
 #[derive(Debug)]
@@ -83,30 +59,68 @@ struct WireRequest<'a> {
 }
 
 impl WebSocketHostRpcClient {
-    /// Construct a disconnected `ws://` client.
+    /// Construct a disconnected `ws://` client with default configuration.
     #[must_use]
     pub fn new() -> Self {
         Self::with_scheme(WS_SCHEME)
     }
 
     /// Construct a disconnected client for a specific WebSocket scheme.
-    ///
-    /// Use this for registry dispatch so `uri_scheme()` reports the
-    /// actual endpoint family (`ws` or `wss`).
     #[must_use]
     pub fn with_scheme(scheme: &'static str) -> Self {
+        Self::with_scheme_and_config(scheme, HostRpcConfig::default())
+    }
+
+    /// Construct a disconnected `ws://` client with explicit configuration.
+    #[must_use]
+    pub fn with_config(config: HostRpcConfig) -> Self {
+        Self::with_scheme_and_config(WS_SCHEME, config)
+    }
+
+    /// Construct a disconnected client for a specific WebSocket scheme and configuration.
+    #[must_use]
+    pub fn with_scheme_and_config(scheme: &'static str, config: HostRpcConfig) -> Self {
+        let (close_tx, _) = watch::channel(false);
         Self {
             scheme,
             state: Arc::new(Mutex::new(None)),
             hello_ack: Arc::new(Mutex::new(None)),
             events: broadcast::channel(64).0,
+            config,
+            closed: Arc::new(AtomicBool::new(false)),
+            close_tx: std::sync::Mutex::new(close_tx),
         }
     }
 
+    /// Override the per-call timeout.
+    #[must_use]
+    pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.config.call_timeout = timeout;
+        self
+    }
+
+    /// Override the maximum WebSocket message size in bytes.
+    #[must_use]
+    pub fn with_max_ws_message_bytes(mut self, max_bytes: usize) -> Self {
+        self.config.max_ws_message_bytes = max_bytes;
+        self
+    }
+
+    /// Override the maximum WebSocket frame size in bytes.
+    #[must_use]
+    pub fn with_max_ws_frame_bytes(mut self, max_bytes: usize) -> Self {
+        self.config.max_ws_frame_bytes = max_bytes;
+        self
+    }
+
+    fn subscribe_close(&self) -> watch::Receiver<bool> {
+        self.close_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subscribe()
+    }
+
     /// Subscribe to asynchronous events emitted by the host plugin.
-    ///
-    /// Event frames are consumed while a dispatch call is waiting for its
-    /// response and are made available to the adapter through this channel.
     #[must_use]
     pub fn subscribe_events(&self) -> broadcast::Receiver<BridgeEvent> {
         self.events.subscribe()
@@ -118,119 +132,127 @@ impl WebSocketHostRpcClient {
     }
 
     /// Negotiate the structured plugin bridge protocol after connecting.
-    ///
-    /// This method is opt-in so existing plugins that only implement the
-    /// historical `dispatch` contract keep working unchanged. New plugins
-    /// such as the Roblox Studio adapter should call it immediately after
-    /// [`HostRpcClient::connect`].
     pub async fn handshake(
         &self,
         mut hello: BridgeHello,
         timeout: Duration,
     ) -> Result<BridgeHelloAck, HostRpcError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(HostRpcError::transport(
+                "WebSocketHostRpcClient::handshake after close",
+            ));
+        }
         if hello.protocol_version.is_none() {
             hello.protocol_version = Some(BRIDGE_PROTOCOL_VERSION.to_string());
         }
         let text = serde_json::to_string(&BridgeMessage::Hello(hello))
             .map_err(|e| HostRpcError::transport(format!("encode websocket hello: {e}")))?;
-        let mut guard = self.state.lock().await;
-        let conn = guard.as_mut().ok_or_else(|| {
-            HostRpcError::transport("WebSocketHostRpcClient::handshake before connect")
-        })?;
-        conn.stream
-            .send(Message::Text(text.into()))
-            .await
-            .map_err(|e| HostRpcError::transport(format!("websocket hello: {e}")))?;
 
-        let ack = tokio::time::timeout(timeout, async {
-            loop {
-                let Some(message) = conn.stream.next().await else {
-                    return Err(HostRpcError::host_died_idle());
-                };
-                let message = message.map_err(|e| {
-                    HostRpcError::transport(format!("websocket handshake read: {e}"))
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut close_rx = self.subscribe_close();
+
+        let mut guard = tokio::select! {
+            biased;
+            _ = wait_until_closed(&mut close_rx) => return Err(HostRpcError::Cancelled {}),
+            res = tokio::time::timeout_at(deadline, self.state.lock()) => {
+                res.map_err(|_| HostRpcError::Timeout {})?
+            }
+        };
+        if self.closed.load(Ordering::SeqCst) {
+            *guard = None;
+            return Err(HostRpcError::transport(
+                "WebSocketHostRpcClient::handshake after close",
+            ));
+        }
+
+        let ack = tokio::select! {
+            biased;
+            _ = wait_until_closed(&mut close_rx) => {
+                *guard = None;
+                return Err(HostRpcError::Cancelled {});
+            }
+            res = tokio::time::timeout_at(deadline, async {
+                let conn = guard.as_mut().ok_or_else(|| {
+                    HostRpcError::transport("WebSocketHostRpcClient::handshake before connect")
                 })?;
-                match message {
-                    Message::Text(text) => {
-                        let parsed: BridgeMessage = serde_json::from_str(&text).map_err(|e| {
-                            HostRpcError::transport(format!(
-                                "websocket handshake returned invalid bridge message: {e}"
-                            ))
-                        })?;
-                        match parsed {
-                            BridgeMessage::HelloAck(ack) => break Ok(ack),
-                            BridgeMessage::Event(event) => {
-                                let _ = self.events.send(event);
-                            }
-                            BridgeMessage::Heartbeat(BridgeHeartbeat { .. }) => {}
-                            other => {
-                                break Err(HostRpcError::transport(format!(
-                                    "unexpected websocket handshake message: {other:?}"
-                                )));
+                conn.stream
+                    .send(Message::Text(text.into()))
+                    .await
+                    .map_err(|e| HostRpcError::transport(format!("websocket hello: {e}")))?;
+
+                loop {
+                    let Some(message) = conn.stream.next().await else {
+                        return Err(HostRpcError::host_died_idle());
+                    };
+                    let message = message.map_err(|e| {
+                        HostRpcError::transport(format!("websocket handshake read: {e}"))
+                    })?;
+                    match message {
+                        Message::Text(text) => {
+                            let parsed: BridgeMessage = serde_json::from_str(&text).map_err(|e| {
+                                HostRpcError::transport(format!(
+                                    "websocket handshake returned invalid bridge message: {e}"
+                                ))
+                            })?;
+                            match parsed {
+                                BridgeMessage::HelloAck(ack) => break Ok(ack),
+                                BridgeMessage::Event(event) => {
+                                    let _ = self.events.send(event);
+                                }
+                                BridgeMessage::Heartbeat(BridgeHeartbeat { .. }) => {}
+                                other => {
+                                    break Err(HostRpcError::transport(format!(
+                                        "unexpected websocket handshake message: {other:?}"
+                                    )));
+                                }
                             }
                         }
+                        Message::Ping(payload) => {
+                            conn.stream
+                                .send(Message::Pong(payload))
+                                .await
+                                .map_err(|e| {
+                                    HostRpcError::transport(format!(
+                                        "websocket handshake pong: {e}"
+                                    ))
+                                })?;
+                        }
+                        Message::Close(_) => break Err(HostRpcError::host_died_idle()),
+                        Message::Binary(_) | Message::Pong(_) | Message::Frame(_) => {}
                     }
-                    Message::Ping(payload) => {
-                        conn.stream
-                            .send(Message::Pong(payload))
-                            .await
-                            .map_err(|e| {
-                                HostRpcError::transport(format!("websocket handshake pong: {e}"))
-                            })?;
-                    }
-                    Message::Close(_) => break Err(HostRpcError::host_died_idle()),
-                    Message::Binary(_) | Message::Pong(_) | Message::Frame(_) => {}
+                }
+            }) => match res {
+                Ok(Ok(ack)) => ack,
+                Ok(Err(err)) => {
+                    *guard = None;
+                    return Err(err);
+                }
+                Err(_) => {
+                    *guard = None;
+                    return Err(HostRpcError::Timeout {});
                 }
             }
-        })
-        .await
-        .map_err(|_| HostRpcError::Timeout {})??;
+        };
 
+        drop(guard);
         *self.hello_ack.lock().await = Some(ack.clone());
         Ok(ack)
     }
-}
 
-impl Default for WebSocketHostRpcClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait]
-impl HostRpcClient for WebSocketHostRpcClient {
-    fn uri_scheme(&self) -> &'static str {
-        self.scheme
-    }
-
-    async fn connect(&mut self, endpoint: &str, timeout: Duration) -> Result<(), HostRpcError> {
-        parse_endpoint(endpoint, self.scheme)?;
-        let (stream, _) = tokio::time::timeout(timeout, connect_async(endpoint))
-            .await
-            .map_err(|_| HostRpcError::Timeout {})?
-            .map_err(|e| HostRpcError::transport(format!("websocket connect {endpoint}: {e}")))?;
-        *self.hello_ack.lock().await = None;
-        *self.state.lock().await = Some(Connection { stream });
-        Ok(())
-    }
-
-    async fn call(
-        &self,
-        action: &str,
-        args: Value,
-        request_id: &str,
-    ) -> Result<Value, HostRpcError> {
-        self.call_with_trace_context(action, args, request_id, None)
-            .await
-    }
-
-    async fn call_with_trace_context(
+    async fn call_inner(
         &self,
         action: &str,
         args: Value,
         request_id: &str,
         trace_context: Option<Value>,
+        timeout: Duration,
     ) -> Result<Value, HostRpcError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(HostRpcError::transport(
+                "WebSocketHostRpcClient::call after close",
+            ));
+        }
+
         let mut params = json!({
             "action": action,
             "args": args,
@@ -248,69 +270,177 @@ impl HostRpcClient for WebSocketHostRpcClient {
         let text = serde_json::to_string(&request)
             .map_err(|e| HostRpcError::transport(format!("encode websocket frame: {e}")))?;
 
-        let mut guard = self.state.lock().await;
-        let conn = guard.as_mut().ok_or_else(|| {
-            HostRpcError::transport("WebSocketHostRpcClient::call before connect")
-        })?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut close_rx = self.subscribe_close();
 
-        if let Err(_e) = conn.stream.send(Message::Text(text.into())).await {
+        let mut guard = tokio::select! {
+            biased;
+            _ = wait_until_closed(&mut close_rx) => return Err(HostRpcError::Cancelled {}),
+            res = tokio::time::timeout_at(deadline, self.state.lock()) => {
+                res.map_err(|_| HostRpcError::Timeout {})?
+            }
+        };
+        if self.closed.load(Ordering::SeqCst) {
             *guard = None;
-            return Err(HostRpcError::host_died(action, Some(args)));
+            return Err(HostRpcError::transport(
+                "WebSocketHostRpcClient::call after close",
+            ));
         }
 
-        loop {
-            let Some(message) = conn.stream.next().await else {
+        tokio::select! {
+            biased;
+            _ = wait_until_closed(&mut close_rx) => {
                 *guard = None;
-                return Err(HostRpcError::host_died(action, Some(args)));
-            };
-            let message = match message {
-                Ok(m) => m,
-                Err(e) => {
-                    *guard = None;
-                    return Err(HostRpcError::transport(format!("websocket read: {e}")));
-                }
-            };
+                Err(HostRpcError::Cancelled {})
+            }
+            res = tokio::time::timeout_at(deadline, async {
+                let conn = guard.as_mut().ok_or_else(|| {
+                    HostRpcError::transport("WebSocketHostRpcClient::call before connect")
+                })?;
 
-            match message {
-                Message::Text(text) => {
-                    let envelope: Value = serde_json::from_str(&text).map_err(|e| {
-                        HostRpcError::transport(format!(
-                            "websocket returned non-JSON text ({e}); raw: {text:?}",
-                        ))
-                    })?;
-                    if consume_async_bridge_message(&envelope, &self.events) {
-                        continue;
-                    }
-                    return interpret_envelope(envelope, action, request_id);
+                if let Err(_e) = conn.stream.send(Message::Text(text.into())).await {
+                    return Err(HostRpcError::host_died(action, Some(args.clone())));
                 }
-                Message::Binary(bytes) => {
-                    let envelope: Value = serde_json::from_slice(&bytes).map_err(|e| {
-                        HostRpcError::transport(format!(
-                            "websocket returned non-JSON binary frame ({e})",
-                        ))
+
+                loop {
+                    let Some(message) = conn.stream.next().await else {
+                        return Err(HostRpcError::host_died(action, Some(args.clone())));
+                    };
+                    let message = message.map_err(|e| {
+                        HostRpcError::transport(format!("websocket read: {e}"))
                     })?;
-                    if consume_async_bridge_message(&envelope, &self.events) {
-                        continue;
+
+                    match message {
+                        Message::Text(text) => {
+                            let envelope: Value = serde_json::from_str(&text).map_err(|e| {
+                                HostRpcError::transport(format!(
+                                    "websocket returned non-JSON text ({e}); raw: {text:?}",
+                                ))
+                            })?;
+                            if consume_async_bridge_message(&envelope, &self.events) {
+                                continue;
+                            }
+                            return interpret_envelope(envelope, action, request_id);
+                        }
+                        Message::Binary(bytes) => {
+                            let envelope: Value = serde_json::from_slice(&bytes).map_err(|e| {
+                                HostRpcError::transport(format!(
+                                    "websocket returned non-JSON binary frame ({e})",
+                                ))
+                            })?;
+                            if consume_async_bridge_message(&envelope, &self.events) {
+                                continue;
+                            }
+                            return interpret_envelope(envelope, action, request_id);
+                        }
+                        Message::Ping(payload) => {
+                            if let Err(e) = conn.stream.send(Message::Pong(payload)).await {
+                                return Err(HostRpcError::transport(format!(
+                                    "websocket pong: {e}"
+                                )));
+                            }
+                        }
+                        Message::Pong(_) => {}
+                        Message::Close(_) => {
+                            return Err(HostRpcError::host_died(action, Some(args.clone())));
+                        }
+                        Message::Frame(_) => {}
                     }
-                    return interpret_envelope(envelope, action, request_id);
                 }
-                Message::Ping(payload) => {
-                    if let Err(e) = conn.stream.send(Message::Pong(payload)).await {
+            }) => match res {
+                Ok(Ok(val)) => Ok(val),
+                Ok(Err(err)) => {
+                    if should_drop_connection(&err) {
                         *guard = None;
-                        return Err(HostRpcError::transport(format!("websocket pong: {e}")));
                     }
+                    Err(err)
                 }
-                Message::Pong(_) => {}
-                Message::Close(_) => {
+                Err(_elapsed) => {
                     *guard = None;
-                    return Err(HostRpcError::host_died(action, Some(args)));
+                    Err(HostRpcError::Timeout {})
                 }
-                Message::Frame(_) => {}
             }
         }
     }
+}
+
+impl Default for WebSocketHostRpcClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl HostRpcClient for WebSocketHostRpcClient {
+    fn uri_scheme(&self) -> &'static str {
+        self.scheme
+    }
+
+    async fn connect(&mut self, endpoint: &str, timeout: Duration) -> Result<(), HostRpcError> {
+        parse_endpoint(endpoint, self.scheme)?;
+        let ws_config = WebSocketConfig::default()
+            .max_message_size(Some(self.config.max_ws_message_bytes))
+            .max_frame_size(Some(self.config.max_ws_frame_bytes));
+        let (stream, _) = tokio::time::timeout(
+            timeout,
+            connect_async_with_config(endpoint, Some(ws_config), true),
+        )
+        .await
+        .map_err(|_| HostRpcError::Timeout {})?
+        .map_err(|e| HostRpcError::transport(format!("websocket connect {endpoint}: {e}")))?;
+
+        self.closed.store(false, Ordering::SeqCst);
+        self.close_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send_replace(false);
+        *self.hello_ack.lock().await = None;
+        *self.state.lock().await = Some(Connection { stream });
+        Ok(())
+    }
+
+    async fn call(
+        &self,
+        action: &str,
+        args: Value,
+        request_id: &str,
+    ) -> Result<Value, HostRpcError> {
+        self.call_inner(action, args, request_id, None, self.config.call_timeout)
+            .await
+    }
+
+    async fn call_with_timeout(
+        &self,
+        action: &str,
+        args: Value,
+        request_id: &str,
+        timeout: Duration,
+    ) -> Result<Value, HostRpcError> {
+        self.call_inner(action, args, request_id, None, timeout)
+            .await
+    }
+
+    async fn call_with_trace_context(
+        &self,
+        action: &str,
+        args: Value,
+        request_id: &str,
+        trace_context: Option<Value>,
+    ) -> Result<Value, HostRpcError> {
+        self.call_inner(
+            action,
+            args,
+            request_id,
+            trace_context,
+            self.config.call_timeout,
+        )
+        .await
+    }
 
     fn is_alive(&self) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
         match self.state.try_lock() {
             Ok(guard) => guard.is_some(),
             Err(_) => true,
@@ -318,10 +448,32 @@ impl HostRpcClient for WebSocketHostRpcClient {
     }
 
     async fn close(&self) {
-        let mut guard = self.state.lock().await;
-        if let Some(mut conn) = guard.take() {
-            let _ = conn.stream.close(None).await;
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = self
+            .close_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(true);
+        let conn = if let Ok(mut guard) = self.state.try_lock() {
+            guard.take()
+        } else {
+            None
+        };
+        if let Some(mut conn) = conn {
+            let _ = tokio::time::timeout(Duration::from_millis(250), conn.stream.close(None)).await;
         }
+    }
+}
+
+fn should_drop_connection(err: &HostRpcError) -> bool {
+    match err {
+        HostRpcError::HostDied { .. } | HostRpcError::Timeout {} | HostRpcError::Cancelled {} => {
+            true
+        }
+        HostRpcError::TransportError { message } => {
+            message.starts_with("websocket read:") || message.starts_with("websocket pong:")
+        }
+        HostRpcError::BackendError { .. } => false,
     }
 }
 
@@ -373,8 +525,6 @@ fn interpret_envelope(
     )))
 }
 
-/// Consume lifecycle frames that may arrive while a dispatch response is in
-/// flight. Returning `true` keeps the caller waiting for its matching result.
 fn consume_async_bridge_message(envelope: &Value, events: &broadcast::Sender<BridgeEvent>) -> bool {
     match envelope.get("type").and_then(Value::as_str) {
         Some("event") => {
@@ -391,211 +541,5 @@ fn consume_async_bridge_message(envelope: &Value, events: &broadcast::Sender<Bri
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use futures_util::{SinkExt, StreamExt};
-    use tokio::net::TcpListener;
-    use tokio_tungstenite::accept_async;
-
-    async fn spawn_fake_ws_server(response: Value) -> String {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = accept_async(stream).await.unwrap();
-            let request = ws.next().await.unwrap().unwrap();
-            let text = request.into_text().unwrap();
-            let body: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(body["jsonrpc"], "2.0");
-            assert_eq!(body["method"], DISPATCH_METHOD);
-            assert_eq!(body["params"]["action"], "photoshop_layers__list");
-            ws.send(Message::Text(response.to_string().into()))
-                .await
-                .unwrap();
-        });
-        format!("ws://{addr}")
-    }
-
-    #[tokio::test]
-    async fn websocket_dispatch_roundtrip_returns_result() {
-        let endpoint = spawn_fake_ws_server(json!({
-            "jsonrpc": "2.0",
-            "id": "req-1",
-            "result": {"success": true, "layers": []}
-        }))
-        .await;
-        let mut client = WebSocketHostRpcClient::new();
-        client
-            .connect(&endpoint, Duration::from_secs(2))
-            .await
-            .unwrap();
-
-        let result = client
-            .call("photoshop_layers__list", json!({}), "req-1")
-            .await
-            .unwrap();
-        assert_eq!(result["success"], true);
-        assert_eq!(result["layers"].as_array().unwrap().len(), 0);
-    }
-
-    #[tokio::test]
-    async fn websocket_jsonrpc_error_maps_to_backend_error() {
-        let endpoint = spawn_fake_ws_server(json!({
-            "jsonrpc": "2.0",
-            "id": "req-1",
-            "error": {"code": -32000, "message": "Photoshop failed"}
-        }))
-        .await;
-        let mut client = WebSocketHostRpcClient::new();
-        client
-            .connect(&endpoint, Duration::from_secs(2))
-            .await
-            .unwrap();
-
-        let err = client
-            .call("photoshop_layers__list", json!({}), "req-1")
-            .await
-            .unwrap_err();
-        match err {
-            HostRpcError::BackendError { envelope } => {
-                assert_eq!(envelope["action"], "photoshop_layers__list");
-                assert_eq!(envelope["error"]["message"], "Photoshop failed");
-            }
-            other => panic!("expected BackendError, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn websocket_v1_handshake_stores_instance_metadata() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = accept_async(stream).await.unwrap();
-            let request = ws.next().await.unwrap().unwrap();
-            let message: BridgeMessage =
-                serde_json::from_str(&request.into_text().unwrap()).unwrap();
-            assert!(matches!(message, BridgeMessage::Hello(_)));
-            ws.send(Message::Text(
-                serde_json::to_string(&BridgeMessage::HelloAck(BridgeHelloAck {
-                    protocol_version: Some(BRIDGE_PROTOCOL_VERSION.to_string()),
-                    server: "roblox-studio-mcp".to_string(),
-                    version: "0.1.0".to_string(),
-                    session_id: "session-1".to_string(),
-                    instance_id: Some("studio-1".to_string()),
-                    peer_id: Some("plugin".to_string()),
-                    capabilities: serde_json::Map::new(),
-                    ready: true,
-                    metadata: serde_json::Map::new(),
-                }))
-                .unwrap()
-                .into(),
-            ))
-            .await
-            .unwrap();
-        });
-
-        let mut client = WebSocketHostRpcClient::new();
-        client
-            .connect(&format!("ws://{addr}"), Duration::from_secs(2))
-            .await
-            .unwrap();
-        let ack = client
-            .handshake(
-                BridgeHello {
-                    protocol_version: None,
-                    client: "roblox-studio-plugin".to_string(),
-                    version: "0.1.0".to_string(),
-                    dcc_version: Some("0.632".to_string()),
-                    instance_id: Some("studio-1".to_string()),
-                    peer_id: Some("plugin".to_string()),
-                    host_name: Some("Roblox Studio".to_string()),
-                    host_version: Some("0.632".to_string()),
-                    document: Some("place-1".to_string()),
-                    project: Some("experience-1".to_string()),
-                    data_model: Some("DataModel".to_string()),
-                    capabilities: serde_json::Map::new(),
-                    metadata: serde_json::Map::new(),
-                },
-                Duration::from_secs(2),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ack.instance_id.as_deref(), Some("studio-1"));
-        assert_eq!(client.hello_ack().await.unwrap().ready, true);
-    }
-
-    #[tokio::test]
-    async fn websocket_dispatch_skips_event_frames() {
-        let endpoint = {
-            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut ws = accept_async(stream).await.unwrap();
-                let _ = ws.next().await.unwrap().unwrap();
-                ws.send(Message::Text(
-                    serde_json::to_string(&BridgeMessage::Event(BridgeEvent {
-                        event: "studio.changed".to_string(),
-                        data: Some(json!({"place": "place-1"})),
-                    }))
-                    .unwrap()
-                    .into(),
-                ))
-                .await
-                .unwrap();
-                ws.send(Message::Text(
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": "req-1",
-                        "result": {"success": true}
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await
-                .unwrap();
-            });
-            format!("ws://{addr}")
-        };
-
-        let mut client = WebSocketHostRpcClient::new();
-        client
-            .connect(&endpoint, Duration::from_secs(2))
-            .await
-            .unwrap();
-        let mut events = client.subscribe_events();
-        let result = client
-            .call("roblox.get_studio_state", json!({}), "req-1")
-            .await
-            .unwrap();
-        assert_eq!(result["success"], true);
-        let event = events.recv().await.unwrap();
-        assert_eq!(event.event, "studio.changed");
-    }
-
-    #[test]
-    fn websocket_response_without_id_is_a_transport_desync() {
-        let error = interpret_envelope(
-            json!({"jsonrpc": "2.0", "result": {"success": true}}),
-            "photoshop_layers__list",
-            "req-current",
-        )
-        .unwrap_err();
-
-        match error {
-            HostRpcError::TransportError { message } => {
-                assert!(message.contains("transport desync"), "{message}");
-                assert!(message.contains("req-current"), "{message}");
-            }
-            other => panic!("expected TransportError, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_endpoint_accepts_ws_and_rejects_wrong_scheme() {
-        parse_endpoint("ws://127.0.0.1:9001", WS_SCHEME).unwrap();
-        let err = parse_endpoint("http://127.0.0.1:9001", WS_SCHEME).unwrap_err();
-        assert!(matches!(err, HostRpcError::TransportError { .. }));
-    }
-}
+#[path = "websocket_tests.rs"]
+mod tests;

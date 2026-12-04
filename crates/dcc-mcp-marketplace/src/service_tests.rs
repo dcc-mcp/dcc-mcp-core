@@ -1,6 +1,7 @@
 use super::*;
 use std::net::TcpStream;
-use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn installed_package(name: &str, dcc: &str) -> InstalledMarketplacePackage {
     InstalledMarketplacePackage {
@@ -1189,4 +1190,435 @@ async fn host_specific_entry_still_installs_into_its_own_directory() {
     assert_eq!(result.dcc, "maya");
     assert!(root.join("maya").join("dcc-mcp-maya-skills").is_dir());
     assert!(!root.join("any").exists());
+}
+
+fn build_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let cursor = std::io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(cursor);
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, data) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(data).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn write_zip_catalog(
+    catalog_path: &Path,
+    package_name: &str,
+    dccs: &[&str],
+    zip_url: &str,
+    sha256: &str,
+) {
+    let payload = serde_json::json!({
+        "version": "1",
+        "entries": [{
+            "name": package_name,
+            "description": format!("Test zip package {package_name}"),
+            "dcc": dccs,
+            "version": "1.0.0",
+            "install": {
+                "type": "zip",
+                "url": zip_url,
+                "sha256": sha256
+            }
+        }]
+    });
+    fs::write(
+        catalog_path,
+        serde_json::to_string_pretty(&payload).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn git_install_times_out_and_kills_lingering_process() {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel::<()>();
+    let (eof_tx, eof_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = accepted_tx.send(());
+        let mut buf = [0u8; 512];
+        let _ = socket.read(&mut buf).await;
+        // Hold open without responding until client (git) is killed.
+        let mut drain = [0u8; 64];
+        loop {
+            match tokio::time::timeout(Duration::from_secs(35), socket.read(&mut drain)).await {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(_)) => {}
+            }
+        }
+        let _ = eof_tx.send(());
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let catalog_path = temp.path().join("marketplace.json");
+    let commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let payload = serde_json::json!({
+        "version": "1",
+        "entries": [{
+            "name": "maya-slow-git",
+            "description": "Slow git repo",
+            "dcc": ["maya"],
+            "version": "1.0.0",
+            "install": {
+                "type": "git",
+                "url": format!("git://{addr}/slow.git"),
+                "ref": commit
+            }
+        }]
+    });
+    fs::write(
+        &catalog_path,
+        serde_json::to_string_pretty(&payload).unwrap(),
+    )
+    .unwrap();
+
+    let root = temp.path().join("root");
+    let service = MarketplaceService::new(root.clone()).with_git_timeout(Duration::from_secs(15));
+    let started = std::time::Instant::now();
+    let err = service
+        .install(
+            "maya-slow-git".into(),
+            None,
+            vec![catalog_path.display().to_string()],
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "git timeout took too long: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        matches!(err, MarketplaceError::CommandFailed(ref msg) if msg.contains("timed out")),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(15), accepted_rx)
+            .await
+            .is_ok(),
+        "git fetch never connected to local test server"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), eof_rx)
+            .await
+            .is_ok(),
+        "killed git process did not close remote socket"
+    );
+    let _ = server.await;
+    // Staging directory should have been cleaned up.
+    if root.join("maya").exists() {
+        let leftover: Vec<_> = fs::read_dir(root.join("maya")).unwrap().collect();
+        assert!(leftover.is_empty(), "leftover staging files: {leftover:?}");
+    }
+}
+
+#[tokio::test]
+async fn zip_install_rejects_oversized_content_length_before_buffering() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n")
+            .await;
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let catalog_path = temp.path().join("marketplace.json");
+    let fake_sha = service_internals::sha256_hex(b"unused");
+    write_zip_catalog(
+        &catalog_path,
+        "blender-oversized-cl",
+        &["blender"],
+        &format!("http://{addr}/archive.zip"),
+        &fake_sha,
+    );
+
+    let root = temp.path().join("root");
+    let service = MarketplaceService::new(root).with_max_archive_bytes(512);
+    let err = service
+        .install(
+            "blender-oversized-cl".into(),
+            None,
+            vec![catalog_path.display().to_string()],
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, MarketplaceError::Archive(_, ref msg) if msg.contains("max_archive_bytes")),
+        "unexpected error: {err:?}"
+    );
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn zip_install_rejects_oversized_chunked_stream_mid_download() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await;
+        let chunk = vec![b'x'; 600];
+        let header = format!("{:x}\r\n", chunk.len());
+        for _ in 0..4 {
+            if socket.write_all(header.as_bytes()).await.is_err() {
+                break;
+            }
+            if socket.write_all(&chunk).await.is_err() {
+                break;
+            }
+            if socket.write_all(b"\r\n").await.is_err() {
+                break;
+            }
+        }
+        let _ = socket.write_all(b"0\r\n\r\n").await;
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let catalog_path = temp.path().join("marketplace.json");
+    let fake_sha = service_internals::sha256_hex(b"unused");
+    write_zip_catalog(
+        &catalog_path,
+        "photoshop-oversized-chunked",
+        &["photoshop"],
+        &format!("http://{addr}/chunked.zip"),
+        &fake_sha,
+    );
+
+    let root = temp.path().join("root");
+    let service = MarketplaceService::new(root.clone()).with_max_archive_bytes(1024);
+    let err = service
+        .install(
+            "photoshop-oversized-chunked".into(),
+            None,
+            vec![catalog_path.display().to_string()],
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, MarketplaceError::Archive(_, ref msg) if msg.contains("max_archive_bytes")),
+        "unexpected error: {err:?}"
+    );
+    let _ = server.await;
+    if root.join("photoshop").exists() {
+        let leftover: Vec<_> = fs::read_dir(root.join("photoshop")).unwrap().collect();
+        assert!(leftover.is_empty(), "leftover staging files: {leftover:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn zip_install_verifies_sha256_and_extracts_streaming_on_single_thread_runtime() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let zip_bytes = build_test_zip(&[("nested-pkg/SKILL.md", b"# Maya Streaming Skill\n")]);
+    let sha = service_internals::sha256_hex(&zip_bytes);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let zip_len = zip_bytes.len();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = socket.read(&mut buf).await;
+        let head =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {zip_len}\r\nConnection: close\r\n\r\n");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&zip_bytes).await.unwrap();
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let catalog_path = temp.path().join("marketplace.json");
+    write_zip_catalog(
+        &catalog_path,
+        "maya-streaming-zip",
+        &["maya"],
+        &format!("http://{addr}/pkg.zip"),
+        &sha,
+    );
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let ticks_bg = Arc::clone(&ticks);
+    let heartbeat = tokio::spawn(async move {
+        for _ in 0..5 {
+            ticks_bg.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+        }
+    });
+
+    let root = temp.path().join("root");
+    let service = MarketplaceService::new(root.clone());
+    let installed = service
+        .install(
+            "maya-streaming-zip".into(),
+            None,
+            vec![catalog_path.display().to_string()],
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+
+    heartbeat.await.unwrap();
+    server.await.unwrap();
+    assert_eq!(ticks.load(Ordering::SeqCst), 5);
+    assert!(
+        root.join("maya")
+            .join("maya-streaming-zip")
+            .join("SKILL.md")
+            .is_file()
+    );
+    assert_eq!(installed.name, "maya-streaming-zip");
+    assert_eq!(service.list_installed(None).unwrap().count, 1);
+}
+
+#[tokio::test]
+async fn zip_install_rejects_hash_mismatch_and_cleans_staging() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let zip_bytes = build_test_zip(&[("SKILL.md", b"# Bad Hash\n")]);
+    let wrong_sha = "0".repeat(64);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let zip_len = zip_bytes.len();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let _ = socket.read(&mut buf).await;
+        let head =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {zip_len}\r\nConnection: close\r\n\r\n");
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&zip_bytes).await.unwrap();
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let catalog_path = temp.path().join("marketplace.json");
+    write_zip_catalog(
+        &catalog_path,
+        "houdini-bad-hash",
+        &["houdini"],
+        &format!("http://{addr}/bad.zip"),
+        &wrong_sha,
+    );
+
+    let root = temp.path().join("root");
+    let service = MarketplaceService::new(root.clone());
+    let err = service
+        .install(
+            "houdini-bad-hash".into(),
+            None,
+            vec![catalog_path.display().to_string()],
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+    assert!(matches!(err, MarketplaceError::HashMismatch { .. }));
+    if root.join("houdini").exists() {
+        let leftover: Vec<_> = fs::read_dir(root.join("houdini")).unwrap().collect();
+        assert!(leftover.is_empty(), "leftover staging files: {leftover:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_marketplace_installs_do_not_corrupt_installed_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    let service = Arc::new(MarketplaceService::new(root.clone()));
+
+    let dccs = ["maya", "blender", "photoshop", "houdini"];
+    let mut handles = Vec::new();
+    for i in 0..8usize {
+        let svc = Arc::clone(&service);
+        let dcc = dccs[i % dccs.len()];
+        let pkg_name = format!("{dcc}-concurrent-{i}");
+        let skill_src = temp.path().join(format!("src-{i}"));
+        fs::create_dir_all(&skill_src).unwrap();
+        fs::write(skill_src.join("SKILL.md"), format!("# {pkg_name}\n")).unwrap();
+        let catalog_path = temp.path().join(format!("catalog-{i}.json"));
+        write_path_catalog(&catalog_path, &skill_src, &pkg_name, &[dcc]);
+        let src_str = catalog_path.display().to_string();
+        handles.push(tokio::spawn(async move {
+            svc.install(pkg_name, None, vec![src_str], false, true)
+                .await
+        }));
+    }
+
+    for h in handles {
+        let res = h.await.unwrap().unwrap();
+        assert!(res.installed);
+    }
+    let installed = service.list_installed(None).unwrap();
+    assert_eq!(installed.count, 8);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_same_package_installs_do_not_collide_on_staging() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    let service = Arc::new(MarketplaceService::new(root.clone()));
+
+    let skill_src = temp.path().join("src-same-pkg");
+    fs::create_dir_all(&skill_src).unwrap();
+    fs::write(skill_src.join("SKILL.md"), "# Same Package\n").unwrap();
+    let catalog_path = temp.path().join("catalog-same.json");
+    write_path_catalog(&catalog_path, &skill_src, "same-pkg", &["maya"]);
+    let src_str = catalog_path.display().to_string();
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(6));
+    let mut handles = Vec::new();
+    for _ in 0..6usize {
+        let svc = Arc::clone(&service);
+        let src = src_str.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            svc.install("same-pkg".into(), None, vec![src], true, true)
+                .await
+        }));
+    }
+
+    for h in handles {
+        let res = h
+            .await
+            .unwrap()
+            .expect("concurrent force install of same package must succeed");
+        assert!(res.installed);
+        assert_eq!(res.name, "same-pkg");
+    }
+
+    assert!(
+        root.join("maya")
+            .join("same-pkg")
+            .join("SKILL.md")
+            .is_file()
+    );
+    let installed = service.list_installed(None).unwrap();
+    assert_eq!(installed.count, 1);
+    assert_eq!(installed.packages[0].name, "same-pkg");
 }

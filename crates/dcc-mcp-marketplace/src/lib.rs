@@ -29,6 +29,13 @@ pub(crate) fn git_command() -> std::process::Command {
     command
 }
 
+pub(crate) fn async_git_command() -> tokio::process::Command {
+    let mut command = tokio::process::Command::from(git_command());
+    command.kill_on_drop(true);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
 #[cfg(windows)]
 fn hide_command_window(command: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;

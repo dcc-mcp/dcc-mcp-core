@@ -24,8 +24,15 @@ use crate::types::{
     is_shared_dcc_request, package_serves_dcc,
 };
 
+#[path = "service_async_io.rs"]
+mod service_async_io;
 #[path = "service_internals.rs"]
 pub(crate) mod service_internals;
+use service_async_io::{
+    DEFAULT_GIT_TIMEOUT, DEFAULT_MAX_ARCHIVE_BYTES, DEFAULT_MAX_CATALOG_BYTES,
+    download_and_extract_zip, fetch_bounded_bytes, install_from_git_command_async,
+    resolved_git_commit_async, run_blocking,
+};
 use service_internals::*;
 pub(crate) use service_internals::{
     copy_dir_recursive, promote_single_nested_skill_directory, remove_path, write_atomic,
@@ -40,6 +47,10 @@ pub struct MarketplaceService {
     config_path: Option<PathBuf>,
     /// HTTP client for fetching catalog entries and archives.
     client: reqwest::Client,
+    /// Maximum compressed archive size accepted for zip installs.
+    max_archive_bytes: usize,
+    /// Timeout applied to git subprocess installs.
+    git_timeout: Duration,
 }
 
 impl MarketplaceService {
@@ -54,6 +65,8 @@ impl MarketplaceService {
                 .timeout(Duration::from_secs(20))
                 .build()
                 .expect("reqwest::Client should build with sane defaults"),
+            max_archive_bytes: DEFAULT_MAX_ARCHIVE_BYTES,
+            git_timeout: DEFAULT_GIT_TIMEOUT,
         }
     }
 
@@ -68,6 +81,20 @@ impl MarketplaceService {
     #[must_use]
     pub fn with_client(mut self, client: reqwest::Client) -> Self {
         self.client = client;
+        self
+    }
+
+    /// Set the maximum compressed archive size accepted for zip installs.
+    #[must_use]
+    pub fn with_max_archive_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_archive_bytes = max_bytes;
+        self
+    }
+
+    /// Set the timeout applied to git subprocess installs.
+    #[must_use]
+    pub fn with_git_timeout(mut self, timeout: Duration) -> Self {
+        self.git_timeout = timeout;
         self
     }
 
@@ -134,7 +161,7 @@ impl MarketplaceService {
 
     /// Fetch the full catalog from all active sources.
     pub async fn catalog(&self) -> Result<Vec<MarketplaceHit>, MarketplaceError> {
-        let sources = self.list_sources()?;
+        let sources = self.list_sources_async().await?;
         let mut all_hits = Vec::new();
 
         for source in &sources {
@@ -163,7 +190,7 @@ impl MarketplaceService {
         limit: Option<usize>,
         skip_validation: bool,
     ) -> Result<MarketplaceSearchResult, MarketplaceError> {
-        let sources = self.sources_for_query(explicit_sources)?;
+        let sources = self.sources_for_query(explicit_sources).await?;
         let mut hits = Vec::new();
         let mut seen = HashSet::new();
         for source in sources {
@@ -239,7 +266,7 @@ impl MarketplaceService {
         explicit_sources: Vec<String>,
         skip_validation: bool,
     ) -> Result<MarketplaceInspectResult, MarketplaceError> {
-        let sources = self.sources_for_query(explicit_sources)?;
+        let sources = self.sources_for_query(explicit_sources).await?;
         let mut matches = Vec::new();
         for source in sources {
             let entries = self
@@ -286,38 +313,57 @@ impl MarketplaceService {
         let package_name = path_component("package name", &hit.entry.name)?;
         let dcc_root = self.dcc_dir(&dcc);
         let dest = dcc_root.join(&package_name);
+        let staging = dcc_root.join(format!(
+            ".{package_name}.installing-{}",
+            unique_temp_nonce()
+        ));
 
-        if dest.exists() && !force {
-            return Err(MarketplaceError::AlreadyInstalled {
-                name: package_name.clone(),
-                dcc: dcc.clone(),
-                path: dest.display().to_string(),
-            });
-        }
-        let bundle_dest = bundle_package_dir(&dcc_root, &package_name);
-        if bundle_dest.exists() && !force {
-            return Err(MarketplaceError::AlreadyInstalled {
-                name: package_name.clone(),
-                dcc: dcc.clone(),
-                path: bundle_dest.display().to_string(),
-            });
-        }
-        fs::create_dir_all(&dcc_root)
-            .map_err(|err| MarketplaceError::ConfigIo(dcc_root.display().to_string(), err))?;
-
-        let staging = dcc_root.join(format!(".{package_name}.installing-{}", now_ms()));
-        if staging.exists() {
-            remove_path(&staging)?;
+        {
+            let dest_c = dest.clone();
+            let dcc_root_c = dcc_root.clone();
+            let staging_c = staging.clone();
+            let package_name_c = package_name.clone();
+            let dcc_c = dcc.clone();
+            run_blocking(move || {
+                if dest_c.exists() && !force {
+                    return Err(MarketplaceError::AlreadyInstalled {
+                        name: package_name_c,
+                        dcc: dcc_c,
+                        path: dest_c.display().to_string(),
+                    });
+                }
+                let bundle_dest = bundle_package_dir(&dcc_root_c, &package_name_c);
+                if bundle_dest.exists() && !force {
+                    return Err(MarketplaceError::AlreadyInstalled {
+                        name: package_name_c,
+                        dcc: dcc_c,
+                        path: bundle_dest.display().to_string(),
+                    });
+                }
+                fs::create_dir_all(&dcc_root_c).map_err(|err| {
+                    MarketplaceError::ConfigIo(dcc_root_c.display().to_string(), err)
+                })?;
+                if staging_c.exists() {
+                    remove_path(&staging_c)?;
+                }
+                Ok(())
+            })
+            .await?;
         }
 
         let install_result = match install.install_type.as_str() {
             "git" => self.install_from_git(&install, &staging).await,
-            "path" => install_from_path(&install, &staging),
+            "path" => {
+                let install_c = install.clone();
+                let staging_c = staging.clone();
+                run_blocking(move || install_from_path(&install_c, &staging_c)).await
+            }
             "zip" => self.install_from_zip(&install, &staging).await,
             other => return Err(MarketplaceError::UnsupportedInstallType(other.into())),
         };
         if let Err(err) = install_result {
-            let _ = remove_path(&staging);
+            let staging_c = staging.clone();
+            let _ = run_blocking(move || remove_path(&staging_c)).await;
             return Err(err);
         }
 
@@ -331,26 +377,37 @@ impl MarketplaceService {
             .entry
             .package
             .as_ref()
-            .map(|package| package.components.as_slice())
+            .map(|package| package.components.clone())
             .unwrap_or_default();
-        let final_path = match handler_for(package_format)?.install(InstallRequest {
-            staging: &staging,
-            destination: &dest,
-            target_root: &dcc_root,
-            package_name: &package_name,
-            target_id: &dcc,
-            skill_roots: install.skill_roots.as_deref(),
-            components,
-            force,
-        }) {
-            Ok(path) => path,
-            Err(err) => {
-                let _ = remove_path(&staging);
-                return Err(err);
-            }
+        let final_path = {
+            let staging_c = staging.clone();
+            let dest_c = dest.clone();
+            let dcc_root_c = dcc_root.clone();
+            let package_name_c = package_name.clone();
+            let dcc_c = dcc.clone();
+            let skill_roots = install.skill_roots.clone();
+            let components_c = components.clone();
+            run_blocking(move || {
+                let _commit_guard = INSTALL_DEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let res = handler_for(package_format)?.install(InstallRequest {
+                    staging: &staging_c,
+                    destination: &dest_c,
+                    target_root: &dcc_root_c,
+                    package_name: &package_name_c,
+                    target_id: &dcc_c,
+                    skill_roots: skill_roots.as_deref(),
+                    components: &components_c,
+                    force,
+                });
+                if res.is_err() {
+                    let _ = remove_path(&staging_c);
+                }
+                res
+            })
+            .await?
         };
-        let resolved_commit = resolved_git_commit(&install, &final_path);
-        let superseded = self.superseded_host_installs(&package_name, &dcc);
+        let resolved_commit =
+            resolved_git_commit_async(&install, &final_path, self.git_timeout).await;
 
         let package = InstalledMarketplacePackage {
             name: package_name.clone(),
@@ -359,12 +416,7 @@ impl MarketplaceService {
                 kind: CatalogTargetKind::Dcc,
                 id: dcc.clone(),
             },
-            components: hit
-                .entry
-                .package
-                .as_ref()
-                .map(|package| package.components.clone())
-                .unwrap_or_default(),
+            components,
             package_format: hit.entry.package.as_ref().map(|package| package.format),
             version: hit.entry.version.clone(),
             path: final_path.display().to_string(),
@@ -376,7 +428,15 @@ impl MarketplaceService {
             resolved_commit: resolved_commit.clone(),
             installed_at_ms: now_ms(),
         };
-        self.upsert_installed(package)?;
+        let svc = self.clone();
+        let pkg_name_c = package_name.clone();
+        let dcc_c = dcc.clone();
+        let superseded = run_blocking(move || {
+            let superseded = svc.superseded_host_installs(&pkg_name_c, &dcc_c);
+            svc.upsert_installed(package)?;
+            Ok(superseded)
+        })
+        .await?;
 
         Ok(MarketplaceInstallResult {
             installed: true,
@@ -469,58 +529,98 @@ impl MarketplaceService {
             )));
         }
         let package_name = path_component("package name", &hit.entry.name)?;
-        if !force
-            && self
-                .load_installed_state()?
-                .packages
-                .iter()
-                .any(|installed| installed.name == package_name && installed.target == target)
-        {
-            return Err(MarketplaceError::CommandFailed(format!(
-                "marketplace package '{package_name}' is already installed for target '{target}'"
-            )));
-        }
+        let target_id = path_component("target id", &target.id)?;
         let target_root = self
             .root
             .join(".targets")
             .join(target.kind.to_string())
-            .join(path_component("target id", &target.id)?);
-        fs::create_dir_all(&target_root).map_err(|error| {
-            MarketplaceError::ConfigIo(target_root.display().to_string(), error)
-        })?;
-        let staging = target_root.join(format!(".{package_name}.installing-{}", now_ms()));
-        if staging.exists() {
-            remove_path(&staging)?;
+            .join(&target_id);
+        let staging = target_root.join(format!(
+            ".{package_name}.installing-{}",
+            unique_temp_nonce()
+        ));
+
+        {
+            let svc = self.clone();
+            let package_name_c = package_name.clone();
+            let target_c = target.clone();
+            let target_root_c = target_root.clone();
+            let staging_c = staging.clone();
+            run_blocking(move || {
+                if !force
+                    && svc
+                        .load_installed_state()?
+                        .packages
+                        .iter()
+                        .any(|installed| {
+                            installed.name == package_name_c && installed.target == target_c
+                        })
+                {
+                    return Err(MarketplaceError::CommandFailed(format!(
+                        "marketplace package '{package_name_c}' is already installed for target '{target_c}'"
+                    )));
+                }
+                fs::create_dir_all(&target_root_c).map_err(|error| {
+                    MarketplaceError::ConfigIo(target_root_c.display().to_string(), error)
+                })?;
+                if staging_c.exists() {
+                    remove_path(&staging_c)?;
+                }
+                Ok(())
+            })
+            .await?;
         }
+
         let fetched = match install.install_type.as_str() {
             "git" => self.install_from_git(&install, &staging).await,
-            "path" => install_from_path_component(&install, &staging),
+            "path" => {
+                let install_c = install.clone();
+                let staging_c = staging.clone();
+                run_blocking(move || install_from_path_component(&install_c, &staging_c)).await
+            }
             "zip" => self.install_from_zip(&install, &staging).await,
             other => return Err(MarketplaceError::UnsupportedInstallType(other.into())),
         };
         if let Err(error) = fetched {
-            let _ = remove_path(&staging);
+            let staging_c = staging.clone();
+            let _ = run_blocking(move || remove_path(&staging_c)).await;
             return Err(error);
         }
-        let handler = handler_for(package.format)?;
-        let final_path = handler.install(InstallRequest {
-            staging: &staging,
-            destination: &target_root.join(&package_name),
-            target_root: &target_root,
-            package_name: &package_name,
-            target_id: &target.id,
-            skill_roots: install.skill_roots.as_deref(),
-            components: &package.components,
-            force,
-        });
-        let _ = remove_path(&staging);
-        let final_path = final_path?;
+
+        let package_format = package.format;
+        let components = package.components.clone();
+        let final_path = {
+            let staging_c = staging.clone();
+            let destination_c = target_root.join(&package_name);
+            let target_root_c = target_root.clone();
+            let package_name_c = package_name.clone();
+            let target_id_c = target.id.clone();
+            let skill_roots = install.skill_roots.clone();
+            let components_c = components.clone();
+            run_blocking(move || {
+                let _commit_guard = INSTALL_DEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let handler = handler_for(package_format)?;
+                let res = handler.install(InstallRequest {
+                    staging: &staging_c,
+                    destination: &destination_c,
+                    target_root: &target_root_c,
+                    package_name: &package_name_c,
+                    target_id: &target_id_c,
+                    skill_roots: skill_roots.as_deref(),
+                    components: &components_c,
+                    force,
+                });
+                let _ = remove_path(&staging_c);
+                res
+            })
+            .await?
+        };
         let installed = InstalledMarketplacePackage {
             name: package_name.clone(),
             dcc: String::new(),
             target: target.clone(),
-            components: package.components.clone(),
-            package_format: Some(package.format),
+            components,
+            package_format: Some(package_format),
             version: hit.entry.version.clone(),
             path: final_path.display().to_string(),
             source_name: hit.source.name.clone(),
@@ -531,7 +631,8 @@ impl MarketplaceService {
             resolved_commit: None,
             installed_at_ms: now_ms(),
         };
-        self.upsert_installed(installed)?;
+        let svc = self.clone();
+        run_blocking(move || svc.upsert_installed(installed)).await?;
         Ok(MarketplaceInstallResult {
             installed: true,
             name: package_name,
@@ -756,7 +857,14 @@ impl MarketplaceService {
         dcc: Option<&str>,
         names: Vec<String>,
     ) -> Result<MarketplaceOutdatedList, MarketplaceError> {
-        let packages = self.list_installed(dcc)?.packages;
+        let svc = self.clone();
+        let dcc_owned = dcc.map(str::to_string);
+        let (packages, sources) = run_blocking(move || {
+            let packages = svc.list_installed(dcc_owned.as_deref())?.packages;
+            let sources = svc.list_sources()?;
+            Ok((packages, sources))
+        })
+        .await?;
         let filtered: Vec<InstalledMarketplacePackage> = if names.is_empty() {
             packages
         } else {
@@ -765,7 +873,6 @@ impl MarketplaceService {
                 .filter(|p| names.iter().any(|n| n == &p.name))
                 .collect()
         };
-        let sources = self.list_sources()?;
         let mut catalogs_by_url = HashMap::new();
         for pkg in &filtered {
             if catalogs_by_url.contains_key(&pkg.source_url) {
@@ -873,7 +980,8 @@ impl MarketplaceService {
             }?;
 
             if let Some(ref vs) = update_result.new_version {
-                self.upsert_installed(InstalledMarketplacePackage {
+                let svc = self.clone();
+                let updated_pkg = InstalledMarketplacePackage {
                     name: update_result.name.clone(),
                     dcc: update_result.dcc.clone(),
                     target: CatalogTarget {
@@ -891,7 +999,8 @@ impl MarketplaceService {
                     install_ref: pkg.install_ref.clone(),
                     resolved_commit: update_result.new_commit.clone(),
                     installed_at_ms: now_ms(),
-                })?;
+                };
+                run_blocking(move || svc.upsert_installed(updated_pkg)).await?;
             }
             results.push(update_result);
         }
@@ -937,44 +1046,27 @@ impl MarketplaceService {
         source: &MarketplaceSource,
     ) -> Result<Vec<CatalogEntry>, MarketplaceError> {
         let text = if source.url.starts_with("http://") || source.url.starts_with("https://") {
-            let bytes = self
-                .client
-                .get(&source.url)
-                .header("User-Agent", "dcc-mcp marketplace")
-                .send()
-                .await
-                .map_err(|err| MarketplaceError::Fetch(source.url.clone(), err))?
-                .error_for_status()
-                .map_err(|err| MarketplaceError::Fetch(source.url.clone(), err))?
-                .bytes()
-                .await
-                .map_err(|err| MarketplaceError::Fetch(source.url.clone(), err))?;
+            let bytes =
+                fetch_bounded_bytes(&self.client, &source.url, DEFAULT_MAX_CATALOG_BYTES).await?;
             if source.url == OFFICIAL_MARKETPLACE_SOURCE {
-                let bundle = self
-                    .client
-                    .get(OFFICIAL_MARKETPLACE_ATTESTATION)
-                    .header("User-Agent", "dcc-mcp marketplace")
-                    .send()
-                    .await
-                    .map_err(|err| {
-                        MarketplaceError::Fetch(OFFICIAL_MARKETPLACE_ATTESTATION.into(), err)
-                    })?
-                    .error_for_status()
-                    .map_err(|err| {
-                        MarketplaceError::Fetch(OFFICIAL_MARKETPLACE_ATTESTATION.into(), err)
-                    })?
-                    .text()
-                    .await
-                    .map_err(|err| {
-                        MarketplaceError::Fetch(OFFICIAL_MARKETPLACE_ATTESTATION.into(), err)
-                    })?;
+                let bundle_bytes = fetch_bounded_bytes(
+                    &self.client,
+                    OFFICIAL_MARKETPLACE_ATTESTATION,
+                    DEFAULT_MAX_CATALOG_BYTES,
+                )
+                .await?;
+                let bundle = String::from_utf8(bundle_bytes).map_err(|error| {
+                    dcc_mcp_catalog::CatalogError::Parse(format!(
+                        "attestation bundle is not valid UTF-8: {error}"
+                    ))
+                })?;
                 dcc_mcp_attestation::verify_attested_bytes(
                     &bytes,
                     &bundle,
                     &dcc_mcp_attestation::GitHubAttestationPolicy::official_marketplace(),
                 )?;
             }
-            String::from_utf8(bytes.to_vec()).map_err(|error| {
+            String::from_utf8(bytes).map_err(|error| {
                 dcc_mcp_catalog::CatalogError::Parse(format!("catalog is not valid UTF-8: {error}"))
             })?
         } else {
@@ -983,7 +1075,8 @@ impl MarketplaceService {
                 .strip_prefix("file://")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(&source.url));
-            fs::read_to_string(&path)
+            tokio::fs::read_to_string(&path)
+                .await
                 .map_err(|err| MarketplaceError::Read(path.display().to_string(), err))?
         };
         dcc_mcp_catalog::load_from_str(&text).map_err(Into::into)
@@ -1025,7 +1118,7 @@ impl MarketplaceService {
         explicit_sources: Vec<String>,
         skip_validation: bool,
     ) -> Result<MarketplaceHit, MarketplaceError> {
-        let sources = self.sources_for_query(explicit_sources)?;
+        let sources = self.sources_for_query(explicit_sources).await?;
         // A name that matched but failed the host filter is a better answer than
         // "not found": keep searching later sources, but surface the host
         // mismatch (never `NotFound`) when no source has a matching host.
@@ -1065,7 +1158,7 @@ impl MarketplaceService {
         explicit_sources: Vec<String>,
         skip_validation: bool,
     ) -> Result<MarketplaceHit, MarketplaceError> {
-        let sources = self.sources_for_query(explicit_sources)?;
+        let sources = self.sources_for_query(explicit_sources).await?;
         for source in sources {
             let entries = self
                 .load_source_entries_validated(&source, !skip_validation)
@@ -1081,12 +1174,17 @@ impl MarketplaceService {
         Err(MarketplaceError::NotFound(name.to_string()))
     }
 
-    fn sources_for_query(
+    async fn list_sources_async(&self) -> Result<Vec<MarketplaceSource>, MarketplaceError> {
+        let svc = self.clone();
+        run_blocking(move || svc.list_sources()).await
+    }
+
+    async fn sources_for_query(
         &self,
         explicit_sources: Vec<String>,
     ) -> Result<Vec<MarketplaceSource>, MarketplaceError> {
         if explicit_sources.is_empty() {
-            return self.list_sources();
+            return self.list_sources_async().await;
         }
         Ok(dedupe_sources(
             explicit_sources
@@ -1101,12 +1199,7 @@ impl MarketplaceService {
         install: &CatalogInstall,
         dest: &Path,
     ) -> Result<(), MarketplaceError> {
-        let expected_sha256 = required_archive_sha256(install)?;
-        let (url, bytes) = self.load_archive(install).await?;
-        verify_archive_sha256(&bytes, &expected_sha256, &url)?;
-        extract_zip_archive(&bytes, dest)?;
-        flatten_single_skill_directory(dest)?;
-        Ok(())
+        download_and_extract_zip(&self.client, install, dest, self.max_archive_bytes).await
     }
 
     async fn install_from_git(
@@ -1114,40 +1207,7 @@ impl MarketplaceService {
         install: &CatalogInstall,
         dest: &Path,
     ) -> Result<(), MarketplaceError> {
-        install_from_git_command(install, dest)
-    }
-
-    async fn load_archive(
-        &self,
-        install: &CatalogInstall,
-    ) -> Result<(String, Vec<u8>), MarketplaceError> {
-        let url = install
-            .url
-            .as_deref()
-            .ok_or_else(|| MarketplaceError::MissingInstall("zip.url".into()))?;
-        if url.starts_with("http://") || url.starts_with("https://") {
-            let bytes = self
-                .client
-                .get(url)
-                .header("User-Agent", "dcc-mcp marketplace")
-                .send()
-                .await
-                .map_err(|err| MarketplaceError::Fetch(url.to_string(), err))?
-                .error_for_status()
-                .map_err(|err| MarketplaceError::Fetch(url.to_string(), err))?
-                .bytes()
-                .await
-                .map_err(|err| MarketplaceError::Fetch(url.to_string(), err))?;
-            return Ok((url.to_string(), bytes.to_vec()));
-        }
-
-        let path = url
-            .strip_prefix("file://")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(url));
-        let bytes = fs::read(&path)
-            .map_err(|err| MarketplaceError::Read(path.display().to_string(), err))?;
-        Ok((url.to_string(), bytes))
+        install_from_git_command_async(install, dest, self.git_timeout).await
     }
 
     async fn find_latest_entry_for_package(
@@ -1177,9 +1237,10 @@ impl MarketplaceService {
         pkg: &OutdatedMarketplacePackage,
         _dest: &Path,
     ) -> Result<MarketplaceUpdateResult, MarketplaceError> {
+        let sources = self.list_sources_async().await?;
         let latest_entry = self
             .find_latest_entry_for_package(
-                &self.list_sources()?,
+                &sources,
                 &InstalledMarketplacePackage {
                     name: pkg.name.clone(),
                     dcc: pkg.dcc.clone(),
@@ -1261,6 +1322,9 @@ impl MarketplaceService {
         &self,
         package: InstalledMarketplacePackage,
     ) -> Result<(), MarketplaceError> {
+        let _guard = INSTALLED_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_installed_state()?;
         state.packages.retain(|existing| {
             !(existing.name == package.name && existing.target == package.target)
@@ -1277,6 +1341,9 @@ impl MarketplaceService {
     }
 
     fn remove_installed(&self, name: &str, dcc: &str) -> Result<bool, MarketplaceError> {
+        let _guard = INSTALLED_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_installed_state()?;
         let before = state.packages.len();
         state
@@ -1294,6 +1361,9 @@ impl MarketplaceService {
         name: &str,
         target: &CatalogTarget,
     ) -> Result<bool, MarketplaceError> {
+        let _guard = INSTALLED_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut state = self.load_installed_state()?;
         let before = state.packages.len();
         state

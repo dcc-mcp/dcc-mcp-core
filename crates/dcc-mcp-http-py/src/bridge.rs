@@ -503,6 +503,9 @@ pub fn py_create_skill_server(
         ..Default::default()
     }));
     let resources = dcc_mcp_http::server::build_resource_registry(&cfg);
+    if let Some(store) = resources.artefact_store() {
+        dcc_mcp_artefact::python::set_default_store(store);
+    }
     let prompts = dcc_mcp_http::prompts::PromptRegistry::new(cfg.features.enable_prompts);
     Ok(PyMcpHttpServer {
         registry: reg,

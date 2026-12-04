@@ -37,7 +37,6 @@ futures-channel = { version = "0.3.32", features = ["sink"] }
 futures-core = { version = "0.3.32" }
 futures-executor = { version = "0.3.32" }
 futures-sink = { version = "0.3.32" }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.32", features = ["channel", "io", "sink"] }
 generic-array = { version = "0.14.9", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
@@ -133,7 +132,6 @@ futures-channel = { version = "0.3.32", features = ["sink"] }
 futures-core = { version = "0.3.32" }
 futures-executor = { version = "0.3.32" }
 futures-sink = { version = "0.3.32" }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.32", features = ["channel", "io", "sink"] }
 generic-array = { version = "0.14.9", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
@@ -211,6 +209,7 @@ zeroize = { version = "1.8.2", features = ["derive"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.186", features = ["extra_traits"] }
@@ -220,6 +219,7 @@ tower-http = { version = "0.6.11", features = ["cors", "follow-redirect", "limit
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.186", features = ["extra_traits"] }
@@ -229,6 +229,7 @@ tower-http = { version = "0.6.11", features = ["cors", "follow-redirect", "limit
 
 [target.aarch64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.186", features = ["extra_traits"] }
@@ -238,6 +239,7 @@ tower-http = { version = "0.6.11", features = ["cors", "follow-redirect", "limit
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.186", features = ["extra_traits"] }
@@ -248,6 +250,7 @@ tower-http = { version = "0.6.11", features = ["cors", "follow-redirect", "limit
 [target.x86_64-apple-darwin.dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 errno = { version = "0.3.14" }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.186", features = ["extra_traits"] }
@@ -258,6 +261,7 @@ tower-http = { version = "0.6.11", features = ["cors", "follow-redirect", "limit
 [target.x86_64-apple-darwin.build-dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 errno = { version = "0.3.14" }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.186", features = ["extra_traits"] }
@@ -268,6 +272,7 @@ tower-http = { version = "0.6.11", features = ["cors", "follow-redirect", "limit
 [target.aarch64-apple-darwin.dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 errno = { version = "0.3.14" }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.186", features = ["extra_traits"] }
@@ -278,6 +283,7 @@ tower-http = { version = "0.6.11", features = ["cors", "follow-redirect", "limit
 [target.aarch64-apple-darwin.build-dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 errno = { version = "0.3.14" }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.186", features = ["extra_traits"] }
@@ -286,6 +292,7 @@ tower = { version = "0.5.3", default-features = false, features = ["retry", "tim
 tower-http = { version = "0.6.11", features = ["cors", "follow-redirect", "limit", "trace"] }
 
 [target.x86_64-pc-windows-msvc.dependencies]
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
@@ -297,6 +304,7 @@ windows-sys-4db8c43aad08e7ae = { package = "windows-sys", version = "0.60.2", fe
 windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61.2", default-features = false, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Console", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.x86_64-pc-windows-msvc.build-dependencies]
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }

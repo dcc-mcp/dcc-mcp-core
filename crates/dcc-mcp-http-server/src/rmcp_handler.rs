@@ -366,15 +366,22 @@ impl ServerHandler for DccMcpHandler {
             {
                 return Err(McpError::method_not_found::<ListResourcesRequestMethod>());
             }
-            let mut resources = self
-                .registry_context
-                .resource_provider
-                .as_ref()
-                .map(|provider| provider.list_resources(&self.state.catalog))
-                .unwrap_or_default();
-            if let Some(provider) = self.registry_context.skill_provider.as_ref() {
-                resources.extend(provider.list_skill_resources(&self.state.catalog));
-            }
+            let registry_context = Arc::clone(&self.registry_context);
+            let catalog = Arc::clone(&self.state.catalog);
+            let mut resources = tokio::task::spawn_blocking(move || {
+                let mut resources = registry_context
+                    .resource_provider
+                    .as_ref()
+                    .map(|provider| provider.list_resources(&catalog))
+                    .unwrap_or_default();
+                if let Some(provider) = registry_context.skill_provider.as_ref() {
+                    resources.extend(provider.list_skill_resources(&catalog));
+                }
+                resources
+            })
+            .await
+            .map_err(|e| McpError::internal_error(format!("blocking task failed: {e}"), None))?;
+
             resources.sort_by(|a, b| a.uri.cmp(&b.uri));
             resources.dedup_by(|a, b| a.uri == b.uri);
             let rmcp_resources: Vec<_> = resources
@@ -396,22 +403,35 @@ impl ServerHandler for DccMcpHandler {
         async move {
             let is_skill_uri = request.uri.starts_with("skill://");
             if is_skill_uri {
-                let Some(provider) = self.registry_context.skill_provider.as_ref() else {
+                let Some(provider) = self.registry_context.skill_provider.clone() else {
                     return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
                 };
-                return provider
-                    .read_skill_resource(&request.uri, &self.state.catalog)
+                let catalog = Arc::clone(&self.state.catalog);
+                let uri = request.uri.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    provider.read_skill_resource(&uri, &catalog)
+                })
+                .await
+                .map_err(|e| {
+                    McpError::internal_error(format!("blocking task failed: {e}"), None)
+                })?;
+                return result
                     .map(|result| rmcp_adapter::read_result_to_rmcp(&result).into())
                     .map_err(|error| provider_error_to_mcp(&error));
             }
-            if self.registry_context.resource_provider.is_none() {
-                return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
-            }
-            let Some(provider) = self.registry_context.resource_provider.as_ref() else {
+            let Some(provider) = self.registry_context.resource_provider.clone() else {
                 return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
             };
+            let catalog = Arc::clone(&self.state.catalog);
+            let uri = request.uri.clone();
+            let result =
+                tokio::task::spawn_blocking(move || provider.read_resource(&uri, &catalog))
+                    .await
+                    .map_err(|e| {
+                        McpError::internal_error(format!("blocking task failed: {e}"), None)
+                    })?;
 
-            match provider.read_resource(&request.uri, &self.state.catalog) {
+            match result {
                 Ok(result) => Ok(rmcp_adapter::read_result_to_rmcp(&result).into()),
                 Err(e) => {
                     warn!(uri = %request.uri, error = %e, "rmcp: resource read failed");

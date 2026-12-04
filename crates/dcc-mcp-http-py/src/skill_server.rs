@@ -97,6 +97,9 @@ impl PyMcpHttpServer {
         // start() runs. Using the canonical `build_resource_registry`
         // keeps artefact-store wiring consistent with the Rust path.
         let resources = dcc_mcp_http::server::build_resource_registry(&cfg);
+        if let Some(store) = resources.artefact_store() {
+            dcc_mcp_artefact::python::set_default_store(store);
+        }
         // Issue #792 — build the PromptRegistry up-front and share it
         // between this Python handle and the inner McpHttpServer when
         // start() runs.
@@ -185,6 +188,9 @@ impl PyMcpHttpServer {
         .with_live_meta(self.live_meta.clone())
         .with_resources(self.resources.clone())
         .with_prompts(self.prompts.clone());
+        if let Some(store) = self.resources.artefact_store() {
+            dcc_mcp_artefact::python::set_default_store(store);
+        }
         // Rebuild the host-bridge executor on every start so gateway
         // promotion (second `start()` after `shutdown`) still wires
         // `with_executor` — the previous handle dropped the old bridge task.

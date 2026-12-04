@@ -170,27 +170,53 @@ impl StatelessMcpService {
                     Some(StatelessDispatchOutcome::Response(response)) => response,
                     Some(outcome) => return outcome,
                     None => {
-                        match super::providers::handle_request(
-                            &self.state,
-                            &self.registry_context,
-                            req,
-                            id.clone(),
-                        ) {
-                            StatelessDispatchOutcome::Response(response) => response,
-                            outcome => return outcome,
+                        let state = self.state.clone();
+                        let registry_context = Arc::clone(&self.registry_context);
+                        let req_owned = req.clone();
+                        let id_owned = id.clone();
+                        let outcome = tokio::task::spawn_blocking(move || {
+                            super::providers::handle_request(
+                                &state,
+                                &registry_context,
+                                &req_owned,
+                                id_owned,
+                            )
+                        })
+                        .await;
+                        match outcome {
+                            Ok(StatelessDispatchOutcome::Response(response)) => response,
+                            Ok(outcome) => return outcome,
+                            Err(err) => serde_json::to_value(JsonRpcResponse::internal_error(
+                                Some(id.clone()),
+                                format!("blocking provider task failed: {err}"),
+                            ))
+                            .unwrap_or(Value::Null),
                         }
                     }
                 }
             }
             "resources/list" | "prompts/list" | "prompts/get" => {
-                match super::providers::handle_request(
-                    &self.state,
-                    &self.registry_context,
-                    req,
-                    id.clone(),
-                ) {
-                    StatelessDispatchOutcome::Response(response) => response,
-                    outcome => return outcome,
+                let state = self.state.clone();
+                let registry_context = Arc::clone(&self.registry_context);
+                let req_owned = req.clone();
+                let id_owned = id.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    super::providers::handle_request(
+                        &state,
+                        &registry_context,
+                        &req_owned,
+                        id_owned,
+                    )
+                })
+                .await;
+                match outcome {
+                    Ok(StatelessDispatchOutcome::Response(response)) => response,
+                    Ok(outcome) => return outcome,
+                    Err(err) => serde_json::to_value(JsonRpcResponse::internal_error(
+                        Some(id.clone()),
+                        format!("blocking provider task failed: {err}"),
+                    ))
+                    .unwrap_or(Value::Null),
                 }
             }
             other => {

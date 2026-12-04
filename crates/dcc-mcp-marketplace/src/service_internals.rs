@@ -7,6 +7,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dcc_mcp_catalog::{self, CatalogEntry, CatalogInstall, CatalogTargetKind};
@@ -33,6 +34,27 @@ pub const ENV_MARKETPLACE_NO_DEFAULT_SOURCES: &str = "DCC_MCP_MARKETPLACE_NO_DEF
 /// temp file.  A `static Mutex` is fine here because the critical section
 /// is disk I/O — tens of ms, not nanoseconds.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Serialises read-modify-write updates to `installed.json` so concurrent
+/// `install()` / `uninstall()` tasks never drop each other's entries.
+pub(crate) static INSTALLED_STATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Serialises destination directory replacement in `handler.install()` so
+/// concurrent `force=true` installs of the same package never race between
+/// `remove_path(dest)` and `fs::rename(staging, dest)`.
+pub(crate) static INSTALL_DEST_LOCK: Mutex<()> = Mutex::new(());
+
+static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Generate a collision-free suffix for temporary staging/promotion directories.
+pub(crate) fn unique_temp_nonce() -> String {
+    format!(
+        "{}-{}-{}",
+        now_ms(),
+        std::process::id(),
+        TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
 
 /// Atomic write — write to a temp file, sync, then rename into place.
 ///
@@ -320,7 +342,7 @@ pub fn install_from_git_command(
     Ok(())
 }
 
-fn ensure_git_success(
+pub(crate) fn ensure_git_success(
     operation: &str,
     output: std::process::Output,
 ) -> Result<(), MarketplaceError> {
@@ -352,6 +374,7 @@ pub fn immutable_git_commit(install: &CatalogInstall) -> Option<String> {
     is_full_git_oid(ref_).then(|| ref_.to_ascii_lowercase())
 }
 
+#[allow(dead_code)]
 pub fn resolved_git_commit(install: &CatalogInstall, dest: &Path) -> Option<String> {
     immutable_git_commit(install).or_else(|| git_head_commit(dest))
 }
@@ -433,12 +456,38 @@ pub fn validate_install_integrity(install: &CatalogInstall) -> Result<(), Market
     }
 }
 
+#[allow(dead_code)]
 pub fn verify_archive_sha256(
     bytes: &[u8],
     expected: &str,
     url: &str,
 ) -> Result<(), MarketplaceError> {
-    let actual = sha256_hex(bytes);
+    let mut cursor = Cursor::new(bytes);
+    verify_reader_sha256(&mut cursor, expected, url)
+}
+
+pub(crate) fn verify_reader_sha256<R: std::io::Read>(
+    reader: &mut R,
+    expected: &str,
+    url: &str,
+) -> Result<(), MarketplaceError> {
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|err| MarketplaceError::Read(url.to_string(), err))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut actual = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(actual, "{byte:02x}");
+    }
     if actual.eq_ignore_ascii_case(expected) {
         return Ok(());
     }
@@ -457,6 +506,7 @@ fn normalize_sha256(value: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[allow(dead_code)]
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
@@ -467,13 +517,22 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+#[allow(dead_code)]
 pub fn extract_zip_archive(bytes: &[u8], dest: &Path) -> Result<(), MarketplaceError> {
+    extract_zip_reader(Cursor::new(bytes), dest, u64::MAX)
+}
+
+pub(crate) fn extract_zip_reader<R: std::io::Read + std::io::Seek>(
+    reader: R,
+    dest: &Path,
+    max_extracted_bytes: u64,
+) -> Result<(), MarketplaceError> {
     fs::create_dir_all(dest)
         .map_err(|err| MarketplaceError::ConfigIo(dest.display().to_string(), err))?;
-    let cursor = Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(cursor)
+    let mut archive = zip::ZipArchive::new(reader)
         .map_err(|err| MarketplaceError::Archive("zip".into(), err.to_string()))?;
 
+    let mut total_extracted: u64 = 0;
     for index in 0..archive.len() {
         let mut file = archive
             .by_index(index)
@@ -495,8 +554,17 @@ pub fn extract_zip_archive(bytes: &[u8], dest: &Path) -> Result<(), MarketplaceE
             }
             let mut out_file = fs::File::create(&out_path)
                 .map_err(|err| MarketplaceError::ConfigIo(out_path.display().to_string(), err))?;
-            std::io::copy(&mut file, &mut out_file)
+            let remaining = max_extracted_bytes.saturating_sub(total_extracted);
+            let mut limited = std::io::Read::take(&mut file, remaining.saturating_add(1));
+            let written = std::io::copy(&mut limited, &mut out_file)
                 .map_err(|err| MarketplaceError::ConfigIo(out_path.display().to_string(), err))?;
+            if written > remaining {
+                return Err(MarketplaceError::Archive(
+                    file.name().to_string(),
+                    format!("extracted archive exceeds {max_extracted_bytes} byte limit"),
+                ));
+            }
+            total_extracted = total_extracted.saturating_add(written);
         }
         #[cfg(unix)]
         {
@@ -535,7 +603,7 @@ pub fn flatten_single_skill_directory(dest: &Path) -> Result<(), MarketplaceErro
         return Ok(());
     };
 
-    let flatten_root = dest.join(format!(".flattening-{}", now_ms()));
+    let flatten_root = dest.join(format!(".flattening-{}", unique_temp_nonce()));
     fs::rename(child, &flatten_root)
         .map_err(|err| MarketplaceError::ConfigIo(flatten_root.display().to_string(), err))?;
 
@@ -569,7 +637,7 @@ pub fn promote_single_nested_skill_directory(dest: &Path) -> Result<(), Marketpl
     }
 
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
-    let promoted = parent.join(format!(".promoting-{}", now_ms()));
+    let promoted = parent.join(format!(".promoting-{}", unique_temp_nonce()));
     if promoted.exists() {
         remove_path(&promoted)?;
     }

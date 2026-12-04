@@ -309,3 +309,731 @@ fn fs_store_enforces_max_entries_by_removing_oldest() {
     assert!(store.head(&second.uri).unwrap().is_some());
     assert!(store.head(&third.uri).unwrap().is_some());
 }
+
+#[test]
+fn fs_store_scales_to_1500_artefacts_and_evicts_incrementally() {
+    let tmp = tempdir().unwrap();
+    let store = FilesystemArtefactStore::new_bounded_in(
+        tmp.path(),
+        ArtefactStoreLimits {
+            max_entries: Some(1200),
+            max_total_bytes: Some(64 * 1024),
+            ..ArtefactStoreLimits::default()
+        },
+    )
+    .unwrap();
+
+    let sessions = ["maya-01", "photoshop-01", "blender-01"];
+    let mut uris = Vec::with_capacity(1500);
+    for i in 0..1500usize {
+        let session = sessions[i % sessions.len()];
+        let payload = format!("{session}-artefact-{i:04}").into_bytes();
+        let fr = store
+            .put_with_options(
+                ArtefactBody::Inline(payload),
+                ArtefactPutOptions {
+                    mime: Some("application/octet-stream".to_string()),
+                    session_id: Some(session.to_string()),
+                    ..ArtefactPutOptions::default()
+                },
+            )
+            .unwrap();
+        uris.push(fr.uri);
+    }
+
+    let all = store.list(ArtefactFilter::default()).unwrap();
+    assert_eq!(all.len(), 1200);
+    let maya_refs = store
+        .list(ArtefactFilter {
+            session_id: Some("maya-01".to_string()),
+            ..ArtefactFilter::default()
+        })
+        .unwrap();
+    assert!(!maya_refs.is_empty());
+
+    let last_uri = uris.last().unwrap();
+    assert!(store.head(last_uri).unwrap().is_some());
+    assert!(store.get(last_uri).unwrap().is_some());
+    store.shutdown();
+}
+
+#[test]
+fn fs_store_reopens_existing_dir_with_logical_sidecars() {
+    let tmp = tempdir().unwrap();
+    let payload = b"shared-render-output".to_vec();
+    let uri = {
+        let store = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+        let a = store
+            .put_with_options(
+                ArtefactBody::Inline(payload.clone()),
+                ArtefactPutOptions {
+                    mime: Some("image/png".to_string()),
+                    session_id: Some("maya-scene".to_string()),
+                    tool_call_id: Some("call-1".to_string()),
+                    ..ArtefactPutOptions::default()
+                },
+            )
+            .unwrap();
+        let b = store
+            .put_with_options(
+                ArtefactBody::Inline(payload.clone()),
+                ArtefactPutOptions {
+                    mime: Some("image/png".to_string()),
+                    session_id: Some("photoshop-comp".to_string()),
+                    tool_call_id: Some("call-2".to_string()),
+                    ..ArtefactPutOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(a.uri, b.uri);
+        a.uri
+    };
+
+    let reopened = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+    let all = reopened.list(ArtefactFilter::default()).unwrap();
+    assert_eq!(all.len(), 2);
+    assert!(reopened.head(&uri).unwrap().is_some());
+    assert_eq!(
+        reopened.get(&uri).unwrap().unwrap().into_bytes().unwrap(),
+        payload
+    );
+
+    reopened.delete(&uri).unwrap();
+    assert!(reopened.head(&uri).unwrap().is_none());
+    assert!(reopened.list(ArtefactFilter::default()).unwrap().is_empty());
+    let hex = parse_sha256_uri(&uri).unwrap();
+    assert!(!tmp.path().join(format!("{hex}.bin")).exists());
+}
+
+#[test]
+fn fs_store_background_gc_sync_drop() {
+    let tmp = tempdir().unwrap();
+    let store = FilesystemArtefactStore::new_bounded_in(
+        tmp.path(),
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_millis(20)),
+    )
+    .unwrap();
+    let fr = store
+        .put_with_options(
+            ArtefactBody::Inline(b"ephemeral-sync".to_vec()),
+            ArtefactPutOptions {
+                ttl_secs: Some(0),
+                session_id: Some("zbrush-01".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    let hex = fr.sha256_hex().unwrap().to_string();
+    let bin_path = tmp.path().join(format!("{hex}.bin"));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while bin_path.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(
+        !bin_path.exists(),
+        "background GC thread did not collect expired body"
+    );
+    drop(store);
+}
+
+#[tokio::test]
+async fn fs_store_background_gc_async_drop() {
+    let tmp = tempdir().unwrap();
+    let store = std::sync::Arc::new(
+        FilesystemArtefactStore::new_bounded_in(
+            tmp.path(),
+            ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_millis(20)),
+        )
+        .unwrap(),
+    );
+    let fr = store
+        .put_with_options(
+            ArtefactBody::Inline(b"ephemeral-async".to_vec()),
+            ArtefactPutOptions {
+                ttl_secs: Some(0),
+                session_id: Some("houdini-01".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    let hex = fr.sha256_hex().unwrap().to_string();
+    let bin_path = tmp.path().join(format!("{hex}.bin"));
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while bin_path.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        !bin_path.exists(),
+        "background GC tokio task did not collect expired body"
+    );
+    store.shutdown_async().await;
+    drop(store);
+}
+
+#[test]
+fn fs_store_concurrent_multi_dcc_stress() {
+    let tmp = tempdir().unwrap();
+    let store = std::sync::Arc::new(
+        FilesystemArtefactStore::new_bounded_in(
+            tmp.path(),
+            ArtefactStoreLimits {
+                max_entries: Some(256),
+                ..ArtefactStoreLimits::default()
+            }
+            .with_gc_interval(std::time::Duration::from_millis(25)),
+        )
+        .unwrap(),
+    );
+
+    let dccs = ["maya", "photoshop", "houdini", "blender"];
+    let mut handles = Vec::new();
+    for tid in 0..8usize {
+        let store = std::sync::Arc::clone(&store);
+        let dcc = dccs[tid % dccs.len()];
+        handles.push(std::thread::spawn(move || {
+            for iter in 0..40usize {
+                let data = format!("{dcc}-thread-{tid}-iter-{iter}").into_bytes();
+                let fr = store
+                    .put_with_options(
+                        ArtefactBody::Inline(data.clone()),
+                        ArtefactPutOptions {
+                            session_id: Some(format!("{dcc}-{tid}")),
+                            ..ArtefactPutOptions::default()
+                        },
+                    )
+                    .unwrap();
+                let _ = store.head(&fr.uri).unwrap();
+                let _ = store.get(&fr.uri).unwrap();
+                if iter % 5 == 0 {
+                    let _ = store.list(ArtefactFilter {
+                        session_id: Some(format!("{dcc}-{tid}")),
+                        ..ArtefactFilter::default()
+                    });
+                }
+                if iter % 7 == 0 {
+                    store.delete(&fr.uri).unwrap();
+                }
+            }
+        }));
+    }
+
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert!(store.list(ArtefactFilter::default()).unwrap().len() <= 256);
+}
+
+#[test]
+fn fs_store_targeted_get_does_not_mask_peer_writes_from_list() {
+    let tmp = tempdir().unwrap();
+    let reader = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+    let writer = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+
+    // Wait briefly or write multiple entries from peer store after reader initialized.
+    let first = writer
+        .put_with_options(
+            ArtefactBody::Inline(b"peer-first".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("maya-01".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    let second = writer
+        .put_with_options(
+            ArtefactBody::Inline(b"peer-second".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("blender-01".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+
+    // Reading only `first` via cache-miss fallback must not advance `last_dir_mtime`
+    // and hide `second` from a subsequent `list()`.
+    assert!(reader.get(&first.uri).unwrap().is_some());
+    let listed: std::collections::HashSet<String> = reader
+        .list(ArtefactFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|fr| fr.uri)
+        .collect();
+    assert!(listed.contains(&first.uri));
+    assert!(
+        listed.contains(&second.uri),
+        "targeted get masked peer write from subsequent list()"
+    );
+}
+
+#[test]
+fn fs_store_peer_delete_invalidates_stale_index_and_allows_reput() {
+    let tmp = tempdir().unwrap();
+    let store_a = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+    let store_b = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+
+    // Case 1: warm Store B via head() + get(), peer Store A deletes, check head() -> get() -> reput().
+    let payload_x = b"peer-delete-visibility-maya-render".to_vec();
+    let fr_x = store_a
+        .put(ArtefactBody::Inline(payload_x.clone()))
+        .unwrap();
+    assert!(store_b.head(&fr_x.uri).unwrap().is_some());
+    assert_eq!(
+        store_b
+            .get(&fr_x.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_x
+    );
+
+    store_a.delete(&fr_x.uri).unwrap();
+    assert!(
+        store_b.head(&fr_x.uri).unwrap().is_none(),
+        "peer delete must invalidate Store B head() even without sleep"
+    );
+    assert!(
+        store_b.get(&fr_x.uri).unwrap().is_none(),
+        "peer delete must invalidate Store B get()"
+    );
+
+    let reput_x = store_b
+        .put(ArtefactBody::Inline(payload_x.clone()))
+        .unwrap();
+    assert_eq!(reput_x.uri, fr_x.uri);
+    let hex_x = parse_sha256_uri(&reput_x.uri).unwrap();
+    assert!(tmp.path().join(format!("{hex_x}.bin")).exists());
+    assert!(tmp.path().join(format!("{hex_x}.json")).exists());
+    assert_eq!(
+        store_a
+            .get(&reput_x.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_x
+    );
+
+    // Case 2: warm Store B via put_with_options + get(), peer deletes, check get() first -> head() -> reput().
+    let payload_y = b"peer-delete-visibility-photoshop-psd".to_vec();
+    let opts_y = ArtefactPutOptions {
+        session_id: Some("photoshop-01".to_string()),
+        tool_call_id: Some("export-psd".to_string()),
+        ..ArtefactPutOptions::default()
+    };
+    let fr_y = store_a
+        .put_with_options(ArtefactBody::Inline(payload_y.clone()), opts_y.clone())
+        .unwrap();
+    assert!(store_b.get(&fr_y.uri).unwrap().is_some());
+
+    store_a.delete(&fr_y.uri).unwrap();
+    assert!(
+        store_b.get(&fr_y.uri).unwrap().is_none(),
+        "get() after peer delete must return None and evict stale index"
+    );
+    assert!(
+        store_b.head(&fr_y.uri).unwrap().is_none(),
+        "head() after get() eviction must remain None"
+    );
+
+    let reput_y = store_b
+        .put_with_options(ArtefactBody::Inline(payload_y.clone()), opts_y)
+        .unwrap();
+    assert_eq!(reput_y.uri, fr_y.uri);
+    assert!(store_a.head(&reput_y.uri).unwrap().is_some());
+    assert_eq!(
+        store_a
+            .get(&reput_y.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_y
+    );
+}
+
+#[test]
+fn fs_store_peer_refresh_after_ttl_expiry_not_destroyed_by_stale_peer_head() {
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let store_a = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let store_b = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let payload_x = b"peer-ttl-refresh-maya-scene".to_vec();
+    let fr_x = store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload_x.clone()),
+            ArtefactPutOptions {
+                ttl_secs: Some(1),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(store_b.head(&fr_x.uri).unwrap().is_some());
+
+    let payload_y = b"peer-ttl-refresh-houdini-hip".to_vec();
+    let fr_y = store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload_y.clone()),
+            ArtefactPutOptions {
+                ttl_secs: Some(1),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(store_b.get(&fr_y.uri).unwrap().is_some());
+
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+
+    let refreshed_x = store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload_x.clone()),
+            ArtefactPutOptions {
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    let refreshed_y = store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload_y.clone()),
+            ArtefactPutOptions {
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(store_a.head(&refreshed_x.uri).unwrap().is_some());
+    assert!(store_a.head(&refreshed_y.uri).unwrap().is_some());
+
+    // Store B's stale index hits HeadLookup::AllExpired; it must reload from disk
+    // and return the refreshed FileRef/body without deleting Store A's live files.
+    let head_b = store_b
+        .head(&fr_x.uri)
+        .unwrap()
+        .expect("Store B head() must observe peer TTL refresh instead of destroying it");
+    assert_eq!(head_b.expires_at, refreshed_x.expires_at);
+    assert!(
+        store_a.head(&fr_x.uri).unwrap().is_some(),
+        "Store A head() must remain Some after Store B head()"
+    );
+    assert_eq!(
+        store_a
+            .get(&fr_x.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_x
+    );
+
+    let body_b = store_b
+        .get(&fr_y.uri)
+        .unwrap()
+        .expect("Store B get() must observe peer TTL refresh instead of destroying it");
+    assert_eq!(body_b.into_bytes().unwrap(), payload_y);
+    assert!(
+        store_a.head(&fr_y.uri).unwrap().is_some(),
+        "Store A head() must remain Some after Store B get()"
+    );
+    assert_eq!(
+        store_a
+            .get(&fr_y.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_y
+    );
+}
+
+#[test]
+fn fs_store_peer_second_sidecar_body_not_deleted_on_first_sidecar_expiry() {
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let store_a = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let store_b = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let payload = b"shared-body-two-logical-sidecars".to_vec();
+    let fr_short = store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload.clone()),
+            ArtefactPutOptions {
+                session_id: Some("maya-short".to_string()),
+                ttl_secs: Some(1),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    // Warm Store B with only the short-lived logical sidecar.
+    assert!(store_b.head(&fr_short.uri).unwrap().is_some());
+
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+
+    let fr_long = store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload.clone()),
+            ArtefactPutOptions {
+                session_id: Some("blender-long".to_string()),
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(fr_long.uri, fr_short.uri);
+    assert!(store_a.get(&fr_long.uri).unwrap().is_some());
+
+    // Store B's partial index hits HeadLookup::AllExpired for maya-short; it must not
+    // unlink `<hex>.bin` while Store A's live blender-long sidecar exists on disk.
+    let body_b = store_b
+        .get(&fr_short.uri)
+        .unwrap()
+        .expect("Store B get() must preserve shared body for peer's second live sidecar");
+    assert_eq!(body_b.into_bytes().unwrap(), payload);
+    let head_b = store_b
+        .head(&fr_short.uri)
+        .unwrap()
+        .expect("Store B head() must see peer's live second sidecar");
+    assert_eq!(head_b.session_id.as_deref(), Some("blender-long"));
+
+    assert_eq!(
+        store_a
+            .get(&fr_long.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload
+    );
+}
+
+#[test]
+fn fs_store_gc_step_preserves_peer_refreshed_and_second_sidecar_artefacts() {
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let store_a = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let store_b = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let payload_refresh = b"gc-peer-refresh-zbrush-mesh".to_vec();
+    let fr_refresh = store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload_refresh.clone()),
+            ArtefactPutOptions {
+                ttl_secs: Some(1),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+
+    let payload_shared = b"gc-peer-second-sidecar-photoshop".to_vec();
+    let fr_shared = store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload_shared.clone()),
+            ArtefactPutOptions {
+                session_id: Some("ps-short".to_string()),
+                ttl_secs: Some(1),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+
+    // Cache both short-lived entries in Store B before peer refreshes/adds sidecars.
+    assert!(store_b.head(&fr_refresh.uri).unwrap().is_some());
+    assert!(store_b.head(&fr_shared.uri).unwrap().is_some());
+
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+
+    store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload_refresh.clone()),
+            ArtefactPutOptions {
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    store_a
+        .put_with_options(
+            ArtefactBody::Inline(payload_shared.clone()),
+            ArtefactPutOptions {
+                session_id: Some("maya-long".to_string()),
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+
+    // Run Store B's GC step directly after expiry.
+    store_b.run_gc_step_for_test();
+
+    assert_eq!(
+        store_a
+            .get(&fr_refresh.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_refresh
+    );
+    assert_eq!(
+        store_a
+            .get(&fr_shared.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_shared
+    );
+    assert!(store_b.head(&fr_refresh.uri).unwrap().is_some());
+    let shared_head = store_b.head(&fr_shared.uri).unwrap().unwrap();
+    assert_eq!(shared_head.session_id.as_deref(), Some("maya-long"));
+    let listed_uris: std::collections::HashSet<String> = store_b
+        .list(ArtefactFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|fr| fr.uri)
+        .collect();
+    assert!(listed_uris.contains(&fr_refresh.uri));
+    assert!(listed_uris.contains(&fr_shared.uri));
+
+    // Also verify the same-mtime-tick case where `dir_mtime == index.last_dir_mtime`
+    // (sync_from_disk_if_needed is a no-op): cleanup_expired_locked must still inspect
+    // the on-disk sidecar TTL and remaining disk sidecars before unlinking anything.
+    let tmp_same_tick = tempdir().unwrap();
+    let long_gc_2 =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let store_c =
+        FilesystemArtefactStore::new_bounded_in(tmp_same_tick.path(), long_gc_2.clone()).unwrap();
+    let store_d = FilesystemArtefactStore::new_bounded_in(tmp_same_tick.path(), long_gc_2).unwrap();
+
+    let payload_c1 = b"same-tick-refresh-maya".to_vec();
+    let fr_c1 = store_c
+        .put_with_options(
+            ArtefactBody::Inline(payload_c1.clone()),
+            ArtefactPutOptions {
+                ttl_secs: Some(1),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    let payload_c2 = b"same-tick-second-sidecar-nuke".to_vec();
+    let fr_c2 = store_c
+        .put_with_options(
+            ArtefactBody::Inline(payload_c2.clone()),
+            ArtefactPutOptions {
+                session_id: Some("nuke-short".to_string()),
+                ttl_secs: Some(1),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(store_d.head(&fr_c1.uri).unwrap().is_some());
+    assert!(store_d.head(&fr_c2.uri).unwrap().is_some());
+
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+
+    store_c
+        .put_with_options(
+            ArtefactBody::Inline(payload_c1.clone()),
+            ArtefactPutOptions {
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    store_c
+        .put_with_options(
+            ArtefactBody::Inline(payload_c2.clone()),
+            ArtefactPutOptions {
+                session_id: Some("houdini-long".to_string()),
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+
+    store_d.mark_dir_mtime_synced_for_test();
+    store_d.run_gc_step_for_test();
+
+    assert_eq!(
+        store_c
+            .get(&fr_c1.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_c1
+    );
+    assert_eq!(
+        store_c
+            .get(&fr_c2.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        payload_c2
+    );
+    assert!(store_d.head(&fr_c1.uri).unwrap().is_some());
+    assert_eq!(
+        store_d
+            .head(&fr_c2.uri)
+            .unwrap()
+            .unwrap()
+            .session_id
+            .as_deref(),
+        Some("houdini-long")
+    );
+}
+
+#[test]
+fn fs_store_list_ignores_orphaned_sidecar_when_body_missing() {
+    let tmp = tempdir().unwrap();
+    let store_a = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+
+    let fr_x = store_a
+        .put_with_options(
+            ArtefactBody::Inline(b"orphan-body-maya".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("maya-01".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    let fr_y = store_a
+        .put_with_options(
+            ArtefactBody::Inline(b"live-body-blender".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("blender-01".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+
+    let hex_x = parse_sha256_uri(&fr_x.uri).unwrap();
+    std::fs::remove_file(tmp.path().join(format!("{hex_x}.bin"))).unwrap();
+
+    let listed_a: Vec<String> = store_a
+        .list(ArtefactFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|fr| fr.uri)
+        .collect();
+    assert_eq!(listed_a, vec![fr_y.uri.clone()]);
+
+    // Fresh store loading from disk (`load_from_dir`) must also ignore the orphaned sidecar.
+    let store_b = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+    let listed_b: Vec<String> = store_b
+        .list(ArtefactFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|fr| fr.uri)
+        .collect();
+    assert_eq!(listed_b, vec![fr_y.uri]);
+    assert!(store_b.head(&fr_x.uri).unwrap().is_none());
+    assert!(store_b.get(&fr_x.uri).unwrap().is_none());
+}

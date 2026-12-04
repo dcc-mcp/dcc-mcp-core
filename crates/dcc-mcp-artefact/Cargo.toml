@@ -24,10 +24,13 @@ uuid = { workspace = true }
 chrono = { version = "0.4", features = ["serde"] }
 sha2.workspace = true
 hex = "0.4"
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 [features]
 default = []
 python-bindings = ["dep:pyo3"]

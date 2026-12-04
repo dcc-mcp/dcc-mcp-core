@@ -1,0 +1,629 @@
+//! Content-addressed filesystem artefact store with O(1)/O(log N) indexing and background GC.
+
+mod gc;
+mod index;
+
+use std::cmp::Reverse;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+use parking_lot::RwLock;
+use uuid::Uuid;
+
+use crate::{
+    ArtefactBody, ArtefactError, ArtefactFilter, ArtefactPutOptions, ArtefactResult, ArtefactStore,
+    ArtefactStoreLimits, FileRef, apply_filter, atomic_write_bytes, hash_bytes_sha256,
+    hash_file_sha256, make_file_ref, make_uri_sha256, parse_sha256_uri,
+};
+
+use self::gc::GcHandle;
+use self::index::{
+    StoreIndex, body_path, dir_mtime, scan_sidecar_paths_for_hex, sidecar_path_for_key,
+};
+
+pub(crate) struct StoreInner {
+    pub(crate) root: PathBuf,
+    pub(crate) limits: ArtefactStoreLimits,
+    pub(crate) index: RwLock<StoreIndex>,
+}
+
+impl StoreInner {
+    fn write_sidecar(
+        &self,
+        file_ref: &FileRef,
+        hex: &str,
+        key: Option<&str>,
+    ) -> ArtefactResult<()> {
+        let path = sidecar_path_for_key(&self.root, hex, key);
+        let bytes = serde_json::to_vec(file_ref)?;
+        atomic_write_bytes(&path, &bytes, false)?;
+        Ok(())
+    }
+
+    fn write_body_if_missing(&self, hex: &str, source: BodySource<'_>) -> ArtefactResult<()> {
+        let target = body_path(&self.root, hex);
+        if target.exists() {
+            return Ok(());
+        }
+        let tmp = self
+            .root
+            .join(format!(".tmp-{}.part", Uuid::new_v4().simple()));
+        match source {
+            BodySource::Inline(bytes) => {
+                let mut f = fs::File::create(&tmp)?;
+                f.write_all(bytes)?;
+                f.sync_all()?;
+            }
+            BodySource::Path(src) => {
+                fs::copy(src, &tmp)?;
+                let f = fs::File::open(&tmp)?;
+                f.sync_all()?;
+            }
+        }
+        match fs::rename(&tmp, &target) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists || target.exists() => {
+                let _ = fs::remove_file(&tmp);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                Err(err.into())
+            }
+        }
+    }
+
+    pub(crate) fn sync_from_disk_if_needed(&self, index: &mut StoreIndex) -> ArtefactResult<bool> {
+        if dir_mtime(&self.root) != index.last_dir_mtime {
+            index.load_from_dir(&self.root)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn cleanup_expired_locked(
+        &self,
+        index: &mut StoreIndex,
+        now: DateTime<Utc>,
+    ) -> ArtefactResult<()> {
+        let has_expired = index
+            .expiry_heap
+            .peek()
+            .is_some_and(|Reverse(top)| top.expires_at <= now);
+        if !has_expired {
+            return Ok(());
+        }
+        self.sync_from_disk_if_needed(index)?;
+        let was_in_sync = dir_mtime(&self.root) == index.last_dir_mtime;
+        let mut touched_disk = false;
+        while let Some(Reverse(top)) = index.expiry_heap.peek() {
+            if top.expires_at > now {
+                break;
+            }
+            let Some(Reverse(item)) = index.expiry_heap.pop() else {
+                break;
+            };
+            let is_current = index.by_hex.get(&item.hex).is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| e.sidecar_key == item.sidecar_key && e.seq == item.seq)
+            });
+            if !is_current {
+                continue;
+            }
+            let sidecar_path =
+                sidecar_path_for_key(&self.root, &item.hex, item.sidecar_key.as_deref());
+            match fs::read(&sidecar_path) {
+                Ok(bytes) => {
+                    if let Ok(disk_ref) = serde_json::from_slice::<FileRef>(&bytes)
+                        && !disk_ref.is_expired_at(now)
+                    {
+                        if body_path(&self.root, &item.hex).exists() {
+                            index.insert_entry(item.hex, item.sidecar_key, disk_ref);
+                        } else {
+                            index.remove_entry(
+                                &item.hex,
+                                item.sidecar_key.as_deref(),
+                                Some(item.seq),
+                            );
+                        }
+                        continue;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    index.remove_entry(&item.hex, item.sidecar_key.as_deref(), Some(item.seq));
+                    continue;
+                }
+                Err(_) => {
+                    continue;
+                }
+            }
+
+            let (removed, body_unreferenced) =
+                index.remove_entry(&item.hex, item.sidecar_key.as_deref(), Some(item.seq));
+            if removed.is_none() {
+                continue;
+            }
+            let _ = fs::remove_file(&sidecar_path);
+            if body_unreferenced {
+                let remaining_sidecars = scan_sidecar_paths_for_hex(&self.root, &item.hex)?;
+                if remaining_sidecars.is_empty() {
+                    let _ = fs::remove_file(body_path(&self.root, &item.hex));
+                } else {
+                    for (path, key) in remaining_sidecars {
+                        if key == item.sidecar_key {
+                            continue;
+                        }
+                        if let Ok(bytes) = fs::read(&path)
+                            && let Ok(file_ref) = serde_json::from_slice::<FileRef>(&bytes)
+                        {
+                            index.insert_entry(item.hex.clone(), key, file_ref);
+                        }
+                    }
+                }
+            }
+            touched_disk = true;
+        }
+        if touched_disk && was_in_sync {
+            index.last_dir_mtime = dir_mtime(&self.root);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enforce_retention_locked(
+        &self,
+        index: &mut StoreIndex,
+        now: DateTime<Utc>,
+    ) -> ArtefactResult<()> {
+        self.cleanup_expired_locked(index, now)?;
+        let over_limit = self
+            .limits
+            .max_entries
+            .is_some_and(|max_entries| index.total_entries > max_entries)
+            || self
+                .limits
+                .max_total_bytes
+                .is_some_and(|max_total_bytes| index.total_unique_bytes > max_total_bytes);
+        if !over_limit {
+            return Ok(());
+        }
+        self.sync_from_disk_if_needed(index)?;
+        let was_in_sync = dir_mtime(&self.root) == index.last_dir_mtime;
+        let mut touched_disk = false;
+        while self
+            .limits
+            .max_entries
+            .is_some_and(|max_entries| index.total_entries > max_entries)
+            || self
+                .limits
+                .max_total_bytes
+                .is_some_and(|max_total_bytes| index.total_unique_bytes > max_total_bytes)
+        {
+            let Some(Reverse(item)) = index.retention_heap.pop() else {
+                break;
+            };
+            let (removed, body_unreferenced) =
+                index.remove_entry(&item.hex, item.sidecar_key.as_deref(), Some(item.seq));
+            if removed.is_none() {
+                continue;
+            }
+            let _ = fs::remove_file(sidecar_path_for_key(
+                &self.root,
+                &item.hex,
+                item.sidecar_key.as_deref(),
+            ));
+            if body_unreferenced {
+                let remaining_sidecars = scan_sidecar_paths_for_hex(&self.root, &item.hex)?;
+                if remaining_sidecars.is_empty() {
+                    let _ = fs::remove_file(body_path(&self.root, &item.hex));
+                } else {
+                    for (path, key) in remaining_sidecars {
+                        if key == item.sidecar_key {
+                            continue;
+                        }
+                        if let Ok(bytes) = fs::read(&path)
+                            && let Ok(file_ref) = serde_json::from_slice::<FileRef>(&bytes)
+                        {
+                            index.insert_entry(item.hex.clone(), key, file_ref);
+                        }
+                    }
+                }
+            }
+            touched_disk = true;
+        }
+        if touched_disk && was_in_sync {
+            index.last_dir_mtime = dir_mtime(&self.root);
+        }
+        Ok(())
+    }
+
+    fn find_live_head_in_index(
+        &self,
+        index: &StoreIndex,
+        hex: &str,
+        now: DateTime<Utc>,
+    ) -> HeadLookup {
+        let Some(entries) = index.by_hex.get(hex) else {
+            return HeadLookup::Missing;
+        };
+        if let Some(primary) = entries
+            .iter()
+            .find(|e| e.sidecar_key.is_none() && !e.file_ref.is_expired_at(now))
+        {
+            return HeadLookup::Live(Box::new(primary.file_ref.clone()), None);
+        }
+        if let Some(any_live) = entries.iter().find(|e| !e.file_ref.is_expired_at(now)) {
+            return HeadLookup::Live(
+                Box::new(any_live.file_ref.clone()),
+                any_live.sidecar_key.clone(),
+            );
+        }
+        HeadLookup::AllExpired
+    }
+}
+
+enum BodySource<'a> {
+    Inline(&'a [u8]),
+    Path(&'a Path),
+}
+
+enum HeadLookup {
+    Live(Box<FileRef>, Option<String>),
+    AllExpired,
+    Missing,
+}
+
+/// Persistent content-addressed store on local disk.
+///
+/// Layout (inside the configured root):
+///
+/// ```text
+/// <root>/
+///   <hex>.bin    # raw body
+///   <hex>.json   # primary FileRef sidecar
+///   <hex>.<key>.json # additional logical FileRef sidecars for same bytes
+/// ```
+///
+/// Duplicate content (same SHA-256) reuses the existing body file. Logical
+/// metadata such as session/tool/correlation ids is stored as separate sidecars
+/// so filters can still find every producer that emitted identical bytes.
+pub struct FilesystemArtefactStore {
+    inner: Arc<StoreInner>,
+    gc: GcHandle,
+}
+
+impl FilesystemArtefactStore {
+    /// Create or open a store rooted at `path`. The directory is created
+    /// recursively if it does not exist.
+    pub fn new_in(path: impl Into<PathBuf>) -> io::Result<Self> {
+        Self::new_bounded_in(path, ArtefactStoreLimits::default())
+    }
+
+    /// Create or open a store with retention/size bounds.
+    pub fn new_bounded_in(
+        path: impl Into<PathBuf>,
+        limits: ArtefactStoreLimits,
+    ) -> io::Result<Self> {
+        let root = path.into();
+        fs::create_dir_all(&root)?;
+        let mut initial_index = StoreIndex::default();
+        initial_index.load_from_dir(&root).map_err(|e| match e {
+            ArtefactError::Io(io_err) => io_err,
+            other => io::Error::other(other.to_string()),
+        })?;
+        let gc_interval = limits.gc_interval;
+        let inner = Arc::new(StoreInner {
+            root,
+            limits,
+            index: RwLock::new(initial_index),
+        });
+        let gc = GcHandle::spawn(&inner, gc_interval);
+        Ok(Self { inner, gc })
+    }
+
+    /// Root directory this store persists to.
+    pub fn root(&self) -> &Path {
+        &self.inner.root
+    }
+
+    /// Explicitly stop the background garbage collector (sync).
+    pub fn shutdown(&self) {
+        self.gc.shutdown();
+    }
+
+    /// Explicitly stop the background garbage collector and await completion.
+    pub async fn shutdown_async(&self) {
+        self.gc.shutdown_async().await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_gc_step_for_test(&self) {
+        gc::gc_step(&self.inner);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_dir_mtime_synced_for_test(&self) {
+        let mut index = self.inner.index.write();
+        index.last_dir_mtime = dir_mtime(&self.inner.root);
+    }
+
+    fn put_inner(
+        &self,
+        body: ArtefactBody,
+        options: ArtefactPutOptions,
+    ) -> ArtefactResult<FileRef> {
+        let (hex, size, inline_bytes, source_path) = match body {
+            ArtefactBody::Inline(bytes) => {
+                let len = bytes.len() as u64;
+                if let Some(max_body) = self.inner.limits.max_body_bytes
+                    && len > max_body
+                {
+                    return Err(ArtefactError::LimitExceeded(format!(
+                        "{len} bytes exceeds max_body_bytes={max_body}"
+                    )));
+                }
+                let hex = hash_bytes_sha256(&bytes);
+                (hex, len, Some(bytes), None)
+            }
+            ArtefactBody::Path(path) => {
+                let len = fs::metadata(&path)?.len();
+                if let Some(max_body) = self.inner.limits.max_body_bytes
+                    && len > max_body
+                {
+                    return Err(ArtefactError::LimitExceeded(format!(
+                        "{len} bytes exceeds max_body_bytes={max_body}"
+                    )));
+                }
+                let hex = hash_file_sha256(&path)?;
+                (hex, len, None, Some(path))
+            }
+        };
+
+        let uri = make_uri_sha256(&hex);
+        let sidecar_key = options.logical_sidecar_key();
+        let now = Utc::now();
+
+        let mut index = self.inner.index.write();
+        self.inner.cleanup_expired_locked(&mut index, now)?;
+        let was_in_sync = dir_mtime(&self.inner.root) == index.last_dir_mtime;
+
+        let body_exists = body_path(&self.inner.root, &hex).exists();
+        if index.by_hex.contains_key(&hex) && !body_exists {
+            // A peer store deleted `<hex>.bin`; evict all stale cached sidecars for `hex`.
+            index.remove_all_for_hex(&hex);
+        } else if let Some(entries) = index.by_hex.get(&hex)
+            && let Some(existing) = entries
+                .iter()
+                .find(|e| e.sidecar_key == sidecar_key)
+                .map(|e| e.file_ref.clone())
+        {
+            let sidecar_exists =
+                sidecar_path_for_key(&self.inner.root, &hex, sidecar_key.as_deref()).exists();
+            if body_exists && sidecar_exists {
+                return Ok(existing);
+            }
+            index.remove_entry(&hex, sidecar_key.as_deref(), None);
+        }
+
+        if let Some(ref bytes) = inline_bytes {
+            self.inner
+                .write_body_if_missing(&hex, BodySource::Inline(bytes))?;
+        } else if let Some(ref path) = source_path {
+            self.inner
+                .write_body_if_missing(&hex, BodySource::Path(path))?;
+        }
+
+        let file_ref = make_file_ref(
+            uri,
+            &hex,
+            size,
+            &options,
+            self.inner.limits.default_ttl_secs,
+        );
+        self.inner
+            .write_sidecar(&file_ref, &hex, sidecar_key.as_deref())?;
+        index.insert_entry(hex, sidecar_key, file_ref.clone());
+        if was_in_sync {
+            index.last_dir_mtime = dir_mtime(&self.inner.root);
+        }
+        self.inner.enforce_retention_locked(&mut index, now)?;
+        Ok(file_ref)
+    }
+    fn is_live_on_disk(&self, hex: &str, key: Option<&str>) -> bool {
+        body_path(&self.inner.root, hex).exists()
+            && sidecar_path_for_key(&self.inner.root, hex, key).exists()
+    }
+
+    fn reload_hex_and_lookup_live(
+        &self,
+        hex: &str,
+        now: DateTime<Utc>,
+    ) -> ArtefactResult<Option<FileRef>> {
+        let mut index = self.inner.index.write();
+        index.remove_all_for_hex(hex);
+        if !body_path(&self.inner.root, hex).exists() {
+            return Ok(None);
+        }
+        index.load_hex_from_dir(&self.inner.root, hex)?;
+        self.inner.cleanup_expired_locked(&mut index, now)?;
+        match self.inner.find_live_head_in_index(&index, hex, now) {
+            HeadLookup::Live(fr, key) if self.is_live_on_disk(hex, key.as_deref()) => Ok(Some(*fr)),
+            _ => Ok(None),
+        }
+    }
+}
+
+impl ArtefactStore for FilesystemArtefactStore {
+    fn put(&self, body: ArtefactBody) -> ArtefactResult<FileRef> {
+        self.put_inner(body, ArtefactPutOptions::default())
+    }
+
+    fn put_with_options(
+        &self,
+        body: ArtefactBody,
+        options: ArtefactPutOptions,
+    ) -> ArtefactResult<FileRef> {
+        self.put_inner(body, options)
+    }
+
+    fn get(&self, uri: &str) -> ArtefactResult<Option<ArtefactBody>> {
+        let Some(hex) = parse_sha256_uri(uri) else {
+            return Err(ArtefactError::InvalidUri(uri.to_string()));
+        };
+        let now = Utc::now();
+
+        let lookup = {
+            let index = self.inner.index.read();
+            self.inner.find_live_head_in_index(&index, hex, now)
+        };
+
+        let is_present = match lookup {
+            HeadLookup::Live(_, key) => {
+                if self.is_live_on_disk(hex, key.as_deref()) {
+                    true
+                } else {
+                    self.reload_hex_and_lookup_live(hex, now)?.is_some()
+                }
+            }
+            HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now)?.is_some(),
+            HeadLookup::Missing => {
+                if body_path(&self.inner.root, hex).exists() {
+                    self.reload_hex_and_lookup_live(hex, now)?.is_some()
+                } else {
+                    false
+                }
+            }
+        };
+
+        if !is_present {
+            return Ok(None);
+        }
+
+        let path = body_path(&self.inner.root, hex);
+        match fs::read(&path) {
+            Ok(bytes) => Ok(Some(ArtefactBody::Inline(bytes))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut index = self.inner.index.write();
+                if !path.exists() {
+                    index.remove_all_for_hex(hex);
+                }
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn head(&self, uri: &str) -> ArtefactResult<Option<FileRef>> {
+        let Some(hex) = parse_sha256_uri(uri) else {
+            return Err(ArtefactError::InvalidUri(uri.to_string()));
+        };
+        let now = Utc::now();
+
+        let lookup = {
+            let index = self.inner.index.read();
+            self.inner.find_live_head_in_index(&index, hex, now)
+        };
+
+        match lookup {
+            HeadLookup::Live(fr, key) => {
+                if self.is_live_on_disk(hex, key.as_deref()) {
+                    Ok(Some(*fr))
+                } else {
+                    self.reload_hex_and_lookup_live(hex, now)
+                }
+            }
+            HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now),
+            HeadLookup::Missing => {
+                if !body_path(&self.inner.root, hex).exists() {
+                    return Ok(None);
+                }
+                self.reload_hex_and_lookup_live(hex, now)
+            }
+        }
+    }
+
+    fn delete(&self, uri: &str) -> ArtefactResult<()> {
+        let Some(hex) = parse_sha256_uri(uri) else {
+            return Err(ArtefactError::InvalidUri(uri.to_string()));
+        };
+        let mut index = self.inner.index.write();
+        let was_in_sync = dir_mtime(&self.inner.root) == index.last_dir_mtime;
+        let keys = index.remove_all_for_hex(hex);
+        let body = body_path(&self.inner.root, hex);
+        let _ = fs::remove_file(&body);
+        if keys.is_empty() {
+            for (path, _) in scan_sidecar_paths_for_hex(&self.inner.root, hex)? {
+                let _ = fs::remove_file(path);
+            }
+        } else {
+            for key in keys {
+                let _ =
+                    fs::remove_file(sidecar_path_for_key(&self.inner.root, hex, key.as_deref()));
+            }
+        }
+        if was_in_sync {
+            index.last_dir_mtime = dir_mtime(&self.inner.root);
+        }
+        Ok(())
+    }
+
+    fn list(&self, filter: ArtefactFilter) -> ArtefactResult<Vec<FileRef>> {
+        let now = Utc::now();
+        let (mtime_changed, has_expired) = {
+            let index = self.inner.index.read();
+            let current_mtime = dir_mtime(&self.inner.root);
+            let mtime_changed = current_mtime != index.last_dir_mtime;
+            let has_expired = index
+                .expiry_heap
+                .peek()
+                .is_some_and(|Reverse(top)| top.expires_at <= now);
+            (mtime_changed, has_expired)
+        };
+
+        if mtime_changed || has_expired {
+            let mut index = self.inner.index.write();
+            if dir_mtime(&self.inner.root) != index.last_dir_mtime {
+                index.load_from_dir(&self.inner.root)?;
+            }
+            self.inner.cleanup_expired_locked(&mut index, now)?;
+        }
+
+        let mut missing_hexes = Vec::new();
+        let mut results = Vec::new();
+        {
+            let index = self.inner.index.read();
+            for (hex, entries) in &index.by_hex {
+                let mut body_checked = None;
+                for entry in entries {
+                    let fr = &entry.file_ref;
+                    if fr.is_expired_at(now) || !apply_filter(fr, &filter) {
+                        continue;
+                    }
+                    let body_ok = *body_checked
+                        .get_or_insert_with(|| body_path(&self.inner.root, hex).exists());
+                    if !body_ok {
+                        missing_hexes.push(hex.clone());
+                        break;
+                    }
+                    if sidecar_path_for_key(&self.inner.root, hex, entry.sidecar_key.as_deref())
+                        .exists()
+                    {
+                        results.push(fr.clone());
+                    }
+                }
+            }
+        }
+        if !missing_hexes.is_empty() {
+            let mut index = self.inner.index.write();
+            for hex in missing_hexes {
+                if !body_path(&self.inner.root, &hex).exists() {
+                    index.remove_all_for_hex(&hex);
+                }
+            }
+        }
+        Ok(results)
+    }
+}

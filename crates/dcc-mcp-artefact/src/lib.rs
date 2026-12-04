@@ -42,15 +42,18 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod fs_store;
+mod mem_store;
 #[cfg(feature = "python-bindings")]
 pub mod python;
 pub mod script_materialization;
 
+pub use fs_store::FilesystemArtefactStore;
+pub use mem_store::InMemoryArtefactStore;
 pub use script_materialization::{
     MaterializedScript, SCRIPT_MATERIALIZATION_ROOT_ENV, ScriptMaterializationError,
     ScriptMaterializationRequest, ScriptMaterializationResult, ScriptMaterializationStore,
@@ -269,7 +272,7 @@ impl ArtefactPutOptions {
         file_ref.expires_at = ttl_secs.and_then(expires_at_from_ttl);
     }
 
-    fn has_logical_metadata(&self) -> bool {
+    pub(crate) fn has_logical_metadata(&self) -> bool {
         self.mime.is_some()
             || self.display_name.is_some()
             || self.producer_job_id.is_some()
@@ -280,7 +283,7 @@ impl ArtefactPutOptions {
             || !self.metadata.is_null()
     }
 
-    fn logical_sidecar_key(&self) -> Option<String> {
+    pub(crate) fn logical_sidecar_key(&self) -> Option<String> {
         if !self.has_logical_metadata() {
             return None;
         }
@@ -306,6 +309,18 @@ pub struct ArtefactStoreLimits {
     pub max_entries: Option<usize>,
     pub max_total_bytes: Option<u64>,
     pub default_ttl_secs: Option<u64>,
+    /// Optional interval for background garbage collection on
+    /// [`FilesystemArtefactStore`]. Defaults to 5 seconds when `None`.
+    pub gc_interval: Option<std::time::Duration>,
+}
+
+impl ArtefactStoreLimits {
+    /// Set the background garbage collection interval.
+    #[must_use]
+    pub fn with_gc_interval(mut self, interval: std::time::Duration) -> Self {
+        self.gc_interval = Some(interval);
+        self
+    }
 }
 
 /// Errors returned by [`ArtefactStore`] methods.
@@ -509,7 +524,7 @@ fn canonicalize_existing_or_missing(
     Ok(resolved)
 }
 
-fn apply_filter(fr: &FileRef, filter: &ArtefactFilter) -> bool {
+pub(crate) fn apply_filter(fr: &FileRef, filter: &ArtefactFilter) -> bool {
     if let Some(job) = filter.producer_job_id
         && fr.producer_job_id != Some(job)
     {
@@ -543,7 +558,7 @@ fn apply_filter(fr: &FileRef, filter: &ArtefactFilter) -> bool {
     true
 }
 
-fn total_unique_body_bytes(refs: &[FileRef]) -> u64 {
+pub(crate) fn total_unique_body_bytes(refs: &[FileRef]) -> u64 {
     let mut seen: HashMap<&str, u64> = HashMap::new();
     for fr in refs {
         seen.entry(fr.uri.as_str())
@@ -552,7 +567,7 @@ fn total_unique_body_bytes(refs: &[FileRef]) -> u64 {
     seen.values().copied().sum()
 }
 
-fn make_file_ref(
+pub(crate) fn make_file_ref(
     uri: String,
     hex: &str,
     size: u64,
@@ -580,521 +595,6 @@ fn make_file_ref(
 fn expires_at_from_ttl(ttl_secs: u64) -> Option<DateTime<Utc>> {
     let ttl = i64::try_from(ttl_secs).ok()?;
     Utc::now().checked_add_signed(Duration::seconds(ttl))
-}
-
-// ── Filesystem backend ────────────────────────────────────────────────────
-
-/// Persistent content-addressed store on local disk.
-///
-/// Layout (inside the configured root):
-///
-/// ```text
-/// <root>/
-///   <hex>.bin    # raw body
-///   <hex>.json   # primary FileRef sidecar
-///   <hex>.<key>.json # additional logical FileRef sidecars for same bytes
-/// ```
-///
-/// Duplicate content (same SHA-256) reuses the existing body file. Logical
-/// metadata such as session/tool/correlation ids is stored as separate sidecars
-/// so filters can still find every producer that emitted identical bytes.
-pub struct FilesystemArtefactStore {
-    root: PathBuf,
-    limits: ArtefactStoreLimits,
-}
-
-impl FilesystemArtefactStore {
-    /// Create or open a store rooted at `path`. The directory is created
-    /// recursively if it does not exist.
-    pub fn new_in(path: impl Into<PathBuf>) -> io::Result<Self> {
-        let root = path.into();
-        fs::create_dir_all(&root)?;
-        Ok(Self {
-            root,
-            limits: ArtefactStoreLimits::default(),
-        })
-    }
-
-    /// Create or open a store with retention/size bounds.
-    pub fn new_bounded_in(
-        path: impl Into<PathBuf>,
-        limits: ArtefactStoreLimits,
-    ) -> io::Result<Self> {
-        let root = path.into();
-        fs::create_dir_all(&root)?;
-        Ok(Self { root, limits })
-    }
-
-    /// Root directory this store persists to.
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    fn body_path(&self, hex: &str) -> PathBuf {
-        self.root.join(format!("{hex}.bin"))
-    }
-
-    fn sidecar_path(&self, hex: &str) -> PathBuf {
-        self.root.join(format!("{hex}.json"))
-    }
-
-    fn sidecar_path_for_key(&self, hex: &str, key: Option<&str>) -> PathBuf {
-        match key {
-            Some(key) => self.root.join(format!("{hex}.{key}.json")),
-            None => self.sidecar_path(hex),
-        }
-    }
-
-    fn sidecar_paths_for_hex(&self, hex: &str) -> ArtefactResult<Vec<PathBuf>> {
-        let mut out = Vec::new();
-        let entries = match fs::read_dir(&self.root) {
-            Ok(e) => e,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
-        };
-        let primary = format!("{hex}.json");
-        let logical_prefix = format!("{hex}.");
-        for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if name == primary || name.starts_with(&logical_prefix) {
-                out.push(path);
-            }
-        }
-        out.sort();
-        Ok(out)
-    }
-
-    fn write_sidecar(
-        &self,
-        file_ref: &FileRef,
-        hex: &str,
-        key: Option<&str>,
-    ) -> ArtefactResult<()> {
-        let path = self.sidecar_path_for_key(hex, key);
-        let tmp = path.with_extension("json.tmp");
-        {
-            let mut f = fs::File::create(&tmp)?;
-            let bytes = serde_json::to_vec(file_ref)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-        }
-        fs::rename(tmp, path)?;
-        Ok(())
-    }
-
-    fn read_sidecar_for_key(
-        &self,
-        hex: &str,
-        key: Option<&str>,
-    ) -> ArtefactResult<Option<FileRef>> {
-        let path = self.sidecar_path_for_key(hex, key);
-        match fs::read(&path) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    fn read_sidecar(&self, hex: &str) -> ArtefactResult<Option<FileRef>> {
-        if let Some(primary) = self.read_sidecar_for_key(hex, None)? {
-            return Ok(Some(primary));
-        }
-        for path in self.sidecar_paths_for_hex(hex)? {
-            let bytes = match fs::read(&path) {
-                Ok(b) => b,
-                Err(_) => continue,
-            };
-            if let Ok(fr) = serde_json::from_slice::<FileRef>(&bytes) {
-                return Ok(Some(fr));
-            }
-        }
-        Ok(None)
-    }
-
-    fn read_all_sidecars(&self) -> ArtefactResult<Vec<FileRef>> {
-        let mut out = Vec::new();
-        let entries = match fs::read_dir(&self.root) {
-            Ok(e) => e,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-            Err(e) => return Err(e.into()),
-        };
-        for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let bytes = match fs::read(&path) {
-                Ok(b) => b,
-                Err(_) => continue,
-            };
-            if let Ok(fr) = serde_json::from_slice::<FileRef>(&bytes) {
-                out.push(fr);
-            }
-        }
-        Ok(out)
-    }
-
-    fn cleanup_expired(&self) -> ArtefactResult<()> {
-        let now = Utc::now();
-        let entries = match fs::read_dir(&self.root) {
-            Ok(e) => e,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.into()),
-        };
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let bytes = match fs::read(&path) {
-                Ok(b) => b,
-                Err(_) => continue,
-            };
-            let Ok(fr) = serde_json::from_slice::<FileRef>(&bytes) else {
-                continue;
-            };
-            if fr.is_expired_at(now) {
-                let _ = fs::remove_file(&path);
-                if let Some(hex) = fr.sha256_hex()
-                    && self.sidecar_paths_for_hex(hex)?.is_empty()
-                {
-                    let _ = fs::remove_file(self.body_path(hex));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn enforce_retention_limits(&self) -> ArtefactResult<()> {
-        self.cleanup_expired()?;
-        let mut refs = self.read_all_sidecars()?;
-        refs.sort_by_key(|fr| fr.created_at);
-        let mut total_bytes = total_unique_body_bytes(&refs);
-        while self
-            .limits
-            .max_entries
-            .is_some_and(|max_entries| refs.len() > max_entries)
-            || self
-                .limits
-                .max_total_bytes
-                .is_some_and(|max_total_bytes| total_bytes > max_total_bytes)
-        {
-            let Some(fr) = refs.first().cloned() else {
-                break;
-            };
-            if let Some(hex) = fr.sha256_hex() {
-                for path in self.sidecar_paths_for_hex(hex)? {
-                    let bytes = match fs::read(&path) {
-                        Ok(b) => b,
-                        Err(_) => continue,
-                    };
-                    if let Ok(candidate) = serde_json::from_slice::<FileRef>(&bytes)
-                        && candidate == fr
-                    {
-                        let _ = fs::remove_file(path);
-                        break;
-                    }
-                }
-                if self.sidecar_paths_for_hex(hex)?.is_empty() {
-                    let _ = fs::remove_file(self.body_path(hex));
-                }
-            }
-            refs.remove(0);
-            total_bytes = total_unique_body_bytes(&refs);
-        }
-        Ok(())
-    }
-
-    fn put_inner(
-        &self,
-        body: ArtefactBody,
-        options: ArtefactPutOptions,
-    ) -> ArtefactResult<FileRef> {
-        self.cleanup_expired()?;
-        let (bytes, size) = match body {
-            ArtefactBody::Inline(b) => {
-                let len = b.len() as u64;
-                (b, len)
-            }
-            ArtefactBody::Path(p) => {
-                let b = fs::read(&p)?;
-                let len = b.len() as u64;
-                (b, len)
-            }
-        };
-        if self
-            .limits
-            .max_body_bytes
-            .is_some_and(|max_body_bytes| size > max_body_bytes)
-        {
-            return Err(ArtefactError::LimitExceeded(format!(
-                "{size} bytes exceeds max_body_bytes={}",
-                self.limits.max_body_bytes.unwrap_or_default()
-            )));
-        }
-        let hex = hash_bytes_sha256(&bytes);
-        let uri = make_uri_sha256(&hex);
-        let sidecar_key = options.logical_sidecar_key();
-
-        if let Some(existing) = self.read_sidecar_for_key(&hex, sidecar_key.as_deref())? {
-            if existing.is_expired_at(Utc::now()) {
-                let _ = fs::remove_file(self.sidecar_path_for_key(&hex, sidecar_key.as_deref()));
-            } else {
-                return Ok(existing);
-            }
-        }
-
-        let body_path = self.body_path(&hex);
-        if !body_path.exists() {
-            let tmp = body_path.with_extension("bin.tmp");
-            {
-                let mut f = fs::File::create(&tmp)?;
-                f.write_all(&bytes)?;
-                f.sync_all()?;
-            }
-            fs::rename(&tmp, &body_path)?;
-        }
-
-        let file_ref = make_file_ref(uri, &hex, size, &options, self.limits.default_ttl_secs);
-        self.write_sidecar(&file_ref, &hex, sidecar_key.as_deref())?;
-        self.enforce_retention_limits()?;
-        Ok(file_ref)
-    }
-}
-
-impl ArtefactStore for FilesystemArtefactStore {
-    fn put(&self, body: ArtefactBody) -> ArtefactResult<FileRef> {
-        self.put_inner(body, ArtefactPutOptions::default())
-    }
-
-    fn put_with_options(
-        &self,
-        body: ArtefactBody,
-        options: ArtefactPutOptions,
-    ) -> ArtefactResult<FileRef> {
-        self.put_inner(body, options)
-    }
-
-    fn get(&self, uri: &str) -> ArtefactResult<Option<ArtefactBody>> {
-        let Some(hex) = parse_sha256_uri(uri) else {
-            return Err(ArtefactError::InvalidUri(uri.to_string()));
-        };
-        self.cleanup_expired()?;
-        if self.sidecar_paths_for_hex(hex)?.is_empty() {
-            return Ok(None);
-        }
-        let path = self.body_path(hex);
-        match fs::read(&path) {
-            Ok(bytes) => Ok(Some(ArtefactBody::Inline(bytes))),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    fn head(&self, uri: &str) -> ArtefactResult<Option<FileRef>> {
-        let Some(hex) = parse_sha256_uri(uri) else {
-            return Err(ArtefactError::InvalidUri(uri.to_string()));
-        };
-        let head = self.read_sidecar(hex)?;
-        if let Some(fr) = head
-            && fr.is_expired_at(Utc::now())
-        {
-            self.delete(uri)?;
-            return Ok(None);
-        }
-        self.read_sidecar(hex)
-    }
-
-    fn delete(&self, uri: &str) -> ArtefactResult<()> {
-        let Some(hex) = parse_sha256_uri(uri) else {
-            return Err(ArtefactError::InvalidUri(uri.to_string()));
-        };
-        let _ = fs::remove_file(self.body_path(hex));
-        for path in self.sidecar_paths_for_hex(hex)? {
-            let _ = fs::remove_file(path);
-        }
-        Ok(())
-    }
-
-    fn list(&self, filter: ArtefactFilter) -> ArtefactResult<Vec<FileRef>> {
-        self.cleanup_expired()?;
-        Ok(self
-            .read_all_sidecars()?
-            .into_iter()
-            .filter(|fr| apply_filter(fr, &filter))
-            .collect())
-    }
-}
-
-// ── In-memory backend ─────────────────────────────────────────────────────
-
-/// Non-persistent store keyed in memory. Useful for tests and for transient
-/// CI runs where the FS backend would be overkill.
-type InMemoryArtefactEntry = (Vec<FileRef>, Vec<u8>);
-type InMemoryArtefactMap = HashMap<String, InMemoryArtefactEntry>;
-
-#[derive(Default)]
-pub struct InMemoryArtefactStore {
-    inner: RwLock<InMemoryArtefactMap>,
-    limits: ArtefactStoreLimits,
-}
-
-impl InMemoryArtefactStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_limits(limits: ArtefactStoreLimits) -> Self {
-        Self {
-            inner: RwLock::new(HashMap::new()),
-            limits,
-        }
-    }
-
-    fn cleanup_expired_locked(&self, map: &mut InMemoryArtefactMap) {
-        let now = Utc::now();
-        map.retain(|_, (refs, _)| {
-            refs.retain(|fr| !fr.is_expired_at(now));
-            !refs.is_empty()
-        });
-    }
-
-    fn enforce_retention_locked(&self, map: &mut InMemoryArtefactMap) {
-        self.cleanup_expired_locked(map);
-        let mut refs: Vec<FileRef> = map
-            .values()
-            .flat_map(|(refs, _)| refs.iter().cloned())
-            .collect();
-        refs.sort_by_key(|fr| fr.created_at);
-        let mut total_bytes = total_unique_body_bytes(&refs);
-        while self
-            .limits
-            .max_entries
-            .is_some_and(|max_entries| refs.len() > max_entries)
-            || self
-                .limits
-                .max_total_bytes
-                .is_some_and(|max_total_bytes| total_bytes > max_total_bytes)
-        {
-            let Some(fr) = refs.first().cloned() else {
-                break;
-            };
-            let mut remove_body = false;
-            if let Some((entry_refs, _)) = map.get_mut(&fr.uri) {
-                if let Some(pos) = entry_refs.iter().position(|candidate| *candidate == fr) {
-                    entry_refs.remove(pos);
-                }
-                if entry_refs.is_empty() {
-                    remove_body = true;
-                }
-            }
-            if remove_body {
-                map.remove(&fr.uri);
-            }
-            refs.remove(0);
-            total_bytes = total_unique_body_bytes(&refs);
-        }
-    }
-}
-
-impl ArtefactStore for InMemoryArtefactStore {
-    fn put(&self, body: ArtefactBody) -> ArtefactResult<FileRef> {
-        self.put_with_options(body, ArtefactPutOptions::default())
-    }
-
-    fn put_with_options(
-        &self,
-        body: ArtefactBody,
-        options: ArtefactPutOptions,
-    ) -> ArtefactResult<FileRef> {
-        let bytes = body.into_bytes()?;
-        let size = bytes.len() as u64;
-        if self
-            .limits
-            .max_body_bytes
-            .is_some_and(|max_body_bytes| size > max_body_bytes)
-        {
-            return Err(ArtefactError::LimitExceeded(format!(
-                "{size} bytes exceeds max_body_bytes={}",
-                self.limits.max_body_bytes.unwrap_or_default()
-            )));
-        }
-        let hex = hash_bytes_sha256(&bytes);
-        let uri = make_uri_sha256(&hex);
-        {
-            let mut map = self.inner.write();
-            self.cleanup_expired_locked(&mut map);
-            if let Some((refs, _)) = map.get(&uri)
-                && !options.has_logical_metadata()
-                && let Some(existing) = refs
-                    .iter()
-                    .find(|fr| {
-                        fr.mime.is_none()
-                            && fr.display_name.is_none()
-                            && fr.producer_job_id.is_none()
-                            && fr.tool_call_id.is_none()
-                            && fr.session_id.is_none()
-                            && fr.correlation_id.is_none()
-                            && fr.expires_at.is_none()
-                            && fr.metadata.is_null()
-                    })
-                    .or_else(|| refs.first())
-            {
-                return Ok(existing.clone());
-            }
-        }
-        let fr = make_file_ref(
-            uri.clone(),
-            &hex,
-            size,
-            &options,
-            self.limits.default_ttl_secs,
-        );
-        let mut map = self.inner.write();
-        map.entry(uri)
-            .and_modify(|(refs, _)| refs.push(fr.clone()))
-            .or_insert_with(|| (vec![fr.clone()], bytes));
-        self.enforce_retention_locked(&mut map);
-        Ok(fr)
-    }
-
-    fn get(&self, uri: &str) -> ArtefactResult<Option<ArtefactBody>> {
-        let mut map = self.inner.write();
-        self.cleanup_expired_locked(&mut map);
-        Ok(map
-            .get(uri)
-            .map(|(_, bytes)| ArtefactBody::Inline(bytes.clone())))
-    }
-
-    fn head(&self, uri: &str) -> ArtefactResult<Option<FileRef>> {
-        let mut map = self.inner.write();
-        self.cleanup_expired_locked(&mut map);
-        Ok(map.get(uri).and_then(|(refs, _)| refs.first().cloned()))
-    }
-
-    fn delete(&self, uri: &str) -> ArtefactResult<()> {
-        self.inner.write().remove(uri);
-        Ok(())
-    }
-
-    fn list(&self, filter: ArtefactFilter) -> ArtefactResult<Vec<FileRef>> {
-        let mut map = self.inner.write();
-        self.cleanup_expired_locked(&mut map);
-        Ok(map
-            .values()
-            .flat_map(|(refs, _)| refs.iter())
-            .filter(|fr| apply_filter(fr, &filter))
-            .cloned()
-            .collect())
-    }
 }
 
 // ── Convenience helpers ───────────────────────────────────────────────────
