@@ -262,10 +262,10 @@ impl PyToolPipeline {
         match result {
             Ok(dispatch_result) => {
                 // Inject _meta into params AFTER validation (safe for additionalProperties: false).
-                if let Some(m) = meta {
-                    if let Value::Object(ref mut map) = params {
-                        map.insert("_meta".to_string(), m);
-                    }
+                if let Some(m) = meta
+                    && let Value::Object(ref mut map) = params
+                {
+                    map.insert("_meta".to_string(), m);
                 }
                 // Call the real Python handler
                 let handler = self.handler_map.get(action_name).ok_or_else(|| {

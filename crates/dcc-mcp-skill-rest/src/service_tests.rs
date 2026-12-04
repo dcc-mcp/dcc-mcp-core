@@ -1,5 +1,6 @@
 use super::*;
 use crate::testing::{InMemorySkillCatalog as FakeCatalog, RecordingToolInvoker as FakeInvoker};
+use dcc_mcp_actions::dispatcher::DispatchError;
 use std::sync::Mutex;
 
 fn sphere_action(loaded: bool) -> CatalogAction {
@@ -26,6 +27,7 @@ fn sphere_action(loaded: bool) -> CatalogAction {
         runtime: None,
         next_tools: Default::default(),
         call_examples: None,
+        precomputed: Default::default(),
     }
 }
 
@@ -348,6 +350,7 @@ fn search_matches_aliases_and_schema_tokens_without_schema_expansion() {
         runtime: None,
         next_tools: Default::default(),
         call_examples: None,
+        precomputed: Default::default(),
     };
 
     let (svc, _) = build_service(vec![maya, photoshop]);

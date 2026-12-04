@@ -49,11 +49,17 @@ const ANY_DCC: &str = "any";
 )]
 #[derive(Debug, Clone)]
 pub struct ToolRegistry {
-    /// Main registry: action_name → ToolMeta
-    actions: Arc<DashMap<String, ToolMeta>>,
-    /// DCC-specific registry: dcc_name → { action_name → ToolMeta }
-    dcc_actions: Arc<DashMap<String, DashMap<String, ToolMeta>>>,
-    /// Monotonic generation counter bumped on every mutation (`R1-P1-13`).
+    /// Main registry: action_name → Arc<ToolMeta>
+    actions: Arc<DashMap<String, Arc<ToolMeta>>>,
+    /// DCC-specific registry: dcc_name → { action_name → Arc<ToolMeta> }
+    dcc_actions: Arc<DashMap<String, DashMap<String, Arc<ToolMeta>>>>,
+    /// Skill-specific registry: skill_name → { action_name → Arc<ToolMeta> }
+    skill_actions: Arc<DashMap<String, DashMap<String, Arc<ToolMeta>>>>,
+    /// Serializes multi-map mutations so the global, DCC and skill indexes
+    /// stay consistent when a single action name is touched concurrently.
+    /// Reads remain lock-free; only writes take this guard.
+    mutation: Arc<parking_lot::Mutex<()>>,
+    /// Monotonic mutation counter for lock-free cache/index invalidation.
     generation: Arc<AtomicU64>,
 }
 
@@ -69,18 +75,26 @@ impl ToolRegistry {
         Self {
             actions: Arc::new(DashMap::new()),
             dcc_actions: Arc::new(DashMap::new()),
+            skill_actions: Arc::new(DashMap::new()),
+            mutation: Arc::new(parking_lot::Mutex::new(())),
             generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Monotonic mutation generation counter for cache invalidation.
+    /// Current monotonic mutation generation counter.
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
     fn bump_generation(&self) {
-        self.generation.fetch_add(1, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Return `true` if `name` is present in the global action registry.
+    #[must_use]
+    pub fn contains_action(&self, name: &str) -> bool {
+        self.actions.contains_key(name)
     }
 
     /// Register an action with metadata.
@@ -97,18 +111,60 @@ impl ToolRegistry {
             return;
         }
 
+        // Hold the mutation guard across the global, DCC and skill index
+        // updates so two concurrent registrations of the same action name
+        // cannot leave a stale ownership entry in a skill bucket.
+        let _guard = self.mutation.lock();
+
         let name = meta.name.clone();
         let dcc = meta.dcc.clone();
-        // Clone meta for the DCC map before moving it into `actions`.
-        // This avoids a get-after-insert race where another thread could
-        // overwrite the entry between insert and get.
-        let meta_for_dcc = meta.clone();
-        self.actions.insert(name.clone(), meta);
+        let new_skill = meta.skill_name.clone();
+        let arc = Arc::new(meta);
+
+        if let Some(prev) = self.actions.insert(name.clone(), Arc::clone(&arc))
+            && prev.skill_name != new_skill
+            && let Some(old_skill) = prev.skill_name.as_deref()
+        {
+            if let Some(skill_map) = self.skill_actions.get(old_skill) {
+                skill_map.remove(&name);
+            }
+            self.skill_actions.remove_if(old_skill, |_, m| m.is_empty());
+        }
+
         self.dcc_actions
             .entry(dcc)
             .or_default()
-            .insert(name, meta_for_dcc);
+            .insert(name.clone(), Arc::clone(&arc));
+
+        if let Some(skill) = new_skill {
+            self.skill_actions
+                .entry(skill)
+                .or_default()
+                .insert(name, arc);
+        }
+
         self.bump_generation();
+    }
+
+    /// Get shared action metadata by name without cloning `ToolMeta`.
+    ///
+    /// A DCC-specific action wins over an action registered for `any`.
+    #[must_use]
+    pub fn get_action_arc(&self, name: &str, dcc_name: Option<&str>) -> Option<Arc<ToolMeta>> {
+        if let Some(dcc) = dcc_name {
+            let exact = self
+                .dcc_actions
+                .get(dcc)
+                .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())));
+            if exact.is_some() || dcc == ANY_DCC {
+                return exact;
+            }
+            return self
+                .dcc_actions
+                .get(ANY_DCC)
+                .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())));
+        }
+        self.actions.get(name).map(|r| Arc::clone(r.value()))
     }
 
     /// Get action metadata by name.
@@ -116,28 +172,16 @@ impl ToolRegistry {
     /// A DCC-specific action wins over an action registered for `any`.
     #[must_use]
     pub fn get_action(&self, name: &str, dcc_name: Option<&str>) -> Option<ToolMeta> {
-        if let Some(dcc) = dcc_name {
-            let exact = self
-                .dcc_actions
-                .get(dcc)
-                .and_then(|dcc_map| dcc_map.get(name).map(|r| r.value().clone()));
-            if exact.is_some() || dcc == ANY_DCC {
-                return exact;
-            }
-            return self
-                .dcc_actions
-                .get(ANY_DCC)
-                .and_then(|dcc_map| dcc_map.get(name).map(|r| r.value().clone()));
-        }
-        self.actions.get(name).map(|r| r.value().clone())
+        self.get_action_arc(name, dcc_name)
+            .map(|arc| (*arc).clone())
     }
 
     /// List all actions for a DCC, including actions registered for `any`.
     #[must_use]
     pub fn list_actions_for_dcc(&self, dcc_name: &str) -> Vec<String> {
-        self.list_actions(Some(dcc_name))
+        self.list_actions_arc(Some(dcc_name))
             .into_iter()
-            .map(|meta| meta.name)
+            .map(|meta| meta.name.clone())
             .collect()
     }
 
@@ -147,19 +191,19 @@ impl ToolRegistry {
         self.dcc_actions.iter().map(|r| r.key().clone()).collect()
     }
 
-    /// Get all actions as metadata list.
+    /// Get all actions as shared `Arc<ToolMeta>` references without deep-cloning.
     ///
     /// A scoped lookup includes actions registered for `any`; DCC-specific
     /// metadata wins when both scopes contain the same action name.
     #[must_use]
-    pub fn list_actions(&self, dcc_name: Option<&str>) -> Vec<ToolMeta> {
+    pub fn list_actions_arc(&self, dcc_name: Option<&str>) -> Vec<Arc<ToolMeta>> {
         if let Some(dcc) = dcc_name {
             let mut actions = HashMap::new();
             if let Some(any_map) = self.dcc_actions.get(ANY_DCC) {
                 actions.extend(
                     any_map
                         .iter()
-                        .map(|entry| (entry.key().clone(), entry.value().clone())),
+                        .map(|entry| (entry.key().clone(), Arc::clone(entry.value()))),
                 );
             }
             if dcc != ANY_DCC
@@ -168,12 +212,53 @@ impl ToolRegistry {
                 actions.extend(
                     dcc_map
                         .iter()
-                        .map(|entry| (entry.key().clone(), entry.value().clone())),
+                        .map(|entry| (entry.key().clone(), Arc::clone(entry.value()))),
                 );
             }
             return actions.into_values().collect();
         }
-        self.actions.iter().map(|r| r.value().clone()).collect()
+        self.actions.iter().map(|r| Arc::clone(r.value())).collect()
+    }
+
+    /// Get all actions as metadata list.
+    ///
+    /// A scoped lookup includes actions registered for `any`; DCC-specific
+    /// metadata wins when both scopes contain the same action name.
+    #[must_use]
+    pub fn list_actions(&self, dcc_name: Option<&str>) -> Vec<ToolMeta> {
+        self.list_actions_arc(dcc_name)
+            .into_iter()
+            .map(|arc| (*arc).clone())
+            .collect()
+    }
+
+    /// Search actions by category, tags, and/or DCC name, returning shared handles.
+    #[must_use]
+    pub fn search_actions_arc(
+        &self,
+        category: Option<&str>,
+        tags: &[&str],
+        dcc_name: Option<&str>,
+    ) -> Vec<Arc<ToolMeta>> {
+        self.list_actions_arc(dcc_name)
+            .into_iter()
+            .filter(|meta| {
+                if let Some(cat) = category
+                    && !cat.is_empty()
+                    && meta.category != cat
+                {
+                    return false;
+                }
+                if !tags.is_empty() {
+                    for tag in tags {
+                        if !meta.tags.iter().any(|t| t == tag) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            })
+            .collect()
     }
 
     /// Search actions by category, tags, and/or DCC name.
@@ -210,32 +295,15 @@ impl ToolRegistry {
         tags: &[&str],
         dcc_name: Option<&str>,
     ) -> Vec<ToolMeta> {
-        self.list_actions(dcc_name)
+        self.search_actions_arc(category, tags, dcc_name)
             .into_iter()
-            .filter(|meta| {
-                // Category filter: if provided, must match exactly
-                if let Some(cat) = category
-                    && !cat.is_empty()
-                    && meta.category != cat
-                {
-                    return false;
-                }
-                // Tags filter: action must contain ALL requested tags
-                if !tags.is_empty() {
-                    for tag in tags {
-                        if !meta.tags.iter().any(|t| t == tag) {
-                            return false;
-                        }
-                    }
-                }
-                true
-            })
+            .map(|arc| (*arc).clone())
             .collect()
     }
 
     /// Count actions matching the given search criteria.
     ///
-    /// Convenience wrapper around [`search_actions`](Self::search_actions).
+    /// Convenience wrapper around [`search_actions_arc`](Self::search_actions_arc).
     #[must_use]
     pub fn count_actions(
         &self,
@@ -243,7 +311,7 @@ impl ToolRegistry {
         tags: &[&str],
         dcc_name: Option<&str>,
     ) -> usize {
-        self.search_actions(category, tags, dcc_name).len()
+        self.search_actions_arc(category, tags, dcc_name).len()
     }
 
     /// Get all unique categories registered in the registry.
@@ -252,10 +320,10 @@ impl ToolRegistry {
     #[must_use]
     pub fn get_categories(&self, dcc_name: Option<&str>) -> Vec<String> {
         let mut categories: Vec<String> = self
-            .list_actions(dcc_name)
+            .list_actions_arc(dcc_name)
             .into_iter()
             .filter(|m| !m.category.is_empty())
-            .map(|m| m.category)
+            .map(|m| m.category.clone())
             .collect();
         categories.sort();
         categories.dedup();
@@ -268,9 +336,9 @@ impl ToolRegistry {
     #[must_use]
     pub fn get_tags(&self, dcc_name: Option<&str>) -> Vec<String> {
         let mut tags: Vec<String> = self
-            .list_actions(dcc_name)
+            .list_actions_arc(dcc_name)
             .into_iter()
-            .flat_map(|m| m.tags)
+            .flat_map(|m| m.tags.clone())
             .collect();
         tags.sort();
         tags.dedup();
@@ -297,81 +365,193 @@ impl ToolRegistry {
     ///
     /// Returns `true` if an entry was removed, `false` if the action was not found.
     pub fn unregister(&self, name: &str, dcc_name: Option<&str>) -> bool {
-        if let Some(dcc) = dcc_name {
+        let _guard = self.mutation.lock();
+        self.unregister_inner(name, dcc_name)
+    }
+
+    /// Removal implementation; the caller holds the mutation guard so that
+    /// selecting a replacement and publishing it stay in the same writer
+    /// boundary as removing the current DCC registration.
+    fn unregister_inner(&self, name: &str, dcc_name: Option<&str>) -> bool {
+        let removed = if let Some(dcc) = dcc_name {
             // Remove from the targeted DCC map only.
             let removed_from_dcc = self
                 .dcc_actions
                 .get(dcc)
-                .map(|dcc_map| dcc_map.remove(name).is_some())
-                .unwrap_or(false);
-            // Remove the global entry only if no other DCC still has this action.
-            let still_referenced = self
-                .dcc_actions
-                .iter()
-                .any(|dcc_map| dcc_map.contains_key(name));
-            if !still_referenced {
-                self.actions.remove(name);
+                .and_then(|dcc_map| dcc_map.remove(name).map(|(_, meta)| meta));
+            if removed_from_dcc.is_some() {
+                self.dcc_actions.remove_if(dcc, |_, m| m.is_empty());
             }
-            if removed_from_dcc {
-                self.bump_generation();
+            let Some(removed_meta) = removed_from_dcc else {
+                return false;
+            };
+
+            // Pick a deterministic surviving entry across remaining DCCs
+            // (prefer `ANY_DCC`, else lexicographically smallest DCC key).
+            let mut any_candidate: Option<Arc<ToolMeta>> = None;
+            let mut best_dcc: Option<(String, Arc<ToolMeta>)> = None;
+            for dcc_entry in self.dcc_actions.iter() {
+                let dcc_key = dcc_entry.key();
+                if let Some(meta_ref) = dcc_entry.value().get(name) {
+                    if dcc_key == ANY_DCC {
+                        any_candidate = Some(Arc::clone(meta_ref.value()));
+                        break;
+                    }
+                    let candidate_arc = Arc::clone(meta_ref.value());
+                    match &best_dcc {
+                        Some((best_key, _)) if dcc_key >= best_key => {}
+                        _ => best_dcc = Some((dcc_key.clone(), candidate_arc)),
+                    }
+                }
             }
-            removed_from_dcc
+            let replacement = any_candidate.or_else(|| best_dcc.map(|(_, arc)| arc));
+
+            match replacement {
+                None => {
+                    let old_skill = self
+                        .actions
+                        .remove(name)
+                        .and_then(|(_, old_meta)| old_meta.skill_name.clone());
+                    if let Some(skill) = old_skill.as_deref() {
+                        if let Some(skill_map) = self.skill_actions.get(skill) {
+                            skill_map.remove(name);
+                        }
+                        self.skill_actions.remove_if(skill, |_, m| m.is_empty());
+                    }
+                    if let Some(rem_skill) = removed_meta.skill_name.as_deref()
+                        && old_skill.as_deref() != Some(rem_skill)
+                    {
+                        if let Some(skill_map) = self.skill_actions.get(rem_skill) {
+                            skill_map.remove(name);
+                        }
+                        self.skill_actions.remove_if(rem_skill, |_, m| m.is_empty());
+                    }
+                }
+                Some(next_arc) => {
+                    let replaced_old_skill =
+                        if let Some(mut global_entry) = self.actions.get_mut(name) {
+                            if global_entry.value().dcc == dcc {
+                                let prev_skill = global_entry.value().skill_name.clone();
+                                *global_entry.value_mut() = Arc::clone(&next_arc);
+                                Some(prev_skill)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                    if let Some(old_skill_opt) = replaced_old_skill {
+                        if let Some(old_skill) = old_skill_opt.as_deref()
+                            && old_skill_opt != next_arc.skill_name
+                        {
+                            if let Some(skill_map) = self.skill_actions.get(old_skill) {
+                                skill_map.remove(name);
+                            }
+                            self.skill_actions.remove_if(old_skill, |_, m| m.is_empty());
+                        }
+                        if let Some(next_skill) = next_arc.skill_name.as_deref() {
+                            self.skill_actions
+                                .entry(next_skill.to_string())
+                                .or_default()
+                                .insert(name.to_string(), Arc::clone(&next_arc));
+                        }
+                    }
+                }
+            }
+            true
         } else {
             // Remove from global registry and ALL per-DCC maps.
-            let removed = self.actions.remove(name).is_some();
-            for dcc_map in self.dcc_actions.iter() {
-                dcc_map.remove(name);
+            let removed_global = self.actions.remove(name);
+            if let Some((_, old_meta)) = &removed_global
+                && let Some(skill) = old_meta.skill_name.as_deref()
+            {
+                if let Some(skill_map) = self.skill_actions.get(skill) {
+                    skill_map.remove(name);
+                }
+                self.skill_actions.remove_if(skill, |_, m| m.is_empty());
             }
-            if removed {
-                self.bump_generation();
-            }
-            removed
+            let mut removed_any_dcc = false;
+            self.dcc_actions.retain(|_, dcc_map| {
+                if dcc_map.remove(name).is_some() {
+                    removed_any_dcc = true;
+                }
+                !dcc_map.is_empty()
+            });
+            removed_global.is_some() || removed_any_dcc
+        };
+        if removed {
+            self.bump_generation();
         }
+        removed
+    }
+
+    /// List all actions belonging to a specific skill as shared handles.
+    #[must_use]
+    pub fn list_actions_by_skill_arc(&self, skill_name: &str) -> Vec<Arc<ToolMeta>> {
+        self.skill_actions
+            .get(skill_name)
+            .map(|skill_map| {
+                skill_map
+                    .iter()
+                    .map(|entry| Arc::clone(entry.value()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// List all actions belonging to a specific skill.
     #[must_use]
     pub fn list_actions_by_skill(&self, skill_name: &str) -> Vec<ToolMeta> {
-        self.actions
-            .iter()
-            .filter(|entry| {
-                entry
-                    .value()
-                    .skill_name
-                    .as_ref()
-                    .is_some_and(|sn| sn == skill_name)
-            })
-            .map(|entry| entry.value().clone())
+        self.list_actions_by_skill_arc(skill_name)
+            .into_iter()
+            .map(|arc| (*arc).clone())
             .collect()
     }
 
     /// Unregister all actions belonging to a specific skill.
     ///
-    /// Returns the number of actions removed.
+    /// Returns the number of actions removed. A stale skill-index entry whose
+    /// global owner now belongs to another skill is pruned without removing
+    /// that other skill's action.
     pub fn unregister_skill(&self, skill_name: &str) -> usize {
+        let _guard = self.mutation.lock();
         let action_names: Vec<String> = self
-            .actions
-            .iter()
-            .filter(|entry| {
-                entry
-                    .value()
-                    .skill_name
-                    .as_ref()
-                    .is_some_and(|sn| sn == skill_name)
-            })
-            .map(|entry| entry.key().clone())
-            .collect();
-        let count = action_names.len();
+            .skill_actions
+            .get(skill_name)
+            .map(|skill_map| skill_map.iter().map(|entry| entry.key().clone()).collect())
+            .unwrap_or_default();
+        let mut count = 0;
+        let mut pruned_stale = false;
         for name in action_names {
-            self.unregister(&name, None);
+            // Only unregister the action when the current global owner is
+            // still this skill. A concurrent registration may have replaced
+            // it; in that case just drop the stale index entry below.
+            let owned = self
+                .actions
+                .get(&name)
+                .is_some_and(|entry| entry.value().skill_name.as_deref() == Some(skill_name));
+            if owned {
+                if self.unregister_inner(&name, None) {
+                    count += 1;
+                }
+            } else if let Some(skill_map) = self.skill_actions.get(skill_name) {
+                pruned_stale |= skill_map.remove(&name).is_some();
+            }
+        }
+        self.skill_actions
+            .remove_if(skill_name, |_, m| m.is_empty());
+        if pruned_stale {
+            self.bump_generation();
         }
         count
     }
 
     /// Clear all registered actions.
     pub fn reset(&self) {
+        let _guard = self.mutation.lock();
         self.actions.clear();
         self.dcc_actions.clear();
+        self.skill_actions.clear();
         self.bump_generation();
     }
 
@@ -393,21 +573,58 @@ impl ToolRegistry {
     ///
     /// Returns the number of actions whose state changed.
     pub fn set_group_enabled(&self, group: &str, enabled: bool) -> usize {
+        let _guard = self.mutation.lock();
         let mut changed = 0;
+        // A DCC-scoped entry can change without any global entry changing;
+        // track those separately so generation is bumped for any real change.
+        let mut scoped_changed = false;
+        let mut reused: HashMap<(String, String), Arc<ToolMeta>> = HashMap::new();
         for mut entry in self.actions.iter_mut() {
             if entry.value().group == group && entry.value().enabled != enabled {
-                entry.value_mut().enabled = enabled;
+                let mut updated = (**entry.value()).clone();
+                updated.enabled = enabled;
+                let key = (updated.name.clone(), updated.dcc.clone());
+                let new_arc = Arc::new(updated);
+                reused.insert(key, Arc::clone(&new_arc));
+                *entry.value_mut() = new_arc;
                 changed += 1;
             }
         }
         for dcc_map in self.dcc_actions.iter() {
             for mut entry in dcc_map.value().iter_mut() {
                 if entry.value().group == group && entry.value().enabled != enabled {
-                    entry.value_mut().enabled = enabled;
+                    let key = (entry.value().name.clone(), entry.value().dcc.clone());
+                    let new_arc = if let Some(existing) = reused.get(&key) {
+                        Arc::clone(existing)
+                    } else {
+                        let mut updated = (**entry.value()).clone();
+                        updated.enabled = enabled;
+                        let arc = Arc::new(updated);
+                        reused.insert(key, Arc::clone(&arc));
+                        arc
+                    };
+                    *entry.value_mut() = new_arc;
+                    scoped_changed = true;
                 }
             }
         }
-        if changed > 0 {
+        for skill_map in self.skill_actions.iter() {
+            for mut entry in skill_map.value().iter_mut() {
+                if entry.value().group == group && entry.value().enabled != enabled {
+                    let key = (entry.value().name.clone(), entry.value().dcc.clone());
+                    let new_arc = if let Some(existing) = reused.get(&key) {
+                        Arc::clone(existing)
+                    } else {
+                        let mut updated = (**entry.value()).clone();
+                        updated.enabled = enabled;
+                        Arc::new(updated)
+                    };
+                    *entry.value_mut() = new_arc;
+                    scoped_changed = true;
+                }
+            }
+        }
+        if changed > 0 || scoped_changed {
             self.bump_generation();
         }
         changed
@@ -418,14 +635,33 @@ impl ToolRegistry {
     /// Group names are only required to be unique within a skill, so callers
     /// targeting a discovered skill must not use [`Self::set_group_enabled`].
     pub fn set_skill_group_enabled(&self, skill_name: &str, group: &str, enabled: bool) -> usize {
+        let _guard = self.mutation.lock();
         let mut changed = 0;
-        for mut entry in self.actions.iter_mut() {
-            if entry.value().skill_name.as_deref() == Some(skill_name)
-                && entry.value().group == group
-                && entry.value().enabled != enabled
+        // DCC-scoped entries may change even when the global entry for the
+        // skill is not the one in this group; track them for invalidation.
+        let mut scoped_changed = false;
+        let mut reused: HashMap<(String, String), Arc<ToolMeta>> = HashMap::new();
+        if let Some(skill_map) = self.skill_actions.get(skill_name) {
+            for mut entry in skill_map.iter_mut() {
+                if entry.value().group == group && entry.value().enabled != enabled {
+                    let mut updated = (**entry.value()).clone();
+                    updated.enabled = enabled;
+                    let key = (updated.name.clone(), updated.dcc.clone());
+                    let new_arc = Arc::new(updated);
+                    reused.insert(key, Arc::clone(&new_arc));
+                    *entry.value_mut() = new_arc;
+                    changed += 1;
+                }
+            }
+        }
+        for ((action_name, dcc), new_arc) in &reused {
+            if let Some(mut global_entry) = self.actions.get_mut(action_name)
+                && global_entry.value().skill_name.as_deref() == Some(skill_name)
+                && global_entry.value().dcc == *dcc
+                && global_entry.value().group == group
+                && global_entry.value().enabled != enabled
             {
-                entry.value_mut().enabled = enabled;
-                changed += 1;
+                *global_entry.value_mut() = Arc::clone(new_arc);
             }
         }
         for dcc_map in self.dcc_actions.iter() {
@@ -434,11 +670,20 @@ impl ToolRegistry {
                     && entry.value().group == group
                     && entry.value().enabled != enabled
                 {
-                    entry.value_mut().enabled = enabled;
+                    let key = (entry.value().name.clone(), entry.value().dcc.clone());
+                    let new_arc = if let Some(existing) = reused.get(&key) {
+                        Arc::clone(existing)
+                    } else {
+                        let mut updated = (**entry.value()).clone();
+                        updated.enabled = enabled;
+                        Arc::new(updated)
+                    };
+                    *entry.value_mut() = new_arc;
+                    scoped_changed = true;
                 }
             }
         }
-        if changed > 0 {
+        if changed > 0 || scoped_changed {
             self.bump_generation();
         }
         changed
@@ -448,15 +693,66 @@ impl ToolRegistry {
     ///
     /// Returns ``true`` if the action existed.
     pub fn set_action_enabled(&self, name: &str, enabled: bool) -> bool {
-        let Some(mut entry) = self.actions.get_mut(name) else {
-            return false;
+        // Hold the guard across the global, DCC and skill updates so two
+        // toggles for the same action cannot interleave and leave the
+        // indexes disagreeing about the enabled state.
+        let _guard = self.mutation.lock();
+        let mut changed = false;
+        let (global_dcc, skill_name, global_new_arc) = {
+            let Some(mut entry) = self.actions.get_mut(name) else {
+                return false;
+            };
+            let dcc = entry.value().dcc.clone();
+            let sn = entry.value().skill_name.clone();
+            let new_arc = if entry.value().enabled != enabled {
+                let mut updated = (**entry.value()).clone();
+                updated.enabled = enabled;
+                let arc = Arc::new(updated);
+                *entry.value_mut() = Arc::clone(&arc);
+                changed = true;
+                Some(arc)
+            } else {
+                None
+            };
+            (dcc, sn, new_arc)
         };
-        let changed = entry.value().enabled != enabled;
-        entry.value_mut().enabled = enabled;
+        let mut reused: HashMap<String, Arc<ToolMeta>> = HashMap::new();
+        if let Some(ref arc) = global_new_arc {
+            reused.insert(global_dcc, Arc::clone(arc));
+        }
         for dcc_map in self.dcc_actions.iter() {
-            if let Some(mut e) = dcc_map.value().get_mut(name) {
-                e.value_mut().enabled = enabled;
+            if let Some(mut e) = dcc_map.value().get_mut(name)
+                && e.value().enabled != enabled
+            {
+                let entry_dcc = e.value().dcc.clone();
+                let new_arc = if let Some(existing) = reused.get(&entry_dcc) {
+                    Arc::clone(existing)
+                } else {
+                    let mut updated = (**e.value()).clone();
+                    updated.enabled = enabled;
+                    let arc = Arc::new(updated);
+                    reused.insert(entry_dcc, Arc::clone(&arc));
+                    arc
+                };
+                *e.value_mut() = new_arc;
+                changed = true;
             }
+        }
+        if let Some(skill) = skill_name.as_deref()
+            && let Some(skill_map) = self.skill_actions.get(skill)
+            && let Some(mut e) = skill_map.get_mut(name)
+            && e.value().enabled != enabled
+        {
+            let entry_dcc = e.value().dcc.clone();
+            let new_arc = if let Some(existing) = reused.get(&entry_dcc) {
+                Arc::clone(existing)
+            } else {
+                let mut updated = (**e.value()).clone();
+                updated.enabled = enabled;
+                Arc::new(updated)
+            };
+            *e.value_mut() = new_arc;
+            changed = true;
         }
         if changed {
             self.bump_generation();
@@ -464,20 +760,38 @@ impl ToolRegistry {
         true
     }
 
-    /// List actions belonging to a specific group (all DCCs).
-    pub fn list_actions_in_group(&self, group: &str) -> Vec<ToolMeta> {
+    /// List actions belonging to a specific group (all DCCs) as shared handles.
+    #[must_use]
+    pub fn list_actions_in_group_arc(&self, group: &str) -> Vec<Arc<ToolMeta>> {
         self.actions
             .iter()
             .filter(|e| e.value().group == group)
-            .map(|e| e.value().clone())
+            .map(|e| Arc::clone(e.value()))
+            .collect()
+    }
+
+    /// List actions belonging to a specific group (all DCCs).
+    pub fn list_actions_in_group(&self, group: &str) -> Vec<ToolMeta> {
+        self.list_actions_in_group_arc(group)
+            .into_iter()
+            .map(|arc| (*arc).clone())
+            .collect()
+    }
+
+    /// List currently enabled actions as shared handles.
+    #[must_use]
+    pub fn list_actions_enabled_arc(&self, dcc_name: Option<&str>) -> Vec<Arc<ToolMeta>> {
+        self.list_actions_arc(dcc_name)
+            .into_iter()
+            .filter(|m| m.enabled)
             .collect()
     }
 
     /// List currently enabled actions.
     pub fn list_actions_enabled(&self, dcc_name: Option<&str>) -> Vec<ToolMeta> {
-        self.list_actions(dcc_name)
+        self.list_actions_enabled_arc(dcc_name)
             .into_iter()
-            .filter(|m| m.enabled)
+            .map(|arc| (*arc).clone())
             .collect()
     }
 
@@ -533,7 +847,7 @@ impl Registry<ToolMeta> for ToolRegistry {
                     .iter()
                     .any(|tag| tag.to_ascii_lowercase().contains(&q))
             })
-            .map(|e| e.value().clone())
+            .map(|e| (**e.value()).clone())
             .collect();
         if let Some(limit) = query.limit {
             results.truncate(limit);

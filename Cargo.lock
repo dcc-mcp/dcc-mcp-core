@@ -1534,6 +1534,7 @@ dependencies = [
 name = "dcc-mcp-http-server"
 version = "0.22.2"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "base64 0.22.1",
  "chrono",
@@ -1962,6 +1963,7 @@ dependencies = [
 name = "dcc-mcp-skill-rest"
 version = "0.22.2"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "axum",
  "axum-test",

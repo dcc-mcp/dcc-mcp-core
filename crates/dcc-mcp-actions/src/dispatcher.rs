@@ -45,11 +45,10 @@
 //! ```
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use parking_lot::Mutex;
+use dashmap::DashMap;
 use serde_json::{Map, Value, json};
 
 use dcc_mcp_models::ThreadAffinity;
@@ -168,8 +167,8 @@ pub struct DispatchResult {
 
 /// Routes action calls to registered handlers with automatic validation.
 ///
-/// Thread-safe: handlers are wrapped in `Arc`, and the handler map is
-/// protected by a `parking_lot::Mutex`.
+/// Thread-safe: handlers are wrapped in `Arc` and stored in a lock-free
+/// sharded `DashMap`.
 ///
 /// # Example
 ///
@@ -194,7 +193,7 @@ pub struct DispatchResult {
 #[derive(Clone)]
 pub struct ToolDispatcher {
     registry: ToolRegistry,
-    handlers: Arc<Mutex<HashMap<String, HandlerFn>>>,
+    handlers: Arc<DashMap<String, HandlerFn>>,
     event_bus: EventBus,
     /// Whether to skip validation when the schema is `{}` or `null`.
     pub skip_empty_schema_validation: bool,
@@ -214,7 +213,7 @@ impl ToolDispatcher {
     pub fn new(registry: ToolRegistry) -> Self {
         Self {
             registry,
-            handlers: Arc::new(Mutex::new(HashMap::new())),
+            handlers: Arc::new(DashMap::new()),
             event_bus: EventBus::new(),
             skip_empty_schema_validation: true,
         }
@@ -240,8 +239,7 @@ impl ToolDispatcher {
     where
         F: Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
     {
-        let mut map = self.handlers.lock();
-        map.insert(action_name.to_string(), Arc::new(f));
+        self.handlers.insert(action_name.to_string(), Arc::new(f));
     }
 
     /// Register multiple handlers at once from an iterator.
@@ -250,37 +248,32 @@ impl ToolDispatcher {
         I: IntoIterator<Item = (&'static str, F)>,
         F: Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
     {
-        let mut map = self.handlers.lock();
         for (name, f) in iter {
-            map.insert(name.to_string(), Arc::new(f));
+            self.handlers.insert(name.to_string(), Arc::new(f));
         }
     }
 
     /// Remove the handler for `action_name`. Returns `true` if one existed.
     pub fn remove_handler(&self, action_name: &str) -> bool {
-        let mut map = self.handlers.lock();
-        map.remove(action_name).is_some()
+        self.handlers.remove(action_name).is_some()
     }
 
     /// Return `true` if a handler is registered for `action_name`.
     #[must_use]
     pub fn has_handler(&self, action_name: &str) -> bool {
-        let map = self.handlers.lock();
-        map.contains_key(action_name)
+        self.handlers.contains_key(action_name)
     }
 
     /// Number of registered handlers.
     #[must_use]
     pub fn handler_count(&self) -> usize {
-        let map = self.handlers.lock();
-        map.len()
+        self.handlers.len()
     }
 
     /// List all registered handler names.
     #[must_use]
     pub fn handler_names(&self) -> Vec<String> {
-        let map = self.handlers.lock();
-        let mut names: Vec<String> = map.keys().cloned().collect();
+        let mut names: Vec<String> = self.handlers.iter().map(|r| r.key().clone()).collect();
         names.sort();
         names
     }
@@ -345,10 +338,10 @@ impl ToolDispatcher {
     ) -> Result<DispatchResult, DispatchError> {
         let started = Instant::now();
         // 1. Look up handler
-        let handler = {
-            let map = self.handlers.lock();
-            map.get(action_name).cloned()
-        };
+        let handler = self
+            .handlers
+            .get(action_name)
+            .map(|r| Arc::clone(r.value()));
         let Some(handler) = handler else {
             let err = DispatchError::HandlerNotFound(action_name.to_string());
             if emit_events {
@@ -357,16 +350,16 @@ impl ToolDispatcher {
             return Err(err);
         };
 
-        // 2. Metadata + progressive-exposure gate.
-        let meta_opt: Option<ToolMeta> = self.registry.get_action(action_name, None);
-        if let Some(meta) = &meta_opt {
+        // 2. Metadata + progressive-exposure gate (shared Arc, zero ToolMeta clone).
+        let meta_opt: Option<Arc<ToolMeta>> = self.registry.get_action_arc(action_name, None);
+        if let Some(meta) = meta_opt.as_deref() {
             if !meta.enabled {
                 let err = DispatchError::ActionDisabled {
                     action: action_name.to_string(),
                     group: meta.group.clone(),
                 };
                 if emit_events {
-                    self.emit_tool_failed(action_name, meta_opt.as_ref(), &err, started);
+                    self.emit_tool_failed(action_name, meta_opt.as_deref(), &err, started);
                 }
                 return Err(err);
             }
@@ -379,7 +372,7 @@ impl ToolDispatcher {
                         actual,
                     };
                     if emit_events {
-                        self.emit_tool_failed(action_name, meta_opt.as_ref(), &err, started);
+                        self.emit_tool_failed(action_name, meta_opt.as_deref(), &err, started);
                     }
                     return Err(err);
                 }
@@ -389,14 +382,14 @@ impl ToolDispatcher {
         // 3. Validation via pluggable strategy (#493).
         //    Runs on the original params WITHOUT _meta — safe for tools
         //    that declare `additionalProperties: false`.
-        let outcome = match select_strategy(meta_opt.as_ref(), self.skip_empty_schema_validation)
+        let outcome = match select_strategy(meta_opt.as_deref(), self.skip_empty_schema_validation)
             .validate(&params)
         {
             Ok(outcome) => outcome,
             Err(msg) => {
                 let err = DispatchError::ValidationFailed(msg);
                 if emit_events {
-                    self.emit_tool_failed(action_name, meta_opt.as_ref(), &err, started);
+                    self.emit_tool_failed(action_name, meta_opt.as_deref(), &err, started);
                 }
                 return Err(err);
             }
@@ -411,25 +404,31 @@ impl ToolDispatcher {
             map.insert("_meta".to_string(), m);
         }
 
-        // 4. Call handler.
-        if emit_events
-            && let Err(veto) = self.emit_vetoable_tool_event(
-                "tool.dispatched",
-                action_name,
-                meta_opt.as_ref(),
-                started,
-                json!({
-                    "validation_skipped": outcome.skipped,
-                }),
-            )
-        {
-            let err = DispatchError::Vetoed {
-                action: action_name.to_string(),
-                code: veto.code,
-                reason: veto.reason,
-            };
-            self.emit_tool_failed(action_name, meta_opt.as_ref(), &err, started);
-            return Err(err);
+        // 4. Call handler (short-circuit event payload construction when no subscribers match).
+        if emit_events {
+            let need_before = self.event_bus.has_before_subscribers("tool.dispatched");
+            let need_after = self.event_bus.has_subscribers("tool.dispatched");
+            if (need_before || need_after)
+                && let Err(veto) = self.emit_vetoable_tool_event(
+                    "tool.dispatched",
+                    action_name,
+                    meta_opt.as_deref(),
+                    started,
+                    json!({
+                        "validation_skipped": outcome.skipped,
+                    }),
+                    need_before,
+                    need_after,
+                )
+            {
+                let err = DispatchError::Vetoed {
+                    action: action_name.to_string(),
+                    code: veto.code,
+                    reason: veto.reason,
+                };
+                self.emit_tool_failed(action_name, meta_opt.as_deref(), &err, started);
+                return Err(err);
+            }
         }
 
         let output = match handler(params) {
@@ -437,18 +436,18 @@ impl ToolDispatcher {
             Err(msg) => {
                 let err = DispatchError::HandlerError(msg);
                 if emit_events {
-                    self.emit_tool_failed(action_name, meta_opt.as_ref(), &err, started);
+                    self.emit_tool_failed(action_name, meta_opt.as_deref(), &err, started);
                 }
                 return Err(err);
             }
         };
 
-        if emit_events {
+        if emit_events && self.event_bus.has_subscribers("tool.completed") {
             let result_success = tool_result_success(&output);
             self.emit_tool_event(
                 "tool.completed",
                 action_name,
-                meta_opt.as_ref(),
+                meta_opt.as_deref(),
                 started,
                 json!({
                     "validation_skipped": outcome.skipped,
@@ -471,6 +470,9 @@ impl ToolDispatcher {
         err: &DispatchError,
         started: Instant,
     ) {
+        if !self.event_bus.has_subscribers("tool.failed") {
+            return;
+        }
         let mut attributes = Map::new();
         attributes.insert("result_success".to_string(), json!(false));
         attributes.insert("error_kind".to_string(), json!(dispatch_error_kind(err)));
@@ -488,6 +490,7 @@ impl ToolDispatcher {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_vetoable_tool_event(
         &self,
         event_name: &str,
@@ -495,15 +498,27 @@ impl ToolDispatcher {
         meta: Option<&ToolMeta>,
         started: Instant,
         attributes: Value,
+        need_before: bool,
+        need_after: bool,
     ) -> Result<(), EventVeto> {
         let (source, attributes) = tool_event_payload(action_name, meta, started, attributes);
-        let event = self.event_bus.before_event(
-            event_name,
-            source,
-            Value::Object(Map::new()),
-            attributes,
-        )?;
-        self.event_bus.publish_event(&event);
+        if need_before {
+            let event = self.event_bus.before_event(
+                event_name,
+                source,
+                Value::Object(Map::new()),
+                attributes,
+            )?;
+            // A before hook may have registered the first ordinary subscriber
+            // while running. Always publish the approved envelope here and let
+            // the bus check current subscribers, so that subscriber does not
+            // miss the event. `publish_event` is a no-op when nobody listens.
+            self.event_bus.publish_event(&event);
+        } else if need_after {
+            let _ = self
+                .event_bus
+                .emit(event_name, source, Value::Object(Map::new()), attributes);
+        }
         Ok(())
     }
 
@@ -621,6 +636,10 @@ pub(crate) fn is_default_schema(schema: &Value) -> bool {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+#[path = "dispatcher_tests.rs"]
+mod extra_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1028,7 +1047,7 @@ mod tests {
         let d1 = ToolDispatcher::new(reg);
         d1.register_handler("shared", |_| Ok(json!("ok")));
         let d2 = d1.clone();
-        // Both share the same Arc<Mutex<...>> handler map
+        // Both share the same Arc<DashMap<...>> handler map
         assert!(d2.has_handler("shared"));
     }
 

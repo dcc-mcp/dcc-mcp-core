@@ -519,5 +519,6 @@ pub fn py_create_skill_server(
         attached_dispatcher: parking_lot::Mutex::new(None),
         readiness_probe: parking_lot::Mutex::new(None),
         split_phase_store: parking_lot::Mutex::new(None),
+        catalog_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     })
 }

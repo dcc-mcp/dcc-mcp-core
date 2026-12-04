@@ -1,5 +1,8 @@
 //! Shared helpers for rmcp `tools/call` dispatch (gates, results, notifications).
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::{Value, json};
@@ -16,7 +19,7 @@ use dcc_mcp_protocols::error_envelope::ToolCallErrorEnvelope;
 use crate::mcp_tool_catalog::missing_capabilities;
 use crate::mcp_tool_list_builder::{group_stub_name, parse_group_stub_name};
 use crate::rmcp_registry_context::RegistryContext;
-use crate::server_state::ServerState;
+use crate::server_state::{BareNameIndex, ServerState};
 use crate::session::SessionManager;
 
 const MAX_INLINE_IMAGE_BASE64_BYTES: usize = 32 * 1024 * 1024;
@@ -73,31 +76,88 @@ pub(crate) fn attach_next_tools_meta(result: &mut CallToolResult, next_tools: &N
     meta.insert("dcc.next_tools".to_string(), Value::Object(next_tools_meta));
 }
 
+fn build_bare_name_index(state: &ServerState, generation: u64) -> BareNameIndex {
+    let mut actions = state.registry.list_actions_arc(None);
+    // Deterministic ordering: enabled tools win over disabled ones, then lexicographical by name.
+    actions.sort_by(|a, b| {
+        (!a.enabled)
+            .cmp(&!b.enabled)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let mut by_skill_bare = HashMap::new();
+    let mut by_bare = HashMap::new();
+    for meta in actions {
+        let Some(skill_name) = meta.skill_name.as_deref() else {
+            continue;
+        };
+        if skill_name.is_empty() {
+            continue;
+        }
+        let bare = extract_bare_tool_name(skill_name, &meta.name);
+        by_skill_bare
+            .entry((skill_name.to_string(), bare.to_string()))
+            .or_insert_with(|| meta.name.clone());
+        by_bare
+            .entry(bare.to_string())
+            .or_insert_with(|| meta.name.clone());
+    }
+
+    BareNameIndex {
+        initialized: true,
+        generation,
+        by_skill_bare,
+        by_bare,
+    }
+}
+
+fn should_replace_bare_name_index(observed: &BareNameIndex, candidate_gen: u64) -> bool {
+    !observed.initialized || observed.generation < candidate_gen
+}
+
 pub(crate) fn resolve_action_name(state: &ServerState, tool_name: &str) -> String {
-    if state.registry.get_action(tool_name, None).is_some() {
+    if state.registry.contains_action(tool_name) {
         return tool_name.to_string();
     }
 
+    let mut index = state.bare_name_index.load();
+    loop {
+        let current_gen = state.registry.generation();
+        if index.initialized && index.generation >= current_gen {
+            break;
+        }
+        let rebuilt = Arc::new(build_bare_name_index(state, current_gen));
+        loop {
+            let observed = state.bare_name_index.load();
+            if !should_replace_bare_name_index(&observed, current_gen) {
+                index = observed;
+                break;
+            }
+            let prev = state
+                .bare_name_index
+                .compare_and_swap(&*observed, Arc::clone(&rebuilt));
+            if Arc::ptr_eq(&prev, &observed) {
+                index = state.bare_name_index.load();
+                break;
+            }
+        }
+        if index.initialized && index.generation >= state.registry.generation() {
+            break;
+        }
+    }
+
     if let Some((skill_part, bare_tool)) = decode_skill_tool_name(tool_name) {
-        let matched = state
-            .registry
-            .list_actions_by_skill(skill_part)
-            .into_iter()
-            .find(|m| extract_bare_tool_name(skill_part, &m.name) == bare_tool);
-        if let Some(m) = matched {
-            return m.name;
+        if let Some(resolved) = index
+            .by_skill_bare
+            .get(&(skill_part.to_string(), bare_tool.to_string()))
+        {
+            return resolved.clone();
         }
         return tool_name.to_string();
     }
 
-    let matched = state.registry.list_actions(None).into_iter().find(|m| {
-        m.skill_name
-            .as_deref()
-            .map(|skill_name| extract_bare_tool_name(skill_name, &m.name) == tool_name)
-            .unwrap_or(false)
-    });
-    if let Some(meta) = matched {
-        return meta.name;
+    if let Some(resolved) = index.by_bare.get(tool_name) {
+        return resolved.clone();
     }
 
     tool_name.to_string()
@@ -334,12 +394,12 @@ fn resolve_group_stub(state: &ServerState, tool_name: &str) -> Option<(Option<St
     // with one registry scan instead of maintaining another runtime lookup map.
     let mut matches = state
         .registry
-        .list_actions(None)
+        .list_actions_arc(None)
         .into_iter()
         .filter(|meta| !meta.enabled && !meta.group.is_empty())
         .filter_map(|meta| {
             (group_stub_name(meta.skill_name.as_deref(), &meta.group) == tool_name)
-                .then_some((meta.skill_name, meta.group))
+                .then_some((meta.skill_name.clone(), meta.group.clone()))
         });
     let target = matches.next()?;
     (!matches.any(|candidate| candidate != target)).then_some(target)
@@ -419,3 +479,7 @@ pub(crate) fn result_text(result: &dcc_mcp_jsonrpc::CallToolResult) -> &str {
     };
     text
 }
+
+#[cfg(test)]
+#[path = "helpers_tests.rs"]
+mod tests;
