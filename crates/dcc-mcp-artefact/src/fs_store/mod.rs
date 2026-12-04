@@ -86,10 +86,13 @@ impl StoreInner {
             .expiry_heap
             .peek()
             .is_some_and(|Reverse(top)| top.expires_at <= now);
+        // A peer may have shortened a TTL whose cached expiry is still in the
+        // future. Always rescan on a directory-mtime change before deciding
+        // whether anything has actually expired.
+        self.sync_from_disk_if_needed(index)?;
         if !has_expired {
             return Ok(());
         }
-        self.sync_from_disk_if_needed(index)?;
         let was_in_sync = dir_mtime(&self.root) == index.last_dir_mtime;
         let mut touched_disk = false;
         while let Some(Reverse(top)) = index.expiry_heap.peek() {
@@ -365,8 +368,11 @@ impl FilesystemArtefactStore {
         let now = Utc::now();
 
         let mut index = self.inner.index.write();
+        // Refresh from disk first: a peer store's sidecar write (temp+rename)
+        // bumps the directory mtime, so a cheap stat detects it and rebuilds the
+        // index with the peer's current TTL before any dedup decision.
+        self.inner.sync_from_disk_if_needed(&mut index)?;
         self.inner.cleanup_expired_locked(&mut index, now)?;
-        let was_in_sync = dir_mtime(&self.inner.root) == index.last_dir_mtime;
 
         let body_exists = body_path(&self.inner.root, &hex).exists();
         if index.by_hex.contains_key(&hex) && !body_exists {
@@ -381,6 +387,8 @@ impl FilesystemArtefactStore {
             let sidecar_exists =
                 sidecar_path_for_key(&self.inner.root, &hex, sidecar_key.as_deref()).exists();
             if body_exists && sidecar_exists {
+                // `existing` came from the freshly reloaded index, so its TTL
+                // reflects the peer's latest sidecar write.
                 return Ok(existing);
             }
             index.remove_entry(&hex, sidecar_key.as_deref(), None);
@@ -398,35 +406,15 @@ impl FilesystemArtefactStore {
         self.inner
             .write_sidecar(&file_ref, &hex, sidecar_key.as_deref())?;
         index.insert_entry(hex, sidecar_key, file_ref.clone());
-        if was_in_sync {
-            index.last_dir_mtime = dir_mtime(&self.inner.root);
-        }
+        // Incorporate our own writes so the next operation does not rescan
+        // them; a later peer write still bumps the mtime and is detected.
+        index.last_dir_mtime = dir_mtime(&self.inner.root);
         self.inner.enforce_retention_locked(&mut index, now)?;
         Ok(file_ref)
     }
     fn is_live_on_disk(&self, hex: &str, key: Option<&str>) -> bool {
         body_path(&self.inner.root, hex).exists()
             && sidecar_path_for_key(&self.inner.root, hex, key).exists()
-    }
-
-    /// Re-read the on-disk sidecar for a cached live entry so a peer store that
-    /// shortens (or refreshes) the TTL within the same directory-mtime window is
-    /// observed instead of being masked by a stale in-memory `FileRef`.
-    /// Returns `None` when the sidecar is unreadable, expired, or its body is
-    /// gone; callers then reload the whole hex from disk.
-    fn live_ref_from_disk(
-        &self,
-        hex: &str,
-        key: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> Option<FileRef> {
-        let path = sidecar_path_for_key(&self.inner.root, hex, key);
-        let bytes = fs::read(&path).ok()?;
-        let disk_ref: FileRef = serde_json::from_slice(&bytes).ok()?;
-        if disk_ref.is_expired_at(now) || !body_path(&self.inner.root, hex).exists() {
-            return None;
-        }
-        Some(disk_ref)
     }
 
     fn reload_hex_and_lookup_live(
@@ -466,6 +454,13 @@ impl ArtefactStore for FilesystemArtefactStore {
             return Err(ArtefactError::InvalidUri(uri.to_string()));
         };
         let now = Utc::now();
+        // One cheap stat detects a peer's sidecar write and reloads the index,
+        // so all lookups below read the peer's current TTL.
+        {
+            let mut index = self.inner.index.write();
+            self.inner.sync_from_disk_if_needed(&mut index)?;
+            self.inner.cleanup_expired_locked(&mut index, now)?;
+        }
 
         let lookup = {
             let index = self.inner.index.read();
@@ -473,13 +468,7 @@ impl ArtefactStore for FilesystemArtefactStore {
         };
 
         let is_present = match lookup {
-            HeadLookup::Live(_, key) => {
-                if self.live_ref_from_disk(hex, key.as_deref(), now).is_some() {
-                    true
-                } else {
-                    self.reload_hex_and_lookup_live(hex, now)?.is_some()
-                }
-            }
+            HeadLookup::Live(_, _) => true,
             HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now)?.is_some(),
             HeadLookup::Missing => {
                 if body_path(&self.inner.root, hex).exists() {
@@ -513,6 +502,11 @@ impl ArtefactStore for FilesystemArtefactStore {
             return Err(ArtefactError::InvalidUri(uri.to_string()));
         };
         let now = Utc::now();
+        {
+            let mut index = self.inner.index.write();
+            self.inner.sync_from_disk_if_needed(&mut index)?;
+            self.inner.cleanup_expired_locked(&mut index, now)?;
+        }
 
         let lookup = {
             let index = self.inner.index.read();
@@ -520,13 +514,7 @@ impl ArtefactStore for FilesystemArtefactStore {
         };
 
         match lookup {
-            HeadLookup::Live(_, key) => {
-                if let Some(fr) = self.live_ref_from_disk(hex, key.as_deref(), now) {
-                    Ok(Some(fr))
-                } else {
-                    self.reload_hex_and_lookup_live(hex, now)
-                }
-            }
+            HeadLookup::Live(fr, _) => Ok(Some(*fr)),
             HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now),
             HeadLookup::Missing => {
                 if !body_path(&self.inner.root, hex).exists() {
@@ -590,18 +578,8 @@ impl ArtefactStore for FilesystemArtefactStore {
             for (hex, entries) in &index.by_hex {
                 let mut body_checked = None;
                 for entry in entries {
-                    // Re-read the sidecar so a peer store shortening the TTL in
-                    // the same mtime window is not masked by the cached FileRef.
-                    let sidecar_path =
-                        sidecar_path_for_key(&self.inner.root, hex, entry.sidecar_key.as_deref());
-                    let fr = match fs::read(&sidecar_path)
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice::<FileRef>(&bytes).ok())
-                    {
-                        Some(disk_ref) => disk_ref,
-                        None => continue,
-                    };
-                    if fr.is_expired_at(now) || !apply_filter(&fr, &filter) {
+                    let fr = &entry.file_ref;
+                    if fr.is_expired_at(now) || !apply_filter(fr, &filter) {
                         continue;
                     }
                     let body_ok = *body_checked
@@ -610,7 +588,11 @@ impl ArtefactStore for FilesystemArtefactStore {
                         missing_hexes.push(hex.clone());
                         break;
                     }
-                    results.push(fr);
+                    if sidecar_path_for_key(&self.inner.root, hex, entry.sidecar_key.as_deref())
+                        .exists()
+                    {
+                        results.push(fr.clone());
+                    }
                 }
             }
         }

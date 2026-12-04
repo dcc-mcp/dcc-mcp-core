@@ -69,6 +69,20 @@ fn should_invalidate_session(
         || current_dims.1 == 0
 }
 
+/// Whether the staging texture must be (re)created before `CopyResource`.
+/// `CopyResource` requires identical source/destination dimensions, so a
+/// surface resize (mode change, rotation, DPI change) must rebuild staging.
+fn staging_needs_rebuild(
+    staging_initialized: bool,
+    cached_dims: (u32, u32),
+    surface_dims: (u32, u32),
+) -> bool {
+    !staging_initialized
+        || cached_dims != surface_dims
+        || surface_dims.0 == 0
+        || surface_dims.1 == 0
+}
+
 // Only called by the Windows `capture_dxgi` path (or by tests); the module is
 // compiled on every platform, so suppress dead_code on other targets without
 // gating the function out and orphaning its shared image imports.
@@ -145,8 +159,9 @@ struct DxgiSession {
     // `IDXGIOutputDuplication` is deliberately NOT cached: Windows allows only
     // one active duplication per output per process, so holding it for the
     // backend's whole lifetime makes a second live `Capturer` fail with
-    // E_INVALIDARG. Device/context/staging texture stay cached for reuse.
-    staging_tex: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    // E_INVALIDARG. Device/context stay cached for reuse; the staging texture
+    // is rebuilt when the duplication surface dimensions change (DPI/rotation).
+    staging_tex: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     monitor_idx: usize,
     width: u32,
     height: u32,
@@ -154,8 +169,8 @@ struct DxgiSession {
 }
 
 // SAFETY: `D3D11CreateDevice` is called without `D3D11_CREATE_DEVICE_SINGLETHREADED`,
-// and every access to `device`, `context`, `duplication`, and `staging_tex` is
-// serialized behind `DxgiBackend::session: std::sync::Mutex<Option<DxgiSession>>`.
+// and every access to `device`, `context`, and `staging_tex` is serialized
+// behind `DxgiBackend::session: std::sync::Mutex<Option<DxgiSession>>`.
 #[cfg(target_os = "windows")]
 unsafe impl Send for DxgiSession {}
 
@@ -294,15 +309,48 @@ impl Drop for MapGuard<'_> {
 }
 
 #[cfg(target_os = "windows")]
+fn create_staging_texture(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    width: u32,
+    height: u32,
+) -> CaptureResult<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D> {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CPU_ACCESS_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+
+    let staging_desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: Default::default(),
+    };
+
+    let mut staging_tex: Option<ID3D11Texture2D> = None;
+    unsafe {
+        device
+            .CreateTexture2D(&staging_desc, None, Some(&mut staging_tex))
+            .map_err(|e| CaptureError::Platform(format!("CreateTexture2D (staging): {e}")))?;
+    }
+    staging_tex.ok_or_else(|| CaptureError::Platform("CreateTexture2D returned null".to_string()))
+}
+
+#[cfg(target_os = "windows")]
 fn init_dxgi_session(monitor_idx: usize) -> CaptureResult<DxgiSession> {
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11_CPU_ACCESS_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
     };
-    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
     let mut device: Option<ID3D11Device> = None;
     let mut context: Option<ID3D11DeviceContext> = None;
@@ -328,62 +376,16 @@ fn init_dxgi_session(monitor_idx: usize) -> CaptureResult<DxgiSession> {
     let context =
         context.ok_or_else(|| CaptureError::Platform("D3D11 context is null".to_string()))?;
 
-    let factory: IDXGIFactory1 = unsafe {
-        CreateDXGIFactory1()
-            .map_err(|e| CaptureError::Platform(format!("CreateDXGIFactory1: {e}")))?
-    };
-
-    let adapter = unsafe {
-        factory
-            .EnumAdapters1(0)
-            .map_err(|e| CaptureError::Platform(format!("EnumAdapters1: {e}")))?
-    };
-
-    let output = unsafe {
-        adapter
-            .EnumOutputs(monitor_idx as u32)
-            .map_err(|e| CaptureError::Platform(format!("EnumOutputs({monitor_idx}): {e}")))?
-    };
-
-    let desc =
-        unsafe { output.GetDesc() }.map_err(|e| CaptureError::Platform(format!("GetDesc: {e}")))?;
-    let rect = desc.DesktopCoordinates;
-    let width = rect.right.saturating_sub(rect.left).max(0) as u32;
-    let height = rect.bottom.saturating_sub(rect.top).max(0) as u32;
-
-    let staging_desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: Default::default(),
-    };
-
-    let mut staging_tex: Option<ID3D11Texture2D> = None;
-    unsafe {
-        device
-            .CreateTexture2D(&staging_desc, None, Some(&mut staging_tex))
-            .map_err(|e| CaptureError::Platform(format!("CreateTexture2D (staging): {e}")))?;
-    }
-
-    let staging_tex = staging_tex
-        .ok_or_else(|| CaptureError::Platform("CreateTexture2D returned null".to_string()))?;
-
+    // Only the device/context are cached. Staging texture dimensions come from
+    // the duplication surface's ModeDesc per capture (not DesktopCoordinates,
+    // which is DPI/rotation dependent); the interface is acquired per capture.
     Ok(DxgiSession {
         device,
         context,
-        staging_tex,
+        staging_tex: None,
         monitor_idx,
-        width,
-        height,
+        width: 0,
+        height: 0,
         has_frame: false,
     })
 }
@@ -427,22 +429,20 @@ fn acquire_duplication(
 fn read_staging_pixels(session: &DxgiSession) -> CaptureResult<Vec<u8>> {
     use windows::Win32::Graphics::Direct3D11::{D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE};
 
+    let tex = session
+        .staging_tex
+        .as_ref()
+        .ok_or_else(|| CaptureError::Platform("staging texture not initialized".to_string()))?;
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
     unsafe {
         session
             .context
-            .Map(
-                &session.staging_tex,
-                0,
-                D3D11_MAP_READ,
-                0,
-                Some(&mut mapped),
-            )
+            .Map(tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .map_err(|e| CaptureError::Platform(format!("Map: {e}")))?;
     }
     let _map_guard = MapGuard {
         ctx: &session.context,
-        tex: &session.staging_tex,
+        tex,
     };
 
     let row_pitch = mapped.RowPitch as usize;
@@ -480,27 +480,46 @@ fn capture_dxgi(backend: &DxgiBackend, config: &CaptureConfig) -> CaptureResult<
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        // Reuse cached D3D11 resources, but drop the session if the monitor or
-        // its dimensions changed (the staging texture must match the output).
-        if let Some(session) = guard.as_ref()
-            && (session.monitor_idx != monitor_idx || session.width == 0 || session.height == 0)
-        {
+        // Reuse cached D3D11 resources only for the same monitor. Staging
+        // dimensions are derived from the duplication surface per attempt.
+        if guard.as_ref().is_some_and(|s| s.monitor_idx != monitor_idx) {
             *guard = None;
         }
         if guard.is_none() {
             *guard = Some(init_dxgi_session(monitor_idx)?);
         }
         let session = guard.as_mut().expect("session initialized");
-
-        // Acquire a duplication interface for this capture only. Windows allows
-        // one active duplication per output per process; holding it across
-        // captures would make a second live Capturer fail with E_INVALIDARG.
-        // `_dup_guard` releases it on every return path below.
-        let duplication = acquire_duplication(&session.device, monitor_idx)?;
-        let _dup_guard = DuplicationGuard(duplication);
-
         let mut captured = None;
+
         for attempt in 0..2 {
+            // Acquire a fresh duplication per attempt: Windows allows only one
+            // active duplication per output per process, and after
+            // DXGI_ERROR_ACCESS_LOST the old interface must be released and a
+            // new one created. `dup_guard` drops it on every path below.
+            let duplication = acquire_duplication(&session.device, monitor_idx)?;
+            let dup_guard = DuplicationGuard(duplication);
+
+            // `ModeDesc` is the actual duplication surface size (unrotated,
+            // independent of desktop DPI coordinates). Rebuild staging when it
+            // differs from the cached dimensions.
+            let surface_desc = unsafe { dup_guard.0.GetDesc() };
+            let (surface_w, surface_h) =
+                (surface_desc.ModeDesc.Width, surface_desc.ModeDesc.Height);
+            if staging_needs_rebuild(
+                session.staging_tex.is_some(),
+                (session.width, session.height),
+                (surface_w, surface_h),
+            ) {
+                session.staging_tex = Some(create_staging_texture(
+                    &session.device,
+                    surface_w,
+                    surface_h,
+                )?);
+                session.width = surface_w;
+                session.height = surface_h;
+                session.has_frame = false;
+            }
+
             let timeout_ms = if session.has_frame {
                 0
             } else {
@@ -510,14 +529,14 @@ fn capture_dxgi(backend: &DxgiBackend, config: &CaptureConfig) -> CaptureResult<
             let mut desktop_resource = None;
 
             let acquire_res = unsafe {
-                _dup_guard
+                dup_guard
                     .0
                     .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_resource)
             };
 
             match acquire_res {
                 Ok(()) => {
-                    let frame_guard = FrameGuard(&_dup_guard.0);
+                    let frame_guard = FrameGuard(&dup_guard.0);
                     let desktop_resource = desktop_resource.ok_or_else(|| {
                         CaptureError::Platform(
                             "AcquireNextFrame returned null resource".to_string(),
@@ -526,10 +545,9 @@ fn capture_dxgi(backend: &DxgiBackend, config: &CaptureConfig) -> CaptureResult<
                     let desktop_tex: ID3D11Texture2D = desktop_resource.cast().map_err(|e| {
                         CaptureError::Platform(format!("cast desktop resource: {e}"))
                     })?;
+                    let staging_tex = session.staging_tex.as_ref().expect("staging initialized");
                     unsafe {
-                        session
-                            .context
-                            .CopyResource(&session.staging_tex, &desktop_tex);
+                        session.context.CopyResource(staging_tex, &desktop_tex);
                     }
                     drop(frame_guard);
                     session.has_frame = true;
@@ -547,6 +565,9 @@ fn capture_dxgi(backend: &DxgiBackend, config: &CaptureConfig) -> CaptureResult<
                         return Err(CaptureError::Timeout(config.timeout_ms));
                     }
                     AcquireOutcomeError::AccessLost => {
+                        // Interface is dropped at loop iteration end; the next
+                        // iteration acquires a fresh one for the new desktop.
+                        session.has_frame = false;
                         if attempt == 0 {
                             continue;
                         }
@@ -682,6 +703,21 @@ mod tests {
             assert!(first.session.lock().unwrap().is_none());
             assert!(second.session.lock().unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn staging_rebuild_tracks_duplication_surface_dimensions() {
+        // Regression: staging must be rebuilt when the duplication surface
+        // changes size (mode change / rotation / DPI). `DesktopCoordinates` is
+        // not a safe proxy for surface dimensions; the surface's ModeDesc is.
+        assert!(staging_needs_rebuild(false, (0, 0), (1920, 1080)));
+        assert!(!staging_needs_rebuild(true, (1920, 1080), (1920, 1080)));
+        // Portrait rotation returns an unrotated surface: 1024x768.
+        assert!(staging_needs_rebuild(true, (768, 1024), (1024, 768)));
+        // A DPI/mode change resizes the surface.
+        assert!(staging_needs_rebuild(true, (1920, 1080), (2560, 1440)));
+        // Degenerate surface must never be used for a staging texture.
+        assert!(staging_needs_rebuild(true, (1920, 1080), (0, 1080)));
     }
 
     #[cfg(target_os = "windows")]

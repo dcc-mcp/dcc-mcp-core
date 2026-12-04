@@ -254,7 +254,9 @@ fn fs_store_peer_shortened_ttl_is_visible_to_all_readers() {
         .expect("sidecar must exist");
     let mut shortened: FileRef = original.clone();
     shortened.expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
-    fs::write(&sidecar, serde_json::to_vec(&shortened).unwrap()).unwrap();
+    // Use the same temp+rename mechanism as a real peer store so the directory
+    // mtime changes and the reader's cached index is invalidated.
+    atomic_write_bytes(&sidecar, &serde_json::to_vec(&shortened).unwrap(), false).unwrap();
 
     assert!(
         reader.head(&original.uri).unwrap().is_none(),
@@ -273,6 +275,104 @@ fn fs_store_peer_shortened_ttl_is_visible_to_all_readers() {
     assert!(
         !listed.contains(&original.uri),
         "list() must observe the peer's shortened TTL"
+    );
+
+    // A `put` of the same content + TTL hits the dedup path. It must not return
+    // the cached *expired* TTL from before the peer shortened it; the index was
+    // refreshed from disk, so the store writes a new live sidecar instead.
+    let reput = reader
+        .put_with_options(
+            ArtefactBody::Inline(payload.to_vec()),
+            ArtefactPutOptions {
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(reput.uri, original.uri);
+    assert!(
+        reput.expires_at.is_some_and(|expires| expires > Utc::now()),
+        "put() must not return the peer's expired cached TTL: {reput:?}"
+    );
+    writer.shutdown();
+    reader.shutdown();
+}
+
+#[test]
+fn fs_store_gc_deletes_peer_expired_files() {
+    // Regression: once a peer shortens a TTL via atomic sidecar rewrite, the
+    // GC must actually remove the expired sidecar and body on the next step.
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let writer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let sweeper = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let payload = b"peer-expiry-gc-payload";
+    let original = writer.put(ArtefactBody::Inline(payload.to_vec())).unwrap();
+    let hex = original.sha256_hex().unwrap();
+    let sidecar = tmp.path().join(format!("{hex}.json"));
+    let body = tmp.path().join(format!("{hex}.bin"));
+    assert!(sidecar.exists() && body.exists());
+
+    let mut expired: FileRef = original.clone();
+    expired.expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
+    atomic_write_bytes(&sidecar, &serde_json::to_vec(&expired).unwrap(), false).unwrap();
+
+    sweeper.run_gc_step_for_test();
+    assert!(!sidecar.exists(), "GC must delete the peer-expired sidecar");
+    assert!(!body.exists(), "GC must delete the now-unreferenced body");
+    writer.shutdown();
+    sweeper.shutdown();
+}
+
+#[test]
+fn fs_store_list_reflects_peer_size_rewrite_without_per_entry_disk_reads() {
+    // Regression: a peer rewriting a sidecar's metadata (e.g. size_bytes) must
+    // be visible after the operation-start mtime rescan. The refreshed index,
+    // not a per-entry disk read, is the single source of truth for list().
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let writer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let reader = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let original = writer
+        .put_with_options(
+            ArtefactBody::Inline(b"size-original".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("maya-size".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    let listed_before = reader.list(ArtefactFilter::default()).unwrap();
+    assert_eq!(listed_before[0].size_bytes, original.size_bytes);
+
+    // Peer rewrites the sidecar with a new size and session via atomic rename.
+    let hex = original.sha256_hex().unwrap();
+    let prefix = format!("{hex}.");
+    let sidecar = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some("json")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix) || n == format!("{hex}.json"))
+        })
+        .expect("sidecar must exist");
+    let mut rewritten = original.clone();
+    rewritten.size_bytes = Some(999);
+    rewritten.session_id = Some("blender-rewritten".to_string());
+    atomic_write_bytes(&sidecar, &serde_json::to_vec(&rewritten).unwrap(), false).unwrap();
+
+    let listed_after = reader.list(ArtefactFilter::default()).unwrap();
+    assert_eq!(listed_after.len(), 1);
+    assert_eq!(listed_after[0].size_bytes, Some(999));
+    assert_eq!(
+        listed_after[0].session_id.as_deref(),
+        Some("blender-rewritten")
     );
     writer.shutdown();
     reader.shutdown();
