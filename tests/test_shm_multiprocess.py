@@ -61,6 +61,14 @@ min_reads = int(os.environ.get("SHM_MIN_READS", "5"))
 expected_writers = {int(w) for w in os.environ.get("SHM_EXPECTED_WRITERS", "1").split(",")}
 
 buf = PySharedBuffer.open(name, buf_id)
+ack_dir = os.environ.get("SHM_ACK_DIR")
+reader_id = os.environ.get("SHM_READER_ID", "0")
+
+def write_ack():
+    if ack_dir:
+        with open(os.path.join(ack_dir, "reader-%s.ack" % reader_id), "wb") as fh:
+            fh.write(b"1")
+
 deadline = time.monotonic() + 30.0
 last_gen = 0
 verified = 0
@@ -69,8 +77,16 @@ seen_frames = set()
 
 while time.monotonic() < deadline:
     raw = buf.read()
+    satisfied = verified >= min_reads and expected_writers <= seen_writers
     if raw == b"__PY_SHM_DONE__":
-        break
+        # DONE is not proof that frames were observed; a late reader could
+        # otherwise exit with verified=0 after a fast writer finished. Only
+        # acknowledge and exit once real frames have been verified.
+        if satisfied:
+            write_ack()
+            break
+        time.sleep(0.001)
+        continue
     if not raw:
         time.sleep(0.001)
         continue
@@ -96,6 +112,7 @@ while time.monotonic() < deadline:
     seen_writers.add(writer_id)
     verified += 1
     if verified >= min_reads and expected_writers <= seen_writers:
+        write_ack()
         break
 
 assert verified >= min_reads, f"only verified {verified} frames (< {min_reads})"
@@ -150,30 +167,46 @@ def _wait_writer_ready(ready_dir: str, expected_writers: set[int], timeout: floa
     raise AssertionError(f"writers {expected_writers} never created READY markers")
 
 
+def _wait_reader_ack(ack_dir: str, expected_readers: int, timeout: float = 30.0) -> None:
+    """Wait until every reader has verified frames before publishing DONE."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if all((Path(ack_dir) / f"reader-{idx}.ack").exists() for idx in range(expected_readers)):
+            return
+        time.sleep(0.002)
+    raise AssertionError(f"readers 0..{expected_readers} never acknowledged verified frames")
+
+
 def test_multiprocess_single_writer_two_readers_zero_torn_reads() -> None:
     buf = PySharedBuffer.create(capacity=64 * 1024)
 
-    with tempfile.TemporaryDirectory(prefix="dcc-mcp-shm-ready-") as ready_dir:
+    with tempfile.TemporaryDirectory(prefix="dcc-mcp-shm-ready-") as ready_dir, tempfile.TemporaryDirectory(
+        prefix="dcc-mcp-shm-ack-"
+    ) as ack_dir:
         base_env = os.environ.copy()
         base_env["SHM_NAME"] = buf.name()
         base_env["SHM_ID"] = buf.id
         base_env["SHM_READY_DIR"] = ready_dir
+        base_env["SHM_ACK_DIR"] = ack_dir
 
         readers = []
-        for _ in range(2):
+        for idx in range(2):
             r_env = base_env.copy()
             r_env["SHM_MONOTONIC"] = "1"
             r_env["SHM_MIN_READS"] = "5"
             r_env["SHM_EXPECTED_WRITERS"] = "1"
+            r_env["SHM_READER_ID"] = str(idx)
             readers.append(("reader", _spawn(r_env, _READER_CODE)))
 
         w_env = base_env.copy()
         w_env["SHM_WRITER_ID"] = "1"
         w_env["SHM_ITERS"] = "300"
-        w_env["SHM_SEND_DONE"] = "1"
+        w_env["SHM_SEND_DONE"] = "0"
         writer = _spawn(w_env, _WRITER_CODE)
 
         _wait_writer_ready(ready_dir, {1})
+        _wait_reader_ack(ack_dir, 2)
+        buf.write(b"__PY_SHM_DONE__")
 
         _finish([("writer", writer), *readers])
 
@@ -181,18 +214,22 @@ def test_multiprocess_single_writer_two_readers_zero_torn_reads() -> None:
 def test_multiprocess_two_writers_two_readers_contention() -> None:
     buf = PySharedBuffer.create(capacity=64 * 1024)
 
-    with tempfile.TemporaryDirectory(prefix="dcc-mcp-shm-ready-") as ready_dir:
+    with tempfile.TemporaryDirectory(prefix="dcc-mcp-shm-ready-") as ready_dir, tempfile.TemporaryDirectory(
+        prefix="dcc-mcp-shm-ack-"
+    ) as ack_dir:
         base_env = os.environ.copy()
         base_env["SHM_NAME"] = buf.name()
         base_env["SHM_ID"] = buf.id
         base_env["SHM_READY_DIR"] = ready_dir
+        base_env["SHM_ACK_DIR"] = ack_dir
 
         readers = []
-        for _ in range(2):
+        for idx in range(2):
             r_env = base_env.copy()
             r_env["SHM_MONOTONIC"] = "0"
             r_env["SHM_MIN_READS"] = "5"
             r_env["SHM_EXPECTED_WRITERS"] = "1,2"
+            r_env["SHM_READER_ID"] = str(idx)
             readers.append(("reader", _spawn(r_env, _READER_CODE)))
 
         writers = []
@@ -207,6 +244,7 @@ def test_multiprocess_two_writers_two_readers_contention() -> None:
 
         _finish(writers)
 
+        _wait_reader_ack(ack_dir, 2)
         buf.write(b"__PY_SHM_DONE__")
 
         _finish(readers)

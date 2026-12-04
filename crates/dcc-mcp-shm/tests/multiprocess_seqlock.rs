@@ -19,6 +19,8 @@ const ID_ENV: &str = "DCC_MCP_SHM_ID";
 const WRITER_ID_ENV: &str = "DCC_MCP_SHM_WRITER_ID";
 const ITERS_ENV: &str = "DCC_MCP_SHM_ITERS";
 const READY_DIR_ENV: &str = "DCC_MCP_SHM_READY_DIR";
+const ACK_DIR_ENV: &str = "DCC_MCP_SHM_ACK_DIR";
+const READER_ID_ENV: &str = "DCC_MCP_SHM_READER_ID";
 const DONE_SENTINEL: &[u8] = b"__DCC_SHM_DONE__";
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -191,18 +193,36 @@ fn child_runner() {
                 .filter_map(|s| s.parse().ok())
                 .collect();
             let buf = SharedBuffer::open(&name, &id).expect("reader open");
+            let ack_dir = env::var(ACK_DIR_ENV).ok();
+            let reader_id = env::var(READER_ID_ENV).unwrap_or_else(|_| "0".into());
             let deadline = Instant::now() + TEST_TIMEOUT;
             let mut last_gen = 0u64;
             let mut verified = 0usize;
             let mut seen_writers = std::collections::HashSet::new();
             let mut seen_frames: std::collections::HashSet<(u32, u64)> =
                 std::collections::HashSet::new();
-            let mut done = false;
+            let write_ack = || {
+                if let Some(dir) = &ack_dir {
+                    let marker = std::path::Path::new(dir).join(format!("reader-{reader_id}.ack"));
+                    std::fs::write(marker, b"1").expect("write reader ack marker");
+                }
+            };
             while Instant::now() < deadline {
                 let data = buf.read().expect("reader read");
+                let satisfied = verified >= min_reads
+                    && expected_writers.iter().all(|w| seen_writers.contains(w));
                 if data == DONE_SENTINEL {
-                    done = true;
-                    break;
+                    // NEVER treat DONE as proof that frames were observed: a
+                    // late-started reader could otherwise fail after the
+                    // writer overwrote every frame. Only exit once we have
+                    // actually verified the required frames, and acknowledge
+                    // that fact to the parent before leaving.
+                    if satisfied {
+                        write_ack();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
                 }
                 if data.is_empty() {
                     std::thread::yield_now();
@@ -231,6 +251,7 @@ fn child_runner() {
                 if verified >= min_reads
                     && expected_writers.iter().all(|w| seen_writers.contains(w))
                 {
+                    write_ack();
                     break;
                 }
             }
@@ -244,7 +265,6 @@ fn child_runner() {
                     "reader never observed a frame from writer {writer}"
                 );
             }
-            let _ = done;
         }
         #[cfg(unix)]
         "hold_live" => {
@@ -259,22 +279,30 @@ fn child_runner() {
     }
 }
 
-fn reader_cmd(
-    exe: &std::path::Path,
-    name: &str,
-    id: &str,
+struct ReaderCfg<'a> {
+    name: &'a str,
+    id: &'a str,
     monotonic: bool,
     min_reads: usize,
-    expected_writers: &str,
-) -> Command {
+    expected_writers: &'a str,
+    ack_dir: &'a std::path::Path,
+    reader_id: usize,
+}
+
+fn reader_cmd(exe: &std::path::Path, cfg: &ReaderCfg<'_>) -> Command {
     let mut cmd = Command::new(exe);
     cmd.args(["--exact", "child_runner", "--nocapture"])
         .env(ROLE_ENV, "reader")
-        .env(NAME_ENV, name)
-        .env(ID_ENV, id)
-        .env("DCC_MCP_SHM_MONOTONIC", if monotonic { "1" } else { "0" })
-        .env("DCC_MCP_SHM_MIN_READS", min_reads.to_string())
-        .env("DCC_MCP_SHM_EXPECTED_WRITERS", expected_writers);
+        .env(NAME_ENV, cfg.name)
+        .env(ID_ENV, cfg.id)
+        .env(
+            "DCC_MCP_SHM_MONOTONIC",
+            if cfg.monotonic { "1" } else { "0" },
+        )
+        .env("DCC_MCP_SHM_MIN_READS", cfg.min_reads.to_string())
+        .env("DCC_MCP_SHM_EXPECTED_WRITERS", cfg.expected_writers)
+        .env(ACK_DIR_ENV, cfg.ack_dir)
+        .env(READER_ID_ENV, cfg.reader_id.to_string());
     cmd
 }
 
@@ -337,6 +365,22 @@ fn wait_for_writer_ready(ready_dir: &std::path::Path, expected_writers: &[u32]) 
     panic!("writers {expected_writers:?} never created READY markers");
 }
 
+/// Wait until every reader has acknowledged that it actually sampled the
+/// required frames. Only after this may the parent publish DONE, otherwise a
+/// fast writer could overwrite all frames before a reader ever starts.
+fn wait_for_reader_ack(ack_dir: &std::path::Path, expected_readers: usize) {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    while Instant::now() < deadline {
+        let all_acked =
+            (0..expected_readers).all(|idx| ack_dir.join(format!("reader-{idx}.ack")).exists());
+        if all_acked {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("readers 0..{expected_readers} never acknowledged verified frames");
+}
+
 #[test]
 fn test_multiprocess_single_writer_three_readers_zero_torn_reads() {
     let buf = SharedBuffer::create(64 * 1024).unwrap();
@@ -344,19 +388,36 @@ fn test_multiprocess_single_writer_three_readers_zero_torn_reads() {
     let name = buf.name();
     let deadline = Instant::now() + TEST_TIMEOUT;
     let ready = ReadyDir::new("single-writer");
+    let ack = ReadyDir::new("single-writer-ack");
 
     // The guard owns every child from spawn until the end of the test, so an
     // early assertion failure or timeout still kills/reaps all of them.
     let mut guard = ChildGuard::new();
     for idx in 0..3 {
         let label = format!("reader {idx}");
-        let cmd = reader_cmd(&exe, &name, &buf.id, true, 10, "1");
+        let cmd = reader_cmd(
+            &exe,
+            &ReaderCfg {
+                name: &name,
+                id: &buf.id,
+                monotonic: true,
+                min_reads: 10,
+                expected_writers: "1",
+                ack_dir: ack.path(),
+                reader_id: idx,
+            },
+        );
         guard.spawn(label, cmd);
     }
-    let cmd = writer_cmd(&exe, &name, &buf.id, 1, 1500, true, ready.path());
+    // The parent alone publishes DONE, after every reader has acknowledged
+    // real frames. The writer's last frame can no longer be overwritten before
+    // a reader observes it.
+    let cmd = writer_cmd(&exe, &name, &buf.id, 1, 1500, false, ready.path());
     guard.spawn("writer", cmd);
 
     wait_for_writer_ready(ready.path(), &[1]);
+    wait_for_reader_ack(ack.path(), 3);
+    buf.write(DONE_SENTINEL).unwrap();
 
     let w_out = guard.wait_bounded("writer", deadline);
     assert!(
@@ -384,11 +445,23 @@ fn test_multiprocess_two_writers_two_readers_contention() {
     let name = buf.name();
     let deadline = Instant::now() + TEST_TIMEOUT;
     let ready = ReadyDir::new("two-writers");
+    let ack = ReadyDir::new("two-writers-ack");
 
     let mut guard = ChildGuard::new();
     for idx in 0..2 {
         let label = format!("reader {idx}");
-        let cmd = reader_cmd(&exe, &name, &buf.id, false, 10, "1,2");
+        let cmd = reader_cmd(
+            &exe,
+            &ReaderCfg {
+                name: &name,
+                id: &buf.id,
+                monotonic: false,
+                min_reads: 10,
+                expected_writers: "1,2",
+                ack_dir: ack.path(),
+                reader_id: idx,
+            },
+        );
         guard.spawn(label, cmd);
     }
     for wid in 1u32..=2 {
@@ -409,7 +482,9 @@ fn test_multiprocess_two_writers_two_readers_contention() {
         );
     }
 
-    // Signal both readers to exit once writers finish.
+    // Signal both readers to exit only after they have acknowledged frames
+    // from BOTH writers; a DONE published earlier could hide a whole writer.
+    wait_for_reader_ack(ack.path(), 2);
     buf.write(DONE_SENTINEL).unwrap();
 
     for idx in 0..2 {

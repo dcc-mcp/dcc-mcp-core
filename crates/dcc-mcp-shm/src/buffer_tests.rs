@@ -163,6 +163,77 @@ mod test_gc {
         // Just ensure the function compiles and returns without panic.
         let _ = gc_orphans(Duration::from_secs(60));
     }
+
+    #[cfg(unix)]
+    struct RawSegmentGuard {
+        name: String,
+        sentinel: std::path::PathBuf,
+    }
+    #[cfg(unix)]
+    impl Drop for RawSegmentGuard {
+        fn drop(&mut self) {
+            use std::ffi::CString;
+            let _ = std::fs::remove_file(&self.sentinel);
+            if let Ok(name) = CString::new(self.name.as_str()) {
+                let _ = unsafe { libc::shm_unlink(name.as_ptr()) };
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_gc_reclaims_abandoned_initialization() {
+        // Simulate a creator that died right after SharedMemory::create but
+        // before publishing magic, with an INIT marker naming a dead PID.
+        let name = segment_name(&short_id());
+        let sentinel = sentinel_lock_path(&name);
+        std::fs::write(&sentinel, format!("INIT:{}", u32::MAX)).unwrap();
+        let shm = SharedMemory::create(&name, HEADER_SIZE + 128).unwrap();
+        let guard = RawSegmentGuard {
+            name: name.clone(),
+            sentinel: sentinel.clone(),
+        };
+        assert_eq!(
+            unsafe { header_ref(&shm) }
+                .unwrap()
+                .magic
+                .load(Ordering::Acquire),
+            0
+        );
+        // Leak the owner handle: a real crash never runs ipckit's Drop (which
+        // would unlink the name), leaving the mapping for GC to reclaim.
+        std::mem::forget(shm);
+
+        gc_orphans(Duration::ZERO);
+        assert!(
+            SharedMemory::open(&name).is_err(),
+            "abandoned init must be reclaimed"
+        );
+        drop(guard);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_gc_preserves_unmarked_zero_magic_mapping() {
+        // A zero-filled ds_* mapping with no INIT marker is unrelated to us;
+        // GC must not unlink it even with max_age == ZERO.
+        let name = segment_name(&short_id());
+        let sentinel = sentinel_lock_path(&name);
+        std::fs::write(&sentinel, b"").unwrap();
+        let shm = SharedMemory::create(&name, HEADER_SIZE + 128).unwrap();
+        let guard = RawSegmentGuard {
+            name: name.clone(),
+            sentinel: sentinel.clone(),
+        };
+        std::mem::forget(shm); // simulate a crashed creator (no Drop/unlink)
+
+        gc_orphans(Duration::ZERO);
+        assert!(
+            SharedMemory::open(&name).is_ok(),
+            "foreign mapping must survive GC"
+        );
+        drop(guard);
+    }
 }
 
 mod test_seqlock {
@@ -348,6 +419,39 @@ mod test_seqlock {
             assert!(!lw_is_locked(word));
             assert!(lw_gen(word) > 1, "recovery must not rewind gen: {word}");
         }
+    }
+
+    #[test]
+    fn test_reader_recovers_dead_writer_without_write() {
+        // A crashed writer must not make the segment permanently unreadable:
+        // read and data_len both abandon the dead writer's active word.
+        let buf = SharedBuffer::create(128).unwrap();
+        buf.write(b"before").unwrap();
+        {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            header.seq.store(lw_active(1, u32::MAX), Ordering::Release);
+        }
+        let data = buf.read().unwrap();
+        assert!(data.is_empty(), "abandoned write must expose empty payload");
+        assert_eq!(buf.data_len().unwrap(), 0);
+        {
+            let shm = buf.inner.shm.lock();
+            let header = unsafe { SharedBuffer::validated_header(&shm).unwrap() };
+            let word = header.seq.load(Ordering::Acquire);
+            assert!(!lw_is_locked(word));
+            assert!(lw_gen(word) > 1);
+        }
+        buf.write(b"after").unwrap();
+        assert_eq!(buf.read().unwrap(), b"after");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_open_rejects_traversal_name() {
+        // Public open must never let a name escape the fixed sentinel directory.
+        let err = SharedBuffer::open("/../../escape", "escape").unwrap_err();
+        assert!(matches!(err, ShmError::InvalidArgument(_)));
     }
 
     #[test]

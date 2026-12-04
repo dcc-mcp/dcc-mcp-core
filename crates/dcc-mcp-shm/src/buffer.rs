@@ -10,20 +10,22 @@
 //!  3. On Windows the kernel reference-counts named file-mappings; on Unix
 //!     the owner's Drop calls `shm_unlink`.
 //!  4. Cross-process reads and writes are synchronized with a 64-byte
-//!     cache-line-aligned atomic seqlock (`seq` odd = writer active, even = stable)
-//!     with payload written before `data_len`/`compressed` and even `seq` commit.
+//!     cache-line-aligned atomic lock word (see [`RegionHeader::seq`]): bit 0 is
+//!     the active-writer flag, bits 1..31 the generation, bits 32..63 the
+//!     owning PID. Payload and metadata are published by a single release CAS.
 //!
 //! # Header layout (64 bytes)
 //! ```text
 //! Offset  Size  Content
 //! 0       8     magic (AtomicU64: 0xDCC0_0000_5348_4D02)
-//! 8       8     seq (AtomicU64: even = stable, odd = active writer)
+//! 8       8     seq (AtomicU64: lock word — bit 0 = active, bits 1..31 = generation,
+//!                     bits 32..63 = owner PID; 0 in every stable word)
 //! 16      8     data_len (AtomicU64: logical data length)
 //! 24      8     capacity (u64: max data bytes, excluding header)
 //! 32      8     created_at_secs (u64: UNIX timestamp)
 //! 40      8     ttl_secs (u64: 0 = no TTL)
 //! 48      4     owner_pid (AtomicU32: creator process id)
-//! 52      4     writer_pid (AtomicU32: process id holding the seqlock)
+//! 52      4     writer_pid (AtomicU32: reserved legacy field, always 0)
 //! 56      8     flags (AtomicU64: bit 0 = compressed, bits 1.. = reserved)
 //! 64      ..    User data (up to `capacity` bytes)
 //!
@@ -45,7 +47,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ipckit::SharedMemory;
+use ipckit::{IpcError, SharedMemory};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -62,7 +64,8 @@ pub(crate) struct RegionHeader {
     /// Magic marker to detect corruption (0xDCC0_0000_5348_4D02).
     /// Written last with `Ordering::Release` in `create_with_ttl`.
     pub magic: AtomicU64,
-    /// Cross-process seqlock counter: even = stable, odd = active writer.
+    /// Cross-process lock word: bit 0 = active writer, bits 1..31 = generation,
+    /// bits 32..63 = owning PID. A single CAS binds generation and owner.
     pub seq: AtomicU64,
     /// Logical data length (may be <= capacity).
     pub data_len: AtomicU64,
@@ -172,6 +175,32 @@ fn segment_name(id: &str) -> String {
 #[cfg(unix)]
 fn normalize_segment_name(name: &str) -> &str {
     name.trim_start_matches('/')
+}
+
+/// Reject externally supplied names that could escape the fixed sentinel
+/// directory (path separators, parent traversal, NUL) or exceed the POSIX
+/// `shm_open` name limit. The name is checked AFTER leading-slash removal so
+/// `/ds_x` and `ds_x` stay interchangeable, matching ipckit normalization.
+fn validate_segment_name(name: &str) -> ShmResult<()> {
+    if name.is_empty()
+        || name.len() > MAX_SEGMENT_NAME_LEN
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains('\0')
+    {
+        return Err(ShmError::InvalidArgument(format!(
+            "invalid shared-memory segment name: {name:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Classify an ipckit error as "the named segment definitely does not exist".
+/// Matching the typed error instead of its Display string keeps this correct
+/// if the wording changes.
+fn ipc_not_found(err: &IpcError) -> bool {
+    matches!(err, IpcError::NotFound(_))
 }
 
 /// Generate a short random id suitable for use as a segment name component.
@@ -330,6 +359,21 @@ fn recover_stale_writer(header: &RegionHeader, word: u64) -> Option<u64> {
     Some(claimed)
 }
 
+/// Try to abandon a write left behind by a dead process so a reader (or any
+/// other handle) can observe a stable snapshot again.
+///
+/// A reader that sees an active lock word owned by a dead PID takes over the
+/// slot with the same single CAS as a writer, then rolls the generation forward
+/// with empty payload and flags. The original writer is gone, so no live
+/// writer's data can be lost by the rollback. Returns `true` when a takeover
+/// happened and the caller should retry its snapshot.
+fn recover_for_reader(header: &RegionHeader, word: u64) -> bool {
+    match recover_stale_writer(header, word) {
+        Some(claimed) => commit_write(header, claimed).is_ok(),
+        None => false,
+    }
+}
+
 /// Commit a written generation by CAS-ing our active word to the next stable
 /// word. Fails if we lost ownership (should not happen: only the owner can
 /// commit, and it does so before any recovery can observe a dead PID).
@@ -460,12 +504,16 @@ enum SentinelAcquire {
 
 #[cfg(unix)]
 fn acquire_sentinel_lock(seg_name: &str, operation: i32) -> SentinelAcquire {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::io::AsRawFd;
 
     if std::fs::create_dir_all(sentinel_dir()).is_err() {
         return SentinelAcquire::Failed;
     }
+    // Shared buffers can be handed between users of the same host. A 0755
+    // directory would block another user from creating/opening the sentinel;
+    // the sticky bit keeps users from unlinking each other's lock files.
+    let _ = std::fs::set_permissions(sentinel_dir(), std::fs::Permissions::from_mode(0o1777));
     let path = sentinel_lock_path(seg_name);
     let nonblocking = operation & libc::LOCK_NB != 0;
     for _ in 0..4 {
@@ -474,11 +522,15 @@ fn acquire_sentinel_lock(seg_name: &str, operation: i32) -> SentinelAcquire {
             .truncate(false)
             .read(true)
             .write(true)
+            .mode(0o666)
             .open(&path)
         {
             Ok(f) => f,
             Err(_) => return SentinelAcquire::Failed,
         };
+        // `mode()` is masked by umask; set the exact mode explicitly so a
+        // process running as another user can also lock the same sentinel.
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
 
         let mut rc;
         loop {
@@ -507,6 +559,38 @@ fn acquire_sentinel_lock(seg_name: &str, operation: i32) -> SentinelAcquire {
         // Inode mismatch: a GC replaced the file; retry with the new inode.
     }
     SentinelAcquire::Failed
+}
+
+/// Mark a sentinel as "initialization in progress" BEFORE creating the
+/// mapping. A GC that finds a `ds_*` segment with `magic == 0` can only
+/// reclaim it when this marker names a dead PID; an unmarked mapping with a
+/// zero magic is foreign/unrelated and must be left alone.
+#[cfg(unix)]
+fn write_sentinel_state(file: &mut std::fs::File, state: &str) {
+    use std::io::{Seek, SeekFrom, Write};
+    if file.seek(SeekFrom::Start(0)).is_ok() {
+        let _ = file.write_all(state.as_bytes());
+        let _ = file.set_len(state.len() as u64);
+    }
+}
+
+#[cfg(unix)]
+fn read_sentinel_state(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 64];
+    let n = file.read(&mut buf).ok()?;
+    String::from_utf8(buf[..n].to_vec()).ok()
+}
+
+/// Return the PID recorded in an `INIT:<pid>` sentinel marker, if any.
+#[cfg(unix)]
+fn sentinel_init_pid(path: &std::path::Path) -> Option<u32> {
+    read_sentinel_state(path)?
+        .strip_prefix("INIT:")?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Downgrade an exclusively held sentinel lock to a shared lock on the same
@@ -620,6 +704,8 @@ impl SharedBuffer {
         }
 
         let id = id.into();
+        let seg_name = segment_name(&id);
+        validate_segment_name(&seg_name)?;
         // Reserve up to 7 bytes of padding so the final payload word can be
         // written as a single 64-bit atomic even when `capacity` is not a
         // multiple of 8. The logical capacity exposed to callers is unchanged.
@@ -628,22 +714,30 @@ impl SharedBuffer {
             .and_then(|n| n.checked_add(7))
             .ok_or_else(|| ShmError::InvalidArgument("capacity overflows address space".into()))?;
 
-        let seg_name = segment_name(&id);
-
         // Register the sentinel lock BEFORE creating the segment so a racing
         // `gc_orphans` can never observe a freshly created, headerless mapping
         // and unlink it as an orphan. Registering it after create leaves a
         // window where the mapping exists with magic == 0 and no lock.
         #[cfg(unix)]
-        let (sentinel_lock, sentinel_path) = {
+        let (mut sentinel_lock, sentinel_path) = {
             // Non-blocking exclusive acquisition: a live buffer of the same
             // name holds LOCK_SH, so a duplicate create fails fast with
             // AlreadyExists instead of waiting forever behind a live segment.
             // IO/permission failures are reported as-is, not mislabeled.
             match acquire_sentinel_lock(&seg_name, libc::LOCK_EX | libc::LOCK_NB) {
                 SentinelAcquire::Held(file, path) => (Some(file), Some(path)),
+                // Contention only says somebody holds the lock — it does not
+                // prove a mapping exists. GC briefly takes the same exclusive
+                // lock while pruning sentinels. Verify the name directly (we
+                // still hold no lock) before reporting AlreadyExists.
                 SentinelAcquire::Contended => {
-                    return Err(ShmError::AlreadyExists { name: id.clone() });
+                    return if SharedMemory::open(&seg_name).is_ok() {
+                        Err(ShmError::AlreadyExists { name: id.clone() })
+                    } else {
+                        Err(ShmError::Internal(
+                            "shared-memory sentinel lock is temporarily held".into(),
+                        ))
+                    };
                 }
                 SentinelAcquire::Failed => {
                     return Err(ShmError::Internal(
@@ -653,12 +747,25 @@ impl SharedBuffer {
             }
         };
 
+        #[cfg(unix)]
+        if let Some(file) = sentinel_lock.as_mut() {
+            use std::io::Write;
+            // Record the creator under the exclusive sentinel lock BEFORE the
+            // mapping exists, so GC can tell an abandoned initialization from
+            // an unrelated zero-filled mapping with the same name prefix.
+            let state = format!("INIT:{}", std::process::id());
+            if file.write_all(state.as_bytes()).is_err() {
+                return Err(ShmError::Internal(
+                    "unable to write shared-memory sentinel state".into(),
+                ));
+            }
+        }
+
         let mut shm = match SharedMemory::create(&seg_name, total) {
             Ok(shm) => shm,
             Err(e) => {
                 let msg = e.to_string();
-                let already_exists =
-                    msg.contains("already exists") || msg.contains("AlreadyExists");
+                let already_exists = matches!(e, IpcError::AlreadyExists(_));
                 #[cfg(unix)]
                 {
                     // Only "already exists" can correspond to a live/orphan
@@ -726,6 +833,11 @@ impl SharedBuffer {
                 .store(HEADER_MAGIC, Ordering::Release);
         }
 
+        #[cfg(unix)]
+        if let Some(file) = sentinel_lock.as_mut() {
+            write_sentinel_state(file, &format!("READY:{}", std::process::id()));
+        }
+
         // Downgrade from exclusive (held across create + header publish) to
         // shared so other processes may open the now-initialized segment.
         #[cfg(unix)]
@@ -762,6 +874,10 @@ impl SharedBuffer {
         // escape the fixed sentinel directory (POSIX name normalization).
         #[cfg(unix)]
         let sentinel_name = normalize_segment_name(&name);
+        #[cfg(unix)]
+        validate_segment_name(sentinel_name)?;
+        #[cfg(not(unix))]
+        validate_segment_name(&name)?;
 
         // Acquire the shared sentinel BEFORE mapping/validating so GC cannot
         // unlink the segment between a successful open and lock registration.
@@ -780,11 +896,10 @@ impl SharedBuffer {
         };
 
         let shm = SharedMemory::open(&name).map_err(|e| {
-            let msg = e.to_string();
-            if msg.contains("not found") || msg.contains("NotFound") {
+            if ipc_not_found(&e) {
                 ShmError::NotFound { name: name.clone() }
             } else {
-                ShmError::Internal(format!("SharedMemory::open failed: {msg}"))
+                ShmError::Internal(format!("SharedMemory::open failed: {e}"))
             }
         })?;
 
@@ -975,16 +1090,26 @@ impl SharedBuffer {
         &self,
         timeout: Duration,
     ) -> ShmResult<(Vec<u8>, bool)> {
+        // Start the timeout BEFORE waiting for the local mutex: a clone that
+        // is blocked on a cross-process writer must not be able to stall this
+        // read indefinitely with a zero/short timeout.
+        let deadline = deadline_from(timeout);
         let shm = self.inner.shm.lock();
         // SAFETY: `shm` is locked and `magic` is checked with `Acquire`.
         let header = unsafe { Self::validated_header(&shm)? };
-        let deadline = deadline_from(timeout);
         let mut out = Vec::new();
         let mut spins = 0u32;
 
         loop {
             let seq1 = header.seq.load(Ordering::Acquire);
-            if seq1 & 1 != 0 {
+            if lw_is_locked(seq1) {
+                // A reader must also be able to abandon a writer that died
+                // mid-write; otherwise an active word makes the mapping
+                // permanently unreadable for every other process.
+                if recover_for_reader(header, seq1) {
+                    spins = 0;
+                    continue;
+                }
                 if Instant::now() >= deadline {
                     return Err(ShmError::Internal(
                         "timed out waiting for SharedBuffer writer to complete".into(),
@@ -1046,15 +1171,19 @@ impl SharedBuffer {
 
     /// Returns the number of bytes currently stored (from header, seqlock-consistent).
     pub fn data_len(&self) -> ShmResult<usize> {
+        let deadline = deadline_from(DEFAULT_SEQLOCK_TIMEOUT);
         let shm = self.inner.shm.lock();
         // SAFETY: `shm` is locked and `magic` is checked with `Acquire`.
         let header = unsafe { Self::validated_header(&shm)? };
-        let deadline = deadline_from(DEFAULT_SEQLOCK_TIMEOUT);
         let mut spins = 0u32;
 
         loop {
             let seq1 = header.seq.load(Ordering::Acquire);
-            if seq1 & 1 != 0 {
+            if lw_is_locked(seq1) {
+                if recover_for_reader(header, seq1) {
+                    spins = 0;
+                    continue;
+                }
                 if Instant::now() >= deadline {
                     return Err(ShmError::Internal(
                         "timed out waiting for SharedBuffer writer in data_len".into(),
@@ -1158,12 +1287,24 @@ fn is_pid_alive_unix(pid: u32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
+        // A process whose main thread called pthread_exit leaves its leader in
+        // zombie state while other threads keep writing the payload. Only treat
+        // the PID as dead when the leader is a zombie AND no other thread is
+        // left; field 20 of /proc/<pid>/stat is the thread count.
         if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             && let Some(rparen) = stat.rfind(')')
-            && let Some(state) = stat[rparen + 1..].trim_start().chars().next()
-            && matches!(state, 'Z' | 'X')
         {
-            return false;
+            let fields: Vec<&str> = stat[rparen + 1..].split_whitespace().collect();
+            let zombie = fields
+                .first()
+                .is_some_and(|s| matches!(s.chars().next(), Some('Z' | 'X')));
+            let threads = fields
+                .get(17)
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(1);
+            if zombie && threads <= 1 {
+                return false;
+            }
         }
     }
     true
@@ -1174,8 +1315,7 @@ enum SentinelProbe {
     /// Sentinel exists and is held by at least one live handle (`EWOULDBLOCK`).
     InUse,
     /// Exclusive lock acquired; caller holds the lock file until dropped.
-    /// The boolean records whether GC created the file (and should remove it).
-    Acquired(std::fs::File, std::path::PathBuf, bool),
+    Acquired(std::fs::File, std::path::PathBuf),
 }
 
 /// Probe the sentinel, creating it when absent so that every GC deletion is
@@ -1184,11 +1324,11 @@ enum SentinelProbe {
 /// the original had already gone.
 #[cfg(unix)]
 fn probe_sentinel_lock(seg_name: &str) -> SentinelProbe {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::io::AsRawFd;
 
+    let _ = std::fs::create_dir_all(sentinel_dir());
     let path = sentinel_lock_path(seg_name);
-    let created = !path.exists();
     // Retry a few times: a racing GC may replace the sentinel file between our
     // open and flock, in which case the inode check below fails and we re-open.
     for _ in 0..4 {
@@ -1197,14 +1337,23 @@ fn probe_sentinel_lock(seg_name: &str) -> SentinelProbe {
             .truncate(false)
             .read(true)
             .write(true)
+            .mode(0o666)
             .open(&path)
         {
             Ok(f) => f,
             Err(_) => return SentinelProbe::InUse,
         };
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
 
-        // SAFETY: `file` holds a valid open file descriptor.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        // `flock` can be interrupted by a signal; retry on EINTR instead of
+        // misclassifying the probe as "another handle is in use".
+        let rc = loop {
+            // SAFETY: `file` holds a valid open file descriptor.
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break rc;
+            }
+        };
         if rc != 0 {
             return SentinelProbe::InUse;
         }
@@ -1214,7 +1363,7 @@ fn probe_sentinel_lock(seg_name: &str) -> SentinelProbe {
             && fd_meta.dev() == path_meta.dev()
             && fd_meta.ino() == path_meta.ino()
         {
-            return SentinelProbe::Acquired(file, path, created);
+            return SentinelProbe::Acquired(file, path);
         }
     }
     SentinelProbe::InUse
@@ -1273,9 +1422,9 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
     // GC against create/open of the same name (including when the sentinel was
     // absent at probe time).
     let probe = probe_sentinel_lock(fname);
-    let (lock_file, lock_path, sentinel_created) = match probe {
+    let (lock_file, lock_path) = match probe {
         SentinelProbe::InUse => return false,
-        SentinelProbe::Acquired(file, path, created) => (file, path, created),
+        SentinelProbe::Acquired(file, path) => (file, path),
     };
 
     // Keep the guard's cleanup path in one place even on early returns.
@@ -1305,9 +1454,10 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
     let mut guard = SentinelGuard {
         file: lock_file,
         path: lock_path,
-        // On early return, only remove a sentinel we created; an existing one
-        // may belong to a still-live segment that GC chose not to delete.
-        remove_on_drop: sentinel_created,
+        // Never delete the sentinel on an early return: even a sentinel GC
+        // just created may now be protecting a live/expired-but-in-use mapping.
+        // On macOS that is the only way `gc_orphans` can find the segment.
+        remove_on_drop: false,
     };
 
     let shm = match SharedMemory::open(fname) {
@@ -1317,8 +1467,7 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
             // sentinel is stale. Other errors (permission, EMFILE, mmap) say
             // nothing about existence — deleting the sentinel there could
             // strip a live segment of its GC protection.
-            let msg = e.to_string();
-            if msg.contains("not found") || msg.contains("NotFound") {
+            if ipc_not_found(&e) {
                 guard.remove_on_drop = true;
             }
             return false;
@@ -1330,11 +1479,34 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
         Ok(h) => h,
         Err(_) => return false,
     };
-    if header.magic.load(Ordering::Acquire) != HEADER_MAGIC {
+    let magic = header.magic.load(Ordering::Acquire);
+    // A creator that died before publishing `magic` leaves an uninitialized
+    // mapping behind. The sentinel has been held exclusively since process
+    // start (create acquires it before `SharedMemory::create`), so a magic==0
+    // segment under our sentinel can only be an abandoned initialization —
+    // provided the recorded owner is dead and the age/TTL has expired.
+    let half_initialized = magic == 0;
+    if !half_initialized && magic != HEADER_MAGIC {
+        // Unrelated foreign mapping with this prefix: never touch it.
         return false;
     }
 
-    let owner_pid = header.owner_pid.load(Ordering::Acquire);
+    // A half-initialized mapping is only ours when the sentinel carries an
+    // INIT marker written by `create_with_ttl`; an unmarked zero-magic mapping
+    // is unrelated and must never be reclaimed.
+    let abandoned_owner = if half_initialized {
+        sentinel_init_pid(&guard.path)
+    } else {
+        None
+    };
+    if half_initialized && abandoned_owner.is_none() {
+        return false;
+    }
+    let owner_pid = if half_initialized {
+        abandoned_owner.unwrap()
+    } else {
+        header.owner_pid.load(Ordering::Acquire)
+    };
     if is_pid_alive_unix(owner_pid) {
         return false;
     }
@@ -1344,8 +1516,18 @@ fn try_gc_segment(fname: &str, max_age: Duration) -> bool {
     let expired_by_ttl = is_header_expired(created_at_secs, ttl_secs);
     let age = segment_age(created_at_secs);
     let expired_by_age = ttl_secs == 0 && age.is_some_and(|age| age >= max_age);
+    // Half-initialized mappings have no trustworthy timestamp: the sentinel's
+    // own modification time is the only reliable age signal. With max_age == ZERO
+    // (explicit GC) the dead-owner sentinel is already proof enough.
+    let abandoned_init = half_initialized
+        && (max_age.is_zero()
+            || std::fs::metadata(&guard.path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= max_age));
 
-    if !expired_by_ttl && !expired_by_age {
+    if !expired_by_ttl && !expired_by_age && !abandoned_init {
         return false;
     }
 
