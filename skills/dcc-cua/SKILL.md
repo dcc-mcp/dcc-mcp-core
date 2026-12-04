@@ -204,6 +204,16 @@ screenshots stay clean. When the daemon is absent or `DCC_BUDDY_DISABLE=1` is
 set, all client hooks short-circuit in `< 2 ns` with no legacy in-process
 overlay fallback.
 
+- **Headless / Docker / CI / SSH / Cloud VM safety**: When running inside a
+  headless container, CI runner, SSH session, or cloud Personal Agent VM without
+  a local desktop display, **do NOT run `dccmcp components ensure dcc-buddy` or
+  start `dcc-buddy-daemon`** (unless the user explicitly asks for
+  `dcc-buddy-daemon --headless` HTTP/SSE state aggregation). All
+  `dcc-mcp-gateway`, `dccmcp`, `dcc-cua-host`, and Python `dcc_mcp_core` hooks
+  carry zero GUI library dependencies and automatically degrade to a `< 2 ns`
+  zero-cost in-memory no-op (or set `DCC_BUDDY_DISABLE=1` to skip even the
+  initial socket probe).
+
 ## Target and evidence invariants
 
 - Preserve PID and native window handle in observations and audit records.

@@ -6,6 +6,20 @@
   "ignorePaths": [
     "crates/workspace-hack/Cargo.toml"
   ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track git tag pins for dcc-mcp and loonghao repositories in Cargo.toml",
+      "managerFilePatterns": [
+        "Cargo.toml",
+        "**/Cargo.toml"
+      ],
+      "matchStrings": [
+        "git\\s*=\\s*\"https://github\\.com/(?<depName>dcc-mcp/[^.\"]+|loonghao/[^.\"]+)(?:\\.git)?\",\\s*tag\\s*=\\s*\"(?<currentValue>v?[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-tags"
+    }
+  ],
   "packageRules": [
     {
       "matchManagers": ["cargo"],
@@ -29,7 +43,7 @@
       "enabled": false
     },
     {
-      "matchManagers": ["pep621"],
+      "matchManagers": ["pep621", "pip_requirements"],
       "groupName": "python dependencies",
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true,
@@ -48,6 +62,24 @@
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true,
       "automergeType": "pr"
+    },
+    {
+      "description": "Prioritize ipckit, dcc-buddy, dcc-cua, dcc-mcp, and AuroraView ecosystem updates in dedicated immediate PRs",
+      "matchPackageNames": [
+        "ipckit",
+        "dcc-buddy*",
+        "dcc-cua*",
+        "dcc-mcp-*",
+        "auroraview*",
+        "@auroraview/*",
+        "dcc-mcp/*",
+        "loonghao/ipckit",
+        "try-auroraview/*"
+      ],
+      "groupName": "dcc-mcp ecosystem",
+      "schedule": ["at any time"],
+      "prPriority": 10,
+      "automerge": false
     }
   ]
 }
