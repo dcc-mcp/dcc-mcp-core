@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -205,6 +206,66 @@ def test_guardian_watchdog_cannot_restart_guardian_during_or_after_stop(monkeypa
     # Restart cycle works cleanly after stop().
     ctrl.start(install_atexit_hook=False)
     assert owner._handle is not None
+    ctrl.stop()
+    assert owner._handle is None
+
+
+def test_late_start_during_stop_teardown_cannot_resurrect_handle() -> None:
+    """A start() racing a stop() teardown must not clear the fail-closed
+    flag or rebuild the server handle while quit hooks are still running.
+    """
+    owner = _make_fake_owner("maya")
+    created_handles: list[MagicMock] = []
+    quit_hook_entered = threading.Event()
+    release_quit_hook = threading.Event()
+
+    def _start_server() -> MagicMock:
+        h = MagicMock()
+        h.port = 9765
+        h.mcp_url.return_value = "http://127.0.0.1:9765/mcp"
+        created_handles.append(h)
+        return h
+
+    owner._server = SimpleNamespace(start=_start_server)
+
+    ctrl = LifecycleController(owner)
+
+    # A quit hook that holds stop() open mid-teardown.
+    def _blocking_quit_hook() -> None:
+        quit_hook_entered.set()
+        release_quit_hook.wait(timeout=3.0)
+
+    ctrl.register_quit_hook(_blocking_quit_hook)
+
+    stop_result: dict[str, Any] = {}
+
+    def _do_stop() -> None:
+        try:
+            ctrl.stop()
+        except BaseException as exc:  # pragma: no cover - diagnostic
+            stop_result["error"] = exc
+
+    stop_thread = threading.Thread(target=_do_stop)
+    stop_thread.start()
+    assert quit_hook_entered.wait(timeout=2.0)
+
+    # stop() is mid-teardown: fail-closed flag set, quit hooks not finished.
+    assert _is_stopping(owner) is True
+    late_result = ctrl.start(install_atexit_hook=False)
+    assert late_result is None, "late start() must not resurrect the handle during teardown"
+    assert owner._handle is None
+    assert _is_stopping(owner) is True, "late start() must not clear the fail-closed flag"
+    assert len(created_handles) == 0, "late start() must not create a server handle"
+
+    release_quit_hook.set()
+    stop_thread.join(timeout=3.0)
+    assert not stop_thread.is_alive()
+    assert "error" not in stop_result
+
+    # Normal restart works once teardown completes.
+    handle = ctrl.start(install_atexit_hook=False)
+    assert handle is not None
+    assert owner._handle is handle
     ctrl.stop()
     assert owner._handle is None
 

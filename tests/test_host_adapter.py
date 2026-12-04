@@ -258,6 +258,39 @@ def test_background_start_with_allow_background_thread_opt_in() -> None:
     assert not host.is_running
 
 
+def test_start_probes_is_background_once_per_call() -> None:
+    """``start()`` calls ``is_background()`` exactly once, so a dynamic probe
+    cannot slip past the fail-closed guard by returning a different value on
+    the second call (docs/guide/host-adapter.md: once per start() call).
+    """
+    dispatcher = QueueDispatcher()
+    host = _TimerHost(dispatcher, background=False, tick_interval_idle=0.01)
+    calls = []
+
+    def _flip() -> bool:
+        # First probe says interactive; a second probe would say background.
+        calls.append(True)
+        return len(calls) == 1 and False
+
+    host.is_background = _flip  # type: ignore[method-assign]
+    # First call returns False (interactive) -> attach_tick path; exactly one probe.
+    host.start()
+    try:
+        assert len(calls) == 1
+        assert host.is_running
+    finally:
+        host.stop()
+
+    # Guard path: first probe returns True -> fail closed, still exactly one probe.
+    calls.clear()
+    host = _TimerHost(QueueDispatcher(), background=False)
+    host.is_background = lambda: calls.append(True) or True  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="run_headless"):
+        host.start()
+    assert len(calls) == 1
+    assert not host.is_running
+
+
 def test_background_stop_joins_tick_loop_before_dispatcher_shutdown() -> None:
     """Stopping a headless host must not race an active blocking tick."""
 

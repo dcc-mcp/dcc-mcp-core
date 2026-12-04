@@ -345,3 +345,28 @@ def test_async_any_affinity_uses_bounded_thread_pool():
     rejected = disp.submit_async_callable("after-shutdown", lambda: 1, affinity="any")
     assert rejected["success"] is False
     assert rejected["status"] == "interrupted"
+
+
+def test_async_any_affinity_workers_are_daemon():
+    """``affinity="any"`` workers must be daemons so a blocked worker cannot
+    keep the interpreter alive after shutdown (base used daemon threads).
+    """
+    disp = _SyncPumpDispatcher(max_any_thread_workers=2)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _blocking():
+        started.set()
+        release.wait(timeout=5.0)
+        return "done"
+
+    # First submit spawns the executor and its worker(s).
+    disp.submit_async_callable("daemon-1", _blocking, affinity="any")
+    assert started.wait(timeout=2.0)
+
+    workers = [t for t in threading.enumerate() if getattr(t, "name", "").startswith(disp._label + "-any")]
+    assert workers, "expected at least one affinity=any worker thread"
+    assert all(t.daemon for t in workers), "affinity=any workers must be daemon threads"
+
+    release.set()
+    disp.shutdown("Interrupted")

@@ -21,8 +21,10 @@ import weakref
 
 from dcc_mcp_core._server.lifecycle import ServerLifecycleController
 from dcc_mcp_core._server.runtime import ServerRuntimeController
+from dcc_mcp_core._server.runtime import _is_stop_in_progress
 from dcc_mcp_core._server.runtime import _is_stopping
 from dcc_mcp_core._server.runtime import _owner_lock
+from dcc_mcp_core._server.runtime import _set_stop_in_progress
 from dcc_mcp_core._server.runtime import _set_stopping
 from dcc_mcp_core.plugin_manifest import build_plugin_manifest
 
@@ -62,6 +64,18 @@ class LifecycleController:
         if server is not None:
             server.stop()
 
+    @staticmethod
+    def _start_superseded(owner: Any, generation: int) -> bool:
+        """Return True if a ``stop()`` ran since this ``start()`` began.
+
+        ``stop()`` bumps ``_start_generation`` and sets ``_stopping``. A
+        concurrent late ``start()`` can legitimately clear ``_stopping`` for
+        the *next* run, so checking the flag alone is not enough — the
+        generation number keeps an in-flight start from committing a handle
+        after it was superseded. Must be called while holding ``_owner_lock``.
+        """
+        return _is_stopping(owner) or int(owner.__dict__.get("_start_generation", 0)) != generation
+
     def _lifecycle_ctrl(self) -> ServerLifecycleController:
         owner_dict = self._owner.__dict__
         if "_lifecycle" not in owner_dict:
@@ -92,6 +106,12 @@ class LifecycleController:
         owner = self._owner
         lock = _owner_lock(owner)
         with lock:
+            # A stop() is still unwinding (joining threads, running quit hooks).
+            # A late start() must neither clear its fail-closed _stopping flag
+            # nor resurrect the server handle during that teardown window.
+            if _is_stop_in_progress(owner):
+                logger.debug("[%s] start() ignored: stop still in progress", owner._dcc_name)
+                return None
             if owner._handle is not None:
                 logger.warning(
                     "[%s] Server already running on port %d",
@@ -100,6 +120,9 @@ class LifecycleController:
                 )
                 return owner._handle
             _set_stopping(owner, False)
+            # Snapshot the generation so a stop() that supersedes this start()
+            # can be detected before we commit the server handle.
+            start_generation = int(owner.__dict__.get("_start_generation", 0))
 
         host_error_capture = getattr(owner, "_host_error_capture", None)
         if host_error_capture is not None:
@@ -107,7 +130,7 @@ class LifecycleController:
 
         try:
             with lock:
-                if _is_stopping(owner):
+                if self._start_superseded(owner, start_generation):
                     return None
                 owner._get_execution().prepare_start()
                 self._lifecycle_ctrl().prepare_start(
@@ -123,7 +146,7 @@ class LifecycleController:
             runtime.ensure_gateway_daemon_if_needed()
 
             with lock:
-                if _is_stopping(owner):
+                if self._start_superseded(owner, start_generation):
                     return None
                 if owner._handle is not None:
                     return owner._handle
@@ -146,7 +169,7 @@ class LifecycleController:
                     host_error_capture.close()
             raise
         with lock:
-            if _is_stopping(owner):
+            if self._start_superseded(owner, start_generation):
                 runtime.shutdown_server_handle()
                 return None
             handle = owner._handle
@@ -169,6 +192,12 @@ class LifecycleController:
         with lock:
             if _is_stopping(owner):
                 return
+            # Mark teardown active and poison the current generation first.
+            # A late start() will now refuse to clear _stopping or rebuild the
+            # handle, and any in-flight start() will see the bumped generation
+            # and bail out before committing a handle.
+            _set_stop_in_progress(owner, True)
+            owner.__dict__["_start_generation"] = int(owner.__dict__.get("_start_generation", 0)) + 1
             _set_stopping(owner, True)
             bridge = getattr(owner, "_execution_bridge", None)
             close_admission = getattr(bridge, "close_script_admission", None)
@@ -206,6 +235,10 @@ class LifecycleController:
                 host_error_capture = getattr(owner, "_host_error_capture", None)
                 if host_error_capture is not None:
                     host_error_capture.close()
+                # Teardown is complete. Only now may a subsequent start()
+                # proceed; clearing this last keeps the fail-closed _stopping
+                # flag intact for the whole quit-hook window.
+                _set_stop_in_progress(owner, False)
 
     # -- gateway runtime metadata ---------------------------------------------
 

@@ -323,6 +323,9 @@ class QtHostTimerAdapter:
         self._bridge: Any | None = None
         self._generation = 0
         self._retiring: set[tuple[Any, Any]] = set()
+        # Parentless QTimer instances retained while a queued
+        # QMetaObject.invokeMethod("stop") is in flight (no signal bridge).
+        self._fallback_retired: set[Any] = set()
 
     def install(self, tick: HostTick) -> None:
         with self._lock:
@@ -330,6 +333,9 @@ class QtHostTimerAdapter:
                 self.tick = tick
                 return
             qt_core = self.qt_core or _import_qt_core()
+            # A fresh install supersedes any pending queued stop for a timer
+            # retired via the invokeMethod fallback in a previous cycle.
+            self._fallback_retired.clear()
             self._generation += 1
             gen = self._generation
             owner_thread_id = threading.get_ident()
@@ -416,10 +422,17 @@ class QtHostTimerAdapter:
 
         queued_conn = _resolve_queued_connection(qt_core)
         if _invoke_meta_method(qt_core, timer, "stop", queued_conn):
+            # The timer has no parent (and the bridge path is unavailable), so
+            # keep a strong reference until the queued stop runs; otherwise the
+            # C++ object can be collected before the GUI thread processes it.
+            with self._lock:
+                self._fallback_retired.add(timer)
             if callable(getattr(timer, "deleteLater", None)):
                 timer.deleteLater()
             return
 
+        # invokeMethod was unavailable or refused the call. Fall back to a
+        # direct stop/delete on the calling thread (the base behaviour).
         if callable(getattr(timer, "stop", None)):
             timer.stop()
         if callable(getattr(timer, "deleteLater", None)):
@@ -498,13 +511,17 @@ def _invoke_meta_method(
     if not callable(invoke) or queued_conn is None:
         return False
     if arg is None:
-        invoke(timer, method_name, queued_conn)
-        return True
-    q_arg = getattr(qt_core, "Q_ARG", None)
-    if callable(q_arg):
-        invoke(timer, method_name, queued_conn, q_arg(int, arg))
-        return True
-    return False
+        result = invoke(timer, method_name, queued_conn)
+    else:
+        q_arg = getattr(qt_core, "Q_ARG", None)
+        if not callable(q_arg):
+            return False
+        result = invoke(timer, method_name, queued_conn, q_arg(int, arg))
+    # QMetaObject.invokeMethod returns False when the method does not exist or
+    # the queued call was refused; treat that as "not queued" so callers can
+    # fall back instead of assuming the operation is in flight. Some fakes
+    # return None for success — only an explicit False means failure.
+    return result is not False
 
 
 def _normalize_drain_outcome(raw: Any, *, elapsed_ms: float, budget_ms: int) -> _DrainOutcome:

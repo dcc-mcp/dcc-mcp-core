@@ -447,6 +447,136 @@ def test_qt_timer_adapter_invoke_method_fallback_and_generation_staleness() -> N
     assert first_timer.deleted is True
 
 
+def test_qt_timer_adapter_fallback_retains_parentless_timer_until_reinstall() -> None:
+    """The invokeMethod fallback keeps a strong ref to the parentless QTimer
+    whose queued stop is in flight, and clears the retention on reinstall.
+    """
+    import gc
+    import weakref
+
+    owner_thread_id = threading.get_ident()
+
+    class _QThread:
+        @staticmethod
+        def currentThread() -> int:
+            return threading.get_ident()
+
+    class _QTimer:
+        def __init__(self) -> None:
+            self.timeout = type("Sig", (), {"connect": lambda *_a: None})()
+            self._thread_id = owner_thread_id
+            self.stopped = False
+
+        def thread(self) -> int:
+            return self._thread_id
+
+        def setSingleShot(self, _v: bool) -> None:
+            pass
+
+        def start(self, _ms: int) -> None:
+            pass
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    class _QMetaObject:
+        @staticmethod
+        def invokeMethod(obj: Any, name: str, conn: Any, *args: Any) -> bool:
+            return True  # queued stop accepted
+
+    class _QtCore:
+        QThread = _QThread
+        QTimer = _QTimer
+        QMetaObject = _QMetaObject
+
+        @staticmethod
+        def Q_ARG(tp: type, val: Any) -> tuple[type, Any]:
+            return (tp, val)
+
+        class Qt:
+            QueuedConnection = "Qt.QueuedConnection"
+
+    adapter = QtHostTimerAdapter(qt_core=_QtCore())
+    adapter.install(lambda: None)
+    timer = adapter.timer
+    timer_ref = weakref.ref(timer)
+
+    # Uninstall from the non-owner thread -> invokeMethod("stop") fallback.
+    t = threading.Thread(target=adapter.uninstall)
+    t.start()
+    t.join(timeout=2.0)
+
+    assert timer in adapter._fallback_retired, "parentless timer must be retained"
+    # Dropping all external refs must not collect the retained timer.
+    del timer
+    gc.collect()
+    assert timer_ref() is not None, "queued-stop timer was collected too early"
+
+    # Reinstall clears the retention set for the new lifecycle.
+    adapter.install(lambda: None)
+    assert adapter._fallback_retired == set()
+    gc.collect()
+    assert timer_ref() is None, "retained timer should be collectable after reinstall"
+
+
+def test_qt_timer_adapter_invoke_method_false_falls_back_to_direct_stop() -> None:
+    """An explicit False from invokeMethod must trigger the direct-stop
+    fallback instead of assuming the queued call was accepted.
+    """
+    owner_thread_id = threading.get_ident()
+
+    class _QThread:
+        @staticmethod
+        def currentThread() -> int:
+            return threading.get_ident()
+
+    class _QTimer:
+        def __init__(self) -> None:
+            self.timeout = type("Sig", (), {"connect": lambda *_a: None})()
+            self._thread_id = owner_thread_id
+            self.stopped = False
+
+        def thread(self) -> int:
+            return self._thread_id
+
+        def setSingleShot(self, _v: bool) -> None:
+            pass
+
+        def start(self, _ms: int) -> None:
+            pass
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    class _QMetaObject:
+        @staticmethod
+        def invokeMethod(obj: Any, name: str, conn: Any, *args: Any) -> bool:
+            return False  # queued call refused
+
+    class _QtCore:
+        QThread = _QThread
+        QTimer = _QTimer
+        QMetaObject = _QMetaObject
+
+        @staticmethod
+        def Q_ARG(tp: type, val: Any) -> tuple[type, Any]:
+            return (tp, val)
+
+        class Qt:
+            QueuedConnection = "Qt.QueuedConnection"
+
+    adapter = QtHostTimerAdapter(qt_core=_QtCore())
+    adapter.install(lambda: None)
+    timer = adapter.timer
+
+    t = threading.Thread(target=adapter.uninstall)
+    t.start()
+    t.join(timeout=2.0)
+
+    assert timer.stopped is True, "direct stop must run when invokeMethod returns False"
+    assert timer not in adapter._fallback_retired, "no queued stop in flight -> no retention"
+
+
 def test_qt_timer_adapter_concurrent_schedule_and_uninstall_stress() -> None:
     """Concurrent schedule_soon/uninstall/reinstall across threads must never raise."""
     import queue
