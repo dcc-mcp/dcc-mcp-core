@@ -1392,6 +1392,30 @@ pub(crate) async fn start_gateway_tasks(
         }
     });
 
+    // Guard the spawned supervisor and listeners while `self_probe_listener`
+    // awaits below. If the caller drops `start_gateway_tasks` mid-probe (e.g.
+    // an aborted failover task) or if `self_probe_listener` fails, dropping
+    // this guard aborts the listeners and supervisor so the gateway port is
+    // never leaked.
+    struct TasksStartupGuard {
+        abort: Option<AbortHandle>,
+        listener_aborts: Vec<AbortHandle>,
+    }
+    impl Drop for TasksStartupGuard {
+        fn drop(&mut self) {
+            for abort in std::mem::take(&mut self.listener_aborts) {
+                abort.abort();
+            }
+            if let Some(abort) = self.abort.take() {
+                abort.abort();
+            }
+        }
+    }
+    let mut startup_tasks_guard = TasksStartupGuard {
+        abort: Some(combined.abort_handle()),
+        listener_aborts: listener_aborts.clone(),
+    };
+
     // ── Post-spawn self-probe (issue #303) ────────────────────────────────
     //
     // `bind()` succeeding does not guarantee the accept-loop is actually
@@ -1428,6 +1452,9 @@ pub(crate) async fn start_gateway_tasks(
             "Gateway remote listener self-probe failed — local gateway remains active"
         );
     }
+
+    startup_tasks_guard.abort = None;
+    startup_tasks_guard.listener_aborts.clear();
 
     Ok(GatewayTasks {
         abort: combined.abort_handle(),

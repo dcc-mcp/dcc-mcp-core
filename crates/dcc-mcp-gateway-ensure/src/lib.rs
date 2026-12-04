@@ -115,6 +115,9 @@ pub struct GatewayReadyDiagnostics<'a> {
     pub remote_port: Option<u16>,
 }
 
+static HEALTH_CLIENT: std::sync::LazyLock<reqwest::Client> =
+    std::sync::LazyLock::new(reqwest::Client::new);
+
 // ── Health check ───────────────────────────────────────────────────────────
 
 /// Check whether the gateway `/health` endpoint responds successfully.
@@ -126,12 +129,9 @@ pub async fn gateway_health_ok(host: &str, port: u16) -> bool {
 /// with a caller-specified timeout.
 pub async fn gateway_health_ok_with_timeout(host: &str, port: u16, timeout: Duration) -> bool {
     let url = format!("http://{host}:{port}/health");
-    let client = match reqwest::Client::builder().timeout(timeout).build() {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-    client
+    HEALTH_CLIENT
         .get(url)
+        .timeout(timeout)
         .send()
         .await
         .is_ok_and(|resp| resp.status().is_success())
@@ -144,52 +144,79 @@ pub fn gateway_health_url(host: &str, port: u16) -> String {
 
 // ── Launch lock ────────────────────────────────────────────────────────────
 
-/// A file-based launch lock that is automatically removed on drop.
+/// A persistent file-based launch lock backed by an OS advisory lock.
+///
+/// Dropping the lock unlocks the underlying file handle without unlinking
+/// `path`, avoiding stale-file unlink TOCTOU races. If the owning process
+/// crashes, the OS releases the advisory lock immediately on exit.
 #[derive(Debug)]
 pub struct LaunchLock {
     _file: File,
     path: PathBuf,
 }
 
+impl LaunchLock {
+    /// Return the path to the persistent lock file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 impl Drop for LaunchLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = self._file.unlock();
     }
 }
 
-/// Acquire the launch lock at `path`, using the default staleness threshold.
+/// Acquire the persistent OS advisory launch lock at `path`.
+///
+/// Maps lock contention (`TryLockError::WouldBlock`) to
+/// [`std::io::ErrorKind::AlreadyExists`] for caller compatibility.
 pub fn acquire_launch_lock(path: &Path) -> std::io::Result<LaunchLock> {
-    acquire_launch_lock_with_stale(path, gateway_launch_lock_stale_after())
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut file_ref = &file;
+            let _ = file_ref.seek(SeekFrom::Start(0));
+            let _ = file.set_len(0);
+            let _ = writeln!(file_ref, "pid={}", std::process::id());
+            Ok(LaunchLock {
+                _file: file,
+                path: path.to_path_buf(),
+            })
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("launch lock {} is held by another process", path.display()),
+        )),
+        Err(std::fs::TryLockError::Error(err)) => Err(err),
+    }
 }
 
-/// Acquire the launch lock at `path`, reclaiming locks older than `stale_after`.
+/// Acquire the launch lock at `path`.
+///
+/// `_stale_after` is retained for API compatibility; OS advisory locks are
+/// released immediately by the kernel if a holder exits or crashes, so
+/// mtime-based unlinking is neither needed nor performed.
 pub fn acquire_launch_lock_with_stale(
     path: &Path,
-    stale_after: Duration,
+    _stale_after: Duration,
 ) -> std::io::Result<LaunchLock> {
-    match create_launch_lock(path) {
-        Ok(lock) => Ok(lock),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            if remove_stale_launch_lock(path, stale_after)? {
-                create_launch_lock(path)
-            } else {
-                Err(err)
-            }
-        }
-        Err(err) => Err(err),
-    }
+    acquire_launch_lock(path)
 }
 
-/// Create a new launch lock file (fails with `AlreadyExists` if one exists).
+/// Acquire the launch lock at `path` (alias for [`acquire_launch_lock`]).
 pub fn create_launch_lock(path: &Path) -> std::io::Result<LaunchLock> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map(|file| LaunchLock {
-            _file: file,
-            path: path.to_path_buf(),
-        })
+    acquire_launch_lock(path)
 }
 
 /// Read the launch lock staleness threshold from the env, falling back to
@@ -203,32 +230,29 @@ pub fn gateway_launch_lock_stale_after() -> Duration {
         .unwrap_or(Duration::from_secs(DEFAULT_LOCK_STALE_SECS))
 }
 
-/// Attempt to remove a stale launch lock. Returns `Ok(true)` if the file was
-/// removed, `Ok(false)` if it was not stale.
-pub fn remove_stale_launch_lock(path: &Path, stale_after: Duration) -> std::io::Result<bool> {
-    if !launch_lock_is_stale(path, stale_after)? {
-        return Ok(false);
-    }
-    // Re-check immediately before unlinking (race protection).
-    if !launch_lock_is_stale(path, stale_after)? {
-        return Ok(false);
-    }
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(err) => Err(err),
-    }
-}
-
-/// Check whether a launch lock file is older than `stale_after`.
-pub fn launch_lock_is_stale(path: &Path, stale_after: Duration) -> std::io::Result<bool> {
-    let modified = match std::fs::metadata(path) {
-        Ok(meta) => meta.modified()?,
+/// Probe whether a launch lock is free without unlinking an active holder.
+///
+/// Returns `Ok(true)` if the lock file is absent or unlocked, `Ok(false)` if
+/// another process currently holds the OS advisory lock.
+pub fn remove_stale_launch_lock(path: &Path, _stale_after: Duration) -> std::io::Result<bool> {
+    let file = match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
         Err(err) => return Err(err),
     };
-    let age = modified.elapsed().unwrap_or_default();
-    Ok(age >= stale_after)
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            Ok(true)
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(err)) => Err(err),
+    }
+}
+
+/// Check whether a launch lock file is currently unheld (or absent).
+pub fn launch_lock_is_stale(path: &Path, _stale_after: Duration) -> std::io::Result<bool> {
+    remove_stale_launch_lock(path, Duration::ZERO)
 }
 
 // ── Timeout resolution ─────────────────────────────────────────────────────
@@ -804,37 +828,155 @@ mod tests {
         let path = tmp.path().join("test.lock");
         {
             let lock = acquire_launch_lock(&path).unwrap();
+            assert_eq!(lock.path(), path);
             assert!(path.exists());
-            // Second acquire must fail with AlreadyExists.
+            // Second acquire must fail with AlreadyExists while held.
             let err = acquire_launch_lock(&path).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
             drop(lock);
         }
-        // After drop, lock file should be removed.
-        assert!(!path.exists());
+        // Persistent lock file remains on disk, and re-acquire succeeds immediately.
+        assert!(path.exists());
+        let reacquired = acquire_launch_lock(&path).unwrap();
+        drop(reacquired);
     }
 
     #[test]
-    fn test_launch_lock_stale_removed_correctly() {
+    fn test_launch_lock_held_cannot_be_stolen_even_with_zero_stale_threshold() {
         let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("stale.lock");
-        {
-            let _f = File::create(&path).unwrap();
-        }
-        // File is brand new, so it should NOT be stale with a 1 s threshold.
-        let result = acquire_launch_lock_with_stale(&path, Duration::from_secs(1));
-        assert!(result.is_err());
+        let path = tmp.path().join("held.lock");
+        let holder = acquire_launch_lock(&path).unwrap();
+
+        // Active OS lock must never be unlinked or stolen regardless of stale_after.
+        assert!(!remove_stale_launch_lock(&path, Duration::ZERO).unwrap());
+        let err = acquire_launch_lock_with_stale(&path, Duration::ZERO).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(path.exists());
+
+        drop(holder);
+        assert!(remove_stale_launch_lock(&path, Duration::from_secs(3600)).unwrap());
+        let reacquired = acquire_launch_lock_with_stale(&path, Duration::from_secs(3600)).unwrap();
+        drop(reacquired);
     }
 
     #[test]
-    fn test_launch_lock_stale_reclaim_with_zero_secs() {
+    fn test_launch_lock_reclaims_abandoned_persistent_file_immediately() {
         let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("stale0.lock");
-        let _f = File::create(&path).unwrap();
-        drop(_f);
-        let lock = acquire_launch_lock_with_stale(&path, Duration::from_secs(0)).unwrap();
+        let path = tmp.path().join("abandoned.lock");
+        // Simulate a crashed process that left the lock file on disk without a lock.
+        std::fs::write(&path, "pid=999999\n").unwrap();
+
+        let lock = acquire_launch_lock_with_stale(&path, Duration::from_secs(3600)).unwrap();
+        assert!(path.exists());
         drop(lock);
-        assert!(!path.exists());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn test_launch_lock_concurrent_threads_single_winner() {
+        use std::sync::{Arc, Barrier};
+
+        let tmp = TempDir::new().unwrap();
+        let path = Arc::new(tmp.path().join("concurrent.lock"));
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let p = Arc::clone(&path);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                match acquire_launch_lock(&p) {
+                    Ok(lock) => {
+                        std::thread::sleep(Duration::from_millis(30));
+                        drop(lock);
+                        true
+                    }
+                    Err(err) => {
+                        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+                        false
+                    }
+                }
+            }));
+        }
+        let winners: usize = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|won| *won)
+            .count();
+        assert_eq!(
+            winners, 1,
+            "exactly one thread must acquire the launch lock"
+        );
+        // Immediately acquirable once the winner drops it.
+        assert!(acquire_launch_lock(&path).is_ok());
+    }
+
+    #[test]
+    fn launch_lock_child_process_helper() {
+        let Ok(raw_path) = std::env::var("DCC_MCP_TEST_LOCK_CHILD_PATH") else {
+            return;
+        };
+        let path = PathBuf::from(raw_path);
+        let lock = acquire_launch_lock(&path).expect("child must acquire launch lock");
+        println!("LOCKED");
+        use std::io::{BufRead, Write};
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        // Simulate abrupt exit without running Drop when requested.
+        std::mem::forget(lock);
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn test_launch_lock_multiprocess_contention_and_crash_recovery() {
+        use std::io::{BufRead, BufReader};
+
+        let tmp = TempDir::new().unwrap();
+        let lock_path = tmp.path().join("gateway-launch.lock");
+        let exe = std::env::current_exe().unwrap();
+
+        let mut child = Command::new(exe)
+            .args([
+                "--exact",
+                "tests::launch_lock_child_process_helper",
+                "--nocapture",
+            ])
+            .env("DCC_MCP_TEST_LOCK_CHILD_PATH", &lock_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn child lock holder");
+
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = stdout.read_line(&mut line).unwrap();
+            assert!(n > 0, "child exited before signalling LOCKED");
+            if line.trim() == "LOCKED" {
+                break;
+            }
+        }
+
+        // While the child process holds the OS advisory lock:
+        // 1. Another process cannot acquire it.
+        let err = acquire_launch_lock(&lock_path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        // 2. Stale-check must NOT unlink an actively held lock file.
+        assert!(!remove_stale_launch_lock(&lock_path, Duration::ZERO).unwrap());
+        assert!(lock_path.exists());
+
+        // Simulate abrupt child crash (Drop does not run).
+        let _ = child.kill();
+        let _ = child.wait();
+
+        // Kernel releases the advisory lock immediately on process termination.
+        let recovered = acquire_launch_lock_with_stale(&lock_path, Duration::from_secs(3600))
+            .expect("parent must immediately reclaim lock after holder process exits/crashes");
+        drop(recovered);
+        assert!(lock_path.exists());
     }
 
     // ── Health check tests ─────────────────────────────────────────────
@@ -1075,7 +1217,7 @@ mod tests {
         );
     }
 
-    // ── Stale lock reclaim integration tests ───────────────────────────
+    // ── Persistent advisory lock recovery tests ────────────────────────
 
     #[test]
     fn stale_gateway_launch_lock_is_reclaimed() {
@@ -1084,26 +1226,27 @@ mod tests {
         std::fs::write(&path, "stale").unwrap();
 
         let lock = acquire_launch_lock_with_stale(&path, Duration::ZERO)
-            .expect("stale launch lock should be reclaimed");
+            .expect("abandoned launch lock file should be reclaimed");
 
         assert!(path.exists());
         drop(lock);
-        assert!(!path.exists());
+        assert!(path.exists());
     }
 
     #[test]
     fn fresh_gateway_launch_lock_stays_single_flight() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gateway-launch.lock");
-        std::fs::write(&path, "busy").unwrap();
+        let holder = acquire_launch_lock(&path).unwrap();
 
         let err = match acquire_launch_lock_with_stale(&path, Duration::from_secs(3600)) {
-            Ok(_) => panic!("fresh launch lock should remain busy"),
+            Ok(_) => panic!("held launch lock should remain busy"),
             Err(err) => err,
         };
 
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(path.exists());
+        drop(holder);
     }
 
     #[test]

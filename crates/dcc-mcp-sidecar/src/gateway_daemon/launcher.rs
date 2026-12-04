@@ -32,6 +32,16 @@ pub struct EnsureGatewayOptions {
     pub gateway_idle_timeout_secs: u64,
 }
 
+static GATEWAY_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> =
+    std::sync::LazyLock::new(reqwest::Client::new);
+
+async fn acquire_launch_lock_async(lock_path: &Path) -> std::io::Result<ensure::LaunchLock> {
+    let path = lock_path.to_path_buf();
+    tokio::task::spawn_blocking(move || ensure::acquire_launch_lock(&path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
 /// Ensure the machine-wide gateway is reachable, launching it once if needed.
 ///
 /// When a gateway is already running, checks whether this sidecar carries a
@@ -40,6 +50,13 @@ pub struct EnsureGatewayOptions {
 /// (the gateway checks `has_newer_sentinel` every 15 s), then waits for
 /// the old gateway to exit before spawning a replacement.
 pub async fn ensure_gateway_running(opts: &EnsureGatewayOptions) -> anyhow::Result<()> {
+    ensure_gateway_running_with_spawner(opts, spawn_detached_gateway_now).await
+}
+
+async fn ensure_gateway_running_with_spawner(
+    opts: &EnsureGatewayOptions,
+    spawner: fn(&EnsureGatewayOptions) -> anyhow::Result<ensure::GatewayLaunchArtifacts>,
+) -> anyhow::Result<()> {
     if opts.port == 0 {
         return Ok(());
     }
@@ -50,25 +67,34 @@ pub async fn ensure_gateway_running(opts: &EnsureGatewayOptions) -> anyhow::Resu
     }
 
     let started = Instant::now();
-    std::fs::create_dir_all(&opts.registry_dir)
-        .with_context(|| format!("creating registry dir {}", opts.registry_dir.display()))?;
     let lock_path = opts.registry_dir.join("gateway-launch.lock");
     let mut launch = None;
-    match ensure::acquire_launch_lock(&lock_path) {
-        Ok(_lock) => {
-            if ensure::gateway_health_ok(&opts.host, opts.port).await {
-                try_version_takeover(opts).await?;
-                return Ok(());
-            }
-            launch = Some(spawn_detached_gateway_now(opts)?);
-        }
+    let mut _launch_lock: Option<ensure::LaunchLock> = match acquire_launch_lock_async(&lock_path)
+        .await
+    {
+        Ok(lock) => Some(lock),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
             tracing::info!(
                 path = %lock_path.display(),
                 "another process is launching the gateway"
             );
+            None
         }
-        Err(err) => return Err(err).with_context(|| format!("creating {}", lock_path.display())),
+        Err(err) => return Err(err).with_context(|| format!("acquiring {}", lock_path.display())),
+    };
+
+    if _launch_lock.is_some() {
+        if ensure::gateway_health_ok(&opts.host, opts.port).await {
+            drop(_launch_lock.take());
+            try_version_takeover(opts).await?;
+            return Ok(());
+        }
+        let opts_owned = opts.clone();
+        launch = Some(
+            tokio::task::spawn_blocking(move || spawner(&opts_owned))
+                .await
+                .context("gateway spawn task panicked")??,
+        );
     }
 
     wait_gateway_ready(opts, &lock_path, launch.as_ref(), started).await
@@ -89,9 +115,11 @@ async fn try_version_takeover(opts: &EnsureGatewayOptions) -> anyhow::Result<()>
         return Ok(());
     }
 
-    let _ = std::fs::create_dir_all(&opts.registry_dir);
-    let reg = FileRegistry::new(&opts.registry_dir)
-        .with_context(|| format!("opening FileRegistry at {}", opts.registry_dir.display()))?;
+    let reg = std::sync::Arc::new(
+        FileRegistry::open_async(opts.registry_dir.clone())
+            .await
+            .with_context(|| format!("opening FileRegistry at {}", opts.registry_dir.display()))?,
+    );
 
     let our_info = ElectionInfo::new(
         crate_version,
@@ -101,7 +129,22 @@ async fn try_version_takeover(opts: &EnsureGatewayOptions) -> anyhow::Result<()>
 
     // If the running gateway is already newer than us, nothing to do.
     let stale_timeout = Duration::from_secs(GATEWAY_SENTINEL_STALE_SECS);
-    if has_newer_sentinel(&reg, our_info, stale_timeout) {
+    let (newer_exists, sentinels) = {
+        let reg_clone = std::sync::Arc::clone(&reg);
+        let crate_ver = crate_version.to_string();
+        let adapter_ver = opts.adapter_version.clone();
+        let adapter_dcc = opts.adapter_dcc.clone();
+        tokio::task::spawn_blocking(move || {
+            let info =
+                ElectionInfo::new(&crate_ver, adapter_ver.as_deref(), adapter_dcc.as_deref());
+            let newer = has_newer_sentinel(&reg_clone, info, stale_timeout);
+            let sentinels = reg_clone.list_instances(GATEWAY_SENTINEL_DCC_TYPE);
+            (newer, sentinels)
+        })
+        .await
+        .context("checking gateway sentinels")?
+    };
+    if newer_exists {
         tracing::info!(
             our_version = crate_version,
             adapter = ?opts.adapter_version,
@@ -111,7 +154,6 @@ async fn try_version_takeover(opts: &EnsureGatewayOptions) -> anyhow::Result<()>
     }
 
     // Determine if we are newer than the existing sentinel.
-    let sentinels = reg.list_instances(GATEWAY_SENTINEL_DCC_TYPE);
     let should_takeover = sentinels.iter().any(|entry| {
         if entry.is_stale(stale_timeout) {
             return false;
@@ -145,7 +187,8 @@ async fn try_version_takeover(opts: &EnsureGatewayOptions) -> anyhow::Result<()>
     sentinel.version = Some(crate_version.to_string());
     sentinel.adapter_version = opts.adapter_version.clone();
     sentinel.adapter_dcc = opts.adapter_dcc.clone();
-    reg.register(sentinel)
+    reg.register_async(sentinel)
+        .await
         .with_context(|| "registering takeover sentinel")?;
 
     // Wait for the old gateway to yield (up to ~20 s for the 15 s cleanup
@@ -226,13 +269,13 @@ async fn try_direct_gateway_takeover(
 }
 
 async fn probe_resident_gateway_version(host: &str, port: u16) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(RESIDENT_GATEWAY_PROBE_TIMEOUT_MS))
-        .build()
-        .ok()?;
-
     let url = format!("http://{host}:{port}/admin/api/health");
-    let response = client.get(url).send().await.ok()?;
+    let response = GATEWAY_HTTP_CLIENT
+        .get(url)
+        .timeout(Duration::from_millis(RESIDENT_GATEWAY_PROBE_TIMEOUT_MS))
+        .send()
+        .await
+        .ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -252,20 +295,10 @@ fn resident_gateway_version_from_admin_health(body: &Value) -> Option<&str> {
 }
 
 async fn request_gateway_yield(host: &str, port: u16, crate_version: &str) -> bool {
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-    {
-        Ok(client) => client,
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to build HTTP client for gateway yield");
-            return false;
-        }
-    };
-
     let url = format!("http://{host}:{port}/gateway/yield");
-    let response = match client
+    let response = match GATEWAY_HTTP_CLIENT
         .post(url)
+        .timeout(Duration::from_secs(2))
         .json(&serde_json::json!({
             "challenger_version": crate_version,
             "reason": "version_preempt_missing_registry_sentinel"
@@ -298,25 +331,33 @@ async fn wait_for_gateway_down(host: &str, port: u16, timeout: Duration) -> bool
 /// ready.  Used after a version takeover has freed the port.
 async fn spawn_gateway_with_lock(opts: &EnsureGatewayOptions) -> anyhow::Result<()> {
     let started = Instant::now();
-    std::fs::create_dir_all(&opts.registry_dir)
-        .with_context(|| format!("creating registry dir {}", opts.registry_dir.display()))?;
     let lock_path = opts.registry_dir.join("gateway-launch.lock");
     let mut launch = None;
-    match ensure::acquire_launch_lock(&lock_path) {
-        Ok(_lock) => {
-            if ensure::gateway_health_ok(&opts.host, opts.port).await {
-                return Ok(());
-            }
-            launch = Some(spawn_detached_gateway_now(opts)?);
-        }
+    let _launch_lock: Option<ensure::LaunchLock> = match acquire_launch_lock_async(&lock_path).await
+    {
+        Ok(lock) => Some(lock),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
             tracing::info!(
                 path = %lock_path.display(),
                 "another process is launching the gateway"
             );
+            None
         }
-        Err(err) => return Err(err).with_context(|| format!("creating {}", lock_path.display())),
+        Err(err) => return Err(err).with_context(|| format!("acquiring {}", lock_path.display())),
+    };
+
+    if _launch_lock.is_some() {
+        if ensure::gateway_health_ok(&opts.host, opts.port).await {
+            return Ok(());
+        }
+        let opts_owned = opts.clone();
+        launch = Some(
+            tokio::task::spawn_blocking(move || spawn_detached_gateway_now(&opts_owned))
+                .await
+                .context("gateway spawn task panicked")??,
+        );
     }
+
     wait_gateway_ready(opts, &lock_path, launch.as_ref(), started).await
 }
 
@@ -548,25 +589,126 @@ mod tests {
         std::fs::write(&path, "stale").unwrap();
 
         let lock = ensure::acquire_launch_lock_with_stale(&path, Duration::ZERO)
-            .expect("stale launch lock should be reclaimed");
+            .expect("abandoned launch lock file should be reclaimed");
 
         assert!(path.exists());
         drop(lock);
-        assert!(!path.exists());
+        assert!(path.exists());
     }
 
     #[test]
     fn fresh_gateway_launch_lock_stays_single_flight() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gateway-launch.lock");
-        std::fs::write(&path, "busy").unwrap();
+        let holder = ensure::acquire_launch_lock(&path).unwrap();
 
         let err = match ensure::acquire_launch_lock_with_stale(&path, Duration::from_secs(3600)) {
-            Ok(_) => panic!("fresh launch lock should remain busy"),
+            Ok(_) => panic!("held launch lock should remain busy"),
             Err(err) => err,
         };
 
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert!(path.exists());
+        drop(holder);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_ensure_gateway_running_holds_lock_across_readiness_and_spawns_once() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        static SPAWN_COUNT: AtomicUsize = AtomicUsize::new(0);
+        static SPAWNED: AtomicBool = AtomicBool::new(false);
+        static REGISTRY_DIR_LOCK: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+        SPAWN_COUNT.store(0, Ordering::SeqCst);
+        SPAWNED.store(false, Ordering::SeqCst);
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        *REGISTRY_DIR_LOCK.lock().unwrap() = Some(dir.path().to_path_buf());
+        drop(listener);
+
+        fn mock_spawner(
+            opts: &EnsureGatewayOptions,
+        ) -> anyhow::Result<ensure::GatewayLaunchArtifacts> {
+            SPAWN_COUNT.fetch_add(1, Ordering::SeqCst);
+            let lock_path = opts.registry_dir.join("gateway-launch.lock");
+            // While spawner runs, the launch lock MUST be held by this caller.
+            let err = ensure::acquire_launch_lock(&lock_path).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+            SPAWNED.store(true, Ordering::SeqCst);
+            Ok(ensure::GatewayLaunchArtifacts {
+                pid: std::process::id(),
+                executable: PathBuf::from("mock-gateway"),
+                args: Vec::new(),
+                stdout_log: opts.registry_dir.join("out.log"),
+                stderr_log: opts.registry_dir.join("err.log"),
+                manifest_path: opts.registry_dir.join("manifest.json"),
+            })
+        }
+
+        // Wait for mock_spawner to run, verify lock stays held while /health is
+        // still booting across wait_gateway_ready, then start /health.
+        let health_task = tokio::spawn(async move {
+            while !SPAWNED.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let lock_path = REGISTRY_DIR_LOCK
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap()
+                .join("gateway-launch.lock");
+            // Lock must STILL be held while /health is not yet ready.
+            let lock_probe = ensure::acquire_launch_lock(&lock_path);
+            assert!(
+                lock_probe.is_err(),
+                "launch lock must remain held across wait_gateway_ready until /health answers"
+            );
+            let bound = tokio::net::TcpListener::bind(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let app = axum::Router::new().route(
+                "/health",
+                axum::routing::get(|| async { axum::http::StatusCode::OK }),
+            );
+            axum::serve(bound, app).await.unwrap();
+        });
+
+        let opts = EnsureGatewayOptions {
+            host: "127.0.0.1".to_string(),
+            port,
+            name: Some("single-flight-test".to_string()),
+            registry_dir: dir.path().to_path_buf(),
+            remote_host: "127.0.0.1".to_string(),
+            remote_port: 0,
+            crate_version: None,
+            adapter_version: None,
+            adapter_dcc: None,
+            gateway_idle_timeout_secs: 30,
+        };
+
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let o = opts.clone();
+            tasks.push(tokio::spawn(async move {
+                ensure_gateway_running_with_spawner(&o, mock_spawner).await
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap().unwrap();
+        }
+
+        assert_eq!(
+            SPAWN_COUNT.load(Ordering::SeqCst),
+            1,
+            "concurrent ensure_gateway_running calls must spawn at most one gateway"
+        );
+        // Once ensure_gateway_running returns, the lock must be released.
+        let lock_path = dir.path().join("gateway-launch.lock");
+        assert!(ensure::acquire_launch_lock(&lock_path).is_ok());
+
+        health_task.abort();
     }
 }

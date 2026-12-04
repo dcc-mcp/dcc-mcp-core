@@ -79,7 +79,8 @@ use lifecycle::{
     spawn_sidecar_heartbeat,
 };
 use registry::{
-    build_service_entry, default_registry_dir, mark_sidecar_boot_failure, republish_mcp_listener,
+    build_service_entry, default_registry_dir, mark_sidecar_boot_failure_async,
+    republish_mcp_listener_async,
 };
 
 #[cfg(test)]
@@ -120,11 +121,10 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
         .clone()
         .map(Ok)
         .unwrap_or_else(default_registry_dir)?;
-    std::fs::create_dir_all(&registry_dir)
-        .with_context(|| format!("creating registry dir {}", registry_dir.display()))?;
 
     let registry = Arc::new(
-        FileRegistry::new(&registry_dir)
+        FileRegistry::open_async(registry_dir.clone())
+            .await
             .with_context(|| format!("opening FileRegistry at {}", registry_dir.display()))?,
     );
 
@@ -132,7 +132,8 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
     let key = entry.key();
 
     registry
-        .register(entry)
+        .register_async(entry)
+        .await
         .with_context(|| "registering sidecar in FileRegistry")?;
     tracing::info!(
         instance_id = %key.instance_id,
@@ -154,7 +155,7 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
     {
         let reason = format!("gateway ensure failed: {err:#}");
         if let Err(mark_err) =
-            mark_sidecar_boot_failure(&registry, &key, "gateway-ensure", reason.clone())
+            mark_sidecar_boot_failure_async(&registry, &key, "gateway-ensure", reason.clone()).await
         {
             tracing::warn!(
                 error = %mark_err,
@@ -194,7 +195,8 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
             );
             let reason = "gateway daemon feature is disabled in this binary".to_string();
             if let Err(mark_err) =
-                mark_sidecar_boot_failure(&registry, &key, "gateway-daemon-feature", reason)
+                mark_sidecar_boot_failure_async(&registry, &key, "gateway-daemon-feature", reason)
+                    .await
             {
                 tracing::warn!(
                     error = %mark_err,
@@ -287,12 +289,14 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
                                 host_rpc = %args.host_rpc,
                                 "stub HostRpcClient connected; sidecar remains unavailable unless --allow-stub-dispatch-ready is set"
                             );
-                            if let Err(mark_err) = mark_sidecar_boot_failure(
+                            if let Err(mark_err) = mark_sidecar_boot_failure_async(
                                 &registry,
                                 &key,
                                 "host-rpc-stub",
                                 reason.clone(),
-                            ) {
+                            )
+                            .await
+                            {
                                 tracing::warn!(
                                     error = %mark_err,
                                     "FileRegistry failed to record sidecar stub host-rpc failure"
@@ -318,12 +322,14 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
                             error = %err,
                             "HostRpcClient connect failed; sidecar keeps running disconnected"
                         );
-                        if let Err(mark_err) = mark_sidecar_boot_failure(
+                        if let Err(mark_err) = mark_sidecar_boot_failure_async(
                             &registry,
                             &key,
                             "host-rpc-connect",
                             reason.clone(),
-                        ) {
+                        )
+                        .await
+                        {
                             tracing::warn!(
                                 error = %mark_err,
                                 "FileRegistry failed to record sidecar host-rpc failure"
@@ -343,8 +349,13 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
                     error = %err,
                     "unsupported --host-rpc scheme; sidecar keeps running but cannot dispatch"
                 );
-                if let Err(mark_err) =
-                    mark_sidecar_boot_failure(&registry, &key, "host-rpc-scheme", reason.clone())
+                if let Err(mark_err) = mark_sidecar_boot_failure_async(
+                    &registry,
+                    &key,
+                    "host-rpc-scheme",
+                    reason.clone(),
+                )
+                .await
                 {
                     tracing::warn!(
                         error = %mark_err,
@@ -379,7 +390,9 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
                 dispatch_ready,
                 "sidecar MCP listener up"
             );
-            if let Err(err) = republish_mcp_listener(&registry, &key, &handle, dispatch_ready) {
+            if let Err(err) =
+                republish_mcp_listener_async(&registry, &key, &handle, dispatch_ready).await
+            {
                 tracing::warn!(
                     error = %err,
                     "FileRegistry republish with mcp_url failed; gateway will route via stub"
@@ -399,7 +412,7 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
             if dispatch_ready
                 && args.legacy_gateway_election
                 && args.gateway_port > 0
-                && let Some(entry) = registry.get(&key)
+                && let Ok(Some(entry)) = registry.get_async(key.clone()).await
             {
                 match crate::sidecar_gateway::start_sidecar_gateway(&args, registry.clone(), entry)
                     .await
@@ -419,7 +432,7 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
             let reason = format!("sidecar MCP listener bind failed: {err}");
             tracing::error!(error = %err, "sidecar MCP listener bind failed");
             if let Err(mark_err) =
-                mark_sidecar_boot_failure(&registry, &key, "mcp-listener-bind", reason)
+                mark_sidecar_boot_failure_async(&registry, &key, "mcp-listener-bind", reason).await
             {
                 tracing::warn!(
                     error = %mark_err,
@@ -479,7 +492,7 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
 
     heartbeat_handle.abort();
 
-    if let Err(err) = registry.deregister(&key) {
+    if let Err(err) = registry.deregister_async(key).await {
         tracing::warn!(error = %err, "FileRegistry deregister failed");
     }
 

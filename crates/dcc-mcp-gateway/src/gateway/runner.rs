@@ -3,6 +3,7 @@ use super::port_recovery::{
 };
 use super::*;
 
+use dcc_mcp_transport::discovery::file_registry::RegistrationCancelToken;
 use futures::FutureExt;
 
 /// Extract a human-readable message from a panic payload.
@@ -219,29 +220,13 @@ impl GatewayRunner {
         tracing::info!(instance = %service_key.instance_id, "Registered in FileRegistry");
 
         // ── Gateway election ──────────────────────────────────────────────
-        let (
-            is_gateway,
-            gateway_abort,
-            challenger_abort,
-            gateway_supervisor,
-            listener_aborts,
-            gateway_thread,
-            sentinel_key,
-        ) = if self.config.gateway_port > 0 {
-            let outcome = self
-                .run_election_with_startup_ready(Some(startup_ready_rx))
-                .await?;
-            (
-                outcome.is_gateway,
-                outcome.gateway_abort,
-                outcome.challenger_abort,
-                outcome.gateway_supervisor,
-                outcome.listener_aborts,
-                outcome.gateway_thread,
-                outcome.sentinel_key,
+        let election_outcome = if self.config.gateway_port > 0 {
+            Some(
+                self.run_election_with_startup_ready(Some(startup_ready_rx))
+                    .await?,
             )
         } else {
-            (false, None, None, None, Vec::new(), None, None)
+            None
         };
 
         // Startup hygiene runs inside the gateway task group and may race the
@@ -349,6 +334,27 @@ impl GatewayRunner {
         // key we own (the instance row, plus the gateway sentinel if we
         // won the election), so `services.json` no longer carries zombie
         // "available" rows for the full `stale_timeout_secs` window.
+        let (
+            is_gateway,
+            gateway_abort,
+            challenger_abort,
+            gateway_supervisor,
+            listener_aborts,
+            gateway_thread,
+            sentinel_key,
+        ) = match election_outcome.map(ElectionOutcome::into_parts) {
+            Some(parts) => (
+                parts.is_gateway,
+                parts.gateway_abort,
+                parts.challenger_abort,
+                parts.gateway_supervisor,
+                parts.listener_aborts,
+                parts.gateway_thread,
+                parts.sentinel_key,
+            ),
+            None => (false, None, None, None, Vec::new(), None, None),
+        };
+
         let mut pending_deregister = Vec::with_capacity(2);
         pending_deregister.push(service_key.clone());
         if let Some(k) = sentinel_key {
@@ -487,7 +493,18 @@ impl GatewayRunner {
                     self.config.gateway_idle_timeout_secs,
                 );
                 let sentinel_key = sentinel.key();
-                let _ = self.registry.register_async(sentinel).await;
+                let sentinel_token = RegistrationCancelToken::new();
+                let mut startup_guard = PromotedGatewayGuard {
+                    abort: None,
+                    listener_aborts: Vec::new(),
+                    registry: self.registry.clone(),
+                    sentinel_key: Some(sentinel_key.clone()),
+                    registration_token: Some(sentinel_token.clone()),
+                };
+                let _ = self
+                    .registry
+                    .register_cancellable_async(sentinel, sentinel_token)
+                    .await;
 
                 let remote_listener = self.bind_remote_gateway_listener().await;
 
@@ -532,6 +549,7 @@ impl GatewayRunner {
                 .await
                 {
                     Ok(tasks) => {
+                        startup_guard.disarm();
                         tracing::info!(version = %own_version, "Won gateway election");
                         Ok(ElectionOutcome {
                             is_gateway: true,
@@ -543,6 +561,7 @@ impl GatewayRunner {
                             // Issue #718: winners must also deregister the
                             // `__gateway__` sentinel on clean shutdown.
                             sentinel_key: Some(sentinel_key),
+                            registry: Some(self.registry.clone()),
                         })
                     }
                     // Issue #303: bind() succeeded but the accept-loop never
@@ -556,9 +575,11 @@ impl GatewayRunner {
                             "Gateway tasks failed to become healthy — falling back to plain-instance mode"
                         );
                         // Issue #718: the sentinel was written before
-                        // `start_gateway_tasks` failed. Clean it up now
-                        // so peers don't see a phantom gateway.
+                        // `start_gateway_tasks` failed. Keep `startup_guard`
+                        // armed across `deregister_async` so cancelling here
+                        // still cleans up the sentinel.
                         let _ = self.registry.deregister_async(sentinel_key.clone()).await;
+                        startup_guard.disarm();
                         Ok(ElectionOutcome {
                             is_gateway: false,
                             gateway_abort: None,
@@ -567,6 +588,7 @@ impl GatewayRunner {
                             listener_aborts: Vec::new(),
                             gateway_thread: None,
                             sentinel_key: None,
+                            registry: Some(self.registry.clone()),
                         })
                     }
                 }
@@ -649,6 +671,7 @@ impl GatewayRunner {
                         listener_aborts: Vec::new(),
                         gateway_thread: None,
                         sentinel_key: None,
+                        registry: Some(self.registry.clone()),
                     })
                 } else {
                     tracing::info!(
@@ -670,6 +693,7 @@ impl GatewayRunner {
                         listener_aborts: Vec::new(),
                         gateway_thread: None,
                         sentinel_key: None,
+                        registry: Some(self.registry.clone()),
                     })
                 }
             }
@@ -761,13 +785,17 @@ impl GatewayRunner {
                 gateway_idle_timeout_secs,
             );
             let challenge_sentinel_key = challenge_sentinel.key();
-            let _ = registry.register_async(challenge_sentinel).await;
-            let _challenge_guard = PromotedGatewayGuard {
+            let challenge_token = RegistrationCancelToken::new();
+            let mut challenge_guard = PromotedGatewayGuard {
                 abort: None,
                 listener_aborts: Vec::new(),
                 registry: registry.clone(),
                 sentinel_key: Some(challenge_sentinel_key),
+                registration_token: Some(challenge_token.clone()),
             };
+            let _ = registry
+                .register_cancellable_async(challenge_sentinel, challenge_token)
+                .await;
 
             // ── Cooperative yield request ─────────────────────────────────
             // If the old gateway also speaks our protocol it will shut down
@@ -820,6 +848,7 @@ impl GatewayRunner {
                             );
                         }
                     }
+                    challenge_guard.disarm();
 
                     // Update sentinel with our version + adapter info so
                     // peers see the same election profile we used to win.
@@ -835,7 +864,17 @@ impl GatewayRunner {
                         gateway_idle_timeout_secs,
                     );
                     let sentinel_key = sentinel.key();
-                    let _ = registry.register_async(sentinel).await;
+                    let sentinel_token = RegistrationCancelToken::new();
+                    let mut promoted_guard = PromotedGatewayGuard {
+                        abort: None,
+                        listener_aborts: Vec::new(),
+                        registry: registry.clone(),
+                        sentinel_key: Some(sentinel_key.clone()),
+                        registration_token: Some(sentinel_token.clone()),
+                    };
+                    let _ = registry
+                        .register_cancellable_async(sentinel, sentinel_token)
+                        .await;
 
                     let remote_listener =
                         bind_remote_gateway_listener(remote_host.clone(), remote_gateway_port)
@@ -886,17 +925,14 @@ impl GatewayRunner {
                                 version = %own_ver,
                                 "Challenger: promoted to gateway"
                             );
-                            let _guard = PromotedGatewayGuard {
-                                abort: Some(tasks.abort),
-                                listener_aborts: tasks.listener_aborts,
-                                registry: registry.clone(),
-                                sentinel_key: Some(sentinel_key),
-                            };
+                            promoted_guard.abort = Some(tasks.abort);
+                            promoted_guard.listener_aborts = tasks.listener_aborts;
                             let _ = tasks.supervisor.await;
                         }
                         Err(e) => {
                             tracing::error!("Challenger: failed to start gateway tasks: {e}");
                             let _ = registry.deregister_async(sentinel_key.clone()).await;
+                            promoted_guard.disarm();
                         }
                     }
                     return;
@@ -1129,6 +1165,14 @@ pub(crate) struct PromotedGatewayGuard {
     pub(crate) listener_aborts: Vec<AbortHandle>,
     pub(crate) registry: Arc<FileRegistry>,
     pub(crate) sentinel_key: Option<ServiceKey>,
+    pub(crate) registration_token: Option<Arc<RegistrationCancelToken>>,
+}
+
+impl PromotedGatewayGuard {
+    pub(crate) fn disarm(&mut self) {
+        self.sentinel_key = None;
+        self.registration_token = None;
+    }
 }
 
 impl Drop for PromotedGatewayGuard {
@@ -1139,8 +1183,16 @@ impl Drop for PromotedGatewayGuard {
         if let Some(abort) = self.abort.take() {
             abort.abort();
         }
-        if let Some(key) = self.sentinel_key.take() {
-            let _ = self.registry.deregister(&key);
+        let should_deregister = self
+            .registration_token
+            .take()
+            .is_none_or(|token| token.cancel());
+        if should_deregister {
+            if let Some(key) = self.sentinel_key.take() {
+                let _ = self.registry.deregister(&key);
+            }
+        } else {
+            self.sentinel_key = None;
         }
     }
 }

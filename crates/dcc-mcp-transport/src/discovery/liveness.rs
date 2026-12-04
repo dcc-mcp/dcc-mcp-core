@@ -1,5 +1,7 @@
 //! Process-lifetime helpers shared by file-based discovery reads.
 
+use std::collections::HashSet;
+
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
 use super::types::ServiceEntry;
@@ -14,6 +16,24 @@ pub(super) fn is_pid_alive(pid: u32) -> bool {
     let mut system = System::new();
     system.refresh_processes(ProcessesToUpdate::Some(&[process_id]), true);
     system.process(process_id).is_some()
+}
+
+/// Return the subset of `pids` that are no longer running, using a single
+/// batched `sysinfo` refresh across all unique PIDs.
+pub(super) fn dead_pids(pids: &[u32]) -> HashSet<u32> {
+    if pids.is_empty() {
+        return HashSet::new();
+    }
+    let mut unique: Vec<u32> = pids.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let query: Vec<Pid> = unique.iter().copied().map(Pid::from_u32).collect();
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::Some(&query), true);
+    unique
+        .into_iter()
+        .filter(|pid| system.process(Pid::from_u32(*pid)).is_none())
+        .collect()
 }
 
 /// Recover the bound DCC PID from pre-`host_pid` sidecar rows.

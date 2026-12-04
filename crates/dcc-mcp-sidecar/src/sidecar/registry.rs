@@ -69,32 +69,103 @@ pub(crate) fn gateway_recovery_driver(runtime_mode: &str, guardian_enabled: bool
 /// Publish the guardian's live runtime status into the sidecar's registry
 /// metadata so admin UI and diagnostics surfaces can surface the fallback
 /// reason and current watchdog state.
+///
+/// Uses in-place [`FileRegistry::update_instance_metadata`] instead of
+/// `deregister` + `register` so the sidecar row and sentinel never disappear,
+/// and returns early without writing when the metadata already matches.
 #[cfg(feature = "gateway-daemon")]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn publish_guardian_status(
     registry: &Arc<FileRegistry>,
     key: &ServiceKey,
     status: &crate::gateway_daemon::GatewayGuardianStatus,
 ) -> anyhow::Result<()> {
-    let Some(mut entry) = registry.get(key) else {
+    let _ = publish_guardian_status_inner(registry, key, status)?;
+    Ok(())
+}
+
+#[cfg(feature = "gateway-daemon")]
+fn publish_guardian_status_inner(
+    registry: &Arc<FileRegistry>,
+    key: &ServiceKey,
+    status: &crate::gateway_daemon::GatewayGuardianStatus,
+) -> anyhow::Result<bool> {
+    let Some(entry) = registry.get(key) else {
         // Row may have been deregistered already (shutdown race). This is
         // not an error — the publisher just skips this tick.
-        return Ok(());
+        return Ok(false);
     };
-    entry.metadata.insert(
-        GATEWAY_GUARDIAN_FAILURES_KEY.to_string(),
-        status.consecutive_failures.to_string(),
-    );
-    entry.metadata.insert(
-        GATEWAY_GUARDIAN_RESTARTS_KEY.to_string(),
-        status.restart_attempts.to_string(),
-    );
-    entry.metadata.insert(
-        GATEWAY_GUARDIAN_ACTIVE_KEY.to_string(),
-        status.guardian_running.to_string(),
-    );
-    registry.deregister(key)?;
-    registry.register(entry)?;
-    Ok(())
+    let failures = status.consecutive_failures.to_string();
+    let restarts = status.restart_attempts.to_string();
+    let active = status.guardian_running.to_string();
+    if entry.metadata.get(GATEWAY_GUARDIAN_FAILURES_KEY) == Some(&failures)
+        && entry.metadata.get(GATEWAY_GUARDIAN_RESTARTS_KEY) == Some(&restarts)
+        && entry.metadata.get(GATEWAY_GUARDIAN_ACTIVE_KEY) == Some(&active)
+    {
+        return Ok(true);
+    }
+
+    let mut patch = std::collections::HashMap::with_capacity(3);
+    patch.insert(GATEWAY_GUARDIAN_FAILURES_KEY.to_string(), failures);
+    patch.insert(GATEWAY_GUARDIAN_RESTARTS_KEY.to_string(), restarts);
+    patch.insert(GATEWAY_GUARDIAN_ACTIVE_KEY.to_string(), active);
+    let updated = registry.update_instance_metadata(key, &patch)?;
+    Ok(updated)
+}
+
+#[cfg(feature = "gateway-daemon")]
+pub(crate) async fn publish_guardian_status_async(
+    registry: &Arc<FileRegistry>,
+    key: &ServiceKey,
+    status: crate::gateway_daemon::GatewayGuardianStatus,
+) -> anyhow::Result<bool> {
+    let reg = Arc::clone(registry);
+    let key = key.clone();
+    tokio::task::spawn_blocking(move || publish_guardian_status_inner(&reg, &key, &status))
+        .await
+        .map_err(|err| anyhow::anyhow!("guardian status publish task failed: {err}"))?
+}
+
+pub(crate) async fn republish_mcp_listener_async(
+    registry: &Arc<FileRegistry>,
+    key: &ServiceKey,
+    handle: &crate::sidecar_mcp::SidecarMcpListenerHandle,
+    dispatch_ready: bool,
+) -> anyhow::Result<()> {
+    let reg = Arc::clone(registry);
+    let key = key.clone();
+    let bind_addr = handle.bind_addr;
+    let mcp_url = handle.mcp_url.clone();
+    tokio::task::spawn_blocking(move || {
+        republish_mcp_listener_values(&reg, &key, bind_addr, mcp_url, dispatch_ready)
+    })
+    .await
+    .map_err(|err| anyhow::anyhow!("republish_mcp_listener task failed: {err}"))?
+}
+
+pub(crate) async fn mark_sidecar_boot_failure_async(
+    registry: &Arc<FileRegistry>,
+    key: &ServiceKey,
+    stage: &str,
+    reason: String,
+) -> anyhow::Result<()> {
+    let reg = Arc::clone(registry);
+    let key = key.clone();
+    let stage = stage.to_string();
+    tokio::task::spawn_blocking(move || mark_sidecar_boot_failure(&reg, &key, &stage, reason))
+        .await
+        .map_err(|err| anyhow::anyhow!("mark_sidecar_boot_failure task failed: {err}"))?
+}
+
+pub(crate) async fn mark_sidecar_dispatch_ready_async(
+    registry: &Arc<FileRegistry>,
+    key: &ServiceKey,
+) -> anyhow::Result<()> {
+    let reg = Arc::clone(registry);
+    let key = key.clone();
+    tokio::task::spawn_blocking(move || mark_sidecar_dispatch_ready(&reg, &key))
+        .await
+        .map_err(|err| anyhow::anyhow!("mark_sidecar_dispatch_ready task failed: {err}"))?
 }
 
 /// Re-write the FileRegistry row with the live MCP URL once the listener is
@@ -104,21 +175,93 @@ pub(crate) fn publish_guardian_status(
 /// Dispatch-ready sidecars become `Available`; diagnostic listeners keep
 /// `Booting` plus `dispatch_status=unavailable` so gateway discovery can show
 /// the URL for operators without routing calls through it.
-pub(crate) fn republish_mcp_listener(
+///
+/// Uses [`FileRegistry::patch_entry`] so concurrent `gateway_guardian_*`
+/// metadata updates and the owning sentinel lock are preserved atomically.
+pub(crate) fn republish_mcp_listener_values(
     registry: &Arc<FileRegistry>,
     key: &ServiceKey,
-    handle: &crate::sidecar_mcp::SidecarMcpListenerHandle,
+    bind_addr: std::net::SocketAddr,
+    mcp_url: String,
     dispatch_ready: bool,
 ) -> anyhow::Result<()> {
-    let Some(mut entry) = registry.get(key) else {
-        anyhow::bail!("registry row vanished before mcp_url republish")
-    };
-    entry.host = handle.bind_addr.ip().to_string();
-    entry.port = handle.bind_addr.port();
-    entry
-        .metadata
-        .insert("mcp_url".to_string(), handle.mcp_url.clone());
-    if dispatch_ready {
+    let found = registry.patch_entry(key, |entry| {
+        entry.host = bind_addr.ip().to_string();
+        entry.port = bind_addr.port();
+        entry.metadata.insert("mcp_url".to_string(), mcp_url);
+        if dispatch_ready {
+            entry.status = ServiceStatus::Available;
+            entry.metadata.insert(
+                DISPATCH_STATUS_METADATA_KEY.to_string(),
+                DISPATCH_STATUS_READY.to_string(),
+            );
+            entry.metadata.insert(
+                DISPATCH_READY_AT_UNIX_METADATA_KEY.to_string(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+                    .to_string(),
+            );
+            entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
+            entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
+            entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
+        } else {
+            entry.status = ServiceStatus::Booting;
+            entry.metadata.insert(
+                DISPATCH_STATUS_METADATA_KEY.to_string(),
+                DISPATCH_STATUS_UNAVAILABLE.to_string(),
+            );
+            entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
+        }
+        true
+    })?;
+    if !found {
+        anyhow::bail!("registry row vanished before mcp_url republish");
+    }
+    Ok(())
+}
+
+pub(crate) fn mark_sidecar_boot_failure(
+    registry: &Arc<FileRegistry>,
+    key: &ServiceKey,
+    stage: &str,
+    reason: String,
+) -> anyhow::Result<()> {
+    let found = registry.patch_entry(key, |entry| {
+        entry.status = ServiceStatus::Booting;
+        entry.metadata.insert(
+            DISPATCH_STATUS_METADATA_KEY.to_string(),
+            DISPATCH_STATUS_UNAVAILABLE.to_string(),
+        );
+        entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
+        entry
+            .metadata
+            .insert(FAILURE_STAGE_METADATA_KEY.to_string(), stage.to_string());
+        entry
+            .metadata
+            .insert(FAILURE_REASON_METADATA_KEY.to_string(), reason);
+        entry.metadata.insert(
+            FAILURE_AT_UNIX_METADATA_KEY.to_string(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+                .to_string(),
+        );
+        true
+    })?;
+    if !found {
+        anyhow::bail!("registry row vanished before sidecar failure metadata update");
+    }
+    Ok(())
+}
+
+pub(crate) fn mark_sidecar_dispatch_ready(
+    registry: &Arc<FileRegistry>,
+    key: &ServiceKey,
+) -> anyhow::Result<()> {
+    let found = registry.patch_entry(key, |entry| {
         entry.status = ServiceStatus::Available;
         entry.metadata.insert(
             DISPATCH_STATUS_METADATA_KEY.to_string(),
@@ -135,81 +278,11 @@ pub(crate) fn republish_mcp_listener(
         entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
         entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
         entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
-    } else {
-        entry.status = ServiceStatus::Booting;
-        entry.metadata.insert(
-            DISPATCH_STATUS_METADATA_KEY.to_string(),
-            DISPATCH_STATUS_UNAVAILABLE.to_string(),
-        );
-        entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
+        true
+    })?;
+    if !found {
+        anyhow::bail!("registry row vanished before sidecar dispatch-ready update");
     }
-    // Deregister + register is atomic enough for our needs - the
-    // FileRegistry only flushes after register() returns, so the
-    // on-disk snapshot transitions in one step.
-    registry.deregister(key)?;
-    registry.register(entry)?;
-    Ok(())
-}
-
-pub(crate) fn mark_sidecar_boot_failure(
-    registry: &Arc<FileRegistry>,
-    key: &ServiceKey,
-    stage: &str,
-    reason: String,
-) -> anyhow::Result<()> {
-    let Some(mut entry) = registry.get(key) else {
-        anyhow::bail!("registry row vanished before sidecar failure metadata update")
-    };
-    entry.status = ServiceStatus::Booting;
-    entry.metadata.insert(
-        DISPATCH_STATUS_METADATA_KEY.to_string(),
-        DISPATCH_STATUS_UNAVAILABLE.to_string(),
-    );
-    entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
-    entry
-        .metadata
-        .insert(FAILURE_STAGE_METADATA_KEY.to_string(), stage.to_string());
-    entry
-        .metadata
-        .insert(FAILURE_REASON_METADATA_KEY.to_string(), reason);
-    entry.metadata.insert(
-        FAILURE_AT_UNIX_METADATA_KEY.to_string(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .to_string(),
-    );
-    registry.deregister(key)?;
-    registry.register(entry)?;
-    Ok(())
-}
-
-pub(crate) fn mark_sidecar_dispatch_ready(
-    registry: &Arc<FileRegistry>,
-    key: &ServiceKey,
-) -> anyhow::Result<()> {
-    let Some(mut entry) = registry.get(key) else {
-        anyhow::bail!("registry row vanished before sidecar dispatch-ready update")
-    };
-    entry.status = ServiceStatus::Available;
-    entry.metadata.insert(
-        DISPATCH_STATUS_METADATA_KEY.to_string(),
-        DISPATCH_STATUS_READY.to_string(),
-    );
-    entry.metadata.insert(
-        DISPATCH_READY_AT_UNIX_METADATA_KEY.to_string(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .to_string(),
-    );
-    entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
-    entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
-    entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
-    registry.deregister(key)?;
-    registry.register(entry)?;
     Ok(())
 }
 

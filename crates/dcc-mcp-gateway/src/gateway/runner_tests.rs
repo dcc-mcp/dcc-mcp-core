@@ -296,3 +296,371 @@ async fn remote_listener_port_only_opt_in_binds_loopback() {
     assert!(listener.local_addr().unwrap().ip().is_loopback());
     assert_eq!(listener.local_addr().unwrap().port(), port);
 }
+
+#[tokio::test]
+async fn dropping_unconsumed_election_outcome_cleans_up_tasks_and_sentinel() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let runner = GatewayRunner::new(GatewayConfig {
+        host: "127.0.0.1".to_string(),
+        gateway_port: port,
+        registry_dir: Some(dir.path().to_path_buf()),
+        server_name: "election-drop-test".to_string(),
+        server_version: "1.0.0".to_string(),
+        adapter_dcc: Some("maya".to_string()),
+        heartbeat_secs: 0,
+        ..GatewayConfig::default()
+    })
+    .unwrap();
+
+    let outcome = runner.run_election().await.unwrap();
+    assert!(outcome.is_gateway);
+    let sentinel_key = outcome.sentinel_key.clone().expect("sentinel key set");
+    assert!(runner.registry.get(&sentinel_key).is_some());
+
+    // Dropping the unconsumed outcome must abort listeners/tasks and deregister
+    // the __gateway__ sentinel so no orphan gateway survives.
+    drop(outcome);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert!(
+        runner.registry.get(&sentinel_key).is_none(),
+        "dropping ElectionOutcome must deregister __gateway__ sentinel"
+    );
+    let rebound = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                return listener;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("gateway port must be released after ElectionOutcome drop");
+    drop(rebound);
+}
+
+#[tokio::test]
+async fn election_outcome_into_parts_disarms_drop_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let runner = GatewayRunner::new(GatewayConfig {
+        host: "127.0.0.1".to_string(),
+        gateway_port: port,
+        registry_dir: Some(dir.path().to_path_buf()),
+        server_name: "election-parts-test".to_string(),
+        server_version: "1.0.0".to_string(),
+        adapter_dcc: Some("blender".to_string()),
+        heartbeat_secs: 0,
+        ..GatewayConfig::default()
+    })
+    .unwrap();
+
+    let parts = runner.run_election().await.unwrap().into_parts();
+    assert!(parts.is_gateway);
+    let sentinel_key = parts.sentinel_key.expect("sentinel key preserved");
+    assert!(runner.registry.get(&sentinel_key).is_some());
+
+    for abort in parts.listener_aborts {
+        abort.abort();
+    }
+    if let Some(abort) = parts.gateway_abort {
+        abort.abort();
+    }
+    if let Some(supervisor) = parts.gateway_supervisor {
+        let _ = tokio::time::timeout(Duration::from_secs(2), supervisor).await;
+    }
+    runner
+        .registry
+        .deregister_async(sentinel_key)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_run_election_while_services_lock_held_does_not_leak_sentinel() {
+    for adapter_dcc in ["maya", "photoshop"] {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let lock_path = dir.path().join("services.lock");
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock_file.lock().unwrap();
+
+        let runner = GatewayRunner::new(GatewayConfig {
+            host: "127.0.0.1".to_string(),
+            gateway_port: port,
+            registry_dir: Some(dir.path().to_path_buf()),
+            server_name: "election-cancel-lock-test".to_string(),
+            server_version: "1.0.0".to_string(),
+            adapter_dcc: Some(adapter_dcc.to_string()),
+            heartbeat_secs: 0,
+            ..GatewayConfig::default()
+        })
+        .unwrap();
+
+        let task = tokio::spawn(async move {
+            let _ = runner.run_election().await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        task.abort();
+        let _ = task.await;
+
+        lock_file.unlock().unwrap();
+        drop(lock_file);
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let sentinels = Arc::new(FileRegistry::open_async(dir.path()).await.unwrap())
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert!(
+            sentinels.is_empty(),
+            "cancelling run_election while services.lock held for {adapter_dcc} leaked sentinels: {sentinels:?}"
+        );
+        let rebound = std::net::TcpListener::bind(("127.0.0.1", port));
+        assert!(
+            rebound.is_ok(),
+            "gateway port {port} must be free after cancelling run_election for {adapter_dcc}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_run_election_at_varied_delays_never_leaks_sentinel_or_port() {
+    let dccs = ["maya", "blender", "photoshop"];
+    for iter in 0..25usize {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let runner = GatewayRunner::new(GatewayConfig {
+            host: "127.0.0.1".to_string(),
+            gateway_port: port,
+            registry_dir: Some(dir.path().to_path_buf()),
+            server_name: "election-cancel-delay-test".to_string(),
+            server_version: "1.0.0".to_string(),
+            adapter_dcc: Some(dccs[iter % dccs.len()].to_string()),
+            heartbeat_secs: 0,
+            ..GatewayConfig::default()
+        })
+        .unwrap();
+
+        let task = tokio::spawn(async move {
+            let _ = runner.run_election().await;
+        });
+
+        let delay = Duration::from_micros(iter as u64 * 1037);
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        task.abort();
+        let _ = task.await;
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let sentinels = Arc::new(FileRegistry::open_async(dir.path()).await.unwrap())
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert!(
+            sentinels.is_empty(),
+            "iter {iter} (delay={delay:?}) leaked __gateway__ sentinel: {sentinels:?}"
+        );
+        let rebound = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    return listener;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            rebound.is_ok(),
+            "iter {iter} (delay={delay:?}) leaked gateway port {port}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_challenger_loop_during_registration_or_promotion_never_leaks_sentinel() {
+    // Subcase A: abort challenger_abort while UUID #1 challenge_sentinel registration
+    // is blocked on services.lock.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let occupied_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = occupied_listener.local_addr().unwrap().port();
+        let app = Router::new().route(
+            "/v1/readyz",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, r#"{"ok":false}"#) }),
+        );
+        let occupied_task = tokio::spawn(async move {
+            let _ = axum::serve(occupied_listener, app).await;
+        });
+
+        let runner = GatewayRunner::new(GatewayConfig {
+            host: "127.0.0.1".to_string(),
+            gateway_port: port,
+            registry_dir: Some(dir.path().to_path_buf()),
+            server_name: "challenger-cancel-uuid1".to_string(),
+            server_version: "1.0.0".to_string(),
+            adapter_dcc: Some("maya".to_string()),
+            heartbeat_secs: 0,
+            challenger_poll_interval_secs: 1,
+            challenger_timeout_secs: 10,
+            ..GatewayConfig::default()
+        })
+        .unwrap();
+
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.path().join("services.lock"))
+            .unwrap();
+        lock_file.lock().unwrap();
+
+        let mut outcome = runner.run_election().await.unwrap();
+        assert!(!outcome.is_gateway);
+        let challenger_abort = outcome
+            .challenger_abort
+            .take()
+            .expect("challenger loop spawned");
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        challenger_abort.abort();
+        drop(outcome);
+
+        lock_file.unlock().unwrap();
+        drop(lock_file);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let sentinels = Arc::new(FileRegistry::open_async(dir.path()).await.unwrap())
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert!(
+            sentinels.is_empty(),
+            "Subcase A leaked __gateway__ sentinel: {sentinels:?}"
+        );
+        occupied_task.abort();
+        let _ = occupied_task.await;
+    }
+
+    // Subcase B: abort challenger_abort while UUID #2 promotion sentinel registration
+    // is blocked on services.lock after winning the freed port.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let occupied_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = occupied_listener.local_addr().unwrap().port();
+        let app = Router::new().route(
+            "/v1/readyz",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, r#"{"ok":false}"#) }),
+        );
+        let occupied_task = tokio::spawn(async move {
+            let _ = axum::serve(occupied_listener, app).await;
+        });
+
+        let runner = GatewayRunner::new(GatewayConfig {
+            host: "127.0.0.1".to_string(),
+            gateway_port: port,
+            registry_dir: Some(dir.path().to_path_buf()),
+            server_name: "challenger-cancel-uuid2".to_string(),
+            server_version: "1.0.0".to_string(),
+            adapter_dcc: Some("photoshop".to_string()),
+            heartbeat_secs: 0,
+            challenger_poll_interval_secs: 1,
+            challenger_timeout_secs: 10,
+            ..GatewayConfig::default()
+        })
+        .unwrap();
+
+        let mut outcome = runner.run_election().await.unwrap();
+        assert!(!outcome.is_gateway);
+        let challenger_abort = outcome
+            .challenger_abort
+            .take()
+            .expect("challenger loop spawned");
+
+        let uuid1_key = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let rows = runner
+                    .registry
+                    .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+                    .await
+                    .unwrap();
+                if let Some(first) = rows.into_iter().next() {
+                    return first.key();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("UUID #1 challenger sentinel must register");
+
+        // Clear UUID #1 so when the port frees, challenger skips sweep deregister
+        // and blocks directly inside UUID #2 register_cancellable_async.
+        runner.registry.deregister_async(uuid1_key).await.unwrap();
+
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.path().join("services.lock"))
+            .unwrap();
+        lock_file.lock().unwrap();
+
+        occupied_task.abort();
+        let _ = occupied_task.await;
+
+        tokio::time::sleep(Duration::from_millis(1150)).await;
+        challenger_abort.abort();
+        drop(outcome);
+
+        lock_file.unlock().unwrap();
+        drop(lock_file);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let sentinels = Arc::new(FileRegistry::open_async(dir.path()).await.unwrap())
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert!(
+            sentinels.is_empty(),
+            "Subcase B leaked __gateway__ sentinel: {sentinels:?}"
+        );
+        let rebound = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    return listener;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            rebound.is_ok(),
+            "gateway port {port} must be free after cancelling challenger UUID #2 promotion"
+        );
+    }
+}

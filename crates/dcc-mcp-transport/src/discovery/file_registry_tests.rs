@@ -1,5 +1,6 @@
 //! Unit tests for `FileRegistry`.
 
+use super::membership::membership_delta;
 use super::*;
 use crate::discovery::types::{
     GATEWAY_SENTINEL_DCC_TYPE, SERVICE_ENTRY_LEGACY_SCHEMA_VERSION, SERVICE_ENTRY_SCHEMA_VERSION,
@@ -889,7 +890,9 @@ fn test_write_transaction_times_out_when_in_process_lock_is_held() {
 
     let _held = registry.write_lock.lock().unwrap();
     let started = std::time::Instant::now();
-    let err = registry.heartbeat(&key).unwrap_err();
+    let err = registry
+        .update_status(&key, ServiceStatus::Busy)
+        .unwrap_err();
 
     assert!(
         started.elapsed() < Duration::from_secs(1),
@@ -938,7 +941,7 @@ async fn async_register_keeps_the_runtime_responsive_while_registry_is_contended
 }
 
 #[test]
-fn test_heartbeat_merges_legacy_unlocked_writer_snapshot() {
+fn test_write_transaction_merges_legacy_unlocked_writer_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let registry = FileRegistry::new(dir.path()).unwrap();
 
@@ -948,8 +951,6 @@ fn test_heartbeat_merges_legacy_unlocked_writer_snapshot() {
     let photoshop = ServiceEntry::new("photoshop", "127.0.0.1", 18080);
     let photoshop_key = photoshop.key();
     registry.register(photoshop).unwrap();
-    let before = registry.get(&sidecar_key).unwrap().last_heartbeat;
-    std::thread::sleep(Duration::from_millis(20));
 
     let legacy = ServiceEntry::new("maya", "127.0.0.1", 50492);
     let legacy_key = legacy.key();
@@ -960,17 +961,20 @@ fn test_heartbeat_merges_legacy_unlocked_writer_snapshot() {
     });
 
     assert!(
-        registry.heartbeat(&sidecar_key).unwrap(),
-        "sidecar heartbeat should still succeed"
+        registry
+            .update_status(&sidecar_key, ServiceStatus::Busy)
+            .unwrap(),
+        "sidecar status update should still succeed"
     );
 
     let reread = FileRegistry::new(dir.path()).unwrap();
     let sidecar_after = reread
         .get(&sidecar_key)
         .expect("new writer row must survive legacy unlocked overwrite");
-    assert!(
-        sidecar_after.last_heartbeat > before,
-        "new writer's heartbeat update must win for its own row"
+    assert_eq!(
+        sidecar_after.status,
+        ServiceStatus::Busy,
+        "new writer's status update must win for its own row"
     );
     assert!(
         reread.get(&legacy_key).is_some(),
@@ -1532,8 +1536,13 @@ fn test_write_atomic_stable_temp_filename() {
         let r = std::sync::Arc::clone(&registry);
         let k = key.clone();
         handles.push(std::thread::spawn(move || {
-            for _ in 0..FLUSHES_PER_THREAD {
-                r.heartbeat(&k).unwrap();
+            for idx in 0..FLUSHES_PER_THREAD {
+                let status = if idx % 2 == 0 {
+                    ServiceStatus::Busy
+                } else {
+                    ServiceStatus::Available
+                };
+                r.update_status(&k, status).unwrap();
             }
         }));
     }
