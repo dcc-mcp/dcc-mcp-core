@@ -356,6 +356,8 @@ pub fn build_resource_registry(config: &McpHttpConfig) -> crate::resources::Reso
         match dcc_mcp_artefact::FilesystemArtefactStore::new_in(root) {
             Ok(store) => {
                 let shared: dcc_mcp_artefact::SharedArtefactStore = Arc::new(store);
+                #[cfg(feature = "python-bindings")]
+                dcc_mcp_artefact::python::set_default_store(shared.clone());
                 return crate::resources::ResourceRegistry::new_with_artefact_store(
                     config.features.enable_resources,
                     true,
@@ -597,6 +599,10 @@ impl McpHttpServer {
     /// the registry at construction time so `server.resources()` can
     /// return the same instance both before and after `start()`.
     pub fn with_resources(mut self, resources: crate::resources::ResourceRegistry) -> Self {
+        #[cfg(feature = "python-bindings")]
+        if let Some(store) = resources.artefact_store() {
+            dcc_mcp_artefact::python::set_default_store(store);
+        }
         self.resources = resources;
         self
     }

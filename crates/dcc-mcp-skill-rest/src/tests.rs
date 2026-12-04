@@ -1810,3 +1810,97 @@ async fn meta_multiple_fields_all_passed_through_together() {
     assert_eq!(out["output"]["agent_name"], "test-agent");
     assert_eq!(out["output"]["session_id"], "multi-session");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn resources_endpoints_offload_blocking_provider_on_current_thread_runtime() {
+    use super::service::{
+        ResourceContent, ResourceListEntry, ResourceProvider, ResourceReadResponse,
+    };
+    use crate::errors::{ServiceError, ServiceErrorKind};
+    use std::sync::{Mutex, mpsc};
+
+    struct BlockingProvider {
+        list_started: Mutex<Option<mpsc::Sender<()>>>,
+        list_release: Mutex<mpsc::Receiver<()>>,
+        read_started: Mutex<Option<mpsc::Sender<()>>>,
+        read_release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl ResourceProvider for BlockingProvider {
+        fn list(&self) -> Vec<ResourceListEntry> {
+            if let Some(tx) = self.list_started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = self.list_release.lock().unwrap().recv();
+            vec![ResourceListEntry {
+                uri: "artefact://sha256/deadbeef".into(),
+                name: "Maya render".into(),
+                description: None,
+                mime_type: Some("image/png".into()),
+            }]
+        }
+
+        fn read(&self, uri: &str) -> Result<ResourceReadResponse, ServiceError> {
+            if let Some(tx) = self.read_started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = self.read_release.lock().unwrap().recv();
+            if uri == "artefact://sha256/deadbeef" {
+                Ok(ResourceReadResponse {
+                    contents: vec![ResourceContent {
+                        uri: uri.into(),
+                        mime_type: Some("image/png".into()),
+                        text: None,
+                        blob: Some("cG5n".into()),
+                    }],
+                })
+            } else {
+                Err(ServiceError::new(
+                    ServiceErrorKind::NotFound,
+                    format!("not found: {uri}"),
+                ))
+            }
+        }
+    }
+
+    let (list_started_tx, list_started_rx) = mpsc::channel();
+    let (list_release_tx, list_release_rx) = mpsc::channel();
+    let (read_started_tx, read_started_rx) = mpsc::channel();
+    let (read_release_tx, read_release_rx) = mpsc::channel();
+
+    let provider = Arc::new(BlockingProvider {
+        list_started: Mutex::new(Some(list_started_tx)),
+        list_release: Mutex::new(list_release_rx),
+        read_started: Mutex::new(Some(read_started_tx)),
+        read_release: Mutex::new(read_release_rx),
+    });
+
+    let (svc, _, _) = fixture_loaded_spheres();
+    let svc = svc.with_resources(provider);
+    let (server, _) = build_server(svc);
+    let server = Arc::new(server);
+
+    let list_srv = Arc::clone(&server);
+    let list_task = tokio::spawn(async move { list_srv.get("/v1/resources").await });
+    while list_started_rx.try_recv().is_err() {
+        tokio::task::yield_now().await;
+    }
+    server.get("/v1/healthz").await.assert_status_ok();
+    list_release_tx.send(()).unwrap();
+    let list_resp = list_task.await.unwrap();
+    list_resp.assert_status_ok();
+
+    let read_srv = Arc::clone(&server);
+    let read_task = tokio::spawn(async move {
+        read_srv
+            .get("/v1/resources/artefact%3A%2F%2Fsha256%2Fdeadbeef")
+            .await
+    });
+    while read_started_rx.try_recv().is_err() {
+        tokio::task::yield_now().await;
+    }
+    server.get("/v1/healthz").await.assert_status_ok();
+    read_release_tx.send(()).unwrap();
+    let read_resp = read_task.await.unwrap();
+    read_resp.assert_status_ok();
+}

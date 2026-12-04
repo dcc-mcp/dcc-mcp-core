@@ -189,6 +189,7 @@ fn path_to_python_string(path: &Path) -> String {
 #[pyfunction(name = "atomic_write_text")]
 #[pyo3(signature = (path, text, create_parents=true, max_bytes=None))]
 pub fn py_atomic_write_text(
+    py: Python<'_>,
     path: &str,
     text: &str,
     create_parents: bool,
@@ -196,7 +197,8 @@ pub fn py_atomic_write_text(
 ) -> PyResult<String> {
     let bytes = text.as_bytes();
     ensure_bounded(bytes.len(), max_bytes, "text payload")?;
-    atomic_write_bytes(Path::new(path), bytes, create_parents).map_err(map_io_err)?;
+    py.detach(|| atomic_write_bytes(Path::new(path), bytes, create_parents))
+        .map_err(map_io_err)?;
     Ok(path.to_string())
 }
 
@@ -205,13 +207,15 @@ pub fn py_atomic_write_text(
 #[pyfunction(name = "atomic_write_bytes")]
 #[pyo3(signature = (path, data, create_parents=true, max_bytes=None))]
 pub fn py_atomic_write_bytes(
+    py: Python<'_>,
     path: &str,
     data: Vec<u8>,
     create_parents: bool,
     max_bytes: Option<usize>,
 ) -> PyResult<String> {
     ensure_bounded(data.len(), max_bytes, "byte payload")?;
-    atomic_write_bytes(Path::new(path), &data, create_parents).map_err(map_io_err)?;
+    py.detach(|| atomic_write_bytes(Path::new(path), &data, create_parents))
+        .map_err(map_io_err)?;
     Ok(path.to_string())
 }
 
@@ -219,33 +223,48 @@ pub fn py_atomic_write_bytes(
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction(name = "bytes_digest_sha256")]
 #[pyo3(signature = (data, max_bytes=None))]
-pub fn py_bytes_digest_sha256(data: Vec<u8>, max_bytes: Option<usize>) -> PyResult<String> {
+pub fn py_bytes_digest_sha256(
+    py: Python<'_>,
+    data: Vec<u8>,
+    max_bytes: Option<usize>,
+) -> PyResult<String> {
     ensure_bounded(data.len(), max_bytes, "byte payload")?;
-    Ok(hash_bytes_sha256(&data))
+    Ok(py.detach(|| hash_bytes_sha256(&data)))
 }
 
 /// Stream-hash a file with SHA-256 and return the lowercase hex digest.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction(name = "file_digest_sha256")]
 #[pyo3(signature = (path, max_bytes=None))]
-pub fn py_file_digest_sha256(path: &str, max_bytes: Option<u64>) -> PyResult<String> {
-    if let Some(max_bytes) = max_bytes {
-        let len = std::fs::metadata(path).map_err(map_io_err)?.len();
-        if len > max_bytes {
-            return Err(PyValueError::new_err(format!(
-                "file is {len} bytes, exceeding max_bytes={max_bytes}"
-            )));
+pub fn py_file_digest_sha256(
+    py: Python<'_>,
+    path: &str,
+    max_bytes: Option<u64>,
+) -> PyResult<String> {
+    py.detach(|| {
+        if let Some(max_bytes) = max_bytes {
+            let len = std::fs::metadata(path).map_err(map_io_err)?.len();
+            if len > max_bytes {
+                return Err(PyValueError::new_err(format!(
+                    "file is {len} bytes, exceeding max_bytes={max_bytes}"
+                )));
+            }
         }
-    }
-    hash_file_sha256(Path::new(path)).map_err(map_io_err)
+        hash_file_sha256(Path::new(path)).map_err(map_io_err)
+    })
 }
 
 /// Resolve ``path`` under ``root`` and reject paths that escape the root.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction(name = "ensure_within_root")]
 #[pyo3(signature = (root, path, must_exist=false))]
-pub fn py_ensure_within_root(root: &str, path: &str, must_exist: bool) -> PyResult<String> {
-    ensure_within_root(Path::new(root), Path::new(path), must_exist)
+pub fn py_ensure_within_root(
+    py: Python<'_>,
+    root: &str,
+    path: &str,
+    must_exist: bool,
+) -> PyResult<String> {
+    py.detach(|| ensure_within_root(Path::new(root), Path::new(path), must_exist))
         .map(|p| path_to_python_string(&p))
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
@@ -289,6 +308,7 @@ fn build_put_options(
 #[pyo3(signature = (path, mime=None, display_name=None, producer_job_id=None, tool_call_id=None, session_id=None, correlation_id=None, ttl_secs=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn py_artefact_put_file(
+    py: Python<'_>,
     path: &str,
     mime: Option<String>,
     display_name: Option<String>,
@@ -298,7 +318,6 @@ pub fn py_artefact_put_file(
     correlation_id: Option<String>,
     ttl_secs: Option<u64>,
 ) -> PyResult<PyFileRef> {
-    let store = default_store();
     let options = build_put_options(
         mime,
         display_name,
@@ -308,7 +327,12 @@ pub fn py_artefact_put_file(
         correlation_id,
         ttl_secs,
     )?;
-    let fr = crate::put_file_with_options(store.as_ref(), PathBuf::from(path), options)
+    let path_buf = PathBuf::from(path);
+    let fr = py
+        .detach(|| {
+            let store = default_store();
+            crate::put_file_with_options(store.as_ref(), path_buf, options)
+        })
         .map_err(map_err)?;
     Ok(PyFileRef::from(fr))
 }
@@ -319,6 +343,7 @@ pub fn py_artefact_put_file(
 #[pyo3(signature = (data, mime=None, display_name=None, producer_job_id=None, tool_call_id=None, session_id=None, correlation_id=None, ttl_secs=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn py_artefact_put_bytes(
+    py: Python<'_>,
     data: Vec<u8>,
     mime: Option<String>,
     display_name: Option<String>,
@@ -328,7 +353,6 @@ pub fn py_artefact_put_bytes(
     correlation_id: Option<String>,
     ttl_secs: Option<u64>,
 ) -> PyResult<PyFileRef> {
-    let store = default_store();
     let options = build_put_options(
         mime,
         display_name,
@@ -338,7 +362,12 @@ pub fn py_artefact_put_bytes(
         correlation_id,
         ttl_secs,
     )?;
-    let fr = crate::put_bytes_with_options(store.as_ref(), data, options).map_err(map_err)?;
+    let fr = py
+        .detach(|| {
+            let store = default_store();
+            crate::put_bytes_with_options(store.as_ref(), data, options)
+        })
+        .map_err(map_err)?;
     Ok(PyFileRef::from(fr))
 }
 
@@ -347,24 +376,27 @@ pub fn py_artefact_put_bytes(
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction(name = "artefact_get_bytes")]
 pub fn py_artefact_get_bytes(py: Python<'_>, uri: &str) -> PyResult<Py<PyAny>> {
-    let store = default_store();
-    let body = store
-        .get(uri)
-        .map_err(map_err)?
-        .ok_or_else(|| PyIOError::new_err(format!("artefact not found: {uri}")))?;
-    let bytes = body
-        .into_bytes()
-        .map_err(|e| PyIOError::new_err(e.to_string()))?;
+    let bytes = py.detach(|| -> PyResult<Vec<u8>> {
+        let store = default_store();
+        let body = store
+            .get(uri)
+            .map_err(map_err)?
+            .ok_or_else(|| PyIOError::new_err(format!("artefact not found: {uri}")))?;
+        body.into_bytes()
+            .map_err(|e| PyIOError::new_err(e.to_string()))
+    })?;
     Ok(PyBytes::new(py, &bytes).unbind().into_any())
 }
 
 /// List every known artefact, returning a list of :class:`FileRef`.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction(name = "artefact_list")]
-pub fn py_artefact_list() -> PyResult<Vec<PyFileRef>> {
-    let store = default_store();
-    let refs = store
-        .list(crate::ArtefactFilter::default())
+pub fn py_artefact_list(py: Python<'_>) -> PyResult<Vec<PyFileRef>> {
+    let refs = py
+        .detach(|| {
+            let store = default_store();
+            store.list(crate::ArtefactFilter::default())
+        })
         .map_err(map_err)?;
     Ok(refs.into_iter().map(PyFileRef::from).collect())
 }

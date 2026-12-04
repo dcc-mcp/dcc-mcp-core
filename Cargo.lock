@@ -1171,6 +1171,8 @@ dependencies = [
  "sha2 0.11.0",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
  "workspace-hack",
@@ -1643,6 +1645,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "windows-sys 0.61.2",
  "workspace-hack",
  "zip",
 ]

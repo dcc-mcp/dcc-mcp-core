@@ -726,7 +726,28 @@ async fn handle_list_resources(State(cfg): State<SkillRestConfig>, headers: Head
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    let entries = cfg.service.resources().list();
+    let service = cfg.service.clone();
+    let entries = match tokio::task::spawn_blocking(move || service.resources().list()).await {
+        Ok(entries) => entries,
+        Err(err) => {
+            emit_audit(
+                &cfg,
+                &rid,
+                "",
+                "GET /v1/resources",
+                &principal.subject,
+                AuditOutcome::Failure("internal".into()),
+                started,
+            );
+            return service_error_to_response(
+                ServiceError::new(
+                    ServiceErrorKind::Internal,
+                    format!("blocking resource list task failed: {err}"),
+                )
+                .with_request_id(rid),
+            );
+        }
+    };
     emit_audit(
         &cfg,
         &rid,
@@ -754,7 +775,31 @@ async fn handle_read_resource(
         Err(r) => return *r,
     };
     let started = std::time::Instant::now();
-    match cfg.service.resources().read(&uri) {
+    let service = cfg.service.clone();
+    let uri_owned = uri.clone();
+    let read_result =
+        match tokio::task::spawn_blocking(move || service.resources().read(&uri_owned)).await {
+            Ok(res) => res,
+            Err(err) => {
+                emit_audit(
+                    &cfg,
+                    &rid,
+                    &uri,
+                    "GET /v1/resources/{uri}",
+                    &principal.subject,
+                    AuditOutcome::Failure("internal".into()),
+                    started,
+                );
+                return service_error_to_response(
+                    ServiceError::new(
+                        ServiceErrorKind::Internal,
+                        format!("blocking resource read task failed: {err}"),
+                    )
+                    .with_request_id(rid),
+                );
+            }
+        };
+    match read_result {
         Ok(payload) => {
             emit_audit(
                 &cfg,

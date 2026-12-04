@@ -111,6 +111,10 @@ let store = FilesystemArtefactStore::new_bounded_in(
         max_entries: Some(1_000),
         max_total_bytes: Some(4 * 1024 * 1024 * 1024),
         default_ttl_secs: Some(24 * 60 * 60),
+        // Optional; `None` uses the 5-second default. Use the builder
+        // (`ArtefactStoreLimits::default().with_gc_interval(..)`) to stay
+        // compatible if more fields are added in future releases.
+        gc_interval: None,
     },
 )?;
 let fr = put_bytes_with_options(

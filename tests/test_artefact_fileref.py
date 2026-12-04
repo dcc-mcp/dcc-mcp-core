@@ -142,3 +142,93 @@ class TestArtefactResourceScheme:
         assert "error" in body
         # rmcp maps resource-not-found to invalid_params (-32602)
         assert body["error"]["code"] in (-32002, -32602)
+
+
+class TestArtefactScalingAndConcurrency:
+    def test_multi_dcc_1000_artefacts_ttl_and_live_server(self):
+        import concurrent.futures
+
+        reg = ToolRegistry()
+        reg.register(
+            "noop",
+            description="placeholder",
+            category="test",
+            tags=[],
+            dcc="test",
+            version="1.0.0",
+        )
+        cfg = McpHttpConfig(port=0, server_name="artefact-scale-e2e")
+        cfg.enable_artefact_resources = True
+        server = McpHttpServer(reg, cfg)
+        handle = server.start()
+        try:
+            url = handle.mcp_url()
+            tag = f"scale-{id(server)}"
+            dcc_sessions = ["maya-01", "photoshop-01", "blender-01"]
+            created: list[tuple[str, bytes]] = []
+            for i in range(1050):
+                payload = f"{tag}-{i:04}".encode()
+                fr = artefact_put_bytes(
+                    payload,
+                    mime="application/octet-stream",
+                    session_id=dcc_sessions[i % len(dcc_sessions)],
+                )
+                created.append((fr.uri, payload))
+
+            # Expired TTL=0 item must not surface in list or get_bytes.
+            expired = artefact_put_bytes(
+                f"{tag}-expired".encode(),
+                mime="text/plain",
+                session_id="zbrush-01",
+                ttl_secs=0,
+            )
+            with pytest.raises(IOError):
+                artefact_get_bytes(expired.uri)
+
+            listed_uris = {entry.uri for entry in artefact_list()}
+            assert expired.uri not in listed_uris
+            for uri, _ in created:
+                assert uri in listed_uris
+
+            # Spot-check raw read + live MCP resources/list & resources/read concurrently.
+            def worker(idx: int) -> str:
+                client = McpClient(url)
+                target_uri, expected_bytes = created[idx]
+                code, read_body = client.post(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": idx + 1,
+                        "method": "resources/read",
+                        "params": {"uri": target_uri},
+                    },
+                )
+                assert code == 200
+                decoded = base64.b64decode(read_body["result"]["contents"][0]["blob"])
+                assert decoded == expected_bytes
+                assert artefact_get_bytes(target_uri) == expected_bytes
+                return target_uri
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                futures = [pool.submit(worker, idx) for idx in range(0, 1050, 35)]
+                for fut in concurrent.futures.as_completed(futures):
+                    fut.result()
+
+            client = McpClient(url)
+            mcp_uris: set[str] = set()
+            cursor: str | None = None
+            while True:
+                params = {"cursor": cursor} if cursor is not None else {}
+                code, list_body = client.post(
+                    {"jsonrpc": "2.0", "id": 9999, "method": "resources/list", "params": params},
+                )
+                assert code == 200
+                result = list_body["result"]
+                mcp_uris.update(r["uri"] for r in result["resources"])
+                cursor = result.get("nextCursor")
+                if not cursor:
+                    break
+            assert created[0][0] in mcp_uris
+            assert created[-1][0] in mcp_uris
+            assert expired.uri not in mcp_uris
+        finally:
+            handle.shutdown()
