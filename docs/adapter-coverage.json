@@ -56,7 +56,7 @@
         "blender"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-blender",
-      "version": "0.1.43",
+      "version": "0.2.30",
       "pip_package": "dcc-mcp-blender",
       "pointer": true,
       "registry": "pending",
@@ -83,7 +83,7 @@
         "max"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-3dsmax",
-      "version": "0.1.40",
+      "version": "0.2.19",
       "pip_package": "dcc-mcp-3dsmax",
       "pointer": true,
       "registry": "pending",
@@ -95,7 +95,7 @@
         "photoshop"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-photoshop",
-      "version": "0.1.44",
+      "version": "0.1.45",
       "pip_package": "dcc-mcp-photoshop",
       "pointer": true,
       "registry": "pending",
@@ -107,7 +107,7 @@
         "nuke"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-nuke",
-      "version": "0.13.1",
+      "version": "0.21.0",
       "pip_package": "dcc-mcp-nuke",
       "pointer": true,
       "registry": "pending",
@@ -119,7 +119,7 @@
         "unreal"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-unreal",
-      "version": "0.3.0",
+      "version": "0.3.19",
       "pip_package": "dcc-mcp-unreal",
       "pointer": true,
       "registry": "pending",
@@ -143,7 +143,7 @@
         "zbrush"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-zbrush",
-      "version": "0.2.26",
+      "version": "0.2.34",
       "pip_package": "dcc-mcp-zbrush",
       "pointer": true,
       "registry": "pending",
@@ -508,7 +508,7 @@
         "roblox"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-roblox-studio",
-      "version": "0.1.1",
+      "version": "0.1.3",
       "pip_package": "dcc-mcp-roblox-studio",
       "pointer": true,
       "registry": "pending",

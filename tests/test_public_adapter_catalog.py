@@ -98,7 +98,7 @@ def test_houdini_release_is_available_to_the_install_planner() -> None:
         ),
         "sha256": "ba7255f6958e292ff0d7c0275eca62a0aa2e80f54329b6b47705fcabaced8e33",
         "entry_point": "dcc_mcp_houdini.cli:main",
-        "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-houdini/main/install.md",
+        "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-houdini/b4617c5a722ebb2c3000afbdf3bee5751b827d9c/install.md",
     }
 
     matrix = (REPO_ROOT / "docs/guide/adapter-compatibility-matrix.md").read_text(encoding="utf-8")
@@ -198,15 +198,15 @@ def test_discovery_decision_fixtures_match_curated_instructions() -> None:
     [
         (
             "photoshop",
-            "0.1.44",
+            "0.1.45",
             "0.20.14",
             {
                 "type": "pip",
                 "pip_package": "dcc-mcp-photoshop",
-                "url": "https://files.pythonhosted.org/packages/fc/b2/db13d1dbb4d39559e83b77be87bc7151fd6c6840b7c6edd7e359c313f3ee/dcc_mcp_photoshop-0.1.44-py3-none-any.whl",
-                "sha256": "302dd849e52c69587e17822be4343f9136db9e25220c12a7ea073301fbbf13a7",
+                "url": "https://files.pythonhosted.org/packages/e3/9e/45e6a6c8c46019d76b79bfc7a09995dcaadcf4699ba25dd08a11ca248361/dcc_mcp_photoshop-0.1.45-py3-none-any.whl",
+                "sha256": "978175176b5ca576321eaf6147d1696209053616b8bda3987e137047e8cc78dc",
                 "entry_point": "dcc_mcp_photoshop.cli:main",
-                "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/57f7ad4c60ab2597fbdd6eeb8d3e1ef1eeb50ff3/install.md",
+                "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/93e632349d11678dc131411f1ea87e178c4b6fb5/install.md",
             },
         ),
         (
