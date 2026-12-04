@@ -362,6 +362,11 @@ async fn concurrent_wire_audit_log_keeps_producer_and_watcher_in_sync() {
     );
 
     let mut rx = reg.watch_updates();
+    // The two probe appends above may still be queued in the watcher task;
+    // drain any notification they produce before asserting on winner/loser.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while rx.try_recv().is_ok() {}
+
     let winner = if winner_is_a { &log_a } else { &log_b };
     winner.record(entry("winner"));
     tokio::time::timeout(Duration::from_secs(2), rx.recv())
@@ -369,6 +374,8 @@ async fn concurrent_wire_audit_log_keeps_producer_and_watcher_in_sync() {
         .expect("winner's append must notify")
         .expect("recv ok");
 
+    // Drain again so the winner notification cannot satisfy the loser check.
+    while rx.try_recv().is_ok() {}
     let loser = if winner_is_a { &log_b } else { &log_a };
     loser.record(entry("loser"));
     assert!(

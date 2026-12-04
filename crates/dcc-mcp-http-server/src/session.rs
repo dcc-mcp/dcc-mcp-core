@@ -153,6 +153,11 @@ pub struct SessionManager {
     /// Zero-clone cache companion kept separate from the public snapshot so
     /// `ToolListSnapshot` retains its source-compatible three-field shape.
     tool_list_ext: Arc<DashMap<String, ToolListSnapshotExt>>,
+    /// Monotonic invalidation epoch per session. Bumped by every cache
+    /// invalidation so a builder that assembled a list concurrently with a
+    /// dynamic-tool change can detect its result is stale and skip the
+    /// write-back instead of resurrecting an outdated snapshot.
+    tool_list_epoch: Arc<DashMap<String, u64>>,
 }
 
 impl SessionManager {
@@ -161,6 +166,7 @@ impl SessionManager {
         Self {
             sessions: Arc::new(DashMap::new()),
             tool_list_ext: Arc::new(DashMap::new()),
+            tool_list_epoch: Arc::new(DashMap::new()),
         }
     }
 
@@ -368,17 +374,53 @@ impl SessionManager {
             .map(|entry| entry.clone())
     }
 
-    /// Store the internal zero-clone cache companion for a session.
-    pub(crate) fn set_tool_list_snapshot_ext(
+    /// Current cache invalidation epoch for a session (0 when unseen).
+    pub(crate) fn tool_list_epoch(&self, session_id: &str) -> u64 {
+        self.tool_list_epoch
+            .get(session_id)
+            .map(|entry| *entry)
+            .unwrap_or(0)
+    }
+
+    /// Bump the epoch whenever the cached tool list becomes stale.
+    fn bump_tool_list_epoch(&self, session_id: &str) {
+        *self
+            .tool_list_epoch
+            .entry(session_id.to_string())
+            .or_insert(0) += 1;
+    }
+
+    /// Atomically publish both the public compatibility snapshot and the
+    /// internal zero-clone companion for a session.
+    ///
+    /// The `sessions` entry is held across both writes so a concurrent
+    /// invalidation (`with_dynamic_tools_mut`, `invalidate_*`, eviction, or
+    /// removal) cannot interleave between them and leave a stale ext behind.
+    /// The public setter intentionally clears the ext so an external caller
+    /// cannot fork the served cache away from the snapshot it just set.
+    pub(crate) fn set_tool_list_cache(
         &self,
         session_id: &str,
+        expected_epoch: u64,
+        snapshot: ToolListSnapshot,
         ext: ToolListSnapshotExt,
     ) -> bool {
-        if !self.sessions.contains_key(session_id) {
-            return false;
+        // Hold the sessions entry across the epoch check and both writes so
+        // an invalidation cannot interleave and leave a stale snapshot/ext.
+        if let Some(mut session) = self.sessions.get_mut(session_id) {
+            if self.tool_list_epoch(session_id) != expected_epoch {
+                // A dynamic-tool change invalidated the cache while we were
+                // assembling: drop the stale result so the next call rebuilds.
+                return false;
+            }
+            session.tool_list_snapshot = Some(snapshot);
+            self.tool_list_ext.insert(session_id.to_string(), ext);
+            true
+        } else {
+            // No orphan ext: never insert for a session that does not exist.
+            self.tool_list_ext.remove(session_id);
+            false
         }
-        self.tool_list_ext.insert(session_id.to_string(), ext);
-        true
     }
 
     /// Store a `tools/list` snapshot for a session (issue #438).
@@ -392,6 +434,12 @@ impl SessionManager {
     pub fn set_tool_list_snapshot(&self, session_id: &str, snapshot: ToolListSnapshot) -> bool {
         if let Some(mut s) = self.sessions.get_mut(session_id) {
             s.tool_list_snapshot = Some(snapshot);
+            // The public snapshot is a compatibility view; the builder reads
+            // the internal ext. Clear the ext and bump the epoch so the next
+            // tools/list call rebuilds from authoritative state instead of
+            // serving a cache that diverged from what was just set.
+            self.tool_list_ext.remove(session_id);
+            self.bump_tool_list_epoch(session_id);
             true
         } else {
             false
@@ -406,6 +454,7 @@ impl SessionManager {
         if let Some(mut s) = self.sessions.get_mut(session_id) {
             s.tool_list_snapshot = None;
             self.tool_list_ext.remove(session_id);
+            self.bump_tool_list_epoch(session_id);
             true
         } else {
             false
@@ -419,6 +468,7 @@ impl SessionManager {
     pub fn invalidate_all_tool_list_snapshots(&self) {
         for mut entry in self.sessions.iter_mut() {
             entry.value_mut().tool_list_snapshot = None;
+            self.bump_tool_list_epoch(entry.key());
         }
         self.tool_list_ext.clear();
     }
@@ -466,6 +516,7 @@ impl SessionManager {
         for id in &stale {
             self.sessions.remove(id);
             self.tool_list_ext.remove(id);
+            self.tool_list_epoch.remove(id);
             tracing::debug!(session_id = %id, "session evicted (TTL expired)");
         }
         if count > 0 {
@@ -480,6 +531,7 @@ impl SessionManager {
         let removed = self.sessions.remove(session_id).is_some();
         if removed {
             self.tool_list_ext.remove(session_id);
+            self.tool_list_epoch.remove(session_id);
             tracing::debug!("session removed: {session_id}");
         }
         removed
@@ -522,6 +574,7 @@ impl SessionManager {
         self.sessions.get_mut(session_id).map(|mut s| {
             s.tool_list_snapshot = None;
             self.tool_list_ext.remove(session_id);
+            self.bump_tool_list_epoch(session_id);
             f(&mut s.dynamic_tools)
         })
     }

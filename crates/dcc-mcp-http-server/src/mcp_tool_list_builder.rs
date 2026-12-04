@@ -167,6 +167,10 @@ pub fn assemble_full_tool_list_arc(
         {
             return ext.tools;
         }
+        // Snapshot the invalidation epoch before assembling. A dynamic-tool
+        // change during assembly bumps it, and the atomic setter below will
+        // then reject the stale result instead of resurrecting it.
+        let cache_epoch = state.sessions.tool_list_epoch(sid);
         let base = assemble_full_tool_list_arc(state, include_output_schema, None);
         let dynamic = state.sessions.dynamic_tools_for_list(sid);
         let tools: Arc<[McpTool]> = if dynamic.is_empty() {
@@ -177,19 +181,17 @@ pub fn assemble_full_tool_list_arc(
             merged.extend(dynamic.into_iter().filter(tool_name_is_client_safe));
             Arc::from(merged)
         };
-        // Publish the public three-field snapshot for compatibility and keep
-        // the zero-clone slice plus the full generation key in the internal
-        // companion so the cache remains correct across registry changes.
-        let _ = state.sessions.set_tool_list_snapshot(
+        // Publish both views atomically. If a dynamic-tool change invalidated
+        // the cache while we assembled, the epoch check rejects this result
+        // and the next call rebuilds from authoritative state.
+        let _ = state.sessions.set_tool_list_cache(
             sid,
+            cache_epoch,
             ToolListSnapshot {
                 tools: tools.to_vec(),
                 generation: key.server_generation,
                 total: tools.len(),
             },
-        );
-        let _ = state.sessions.set_tool_list_snapshot_ext(
-            sid,
             ToolListSnapshotExt {
                 tools: Arc::clone(&tools),
                 server_generation: key.server_generation,
@@ -569,6 +571,56 @@ mod tests {
         let u1 = assemble_full_tool_list_arc(&uncached_state, true, None);
         let u2 = assemble_full_tool_list_arc(&uncached_state, true, None);
         assert!(!Arc::ptr_eq(&u1, &u2));
+    }
+
+    #[test]
+    fn dynamic_tool_invalidation_bumps_epoch_and_rebuilds_stateful_cache() {
+        use crate::dynamic_tools::ToolSpec;
+        use dcc_mcp_actions::{ToolDispatcher, ToolRegistry};
+        use dcc_mcp_skills::SkillCatalog;
+
+        let registry = Arc::new(ToolRegistry::new());
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(registry, dispatcher, catalog)
+            .with_tool_cache_enabled(true)
+            .build();
+        let sid = state.sessions.create();
+
+        let first = assemble_full_tool_list_arc(&state, true, Some(&sid));
+        let epoch_before = state.sessions.tool_list_epoch(&sid);
+
+        // A dynamic-tool registration invalidates the cache and bumps the
+        // epoch; the next assembly must include the new tool.
+        let spec = ToolSpec {
+            name: "session__dynamic_probe".to_string(),
+            description: "Session-scoped dynamic tool".to_string(),
+            code: "return {'ok': True}".to_string(),
+            language: "python".to_string(),
+            parameters: None,
+            dcc: None,
+            timeout_sec: 30,
+            read_only_hint: true,
+            destructive_hint: false,
+            ttl_secs: None,
+        };
+        let (registered_name, _ttl) = state
+            .sessions
+            .with_dynamic_tools_mut(&sid, |tools| tools.register(spec))
+            .expect("session exists")
+            .expect("dynamic tool registration succeeds");
+        assert_eq!(state.sessions.tool_list_epoch(&sid), epoch_before + 1);
+        assert!(state.sessions.get_tool_list_snapshot_ext(&sid).is_none());
+
+        let second = assemble_full_tool_list_arc(&state, true, Some(&sid));
+        assert!(
+            second.iter().any(|t| t.name == registered_name),
+            "rebuilt cache must include the dynamically registered tool"
+        );
+        assert!(!Arc::ptr_eq(&first, &second));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

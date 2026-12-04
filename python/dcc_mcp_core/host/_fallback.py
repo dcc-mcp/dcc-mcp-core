@@ -10,7 +10,6 @@ from typing import Callable
 
 from dcc_mcp_core.errors import DccMcpError
 
-
 # Mirrors the native ``DEFAULT_QUEUE_CAPACITY`` so the pure-Python fallback
 # enforces the same backpressure bound as the Rust dispatcher. ``0`` opts
 # into an unbounded queue on both runtimes.
@@ -89,9 +88,7 @@ class QueueDispatcher:
                 raise DispatchError("shutdown")
             if self._capacity > 0 and len(self._queue) >= self._capacity:
                 raise DispatchError(
-                    "queue-overloaded: depth={}/{}; retry in 1s".format(
-                        len(self._queue), self._capacity
-                    )
+                    f"queue-overloaded: depth={len(self._queue)}/{self._capacity}; retry in 1s"
                 )
             job_id = self._next_job_id
             self._next_job_id += 1
