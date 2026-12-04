@@ -28,8 +28,10 @@ Si Maya n’apparaît pas dans la liste, vérifiez que son adaptateur est actif 
 Vous pouvez essayer le serveur sans lancer de logiciel de création. Clonez le dépôt, placez-vous à sa racine et installez le paquet Python dans un environnement virtuel.
 
 ~~~bash
-python -m pip install --upgrade "dcc-mcp-core>=0.20.34"
+python -m pip install --upgrade "dcc-mcp-core>=0.22.2"
 ~~~
+
+Python 3.7 à 3.14 sont pris en charge ; les hôtes DCC embarqués sous Python 3.7 bénéficient de roues dédiées et d'un repli sidecar, avec une compatibilité maintenue jusqu'au 2026-12-31.
 
 Exécutez le script Python ci-dessous. Il met à disposition l’[exemple de gestion des calques Photoshop](examples/rez-skills/commercial_2d_layers/skills/commercial-2d-layers) sur un port local libre. Connectez votre client MCP à l’URL affichée dans le terminal. Appuyez sur Ctrl+C dans ce terminal pour arrêter le serveur.
 
