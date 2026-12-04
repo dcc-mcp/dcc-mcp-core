@@ -40,9 +40,14 @@ class _RecordingTransport(_buddy._BaseTransport):
 
 
 @pytest.fixture(autouse=True)
-def _reset_buddy_singleton():
+def _reset_buddy_singleton(monkeypatch: pytest.MonkeyPatch):
+    # A recording test must not inherit a host-level disable flag; the forced
+    # client would otherwise be bypassed by _safe_emit's disabled short-circuit.
+    monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
     _buddy.reset_buddy_client_for_tests()
     yield
+    # reset_buddy_client_for_tests also closes any forced client and stops its
+    # emit worker, so no test-owned thread keeps polling after teardown.
     _buddy.reset_buddy_client_for_tests()
 
 
@@ -176,6 +181,7 @@ def test_external_v2_sdk_is_preferred_when_installed(monkeypatch: pytest.MonkeyP
     fake_mod = SimpleNamespace(PROTOCOL_VERSION=2, BuddyClient=_FakeExtClient)
     monkeypatch.setitem(sys.modules, "dcc_buddy", fake_mod)
     monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
+    _buddy.connect_buddy_client_for_tests()
 
     assert dcc_buddy_emit("busy", session="maya-ext", detail="cook") is True
     assert emitted == [{"type": "status", "session": "maya-ext", "status": "busy", "detail": "cook"}]
@@ -380,6 +386,10 @@ def test_windows_named_pipe_transport_connects_and_writes(monkeypatch: pytest.Mo
 
     monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
     monkeypatch.setenv("DCC_BUDDY_ENDPOINT", pipe_name)
+    # The pinned SDK opens two transports; without stubbing it the test would
+    # open two pipe instances and skip the stdlib _WinPipeTransport branch.
+    monkeypatch.setattr(_buddy, "_try_connect_external_sdk", lambda endpoint=None: None)
+    _buddy.connect_buddy_client_for_tests()
     assert dcc_buddy_emit("busy", session="win-pipe", detail="render") is True
     t.join(timeout=2.0)
 
@@ -459,6 +469,7 @@ def test_ipckit_local_frame_stream_fast_path_when_installed(
     monkeypatch.setitem(sys.modules, "ipckit", SimpleNamespace(LocalFrameStream=_FakeStream))
     monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
     monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "mock://ipckit")
+    _buddy.connect_buddy_client_for_tests()
 
     assert dcc_buddy_emit("done", session="ipckit-py", detail="ok") is True
     deadline = time.monotonic() + 2.0
@@ -468,3 +479,84 @@ def test_ipckit_local_frame_stream_fast_path_when_installed(
     frame = json.loads(written[0][0].decode("utf-8").strip())
     assert frame["event"]["session"] == "ipckit-py"
     assert frame["event"]["status"] == "done"
+
+
+def test_overflow_progress_never_raises_even_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Huge:
+        def __float__(self) -> float:
+            raise OverflowError("too large")
+
+    monkeypatch.setenv("DCC_BUDDY_DISABLE", "1")
+    assert dcc_buddy_emit("busy", session="s1", progress=_Huge()) is False
+    assert _buddy.emit_status("s1", "busy", progress=_Huge()) is False
+
+
+def test_oversized_frame_is_dropped_without_raising() -> None:
+    transport = _RecordingTransport()
+    client = _buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport)
+    _buddy.set_buddy_client_for_tests(client)
+
+    oversized = "x" * (_buddy._MAX_FRAME_BYTES + 1)
+    assert client.emit({"type": "status", "session": "s1", "status": "busy", "detail": oversized}) is False
+    assert transport.frames == []
+    # A normal event still passes on the same client.
+    assert client.emit({"type": "status", "session": "s1", "status": "done"}) is True
+
+
+def test_endpoint_prefers_xdg_over_passwd_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+    monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "~/.dcc-mcp/buddy.sock")
+
+    def _boom(_self: Path) -> Path:
+        raise RuntimeError("no passwd entry")
+
+    monkeypatch.setattr(Path, "expanduser", _boom)
+    assert _buddy.resolve_endpoint() == "/run/user/1000/.dcc-mcp/buddy.sock"
+
+
+def test_relative_socket_endpoint_is_normalised_to_absolute(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "win32":
+        pytest.skip("Unix socket path semantics")
+    monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "buddy-test.sock")
+    resolved = _buddy.resolve_endpoint()
+    assert resolved.startswith("/") and resolved.endswith("buddy-test.sock")
+
+
+def test_after_tool_call_facade_does_not_let_payload_override_ok() -> None:
+    from _support import make_test_server
+
+    server = make_test_server(server=SimpleNamespace(), dcc_name="maya")
+    observer = server._get_observability()
+    seen: list[dict] = []
+    original = observer.dispatch_lifecycle_event
+
+    def _capture(event, payload, session_id=None):
+        seen.append(dict(payload))
+        return original(event, payload, session_id=session_id)
+
+    observer.dispatch_lifecycle_event = _capture
+    observer.dispatch_after_tool_call("mesh.bevel", ok=False, payload={"ok": True}, session_id="s1")
+    assert seen and seen[0]["ok"] is False
+
+
+def test_disconnected_client_reconnects_in_background(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts = []
+
+    def _counted_connect(endpoint=None):
+        attempts.append(endpoint)
+        return _buddy._StdlibBuddyClient.noop()
+
+    monkeypatch.setattr(_buddy, "_connect_client", _counted_connect)
+    monkeypatch.setattr(_buddy, "_RECONNECT_INTERVAL_SECS", 0.0)
+    client = _buddy.get_buddy_client()
+    assert client.is_connected is False
+    # Repeated calls must schedule a fresh background reconnect attempt.
+    deadline = time.monotonic() + 2.0
+    while len(attempts) < 2 and time.monotonic() < deadline:
+        _buddy.get_buddy_client()
+        time.sleep(0.01)
+    assert len(attempts) >= 2

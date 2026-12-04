@@ -196,7 +196,13 @@ class LifecycleController:
         runtime.start_gateway_guardian_if_needed()
         runtime.start_gateway_election_if_needed()
 
-        self._emit_buddy_session_start(handle)
+        # A stop() may have superseded this start() after the commit block
+        # released the lock. Never publish a lead session for a server that is
+        # already being torn down, and never overwrite a newer session ID.
+        with lock:
+            if self._start_superseded(owner, start_generation) or owner._handle is not handle:
+                return None
+            self._emit_buddy_session_start(handle)
 
         return handle
 

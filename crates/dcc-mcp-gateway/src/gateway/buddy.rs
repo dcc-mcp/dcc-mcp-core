@@ -82,7 +82,7 @@ pub(crate) fn emit_search_begin(
     });
 }
 
-/// Emit `Orav(Observe, ok)` when `/v1/search` finishes.
+/// Emit `Status(Done|Failed)` + `Orav(Observe, ok)` when `/v1/search` finishes.
 #[inline]
 pub(crate) fn emit_search_end(
     buddy: &BuddyClient,
@@ -95,6 +95,18 @@ pub(crate) fn emit_search_end(
         return;
     }
     let session = resolve_session(session_id);
+    let status = if ok {
+        BuddyStatus::Done
+    } else {
+        BuddyStatus::Failed
+    };
+    buddy.emit_with(|| BuddyEvent::Status {
+        session: session.to_owned(),
+        status,
+        detail: detail.map(str::to_owned),
+        progress: None,
+        target: target_for_dcc(dcc_type),
+    });
     buddy.emit_with(|| BuddyEvent::Orav {
         session: session.to_owned(),
         phase: OravPhase::Observe,
@@ -365,8 +377,8 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
-        let events = collect_events(&frames, 3).await;
-        assert_eq!(events.len(), 3, "expected 3 events, got {events:?}");
+        let events = collect_events(&frames, 4).await;
+        assert_eq!(events.len(), 4, "expected 4 events, got {events:?}");
         assert!(matches!(
             &events[0],
             BuddyEvent::Status {
@@ -387,12 +399,53 @@ mod tests {
         ));
         assert!(matches!(
             &events[2],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Done,
+                ..
+            } if session == "agent-search-1"
+        ));
+        assert!(matches!(
+            &events[3],
             BuddyEvent::Orav {
                 session,
                 phase: OravPhase::Observe,
                 ok: Some(true),
                 ..
             } if session == "agent-search-1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn emit_search_end_failed_emits_failed_status_before_orav_observe() {
+        let (client, frames) = connected_test_client();
+        emit_search_end(
+            &client,
+            Some("agent-search-err"),
+            false,
+            Some("no match"),
+            Some("maya"),
+        );
+
+        let events = collect_events(&frames, 2).await;
+        assert_eq!(events.len(), 2, "expected 2 events, got {events:?}");
+        assert!(matches!(
+            &events[0],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Failed,
+                detail: Some(d),
+                ..
+            } if session == "agent-search-err" && d == "no match"
+        ));
+        assert!(matches!(
+            &events[1],
+            BuddyEvent::Orav {
+                session,
+                phase: OravPhase::Observe,
+                ok: Some(false),
+                ..
+            } if session == "agent-search-err"
         ));
     }
 
@@ -607,7 +660,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn health_probe_emits_connecting_and_idle_on_recovery() {
+    async fn health_probe_emits_connecting_and_done_on_recovery() {
         let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let dead_port = dead_listener.local_addr().unwrap().port();
         drop(dead_listener);
@@ -698,7 +751,7 @@ mod tests {
         assert!(matches!(
             &recovery_events[0],
             BuddyEvent::Status {
-                status: BuddyStatus::Idle,
+                status: BuddyStatus::Done,
                 detail: Some(d),
                 ..
             } if d == "available"

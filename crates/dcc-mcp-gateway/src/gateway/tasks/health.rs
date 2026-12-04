@@ -242,16 +242,18 @@ pub(crate) async fn run_health_check_tick(
             let recovered_from_failure = failure_counts.remove(&key).is_some();
             let was_not_available = !matches!(entry.status, ServiceStatus::Available);
             if recovered_from_failure || was_not_available {
-                let _ = registry
+                let updated = registry
                     .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Available)
                     .await;
-                emit_instance_probe_status(
-                    &cfg.buddy,
-                    &key,
-                    BuddyStatus::Idle,
-                    Some("available"),
-                    entry,
-                );
+                if matches!(updated, Ok(true)) {
+                    emit_instance_probe_status(
+                        &cfg.buddy,
+                        &key,
+                        BuddyStatus::Done,
+                        Some("available"),
+                        entry,
+                    );
+                }
                 tracing::info!(
                     dcc_type = %entry.dcc_type,
                     instance_id = %entry.instance_id,
@@ -266,16 +268,18 @@ pub(crate) async fn run_health_check_tick(
 
         if outcome.is_alive() {
             if !matches!(entry.status, ServiceStatus::Booting) {
-                let _ = registry
+                let updated = registry
                     .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Booting)
                     .await;
-                emit_instance_probe_status(
-                    &cfg.buddy,
-                    &key,
-                    BuddyStatus::Connecting,
-                    Some("booting"),
-                    entry,
-                );
+                if matches!(updated, Ok(true)) {
+                    emit_instance_probe_status(
+                        &cfg.buddy,
+                        &key,
+                        BuddyStatus::Connecting,
+                        Some("booting"),
+                        entry,
+                    );
+                }
                 tracing::info!(
                     dcc_type = %entry.dcc_type,
                     instance_id = %entry.instance_id,
@@ -309,10 +313,10 @@ pub(crate) async fn run_health_check_tick(
         );
 
         if count >= effective_failures {
-            let _ = registry
+            let updated = registry
                 .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Unreachable)
                 .await;
-            if !matches!(entry.status, ServiceStatus::Unreachable) {
+            if !matches!(entry.status, ServiceStatus::Unreachable) && matches!(updated, Ok(true)) {
                 emit_instance_probe_status(
                     &cfg.buddy,
                     &key,
