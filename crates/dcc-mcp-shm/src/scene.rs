@@ -13,6 +13,8 @@
 //! Data ≤ `INLINE_THRESHOLD` (default 256 MiB) is written into a single
 //! `SharedBuffer`.  Larger data uses the chunked protocol.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::buffer::{BufferDescriptor, SharedBuffer, short_id};
@@ -58,6 +60,9 @@ pub struct SceneBufferMeta {
     pub kind: SceneDataKind,
     /// Total logical byte count (before any compression).
     pub total_bytes: usize,
+    /// Whether the stored payload is LZ4-compressed.
+    #[serde(default)]
+    pub compressed: bool,
     /// DCC that produced this data.
     pub source_dcc: Option<String>,
     /// ISO-8601 timestamp (UTC).
@@ -90,39 +95,38 @@ impl SharedSceneBuffer {
         let now = chrono_lite_now();
         let total_bytes = data.len();
 
-        let (storage, inline_buf, chunk_bufs) = if total_bytes <= INLINE_THRESHOLD {
-            // ── Inline path ──────────────────────────────────────────────────
-            let (to_write, compressed) = if use_compression {
-                let c = compress::compress(data)?;
-                if compress::should_compress(total_bytes, c.len()) {
-                    (c, true)
+        let (storage, inline_buf, chunk_bufs, actual_compressed) =
+            if total_bytes <= INLINE_THRESHOLD {
+                // ── Inline path ──────────────────────────────────────────────────
+                let (to_write, compressed): (Cow<'_, [u8]>, bool) = if use_compression {
+                    let c = compress::compress(data)?;
+                    if compress::should_compress(total_bytes, c.len()) {
+                        (Cow::Owned(c), true)
+                    } else {
+                        (Cow::Borrowed(data), false)
+                    }
                 } else {
-                    (data.to_vec(), false)
-                }
+                    (Cow::Borrowed(data), false)
+                };
+
+                let buf = SharedBuffer::create(to_write.len().max(1))?;
+                buf.write_with_compression(&to_write, compressed)?;
+                let desc = BufferDescriptor::from_buffer(&buf)?;
+
+                (StorageKind::Inline(desc), Some(buf), vec![], compressed)
             } else {
-                (data.to_vec(), false)
+                // ── Chunked path ─────────────────────────────────────────────────
+                let (bufs, manifest) =
+                    chunked::write_chunked(data, DEFAULT_CHUNK_SIZE, use_compression)?;
+                let any_compressed = manifest.chunks.iter().any(|c| c.compressed);
+                (StorageKind::Chunked(manifest), None, bufs, any_compressed)
             };
-
-            let buf = SharedBuffer::create(to_write.len().max(1))?;
-            buf.write(&to_write)?;
-            let desc = BufferDescriptor::from_buffer(&buf)?;
-
-            // Store compression flag in descriptor path comment — we embed it
-            // in the metadata JSON instead via the `compressed` field.
-            let _ = compressed; // acknowledged; decompression handled on read.
-
-            (StorageKind::Inline(desc), Some(buf), vec![])
-        } else {
-            // ── Chunked path ─────────────────────────────────────────────────
-            let (bufs, manifest) =
-                chunked::write_chunked(data, DEFAULT_CHUNK_SIZE, use_compression)?;
-            (StorageKind::Chunked(manifest), None, bufs)
-        };
 
         let meta = SceneBufferMeta {
             id,
             kind,
             total_bytes,
+            compressed: actual_compressed,
             source_dcc,
             created_at: now,
         };
@@ -131,6 +135,7 @@ impl SharedSceneBuffer {
             id = %meta.id,
             kind = ?meta.kind,
             total_bytes,
+            compressed = meta.compressed,
             storage = match &storage { StorageKind::Inline(_) => "inline", StorageKind::Chunked(_) => "chunked" },
             "SharedSceneBuffer written"
         );
@@ -147,18 +152,38 @@ impl SharedSceneBuffer {
     pub fn read(&self) -> ShmResult<Vec<u8>> {
         match &self.storage {
             StorageKind::Inline(desc) => {
-                let buf = SharedBuffer::open(&desc.name, &desc.id)?;
-                let raw = buf.read()?;
-                // Try decompression; if it fails fall back to raw (not
-                // compressed).
-                match compress::decompress(&raw) {
-                    Ok(decompressed) if decompressed.len() == self.meta.total_bytes => {
-                        Ok(decompressed)
+                let opened;
+                let buf = match self._inline_buf.as_ref() {
+                    Some(b) => b,
+                    None => {
+                        opened = SharedBuffer::open(&desc.name, &desc.id)?;
+                        &opened
                     }
-                    _ => Ok(raw),
+                };
+                let (raw, header_compressed) = buf.read_with_compressed()?;
+                if self.meta.compressed || header_compressed {
+                    let decompressed =
+                        compress::decompress_with_limit(&raw, self.meta.total_bytes)?;
+                    if decompressed.len() != self.meta.total_bytes {
+                        return Err(ShmError::DecompressionError(format!(
+                            "decompressed length {} does not match expected total_bytes {}",
+                            decompressed.len(),
+                            self.meta.total_bytes
+                        )));
+                    }
+                    Ok(decompressed)
+                } else {
+                    Ok(raw)
                 }
             }
-            StorageKind::Chunked(manifest) => chunked::read_chunked(manifest),
+            StorageKind::Chunked(manifest) => {
+                let cached = if self._chunk_bufs.is_empty() {
+                    None
+                } else {
+                    Some(self._chunk_bufs.as_slice())
+                };
+                chunked::read_chunked_with_buffers(manifest, cached)
+            }
         }
     }
 

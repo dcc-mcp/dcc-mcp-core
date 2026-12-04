@@ -11,6 +11,8 @@
 //! # Compression
 //! Each chunk may be individually compressed with LZ4 (enabled via a flag).
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::buffer::{BufferDescriptor, SharedBuffer, short_id};
@@ -83,20 +85,20 @@ pub fn write_chunked(
     for (index, chunk) in data.chunks(chunk_size).enumerate() {
         let original_len = chunk.len();
 
-        let (to_write, compressed) = if use_compression {
+        let (to_write, compressed): (Cow<'_, [u8]>, bool) = if use_compression {
             let c = compress::compress(chunk)?;
             if compress::should_compress(original_len, c.len()) {
-                (c, true)
+                (Cow::Owned(c), true)
             } else {
-                (chunk.to_vec(), false)
+                (Cow::Borrowed(chunk), false)
             }
         } else {
-            (chunk.to_vec(), false)
+            (Cow::Borrowed(chunk), false)
         };
 
         let stored_len = to_write.len();
         let buf = SharedBuffer::create(stored_len.max(1))?;
-        buf.write(&to_write)?;
+        buf.write_with_compression(&to_write, compressed)?;
 
         let descriptor = BufferDescriptor::from_buffer(&buf)?;
         chunk_infos.push(ChunkInfo {
@@ -131,6 +133,15 @@ pub fn write_chunked(
 /// The caller must have access to the buffer files referenced in the manifest
 /// (same process or same machine via a shared filesystem).
 pub fn read_chunked(manifest: &ChunkManifest) -> ShmResult<Vec<u8>> {
+    read_chunked_with_buffers(manifest, None)
+}
+
+/// Reassemble data from a manifest, optionally reusing already-open
+/// [`SharedBuffer`] handles from `cached`.
+pub(crate) fn read_chunked_with_buffers(
+    manifest: &ChunkManifest,
+    cached: Option<&[SharedBuffer]>,
+) -> ShmResult<Vec<u8>> {
     let mut result = Vec::with_capacity(manifest.total_bytes);
 
     for (i, chunk_info) in manifest.chunks.iter().enumerate() {
@@ -141,13 +152,34 @@ pub fn read_chunked(manifest: &ChunkManifest) -> ShmResult<Vec<u8>> {
             });
         }
 
-        let buf = SharedBuffer::open(&chunk_info.descriptor.name, &chunk_info.descriptor.id)?;
-        let raw = buf.read()?;
+        let opened;
+        let buf = match cached.and_then(|bufs| bufs.get(i)) {
+            Some(b) if b.id == chunk_info.descriptor.id => b,
+            _ => {
+                opened =
+                    SharedBuffer::open(&chunk_info.descriptor.name, &chunk_info.descriptor.id)?;
+                &opened
+            }
+        };
+        let (raw, header_compressed) = buf.read_with_compressed()?;
 
-        if chunk_info.compressed {
-            let decompressed = compress::decompress(&raw)?;
+        if chunk_info.compressed || header_compressed {
+            let decompressed = compress::decompress_with_limit(&raw, chunk_info.original_len)?;
+            if decompressed.len() != chunk_info.original_len {
+                return Err(ShmError::DecompressionError(format!(
+                    "chunk {i} decompressed length {} does not match expected {}",
+                    decompressed.len(),
+                    chunk_info.original_len
+                )));
+            }
             result.extend_from_slice(&decompressed);
         } else {
+            if raw.len() != chunk_info.original_len {
+                return Err(ShmError::IncompleteChunks {
+                    received: raw.len(),
+                    total: chunk_info.original_len,
+                });
+            }
             result.extend_from_slice(&raw);
         }
     }

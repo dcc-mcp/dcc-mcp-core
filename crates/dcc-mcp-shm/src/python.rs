@@ -17,9 +17,10 @@ use pyo3_stub_gen_derive::{
     gen_stub_pyclass, gen_stub_pyclass_enum, gen_stub_pyfunction, gen_stub_pymethods,
 };
 
-use crate::buffer::{BufferDescriptor, SharedBuffer, gc_orphans, short_id};
+use crate::buffer::{BufferDescriptor, SharedBuffer, short_id};
 use crate::compress;
 use crate::error::ShmError;
+use crate::gc::gc_orphans;
 use crate::pool::{BufferPool, PooledBuffer};
 use crate::scene::{SceneDataKind, SharedSceneBuffer};
 
@@ -91,18 +92,18 @@ impl PySharedBuffer {
     }
 
     /// Write bytes into the buffer. Returns the number of bytes written.
-    fn write(&self, data: &[u8]) -> PyResult<usize> {
-        self.inner.write(data).map_err(to_py)
+    fn write(&self, py: Python<'_>, data: &[u8]) -> PyResult<usize> {
+        py.detach(|| self.inner.write(data)).map_err(to_py)
     }
 
     /// Read the current data from the buffer.
-    fn read(&self) -> PyResult<Vec<u8>> {
-        self.inner.read().map_err(to_py)
+    fn read(&self, py: Python<'_>) -> PyResult<Vec<u8>> {
+        py.detach(|| self.inner.read()).map_err(to_py)
     }
 
     /// Return the number of bytes currently stored.
-    fn data_len(&self) -> PyResult<usize> {
-        self.inner.data_len().map_err(to_py)
+    fn data_len(&self, py: Python<'_>) -> PyResult<usize> {
+        py.detach(|| self.inner.data_len()).map_err(to_py)
     }
 
     /// Return the maximum number of bytes this buffer can hold.
@@ -111,8 +112,8 @@ impl PySharedBuffer {
     }
 
     /// Clear the buffer (reset data_len to 0).
-    fn clear(&self) -> PyResult<()> {
-        self.inner.clear().map_err(to_py)
+    fn clear(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.inner.clear()).map_err(to_py)
     }
 
     /// Buffer id (string).
@@ -281,19 +282,20 @@ impl PySharedSceneBuffer {
     #[staticmethod]
     #[pyo3(signature = (data, kind=PySceneDataKind::Arbitrary, source_dcc=None, use_compression=false))]
     fn write(
+        py: Python<'_>,
         data: &[u8],
         kind: PySceneDataKind,
         source_dcc: Option<String>,
         use_compression: bool,
     ) -> PyResult<Self> {
-        SharedSceneBuffer::write(data, kind.into(), source_dcc, use_compression)
+        py.detach(|| SharedSceneBuffer::write(data, kind.into(), source_dcc, use_compression))
             .map(|inner| Self { inner })
             .map_err(to_py)
     }
 
     /// Read the stored data back (decompresses automatically if needed).
-    fn read(&self) -> PyResult<Vec<u8>> {
-        self.inner.read().map_err(to_py)
+    fn read(&self, py: Python<'_>) -> PyResult<Vec<u8>> {
+        py.detach(|| self.inner.read()).map_err(to_py)
     }
 
     /// Transfer id (UUID string).
@@ -306,6 +308,12 @@ impl PySharedSceneBuffer {
     #[getter]
     fn total_bytes(&self) -> usize {
         self.inner.meta.total_bytes
+    }
+
+    /// Whether the stored payload is LZ4-compressed.
+    #[getter]
+    fn compressed(&self) -> bool {
+        self.inner.meta.compressed
     }
 
     /// Whether data is stored in a single inline buffer.
@@ -354,8 +362,25 @@ impl PySharedSceneBuffer {
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
 #[pyfunction]
 #[pyo3(signature = (max_age_secs,), name = "gc_orphans")]
-fn py_gc_orphans(max_age_secs: f64) -> usize {
-    gc_orphans(Duration::from_secs_f64(max_age_secs))
+fn py_gc_orphans(py: Python<'_>, max_age_secs: f64) -> PyResult<usize> {
+    // Reject NaN, negatives and non-finite values explicitly instead of
+    // silently mapping them to zero; a finite but unrepresentable value would
+    // otherwise panic inside Duration::from_secs_f64.
+    if !max_age_secs.is_finite() {
+        return Err(PyValueError::new_err(
+            "max_age_secs must be a finite, non-negative number",
+        ));
+    }
+    if max_age_secs < 0.0 {
+        return Err(PyValueError::new_err(
+            "max_age_secs must be a finite, non-negative number",
+        ));
+    }
+    // `u64::MAX as f64` rounds up to 2^64, which `from_secs_f64` cannot
+    // represent and panics on. Use the fallible conversion instead.
+    let max_age = Duration::try_from_secs_f64(max_age_secs)
+        .map_err(|_| PyValueError::new_err("max_age_secs is out of range"))?;
+    Ok(py.detach(|| gc_orphans(max_age)))
 }
 
 fn ensure_bounded(len: usize, max_bytes: Option<usize>, label: &str) -> PyResult<()> {

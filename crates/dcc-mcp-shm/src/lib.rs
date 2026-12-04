@@ -47,16 +47,19 @@ pub mod buffer;
 pub mod chunked;
 pub mod compress;
 pub mod error;
+pub(crate) mod gc;
 pub mod pool;
 pub mod scene;
+pub(crate) mod sentinel;
 
 #[cfg(feature = "python-bindings")]
 pub mod python;
 
 // Re-export most-used types at crate root.
-pub use buffer::{BufferDescriptor, SharedBuffer, gc_orphans};
+pub use buffer::{BufferDescriptor, SharedBuffer};
 pub use chunked::{ChunkManifest, DEFAULT_CHUNK_SIZE};
 pub use error::{ShmError, ShmResult};
+pub use gc::gc_orphans;
 pub use pool::BufferPool;
 pub use scene::{SceneDataKind, SharedSceneBuffer};
 
