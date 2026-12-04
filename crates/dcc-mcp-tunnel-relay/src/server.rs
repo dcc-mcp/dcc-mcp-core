@@ -126,7 +126,12 @@ impl RelayServer {
 
         let (ws_frontend_addr, ws_frontend_task) = match optional.ws_frontend {
             Some(bind) => {
-                let (addr, task) = crate::ws_frontend::serve(bind, Arc::clone(&registry)).await?;
+                let (addr, task) = crate::ws_frontend::serve_with_body_limit(
+                    bind,
+                    Arc::clone(&registry),
+                    config.max_http_request_body_bytes,
+                )
+                .await?;
                 (Some(addr), Some(task))
             }
             None => (None, None),

@@ -361,6 +361,7 @@ async fn http_proxy_chunks_large_payload_above_max_frame_bytes_and_cleans_up_on_
 
     let cfg = RelayConfig {
         jwt_secret: SECRET.to_vec(),
+        max_http_request_body_bytes: (MAX_FRAME_BYTES as usize) + 2 * 1024 * 1024,
         ..RelayConfig::default()
     };
     let relay = RelayServer::start_with(
@@ -619,6 +620,7 @@ async fn ws_frontend_chunks_large_binary_message_above_max_frame_bytes() {
     let echo = spawn_echo_server().await;
     let cfg = RelayConfig {
         jwt_secret: SECRET.to_vec(),
+        max_http_request_body_bytes: (MAX_FRAME_BYTES as usize) + 2 * 1024 * 1024,
         ..RelayConfig::default()
     };
     let relay = RelayServer::start_with(
@@ -717,6 +719,7 @@ async fn http_half_close_respects_agent_max_concurrent_sessions() {
 
     let cfg = RelayConfig {
         jwt_secret: SECRET.to_vec(),
+        max_http_request_body_bytes: (MAX_FRAME_BYTES as usize) + 2 * 1024 * 1024,
         ..RelayConfig::default()
     };
     let relay = RelayServer::start_with(

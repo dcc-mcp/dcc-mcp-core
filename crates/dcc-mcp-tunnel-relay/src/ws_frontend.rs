@@ -46,7 +46,7 @@ use tokio::net::TcpListener;
 use tower_http::limit::RequestBodyLimitLayer;
 use tracing::{debug, info, warn};
 
-use dcc_mcp_tunnel_protocol::{CloseReason, Frame, MAX_FRAME_BYTES, SessionId};
+use dcc_mcp_tunnel_protocol::{CloseReason, Frame, SessionId};
 
 use crate::control::SESSION_INBOX_QUEUE;
 use crate::registry::TunnelRegistry;
@@ -56,18 +56,12 @@ const MAX_HTTP_RESPONSE_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_PROXY_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 const READ_CHUNK: usize = 32 * 1024;
 
-/// Headroom reserved inside the 8 MiB tunnel frame for the serialized HTTP
-/// request line, forwarded headers and the MessagePack envelope. This is well
-/// above hyper's default header limits, so clamping the body to the remaining
-/// budget keeps every forwarded request within a single frame.
-const REQUEST_FRAME_HEADROOM_BYTES: usize = 64 * 1024;
-
-/// Largest HTTP request body the tunnel frontend can forward in a single
-/// `Frame::Data`. A configured limit above this value is clamped down to it:
-/// letting a larger body through would build a frame the codec rejects, which
-/// stops the tunnel's shared writer and breaks every later session on it.
-pub const MAX_SAFE_REQUEST_BODY_BYTES: usize =
-    MAX_FRAME_BYTES as usize - REQUEST_FRAME_HEADROOM_BYTES;
+/// Largest HTTP request body the tunnel frontend will forward (32 MiB).
+///
+/// Requests are chunked into 32 KiB `Frame::Data` chunks via
+/// `send_chunked_data`, so individual wire frames never exceed
+/// `MAX_FRAME_BYTES`; this ceiling bounds memory buffered by the HTTP proxy.
+pub const MAX_SAFE_REQUEST_BODY_BYTES: usize = MAX_HTTP_PROXY_REQUEST_BODY_BYTES;
 
 /// Default maximum HTTP request body size accepted by the tunnel relay frontend (4 MiB).
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -80,8 +74,7 @@ pub fn router(registry: Arc<TunnelRegistry>) -> Router {
 }
 
 /// Build the WebSocket and HTTP proxy frontend router with an explicit request
-/// body size limit. The limit is clamped to [`MAX_SAFE_REQUEST_BODY_BYTES`] so
-/// no accepted body can produce a frame larger than the protocol ceiling.
+/// body size limit, clamped to [`MAX_SAFE_REQUEST_BODY_BYTES`].
 pub fn router_with_body_limit(
     registry: Arc<TunnelRegistry>,
     max_request_body_bytes: usize,
@@ -554,15 +547,26 @@ async fn serve_socket(socket: WebSocket, tunnel_id: String, handle: Arc<crate::T
     info!(%tunnel_id, session_id, "ws frontend session closed");
 }
 
-/// Bind the WS frontend router on `bind` and serve forever.
+/// Bind the WS frontend router on `bind` with [`DEFAULT_MAX_REQUEST_BODY_BYTES`]
+/// and serve forever.
 pub async fn serve(
     bind: std::net::SocketAddr,
     registry: Arc<TunnelRegistry>,
 ) -> std::io::Result<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
+    serve_with_body_limit(bind, registry, DEFAULT_MAX_REQUEST_BODY_BYTES).await
+}
+
+/// Bind the WS frontend router on `bind` with an explicit HTTP request body
+/// size limit (clamped to [`MAX_SAFE_REQUEST_BODY_BYTES`]) and serve forever.
+pub async fn serve_with_body_limit(
+    bind: std::net::SocketAddr,
+    registry: Arc<TunnelRegistry>,
+    max_request_body_bytes: usize,
+) -> std::io::Result<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
     let listener = TcpListener::bind(bind).await?;
     let addr = listener.local_addr()?;
     info!(%addr, "tunnel relay ws frontend listening");
-    let app = router(registry);
+    let app = router_with_body_limit(registry, max_request_body_bytes);
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
             warn!(error = %e, "ws frontend server exited");

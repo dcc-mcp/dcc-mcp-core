@@ -378,16 +378,15 @@ async fn ws_frontend_concurrent_multi_dcc_stress_test() {
 /// test verifies both the clamp constant and the observable boundary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ws_frontend_body_limit_above_frame_ceiling_is_clamped() {
-    use dcc_mcp_tunnel_protocol::MAX_FRAME_BYTES;
-
-    assert!(
-        ws_frontend::MAX_SAFE_REQUEST_BODY_BYTES < MAX_FRAME_BYTES as usize,
-        "clamped body limit must stay below the tunnel frame ceiling"
+    assert_eq!(
+        ws_frontend::MAX_SAFE_REQUEST_BODY_BYTES,
+        32 * 1024 * 1024,
+        "clamped body limit must match the 32 MiB HTTP proxy ceiling"
     );
 
     let (relay, tunnel_id, agent_task) = setup_relay_with_tunnel("maya").await;
-    // Request a limit well above the 8 MiB frame ceiling; it must be clamped.
-    let configured_limit = 32 * 1024 * 1024;
+    // Request a limit well above the 32 MiB proxy ceiling; it must be clamped.
+    let configured_limit = 64 * 1024 * 1024;
     let (ws_addr, ws_join) =
         spawn_ws_frontend(Arc::clone(&relay.registry), Some(configured_limit)).await;
 
