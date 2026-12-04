@@ -28,8 +28,10 @@ dccmcp search --query "list objects" --dcc-type maya
 サーバーの動作は、制作アプリを起動せずに確認できます。リポジトリをクローンし、ルートディレクトリで Python の仮想環境を有効にしてパッケージをインストールします。
 
 ~~~bash
-python -m pip install --upgrade "dcc-mcp-core>=0.20.34"
+python -m pip install --upgrade "dcc-mcp-core>=0.22.2"
 ~~~
+
+Python 3.7～3.14 に対応しています。Python 3.7 の組み込み DCC ホストは専用ホイールと sidecar フォールバックでカバーされ、互換性は 2026-12-31 まで維持されます。
 
 次のコードを Python スクリプトとして実行すると、ローカルの空きポートで [Photoshop レイヤーのサンプル](examples/rez-skills/commercial_2d_layers/skills/commercial-2d-layers)が利用できます。表示された URL に MCP クライアントを接続してください。サーバーを終了するには、スクリプトを実行した端末で Ctrl+C を押します。
 
