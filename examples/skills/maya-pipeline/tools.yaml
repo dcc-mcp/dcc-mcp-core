@@ -20,7 +20,10 @@ tools:
       on-failure: [dcc_diagnostics__audit_log]
 
   - name: export_usd
-    description: Export the current Maya scene to a USD file
+    description: >-
+      Example skill tool — writes a fixed USDA sample to the requested path;
+      it does not export the current Maya scene or selection. The --validate
+      option only records a note and does not invoke usd-tools/usdchecker.
     input_schema:
       type: object
       required: [output_path]

@@ -4,7 +4,8 @@ description: >-
   Infrastructure skill — low-level OpenUSD scene inspection and validation:
   read layer stacks, traverse prims, validate USD schemas. Use when working
   directly with raw USD files (usda, usdc, usdz) or verifying USD compliance.
-  Not for Maya-specific USD export — use maya-pipeline__export_usd for that.
+  Not for Maya pipeline authoring — the maya-pipeline example is a layout
+  reference and its simulated USD export does not produce a real scene.
   Not for full DCC pipeline workflows — use a domain pipeline skill instead.
 license: Apache-2.0
 compatibility: Requires usdcat and usdchecker from the OpenUSD distribution

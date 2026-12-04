@@ -11,6 +11,9 @@ Each trace is a UTF-8 `.jsonl` file:
 1. **Optional header line** — object with `"_vrs": {"version": 1, ...}` and metadata:
    - `trace_id` — short stable id (matches GitHub issue when applicable).
    - `skip_preflight` — optional object. If present, the replayer runs one HTTP step first; when `skip_when` matches, the whole trace exits **0** (skipped, not failed). Use this when no suitable DCC instance is registered, or when fewer than *N* live rows are present (see `less_than` below).
+     A preflight HTTP response with status **400 or higher** also skips the
+     trace and exits **0**, even if `skip_when` did not match; the error is
+     printed to stderr. Check the output to distinguish this from a pass.
 
 2. **Step lines** — each is a JSON object:
    - `id` — optional label for logs.
