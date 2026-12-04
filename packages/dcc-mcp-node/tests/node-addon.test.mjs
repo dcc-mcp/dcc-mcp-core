@@ -21,6 +21,24 @@ async function pickFreePort() {
   });
 }
 
+// Shutdown cancels the background FileRegistry writers, but a writer already
+// running on the blocking pool can still finish its current diagnostics
+// publish after the abort. That write recreates the diagnostics directory
+// while rmSync is walking it, which surfaces as ENOTEMPTY on Windows.
+// Retry the removal for a short, bounded window so teardown is deterministic.
+async function removeRegistryDir(dir) {
+  const maxAttempts = 20;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (error.code !== "ENOTEMPTY" || attempt >= maxAttempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+}
+
 test("native @dcc-mcp/node addon embeds multi-DCC runtime, FileRegistry, and in-process gateway without subprocesses", async () => {
   const ver = sdkVersion();
   assert.equal(ver.package, "dcc-mcp-node");
@@ -100,6 +118,6 @@ test("native @dcc-mcp/node addon embeds multi-DCC runtime, FileRegistry, and in-
     await gwPrimary.shutdown();
     await unreal.shutdown();
   } finally {
-    fs.rmSync(regDir, { recursive: true, force: true });
+    await removeRegistryDir(regDir);
   }
 });
