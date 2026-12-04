@@ -108,15 +108,14 @@ The Rust-level MCP HTTP layer support for forwarding
 `notifications/elicitation/request` and awaiting
 `notifications/elicitation/response` is planned in issue
 [#407](https://github.com/dcc-mcp/dcc-mcp-core/issues/407). Until that
-lands, all three helpers:
+lands, all three helpers log a warning. The async helpers return
+`ElicitationResponse(accepted=False, message="elicitation_not_supported")`.
+The sync helper returns the same response when `fallback_values` is `None`;
+otherwise it returns `accepted=True` with those values, including an empty
+dictionary. This fallback does not represent user confirmation.
 
-- log a warning (`"MCP Elicitation is not yet wired to the HTTP transport"`),
-- return `ElicitationResponse(accepted=False, message="elicitation_not_supported")`.
-
-Skill handlers written against this API **today** will automatically gain
-real elicitation behaviour once the Rust layer is released — no code
-changes required. Design your destructive tools now to call `elicit_form`
-and rely on the `accepted=False` fallback path meanwhile.
+The current helpers do not obtain a user response. Destructive operations
+that require confirmation must not treat a supplied fallback as confirmation.
 
 ## See also
 

@@ -172,7 +172,7 @@ Unloaded skill stubs surfaced via `tools/list` now include `annotations.deferred
 
 ## SkillMetadata
 
-Parsed from a skill's `SKILL.md` frontmatter. Supports Anthropic Skills, ClawHub/OpenClaw, and dcc-mcp-core extensions simultaneously.
+Parsed from a skill's `SKILL.md` frontmatter and referenced sibling files. Supports Anthropic Skills, ClawHub/OpenClaw, and dcc-mcp-core extensions simultaneously.
 
 ```python
 from dcc_mcp_core import SkillMetadata
@@ -180,7 +180,7 @@ from dcc_mcp_core import SkillMetadata
 meta = SkillMetadata(
     name="maya-geometry",
     description="Maya geometry tools",
-    tools=[],        # List[str] — tool names
+    tools=[],        # List[ToolDeclaration] — tool declarations
     dcc="maya",
     tags=["geometry"],
     search_hint="polygon modeling, sphere, bevel, mesh",
@@ -198,15 +198,20 @@ meta = SkillMetadata(
 SkillMetadata(
     name: str,
     description: str = "",
-    tools: List[str] | None = None,
+    tools: List[ToolDeclaration] = [],
     dcc: str = "python",
-    tags: List[str] | None = None,
+    tags: List[str] = [],
     search_hint: str = "",
-    scripts: List[str] | None = None,
+    search_aliases: List[str] = [],
+    scripts: List[str] = [],
     skill_path: str = "",
     version: str = "1.0.0",
-    depends: List[str] | None = None,
-    metadata_files: List[str] | None = None,
+    depends: List[str] = [],
+    metadata_files: List[str] = [],
+    license: str = "",
+    compatibility: str = "",
+    allowed_tools: List[str] = [],
+    runtimes: List[SkillRuntimeDescriptor] = [],
 ) -> SkillMetadata
 ```
 
@@ -217,7 +222,7 @@ SkillMetadata(
 | `name` | `str` | Unique skill name |
 | `description` | `str` | Short description |
 | `search_hint` | `str` | Keyword hint for `search_skills` (SKILL.md `search-hint:` field; falls back to `description`) |
-| `tools` | `List[str]` | Tool names from frontmatter |
+| `tools` | `List[ToolDeclaration]` | Tool declarations from the sibling YAML referenced by `metadata.dcc-mcp.tools` |
 | `dcc` | `str` | Target DCC application |
 | `tags` | `List[str]` | Classification tags |
 | `scripts` | `List[str]` | Discovered script file paths |
@@ -548,11 +553,13 @@ print(f"Serving at {handle.mcp_url()}")
 get_app_skill_paths_from_env(app_name: str) -> list[str]
 ```
 
-Return skill paths from the `DCC_MCP_{APP_NAME}_SKILL_PATHS` environment variable.
+Return existing directories from `DCC_MCP_{APP_NAME}_SKILL_PATHS`, followed by
+`DCC_MCP_SKILL_PATHS`, deduplicated in order. Paths use the platform separator
+(`;` on Windows, `:` on Unix).
 
 The lookup is case-insensitive; the actual env var key is upper-cased automatically (e.g. `DCC_MCP_MAYA_SKILL_PATHS` for `app_name="maya"`).
 
-Returns `[]` if the env var is not set.
+Returns `[]` if neither variable supplies an existing directory.
 
 ## Action Naming Convention
 

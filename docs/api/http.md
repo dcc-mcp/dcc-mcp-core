@@ -42,7 +42,7 @@ cfg = McpHttpConfig(
 | `request_timeout_ms` | `int` | `30000` | Per-request timeout in milliseconds |
 | `enable_cors` | `bool` | `False` | Enable CORS headers for browser clients |
 | `session_ttl_secs` | `int` | `3600` | Idle session TTL in seconds (`0` = disable eviction) |
-| `lazy_actions` | `bool` | `False` | Opt-in: surface only 3 meta-tools (`list_actions`, `describe_action`, `call_action`) instead of all tools in `tools/list` |
+| `lazy_actions` | `bool` | `False` | Opt-in: add three action meta-tools to `tools/list` |
 | `gateway_port` | `int` | `9765` (Python) | Gateway port to compete for (`0` = disabled). See [Gateway](#gateway) |
 | `admin_enabled` | `bool` | `True` | Elected gateway serves the local Admin UI (`GET /admin`) |
 | `admin_path` | `str` | `"/admin"` | URL prefix for the Admin UI |
@@ -282,7 +282,7 @@ When the caller only knows the *intent* and not the name, call `search_skills(qu
 
 ### Lazy-actions fast-path (opt-in)
 
-Enabled via `McpHttpConfig.lazy_actions = True`. Replaces the per-tool `tools/list` expansion with three meta-tools so the tool surface stays small regardless of how many tools are registered:
+Enabled via `McpHttpConfig.lazy_actions = True`. Adds three meta-tools for discovering, describing, and calling actions. On the rmcp path, `tools/list` still includes core tools, enabled registered actions, and eligible stubs:
 
 | Tool | Purpose |
 |------|---------|
@@ -757,7 +757,7 @@ you control how much of the schema surface is pushed into the agent's context.
 | Strategy | `tools/list` content | Token cost | Best for |
 |----------|---------------------|------------|----------|
 | Default (eager) | All tool definitions + schemas | High | ≤ 20 tools |
-| `lazy_actions = True` | 3 meta-tools only | Very low | Large static catalogs |
+| `lazy_actions = True` | Core tools, 3 additional meta-tools, enabled actions, and eligible stubs | Depends on catalog | Discovering and calling actions through meta-tools |
 | Skill stubs (default) | `__skill__<name>` stubs for unloaded skills | Low | Dynamic loading workflows |
 | `search` (gateway) / `search_tools` (direct server) | Compact search results; fetch schema with gateway `describe` or direct-server `get_skill_info` | Low | Large catalogs and multi-DCC gateways |
 
@@ -784,7 +784,7 @@ handle = server.start()
 
 ### 2. `lazy_actions = True` (3 meta-tools)
 
-Surfaces only `list_actions`, `describe_action`, `call_action`.
+Adds `list_actions`, `describe_action`, and `call_action` to the tool list.
 
 ```python
 cfg = McpHttpConfig(port=8765)
@@ -792,9 +792,8 @@ cfg.lazy_actions = True
 server = create_skill_server("maya", cfg)
 ```
 
-Token footprint for `tools/list` is essentially constant (3 tool entries)
-regardless of catalog size. The agent must call `list_actions(dcc="maya")`
-first to discover available tools.
+The full `tools/list` is not limited to these three entries and can grow with
+the catalog. Use `list_actions(dcc="maya")` to discover available actions.
 
 ### 3. `lazy_tool_schemas = True` (planned, issue #405)
 
@@ -841,7 +840,7 @@ legacy JSON should send `Accept: application/json` or body
 Catalog size  ┌─────────────────────────────────────────────────────┐
 < 20 tools    │ Default (eager) — simplest, no configuration needed  │
 20-100 tools  │ Skill stubs (default) — search_skills + load_skill   │
-100+ tools    │ lazy_actions=True  — constant 3 meta-tools           │
+100+ tools    │ lazy_actions=True  — adds 3 action meta-tools         │
 > 500 tools   │ lazy_tool_schemas=True (planned) — 85%+ reduction    │
               └─────────────────────────────────────────────────────┘
 ```

@@ -148,11 +148,12 @@ list_checkpoints(*, store: CheckpointStore | None = None) -> list[str]
 checkpoint_every(n: int, job_id: str, state_fn: Any, *, progress_fn: Any = None, store: CheckpointStore | None = None) -> None
 ```
 
-Call inside a loop to auto-checkpoint every `n` iterations.
+For `n > 0`, each call saves a checkpoint; `n <= 0` does nothing.
+To save every `n` iterations, call the helper only at the desired interval.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `n` | `int` | Checkpoint interval |
+| `n` | `int` | Positive values enable a save on each call; zero or negative values disable it |
 | `job_id` | `str` | Job identifier |
 | `state_fn` | `callable` | Zero-arg callable returning the current state dict |
 | `progress_fn` | `callable \| None` | Zero-arg callable returning a progress hint string |
@@ -160,11 +161,12 @@ Call inside a loop to auto-checkpoint every `n` iterations.
 ```python
 for i, item in enumerate(items):
     process(item)
-    checkpoint_every(
-        50, job_id,
-        state_fn=lambda: {"index": i, "last": item},
-        progress_fn=lambda: f"Processed {i+1}/{len(items)}",
-    )
+    if (i + 1) % 50 == 0:
+        checkpoint_every(
+            50, job_id,
+            state_fn=lambda: {"index": i, "last": item},
+            progress_fn=lambda: f"Processed {i+1}/{len(items)}",
+        )
 ```
 
 ## register_checkpoint_tools

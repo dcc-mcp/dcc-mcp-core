@@ -61,9 +61,9 @@ dir = get_platform_dir("cache")
 # From global environment variable
 paths = get_skill_paths_from_env()  # splits DCC_MCP_SKILL_PATHS
 
-# From per-app environment variable
-paths = get_app_skill_paths_from_env("maya")     # reads DCC_MCP_MAYA_SKILL_PATHS
-paths = get_app_skill_paths_from_env("blender")  # reads DCC_MCP_BLENDER_SKILL_PATHS
+# From per-app and global environment variables
+paths = get_app_skill_paths_from_env("maya")     # app paths, then global paths
+paths = get_app_skill_paths_from_env("blender")  # app paths, then global paths
 ```
 
 ::: tip
@@ -76,22 +76,23 @@ All `get_*_dir()` functions create the directory if it doesn't exist (except `ge
 def get_app_skill_paths_from_env(app_name: str) -> list[str]: ...
 ```
 
-Return skill paths from the `DCC_MCP_{APP_NAME}_SKILL_PATHS` environment variable.
+Return existing directories from `DCC_MCP_{APP_NAME}_SKILL_PATHS`, followed by
+`DCC_MCP_SKILL_PATHS`, deduplicated in order.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `app_name` | `str` | DCC application name, e.g. `"maya"`, `"blender"`. Case-insensitive — automatically uppercased to form the env var key. |
 
-**Returns**: `list[str]` — directory paths from the env var, or `[]` if not set.
+**Returns**: `list[str]` — existing directory paths, or `[]` if neither variable supplies an existing directory.
 
 ```python
 import os
-os.environ["DCC_MCP_MAYA_SKILL_PATHS"] = "/studio/maya-skills;/home/user/skills"
+os.environ["DCC_MCP_MAYA_SKILL_PATHS"] = os.pathsep.join(["/studio/maya-skills", "/home/user/skills"])
 
 from dcc_mcp_core import get_app_skill_paths_from_env
 
 paths = get_app_skill_paths_from_env("maya")
-# ["/studio/maya-skills", "/home/user/skills"]
+# Includes these paths if they exist, followed by any existing global paths.
 
 # Case-insensitive: "Maya", "MAYA", "maya" all read DCC_MCP_MAYA_SKILL_PATHS
 paths = get_app_skill_paths_from_env("Maya")  # same result
