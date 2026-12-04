@@ -36,18 +36,28 @@ const SESSION_LOG_BUFFER_CAP: usize = 200;
 /// does not change between sequential calls.
 #[derive(Debug, Clone, Default)]
 pub struct ToolListSnapshot {
-    /// The cached tool definitions (immutable slice shared across pages/sessions).
-    pub tools: Arc<[McpTool]>,
-    /// The `ServerState::registry_generation` at which this snapshot was built.
+    /// The cached tool definitions.
+    pub tools: Vec<McpTool>,
+    /// The registry generation at which this snapshot was built.
     pub generation: u64,
-    /// The `ToolRegistry::generation()` at which this snapshot was built.
-    pub registry_generation: u64,
-    /// The `SkillCatalog::generation()` at which this snapshot was built.
-    pub catalog_generation: u64,
-    /// Whether output schemas were included in this snapshot.
-    pub include_output_schema: bool,
     /// The total tool count (before pagination) at snapshot time.
     pub total: usize,
+}
+
+/// Internal, zero-clone companion to [`ToolListSnapshot`].
+///
+/// The public struct keeps its original three-field shape for source
+/// compatibility with downstream crates (struct literals and exhaustive
+/// destructuring must keep compiling). The richer cache key and immutable
+/// shared slice live in this crate-private type instead, tracked per session
+/// alongside the public snapshot.
+#[derive(Debug, Clone)]
+pub(crate) struct ToolListSnapshotExt {
+    pub tools: Arc<[McpTool]>,
+    pub server_generation: u64,
+    pub registry_generation: u64,
+    pub catalog_generation: u64,
+    pub include_output_schema: bool,
 }
 
 /// A single MCP session.
@@ -140,6 +150,9 @@ impl McpSession {
 #[derive(Debug, Clone, Default)]
 pub struct SessionManager {
     sessions: Arc<DashMap<String, McpSession>>,
+    /// Zero-clone cache companion kept separate from the public snapshot so
+    /// `ToolListSnapshot` retains its source-compatible three-field shape.
+    tool_list_ext: Arc<DashMap<String, ToolListSnapshotExt>>,
 }
 
 impl SessionManager {
@@ -147,6 +160,7 @@ impl SessionManager {
     pub fn new() -> Self {
         Self {
             sessions: Arc::new(DashMap::new()),
+            tool_list_ext: Arc::new(DashMap::new()),
         }
     }
 
@@ -344,6 +358,29 @@ impl SessionManager {
             .and_then(|s| s.tool_list_snapshot.clone())
     }
 
+    /// Retrieve the internal zero-clone cache companion for a session.
+    pub(crate) fn get_tool_list_snapshot_ext(
+        &self,
+        session_id: &str,
+    ) -> Option<ToolListSnapshotExt> {
+        self.tool_list_ext
+            .get(session_id)
+            .map(|entry| entry.clone())
+    }
+
+    /// Store the internal zero-clone cache companion for a session.
+    pub(crate) fn set_tool_list_snapshot_ext(
+        &self,
+        session_id: &str,
+        ext: ToolListSnapshotExt,
+    ) -> bool {
+        if !self.sessions.contains_key(session_id) {
+            return false;
+        }
+        self.tool_list_ext.insert(session_id.to_string(), ext);
+        true
+    }
+
     /// Store a `tools/list` snapshot for a session (issue #438).
     ///
     /// Call this after building the full tool list in `handle_tools_list`.
@@ -368,6 +405,7 @@ impl SessionManager {
     pub fn invalidate_tool_list_snapshot(&self, session_id: &str) -> bool {
         if let Some(mut s) = self.sessions.get_mut(session_id) {
             s.tool_list_snapshot = None;
+            self.tool_list_ext.remove(session_id);
             true
         } else {
             false
@@ -382,6 +420,7 @@ impl SessionManager {
         for mut entry in self.sessions.iter_mut() {
             entry.value_mut().tool_list_snapshot = None;
         }
+        self.tool_list_ext.clear();
     }
 
     /// Get an SSE subscriber for the session.
@@ -426,6 +465,7 @@ impl SessionManager {
         let count = stale.len();
         for id in &stale {
             self.sessions.remove(id);
+            self.tool_list_ext.remove(id);
             tracing::debug!(session_id = %id, "session evicted (TTL expired)");
         }
         if count > 0 {
@@ -439,6 +479,7 @@ impl SessionManager {
     pub fn remove(&self, session_id: &str) -> bool {
         let removed = self.sessions.remove(session_id).is_some();
         if removed {
+            self.tool_list_ext.remove(session_id);
             tracing::debug!("session removed: {session_id}");
         }
         removed
@@ -480,6 +521,7 @@ impl SessionManager {
     {
         self.sessions.get_mut(session_id).map(|mut s| {
             s.tool_list_snapshot = None;
+            self.tool_list_ext.remove(session_id);
             f(&mut s.dynamic_tools)
         })
     }

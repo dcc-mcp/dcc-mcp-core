@@ -36,7 +36,6 @@ use thiserror::Error;
 /// into their own boundary error taxonomy instead of making the executor
 /// depend on one transport's error type.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[non_exhaustive]
 pub enum ExecutorError {
     /// The executor channel or a task's result channel was closed.
     #[error("executor channel closed")]
@@ -52,6 +51,21 @@ pub enum ExecutorError {
         /// Suggested delay before retrying.
         retry_after_secs: u64,
     },
+}
+
+/// Error returned by the timeout-capable submission API
+/// [`DccExecutorHandle::execute_typed_with_timeout`].
+///
+/// Kept separate from [`ExecutorError`] so that the long-standing public
+/// `ExecutorError` enum remains exhaustively matchable with exactly its two
+/// original variants — adding `Timeout` there would be a source break for
+/// downstream crates. Failures from the underlying executor are preserved via
+/// [`ExecutorTimeoutError::Executor`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ExecutorTimeoutError {
+    /// The underlying executor failed (closed channel or saturated queue).
+    #[error(transparent)]
+    Executor(#[from] ExecutorError),
 
     /// Main-thread execution did not complete within the configured timeout.
     #[error("main-thread execution timed out after {timeout_ms}ms")]
@@ -236,7 +250,14 @@ impl DccExecutorHandle {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        self.execute_typed_with_timeout(None, func).await
+        let (result_tx, result_rx) = oneshot::channel::<T>();
+        let task = DccTask {
+            func: Box::new(move || {
+                let _ = result_tx.send(func());
+            }),
+        };
+        self.enqueue(task).await?;
+        result_rx.await.map_err(|_| ExecutorError::Closed)
     }
 
     /// Submit a typed task with an optional overall timeout covering both
@@ -245,7 +266,7 @@ impl DccExecutorHandle {
         &self,
         timeout: Option<Duration>,
         func: F,
-    ) -> Result<T, ExecutorError>
+    ) -> Result<T, ExecutorTimeoutError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
@@ -253,7 +274,7 @@ impl DccExecutorHandle {
         if let Some(limit) = timeout
             && limit.is_zero()
         {
-            return Err(ExecutorError::Timeout { timeout_ms: 0 });
+            return Err(ExecutorTimeoutError::Timeout { timeout_ms: 0 });
         }
 
         let (result_tx, result_rx) = oneshot::channel::<T>();
@@ -275,16 +296,16 @@ impl DccExecutorHandle {
             };
             match tokio::time::timeout_at(deadline, self.enqueue(task)).await {
                 Ok(Ok(())) => {}
-                Ok(Err(err)) => return Err(err),
+                Ok(Err(err)) => return Err(err.into()),
                 Err(_) => {
                     self.stats.record_reject();
-                    return Err(ExecutorError::Timeout { timeout_ms });
+                    return Err(ExecutorTimeoutError::Timeout { timeout_ms });
                 }
             }
             match tokio::time::timeout_at(deadline, result_rx).await {
                 Ok(Ok(val)) => Ok(val),
-                Ok(Err(_)) => Err(ExecutorError::Closed),
-                Err(_) => Err(ExecutorError::Timeout { timeout_ms }),
+                Ok(Err(_)) => Err(ExecutorTimeoutError::Executor(ExecutorError::Closed)),
+                Err(_) => Err(ExecutorTimeoutError::Timeout { timeout_ms }),
             }
         } else {
             let task = DccTask {
@@ -293,7 +314,9 @@ impl DccExecutorHandle {
                 }),
             };
             self.enqueue(task).await?;
-            result_rx.await.map_err(|_| ExecutorError::Closed)
+            result_rx
+                .await
+                .map_err(|_| ExecutorTimeoutError::Executor(ExecutorError::Closed))
         }
     }
 

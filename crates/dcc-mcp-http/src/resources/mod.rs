@@ -272,28 +272,23 @@ impl ResourceRegistry {
         self.notify_updated("scene://delta");
     }
 
-    /// Stop the background `wire_audit_log` watcher task, if one is active.
-    pub(crate) fn stop_audit_watcher(&self) {
-        if let Some((cancel, abort)) = self.inner.audit_task.lock().take() {
-            cancel.cancel();
-            abort.abort();
-        }
-    }
-
     /// Wire an [`dcc_mcp_sandbox::AuditLog`] so that `audit://recent`
     /// reflects its contents and fires `notifications/resources/updated`
     /// on append.
     pub fn wire_audit_log(&self, log: Arc<dcc_mcp_sandbox::AuditLog>) {
-        // Replace the stub audit producer with a live one bound to this
-        // AuditLog. Also spawn a background task that forwards append
-        // notifications to subscribed sessions.
-        {
-            let mut producers = self.inner.producers.write();
-            if let Some(slot) = producers.iter_mut().find(|p| p.scheme() == "audit") {
-                *slot = Arc::new(AuditProducer::new(log.clone()));
-            } else {
-                producers.push(Arc::new(AuditProducer::new(log.clone())));
-            }
+        // Hold the producer lock across the entire rewire: producer swap and
+        // watcher swap must be one atomic operation. Otherwise two concurrent
+        // re-wires can interleave as P(A),P(B),W(B),W(A), leaving the reader
+        // bound to log B while the watcher observes log A — B's appends would
+        // never notify and A's appends would fire stale notifications.
+        // `list()`/`read()` also take `producers.read()`, so they never see a
+        // half-swapped state. No path takes these locks in reverse order.
+        let mut producers = self.inner.producers.write();
+        let mut guard = self.inner.audit_task.lock();
+        if let Some(slot) = producers.iter_mut().find(|p| p.scheme() == "audit") {
+            *slot = Arc::new(AuditProducer::new(log.clone()));
+        } else {
+            producers.push(Arc::new(AuditProducer::new(log.clone())));
         }
         // Subscribe synchronously so the receiver is installed before
         // `wire_audit_log` returns — otherwise a `record()` call that
@@ -303,7 +298,6 @@ impl ResourceRegistry {
         // Stop / subscribe / spawn / store all happen under one lock so two
         // concurrent re-wires cannot leave an untracked watcher firing
         // duplicate notifications.
-        let mut guard = self.inner.audit_task.lock();
         if let Some((cancel, abort)) = guard.take() {
             cancel.cancel();
             abort.abort();

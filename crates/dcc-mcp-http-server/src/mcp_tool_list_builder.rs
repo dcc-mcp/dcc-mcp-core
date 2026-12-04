@@ -15,7 +15,7 @@ use crate::mcp_tool_catalog::{
     build_skill_stub,
 };
 use crate::server_state::{CachedToolList, ServerState, ToolListCacheKey};
-use crate::session::ToolListSnapshot;
+use crate::session::{ToolListSnapshot, ToolListSnapshotExt};
 
 /// Build the full tool list: core tools, registry actions, stubs, and session dynamic tools.
 #[must_use]
@@ -159,13 +159,13 @@ pub fn assemble_full_tool_list_arc(
     let key = current_tool_list_key(state, include_output_schema);
 
     if let Some(sid) = session_id {
-        if let Some(snapshot) = state.sessions.get_tool_list_snapshot(sid)
-            && snapshot.generation == key.server_generation
-            && snapshot.registry_generation == key.registry_generation
-            && snapshot.catalog_generation == key.catalog_generation
-            && snapshot.include_output_schema == key.include_output_schema
+        if let Some(ext) = state.sessions.get_tool_list_snapshot_ext(sid)
+            && ext.server_generation == key.server_generation
+            && ext.registry_generation == key.registry_generation
+            && ext.catalog_generation == key.catalog_generation
+            && ext.include_output_schema == key.include_output_schema
         {
-            return snapshot.tools;
+            return ext.tools;
         }
         let base = assemble_full_tool_list_arc(state, include_output_schema, None);
         let dynamic = state.sessions.dynamic_tools_for_list(sid);
@@ -177,16 +177,25 @@ pub fn assemble_full_tool_list_arc(
             merged.extend(dynamic.into_iter().filter(tool_name_is_client_safe));
             Arc::from(merged)
         };
-        let total = tools.len();
+        // Publish the public three-field snapshot for compatibility and keep
+        // the zero-clone slice plus the full generation key in the internal
+        // companion so the cache remains correct across registry changes.
         let _ = state.sessions.set_tool_list_snapshot(
             sid,
             ToolListSnapshot {
-                tools: Arc::clone(&tools),
+                tools: tools.to_vec(),
                 generation: key.server_generation,
+                total: tools.len(),
+            },
+        );
+        let _ = state.sessions.set_tool_list_snapshot_ext(
+            sid,
+            ToolListSnapshotExt {
+                tools: Arc::clone(&tools),
+                server_generation: key.server_generation,
                 registry_generation: key.registry_generation,
                 catalog_generation: key.catalog_generation,
                 include_output_schema: key.include_output_schema,
-                total,
             },
         );
         return tools;

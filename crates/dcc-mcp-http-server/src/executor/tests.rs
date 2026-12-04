@@ -286,7 +286,7 @@ async fn execute_typed_with_timeout_returns_timeout_when_pump_stalled() {
         .execute_typed_with_timeout(Some(Duration::from_millis(25)), || 42_usize)
         .await
         .expect_err("stalled pump must time out");
-    assert_eq!(err, ExecutorError::Timeout { timeout_ms: 25 });
+    assert_eq!(err, ExecutorTimeoutError::Timeout { timeout_ms: 25 });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -313,7 +313,7 @@ async fn execute_typed_with_timeout_bounds_enqueue_wait_on_saturated_queue() {
         .expect_err("saturated stalled queue must honor caller timeout");
     let elapsed = started.elapsed();
 
-    assert_eq!(err, ExecutorError::Timeout { timeout_ms: 100 });
+    assert_eq!(err, ExecutorTimeoutError::Timeout { timeout_ms: 100 });
     assert!(
         elapsed < Duration::from_millis(400),
         "expected timeout near 100ms (not send_timeout=1000ms), elapsed={elapsed:?}"
@@ -341,12 +341,12 @@ async fn timed_out_queued_task_is_skipped_when_pump_finally_drains() {
         })
         .await
         .expect_err("stalled pump must time out");
-    assert_eq!(err, ExecutorError::Timeout { timeout_ms: 20 });
+    assert_eq!(err, ExecutorTimeoutError::Timeout { timeout_ms: 20 });
 
     // Let the deadline lapse, then drive the pump — the stale task must be
     // skipped rather than producing a side effect nobody observes.
     tokio::time::sleep(Duration::from_millis(30)).await;
-    exec.poll_pending();
+    let _ = exec.poll_pending();
     assert!(
         !invoked.load(Ordering::Acquire),
         "timed-out queued task must not execute when the pump drains it"
@@ -362,7 +362,7 @@ async fn execute_typed_with_timeout_zero_returns_timeout_immediately() {
         .execute_typed_with_timeout(Some(Duration::ZERO), || 1_usize)
         .await
         .expect_err("zero duration must time out immediately");
-    assert_eq!(err, ExecutorError::Timeout { timeout_ms: 0 });
+    assert_eq!(err, ExecutorTimeoutError::Timeout { timeout_ms: 0 });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -388,11 +388,11 @@ async fn execute_typed_with_timeout_surfaces_queue_overloaded_when_send_timeout_
         .expect_err("shorter send_timeout must surface QueueOverloaded");
     assert!(matches!(
         err,
-        ExecutorError::QueueOverloaded {
+        ExecutorTimeoutError::Executor(ExecutorError::QueueOverloaded {
             depth: 2,
             capacity: 2,
             ..
-        }
+        })
     ));
 
     drop(_exec);

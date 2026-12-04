@@ -12,7 +12,7 @@ use dcc_mcp_models::ThreadAffinity;
 use dcc_mcp_skill_rest::InvocationCancellation;
 use tokio_util::sync::CancellationToken;
 
-use crate::executor::{DccExecutorHandle, ExecutorError};
+use crate::executor::{DccExecutorHandle, ExecutorTimeoutError};
 use crate::server_state::ServerState;
 
 /// Upper bound for a skill-provided `timeout_hint_secs`. A single skill must
@@ -174,20 +174,16 @@ async fn run_on_main_thread(
             validation_skipped,
         })
     } else {
-        // No caller-provided cancellation: still give the task a job context
-        // so a timeout can make the handler stop cooperatively instead of
-        // silently continuing to mutate the DCC scene.
-        let dispatch_token = CancellationToken::new();
-        let job_context = DispatchJobContext::new(tool_name.clone(), {
-            let token = dispatch_token.clone();
-            move || token.is_cancelled()
-        });
+        // No caller-provided cancellation: this is a synchronous call with no
+        // owning async job, so deliberately do NOT install a DispatchJobContext.
+        // The contract requires current_job_id() to stay None for such calls,
+        // and using the tool name as a fake job id would collide across
+        // concurrent calls. The executor's deadline check still skips a task
+        // that times out while queued, so no late side effect is produced.
         let task = Box::new(move || {
-            with_optional_job_context(Some(job_context), || {
-                with_execution_context(exec_ctx, || {
-                    dcc_mcp_actions::with_thread_affinity(ThreadAffinity::Main, || {
-                        dispatcher.dispatch(&resolved_name, call_params, meta)
-                    })
+            with_execution_context(exec_ctx, || {
+                dcc_mcp_actions::with_thread_affinity(ThreadAffinity::Main, || {
+                    dispatcher.dispatch(&resolved_name, call_params, meta)
                 })
             })
         });
@@ -195,16 +191,10 @@ async fn run_on_main_thread(
             .execute_typed_with_timeout(timeout, task)
             .await
             .map_err(|err| match err {
-                ExecutorError::Timeout { timeout_ms } => {
-                    dispatch_token.cancel();
-                    DispatchError::HandlerError(format!(
-                        "TIMEOUT: tool '{tool_name}' timed out after {timeout_ms}ms"
-                    ))
-                }
-                other => {
-                    dispatch_token.cancel();
-                    DispatchError::HandlerError(other.to_string())
-                }
+                ExecutorTimeoutError::Timeout { timeout_ms } => DispatchError::HandlerError(
+                    format!("TIMEOUT: tool '{tool_name}' timed out after {timeout_ms}ms"),
+                ),
+                other => DispatchError::HandlerError(other.to_string()),
             })??;
         let dcc_mcp_actions::DispatchResult {
             action,
@@ -252,22 +242,24 @@ async fn run_on_worker(request: WorkerDispatch) -> Result<DispatchResult, Dispat
     {
         return Err(DispatchError::HandlerError("CANCELLED".to_string()));
     }
-    // Derive a per-dispatch child token and an associated job context so
-    // timeout can cancel *this* execution without touching the parent job.
-    // A handler that consults `current_dispatch_job_context()` sees the
-    // cancellation and can stop before producing further DCC side effects.
-    let (dispatch_token, job_id) = match cancellation.as_ref() {
-        Some(context) => (
-            context.cancel_token().child_token(),
-            context.job_id().to_string(),
-        ),
-        None => (CancellationToken::new(), resolved_name.clone()),
+    // Derive a per-dispatch child token so a timeout can cancel *this*
+    // execution without touching the parent job. A job context is installed
+    // ONLY when a real async job owns this call; synchronous calls must keep
+    // current_job_id() == None instead of borrowing the tool name as an ID.
+    let (dispatch_token, job_context) = match cancellation.as_ref() {
+        Some(context) => {
+            let token = context.cancel_token().child_token();
+            let job_token = token.clone();
+            let ctx = DispatchJobContext::new(context.job_id().to_string(), move || {
+                job_token.is_cancelled()
+            });
+            (token, Some(ctx))
+        }
+        None => (CancellationToken::new(), None),
     };
-    let job_context_token = dispatch_token.clone();
-    let job_context = DispatchJobContext::new(job_id, move || job_context_token.is_cancelled());
     let tool_name = resolved_name.clone();
     let dispatch_fut = tokio::task::spawn_blocking(move || {
-        with_optional_job_context(Some(job_context), || {
+        with_optional_job_context(job_context, || {
             with_execution_context(exec_ctx, || {
                 if standalone_main_thread_execution
                     && matches!(thread_affinity, ThreadAffinity::Main)
@@ -281,17 +273,19 @@ async fn run_on_worker(request: WorkerDispatch) -> Result<DispatchResult, Dispat
             })
         })
     });
+    // Keep an abort handle so a timeout/cancel does not detach the blocking
+    // task entirely; cooperative handlers additionally observe the token.
+    let dispatch_abort = dispatch_fut.abort_handle();
     let outcome = tokio::select! {
         biased;
         _ = wait_cancel(Some(&dispatch_token)) => {
             dispatch_token.cancel();
+            dispatch_abort.abort();
             return Err(DispatchError::HandlerError("CANCELLED".to_string()));
         }
         _ = wait_timeout(timeout) => {
-            // Signal the running handler to stop; the blocking task itself
-            // cannot be aborted mid-flight, but cooperative handlers observe
-            // the job context token and avoid further side effects.
             dispatch_token.cancel();
+            dispatch_abort.abort();
             return Err(DispatchError::HandlerError(format_timeout_error(&tool_name, timeout)));
         }
         res = dispatch_fut => {

@@ -306,6 +306,79 @@ async fn wire_audit_log_survives_broadcast_lag() {
     assert_eq!(uri, "audit://recent");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_wire_audit_log_keeps_producer_and_watcher_in_sync() {
+    use dcc_mcp_sandbox::{AuditEntry, AuditLog, AuditOutcome};
+    use std::time::Duration;
+
+    // Two concurrent re-wires must leave the producer and the watcher bound to
+    // the same log. A split critical section could interleave as
+    // P(A),P(B),W(B),W(A), leaving audit://recent reading B while only A is
+    // watched — then B's appends would never fire a notification.
+    let reg = ResourceRegistry::new(true, false);
+    let log_a = Arc::new(AuditLog::new());
+    let log_b = Arc::new(AuditLog::new());
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let r1 = reg.clone();
+    let l1 = log_a.clone();
+    let b1 = barrier.clone();
+    let t1 = tokio::spawn(async move {
+        b1.wait().await;
+        r1.wire_audit_log(l1);
+    });
+    let r2 = reg.clone();
+    let l2 = log_b.clone();
+    let b2 = barrier.clone();
+    let t2 = tokio::spawn(async move {
+        b2.wait().await;
+        r2.wire_audit_log(l2);
+    });
+    t1.await.unwrap();
+    t2.await.unwrap();
+
+    // Determine the winning log from the producer, then assert that only the
+    // winner's append fires an update on the shared watcher.
+    let entry = |action: &str| {
+        AuditEntry::new(
+            None,
+            action,
+            "{}",
+            Duration::from_millis(1),
+            AuditOutcome::Success,
+        )
+    };
+    log_a.record(entry("a"));
+    log_b.record(entry("b"));
+    let text = reg.read("audit://recent?limit=10").unwrap().contents[0]
+        .text
+        .clone()
+        .unwrap();
+    let winner_is_a = text.contains("\"a\"");
+    assert_ne!(
+        text.contains("\"a\""),
+        text.contains("\"b\""),
+        "exactly one log must be wired as producer: {text}"
+    );
+
+    let mut rx = reg.watch_updates();
+    let winner = if winner_is_a { &log_a } else { &log_b };
+    winner.record(entry("winner"));
+    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("winner's append must notify")
+        .expect("recv ok");
+
+    let loser = if winner_is_a { &log_b } else { &log_a };
+    loser.record(entry("loser"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), rx.recv())
+            .await
+            .is_err(),
+        "loser's append must NOT notify a stale watcher"
+    );
+}
+
 #[tokio::test]
 async fn wire_audit_log_stops_when_registry_dropped() {
     use dcc_mcp_sandbox::{AuditEntry, AuditLog, AuditOutcome};
