@@ -10,7 +10,6 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::StoreInner;
-use super::index::dir_mtime;
 
 pub(crate) const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_GC_INTERVAL: Duration = Duration::from_millis(1);
@@ -159,29 +158,28 @@ fn gc_thread_loop(weak: Weak<StoreInner>, stop: Arc<(Mutex<bool>, Condvar)>, int
 
 pub(crate) fn gc_step(inner: &StoreInner) {
     let now = Utc::now();
-    let needs_work = {
-        let index = inner.index.read();
-        let mtime_changed = dir_mtime(&inner.root) != index.last_dir_mtime;
-        let has_expired = index
-            .expiry_heap
-            .peek()
-            .is_some_and(|Reverse(top)| top.expires_at <= now);
-        let over_entries = inner
-            .limits
-            .max_entries
-            .is_some_and(|max_entries| index.total_entries > max_entries);
-        let over_bytes = inner
-            .limits
-            .max_total_bytes
-            .is_some_and(|max_total_bytes| index.total_unique_bytes > max_total_bytes);
-        mtime_changed || has_expired || over_entries || over_bytes
-    };
-    if !needs_work {
+    // Always reload the index from disk before deciding whether work is needed:
+    // a peer may have shortened a TTL in place (no directory-mtime change), so
+    // the cached expiry_heap can say "not expired" while the sidecar on disk is
+    // already expired. Reloading first makes GC/retention use disk truth.
+    let mut index = inner.index.write();
+    index.load_from_dir(&inner.root).ok();
+    let has_expired = index
+        .expiry_heap
+        .peek()
+        .is_some_and(|Reverse(top)| top.expires_at <= now);
+    let over_entries = inner
+        .limits
+        .max_entries
+        .is_some_and(|max_entries| index.total_entries > max_entries);
+    let over_bytes = inner
+        .limits
+        .max_total_bytes
+        .is_some_and(|max_total_bytes| index.total_unique_bytes > max_total_bytes);
+    if !has_expired && !over_entries && !over_bytes {
         return;
     }
 
-    let mut index = inner.index.write();
-    let _ = inner.sync_from_disk_if_needed(&mut index);
     let _ = inner.cleanup_expired_locked(&mut index, now);
     let _ = inner.enforce_retention_locked(&mut index, now);
 }

@@ -415,11 +415,10 @@ impl FilesystemArtefactStore {
             && sidecar_path_for_key(&self.inner.root, hex, key).exists()
     }
 
-    /// Verify a single cached live entry against its on-disk sidecar. This is
-    /// O(1) and independent of directory mtime, so in-place sidecar rewrites
-    /// (which do not bump mtime) are still observed. Returns `None` when the
-    /// sidecar is missing, malformed, or the body is gone — the caller then
-    /// falls back to a targeted reload.
+    /// Read the on-disk sidecar for a single entry, independent of directory
+    /// mtime so in-place sidecar rewrites are observed. Returns `None` when the
+    /// sidecar is missing, malformed, expired, or the body is gone. Callers
+    /// write the disk truth back into the index under their own lock.
     fn verified_live_ref(
         &self,
         hex: &str,
@@ -433,6 +432,26 @@ impl FilesystemArtefactStore {
             return None;
         }
         Some(disk_ref)
+    }
+
+    /// Write a disk-verified `FileRef` back into the index so expiry/retention
+    /// heaps and size counters use current TTL/size/created_at. The caller must
+    /// hold the index write lock.
+    fn sync_entry_locked(
+        &self,
+        index: &mut StoreIndex,
+        hex: &str,
+        key: Option<&str>,
+        fr: &FileRef,
+    ) {
+        let changed = index
+            .by_hex
+            .get(hex)
+            .and_then(|entries| entries.iter().find(|e| e.sidecar_key.as_deref() == key))
+            .is_none_or(|entry| entry.file_ref != *fr);
+        if changed {
+            index.insert_entry(hex.to_string(), key.map(ToOwned::to_owned), fr.clone());
+        }
     }
 
     fn reload_hex_and_lookup_live(
@@ -479,7 +498,19 @@ impl ArtefactStore for FilesystemArtefactStore {
         };
 
         let is_present = match lookup {
-            HeadLookup::Live(_, key) => self.verified_live_ref(hex, key.as_deref(), now).is_some(),
+            HeadLookup::Live(_, key) => {
+                match self.verified_live_ref(hex, key.as_deref(), now) {
+                    Some(fr) => {
+                        // Write disk truth back so GC/retention see current TTL.
+                        let mut index = self.inner.index.write();
+                        self.sync_entry_locked(&mut index, hex, key.as_deref(), &fr);
+                        true
+                    }
+                    // Same fallback as head(): a different sidecar for this hex
+                    // may still be live even if the cached head is stale.
+                    None => self.reload_hex_and_lookup_live(hex, now)?.is_some(),
+                }
+            }
             HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now)?.is_some(),
             HeadLookup::Missing => {
                 if body_path(&self.inner.root, hex).exists() {
@@ -521,7 +552,11 @@ impl ArtefactStore for FilesystemArtefactStore {
 
         match lookup {
             HeadLookup::Live(_, key) => match self.verified_live_ref(hex, key.as_deref(), now) {
-                Some(fr) => Ok(Some(fr)),
+                Some(fr) => {
+                    let mut index = self.inner.index.write();
+                    self.sync_entry_locked(&mut index, hex, key.as_deref(), &fr);
+                    Ok(Some(fr))
+                }
                 None => self.reload_hex_and_lookup_live(hex, now),
             },
             HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now),
@@ -561,34 +596,32 @@ impl ArtefactStore for FilesystemArtefactStore {
 
     fn list(&self, filter: ArtefactFilter) -> ArtefactResult<Vec<FileRef>> {
         let now = Utc::now();
-        let (mtime_changed, has_expired) = {
-            let index = self.inner.index.read();
-            let current_mtime = dir_mtime(&self.inner.root);
-            let mtime_changed = current_mtime != index.last_dir_mtime;
-            let has_expired = index
-                .expiry_heap
-                .peek()
-                .is_some_and(|Reverse(top)| top.expires_at <= now);
-            (mtime_changed, has_expired)
-        };
-
-        if mtime_changed || has_expired {
+        // Always reload from disk: a peer may have written a brand-new hex and
+        // the local mtime was absorbed by our own write, leaving that hex absent
+        // from the cached index. After the reload, per-entry sidecar reads below
+        // catch in-place TTL/size rewrites too.
+        {
             let mut index = self.inner.index.write();
-            if dir_mtime(&self.inner.root) != index.last_dir_mtime {
-                index.load_from_dir(&self.inner.root)?;
-            }
+            index.load_from_dir(&self.inner.root)?;
             self.inner.cleanup_expired_locked(&mut index, now)?;
         }
 
         let mut missing_hexes = Vec::new();
         let mut results = Vec::new();
+        // Re-read every cached entry's sidecar: TTL/size changes made in place
+        // by a peer (no mtime bump) must be reflected in the resource list and
+        // written back so GC/retention operate on disk truth.
+        let mut disk_frs: Vec<(String, Option<String>, FileRef)> = Vec::new();
         {
             let index = self.inner.index.read();
             for (hex, entries) in &index.by_hex {
                 let mut body_checked = None;
                 for entry in entries {
-                    let fr = &entry.file_ref;
-                    if fr.is_expired_at(now) || !apply_filter(fr, &filter) {
+                    let Some(fr) = self.verified_live_ref(hex, entry.sidecar_key.as_deref(), now)
+                    else {
+                        continue;
+                    };
+                    if !apply_filter(&fr, &filter) {
                         continue;
                     }
                     let body_ok = *body_checked
@@ -597,16 +630,16 @@ impl ArtefactStore for FilesystemArtefactStore {
                         missing_hexes.push(hex.clone());
                         break;
                     }
-                    if sidecar_path_for_key(&self.inner.root, hex, entry.sidecar_key.as_deref())
-                        .exists()
-                    {
-                        results.push(fr.clone());
-                    }
+                    disk_frs.push((hex.clone(), entry.sidecar_key.clone(), fr.clone()));
+                    results.push(fr);
                 }
             }
         }
-        if !missing_hexes.is_empty() {
+        if !disk_frs.is_empty() || !missing_hexes.is_empty() {
             let mut index = self.inner.index.write();
+            for (hex, key, fr) in disk_frs {
+                self.sync_entry_locked(&mut index, &hex, key.as_deref(), &fr);
+            }
             for hex in missing_hexes {
                 if !body_path(&self.inner.root, &hex).exists() {
                     index.remove_all_for_hex(&hex);

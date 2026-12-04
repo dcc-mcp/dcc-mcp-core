@@ -427,43 +427,6 @@ fn fs_store_inplace_sidecar_rewrite_is_observed_without_mtime_change() {
         reader.get(&original.uri).unwrap().is_none(),
         "get() must observe an in-place sidecar TTL rewrite"
     );
-    writer.shutdown();
-    reader.shutdown();
-}
-
-#[test]
-fn fs_store_concurrent_peer_writes_are_visible() {
-    // Regression: two stores write into the same root concurrently. A reader
-    // that observed the first write must still see later peer writes; local
-    // writes must not absorb directory mtime and suppress peer visibility.
-    let tmp = tempdir().unwrap();
-    let long_gc =
-        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
-    let reader = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
-    let peer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
-
-    let first = peer
-        .put_with_options(
-            ArtefactBody::Inline(b"concurrent-first".to_vec()),
-            ArtefactPutOptions {
-                session_id: Some("maya-concurrent".to_string()),
-                ..ArtefactPutOptions::default()
-            },
-        )
-        .unwrap();
-    assert!(reader.head(&first.uri).unwrap().is_some());
-
-    // Peer writes a second artefact while the reader holds a warm index.
-    let second = peer
-        .put_with_options(
-            ArtefactBody::Inline(b"concurrent-second".to_vec()),
-            ArtefactPutOptions {
-                session_id: Some("blender-concurrent".to_string()),
-                ..ArtefactPutOptions::default()
-            },
-        )
-        .unwrap();
-
     let listed: Vec<String> = reader
         .list(ArtefactFilter::default())
         .unwrap()
@@ -471,11 +434,148 @@ fn fs_store_concurrent_peer_writes_are_visible() {
         .map(|fr| fr.uri)
         .collect();
     assert!(
-        listed.contains(&first.uri) && listed.contains(&second.uri),
-        "reader must see both concurrent peer writes: {listed:?}"
+        !listed.contains(&original.uri),
+        "list() must not surface an in-place expired entry: {listed:?}"
     );
+
+    // The disk-verified expiry must reach the index so GC reclaims the file
+    // even though the directory mtime never changed.
+    reader.run_gc_step_for_test();
+    assert!(
+        !sidecar.exists(),
+        "GC must delete the in-place expired sidecar"
+    );
+    assert!(
+        !fs::metadata(tmp.path().join(format!("{hex}.bin"))).is_ok(),
+        "GC must delete the now-unreferenced body"
+    );
+    writer.shutdown();
     reader.shutdown();
-    peer.shutdown();
+}
+
+#[test]
+fn fs_store_get_falls_back_when_selected_sidecar_is_corrupt() {
+    // Regression: `get()` must mirror `head()`'s fallback. With two logical
+    // sidecars for one body, if the cached head sidecar is corrupted on disk,
+    // get() must reload the hex and serve another live sidecar's body instead of
+    // returning None.
+    let tmp = tempdir().unwrap();
+    let store = FilesystemArtefactStore::new_in(tmp.path()).unwrap();
+    let payload = b"shared-body-fallback";
+    let a = store
+        .put_with_options(
+            ArtefactBody::Inline(payload.to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("sidecar-a".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    let b = store
+        .put_with_options(
+            ArtefactBody::Inline(payload.to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("sidecar-b".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(a.uri, b.uri);
+    // Warm the cache so head() has a selected sidecar.
+    assert!(store.head(&a.uri).unwrap().is_some());
+
+    // Corrupt one sidecar in place; the other stays valid and the body exists.
+    // Both head() and get() must reload the hex and fall back to the survivor.
+    let hex = a.sha256_hex().unwrap();
+    let mut sidecars: Vec<PathBuf> = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some("json")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(hex))
+        })
+        .collect();
+    sidecars.sort();
+    assert_eq!(sidecars.len(), 2, "expected two logical sidecars");
+    fs::write(&sidecars[0], b"{not valid json").unwrap();
+
+    // get() must mirror head(): reload the hex and serve a live sidecar's body
+    // rather than returning None for the one corrupted sidecar.
+    let head = store.head(&a.uri).unwrap();
+    let got = store.get(&a.uri).unwrap();
+    assert!(head.is_some(), "head() must fall back to the valid sidecar");
+    assert!(got.is_some(), "get() must fall back like head()");
+    assert_eq!(got.unwrap().into_bytes().unwrap(), payload);
+    store.shutdown();
+}
+
+#[test]
+fn fs_store_concurrent_peer_writes_are_visible() {
+    // Regression: two stores write into the same root with truly overlapping
+    // windows. A local write must not absorb a peer's sidecar into last_dir_mtime
+    // while omitting it from the index; list() reloads from disk so both writes
+    // are always visible afterwards.
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let reader = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let barrier_peer = std::sync::Arc::clone(&barrier);
+    let peer_root = tmp.path().to_path_buf();
+    let peer_thread = std::thread::spawn(move || {
+        let p = FilesystemArtefactStore::new_bounded_in(&peer_root, long_gc).unwrap();
+        barrier_peer.wait();
+        let mut uris = Vec::new();
+        for i in 0..20 {
+            let fr = p
+                .put_with_options(
+                    ArtefactBody::Inline(format!("peer-overlap-{i}").into_bytes()),
+                    ArtefactPutOptions {
+                        session_id: Some(format!("peer-session-{i}")),
+                        ..ArtefactPutOptions::default()
+                    },
+                )
+                .unwrap();
+            uris.push(fr.uri);
+        }
+        p.shutdown();
+        uris
+    });
+
+    // The reader performs its own writes concurrently with the peer, warming
+    // and mutating the index in the same mtime window.
+    barrier.wait();
+    let mut local_uris = Vec::new();
+    for i in 0..20 {
+        let fr = reader
+            .put_with_options(
+                ArtefactBody::Inline(format!("local-overlap-{i}").into_bytes()),
+                ArtefactPutOptions {
+                    session_id: Some(format!("local-session-{i}")),
+                    ..ArtefactPutOptions::default()
+                },
+            )
+            .unwrap();
+        local_uris.push(fr.uri);
+    }
+    let peer_uris = peer_thread.join().unwrap();
+
+    let listed: Vec<String> = reader
+        .list(ArtefactFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|fr| fr.uri)
+        .collect();
+    for uri in local_uris.iter().chain(peer_uris.iter()) {
+        assert!(
+            listed.contains(uri),
+            "overlapping write missing from list(): {uri}"
+        );
+    }
+    reader.shutdown();
 }
 
 #[test]
