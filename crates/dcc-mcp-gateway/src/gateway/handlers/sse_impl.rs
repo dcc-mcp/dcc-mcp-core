@@ -103,6 +103,19 @@ pub async fn handle_gateway_get(State(gs): State<GatewayState>, headers: HeaderM
     response
 }
 
+fn sse_lagged_event(skipped: u64) -> Event {
+    let notif = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/$/dcc.sseLagged",
+        "params": {
+            "skipped": skipped,
+            "resync": ["tools/list", "resources/list", "prompts/list"]
+        }
+    })
+    .to_string();
+    Event::default().event("lagged").data(notif)
+}
+
 fn make_broadcast_stream(
     rx: tokio::sync::broadcast::Receiver<String>,
 ) -> impl futures::Stream<Item = Result<Event, Infallible>> + Send {
@@ -111,7 +124,7 @@ fn make_broadcast_stream(
             Ok(value) => value,
             Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(skipped)) => {
                 tracing::warn!("Gateway SSE: client lagged, skipped {skipped} message(s)");
-                return None;
+                return Some(Ok::<Event, Infallible>(sse_lagged_event(skipped)));
             }
         };
         Some(Ok::<Event, Infallible>(Event::default().data(data)))
@@ -128,7 +141,7 @@ fn make_session_stream(
                 tracing::warn!(
                     "Gateway SSE (per-session): client lagged, skipped {skipped} message(s)"
                 );
-                return None;
+                return Some(Ok::<Event, Infallible>(sse_lagged_event(skipped)));
             }
         };
         let payload = data
@@ -167,6 +180,7 @@ mod tests {
             ),
             resilience: std::sync::Arc::new(Default::default()),
             registry,
+            registry_cache: Arc::new(Default::default()),
             http_instance_registry: Arc::new(parking_lot::RwLock::new(
                 crate::gateway::http_registration::HttpInstanceRegistry::default(),
             )),
@@ -256,3 +270,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "sse_lag_tests.rs"]
+mod sse_lag_tests;

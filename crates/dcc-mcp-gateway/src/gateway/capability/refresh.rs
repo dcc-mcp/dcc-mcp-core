@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use dcc_mcp_gateway_core::capability::build_refresh_records;
 
-use crate::gateway::backend_client::try_fetch_tools;
+use crate::gateway::backend_client::{FetchToolsOutcome, try_fetch_tools_with_etag};
 use crate::gateway::instance_diagnostics::InstanceDiagnosticsStore;
 use crate::gateway::resilience::GatewayResilienceState;
 
@@ -66,26 +66,47 @@ pub async fn refresh_instance(
     reason: RefreshReason,
     diag_store: Option<&InstanceDiagnosticsStore>,
 ) -> bool {
-    let (mut tools, unloaded_hints) =
-        match try_fetch_tools(http_client, resilience, mcp_url, backend_timeout).await {
-            Ok(result) => result,
-            Err(e) => {
-                tracing::warn!(
-                    instance = %instance_id,
-                    dcc = dcc_type,
-                    error = %e,
-                    "fetch_tools failed during refresh_instance; preserving existing index"
-                );
-                crate::gateway::metrics::record_gateway_backend_error_kind("fetch_tools");
-                if let Some(store) = diag_store {
-                    store.record_call_error(instance_id, "fetch_tools", &e);
-                }
-                // Return early — do NOT upsert empty records. An empty upsert
-                // would delete this instance's entire slice from the index,
-                // losing all previously discovered tools (issue #1659).
-                return false;
+    let previous = index.fingerprint_for(instance_id);
+    let if_none_match = previous.and_then(|_| index.etag_for(instance_id));
+    let (mut tools, unloaded_hints, new_etag) = match try_fetch_tools_with_etag(
+        http_client,
+        resilience,
+        mcp_url,
+        backend_timeout,
+        if_none_match.as_deref(),
+    )
+    .await
+    {
+        Ok(FetchToolsOutcome::NotModified) => {
+            tracing::trace!(
+                instance = %instance_id,
+                reason = reason.as_str(),
+                "capability index: no-op refresh (HTTP 304 Not Modified)",
+            );
+            return false;
+        }
+        Ok(FetchToolsOutcome::Updated {
+            tools,
+            unloaded_hints,
+            etag,
+        }) => (tools, unloaded_hints, etag),
+        Err(e) => {
+            tracing::warn!(
+                instance = %instance_id,
+                dcc = dcc_type,
+                error = %e,
+                "fetch_tools failed during refresh_instance; preserving existing index"
+            );
+            crate::gateway::metrics::record_gateway_backend_error_kind("fetch_tools");
+            if let Some(store) = diag_store {
+                store.record_call_error(instance_id, "fetch_tools", &e);
             }
-        };
+            // Return early — do NOT upsert empty records. An empty upsert
+            // would delete this instance's entire slice from the index,
+            // losing all previously discovered tools (issue #1659).
+            return false;
+        }
+    };
     if !tools.iter().any(|tool| is_backend_job_tool(&tool.name)) {
         tools.push(backend_job_status_tool());
     }
@@ -110,6 +131,8 @@ pub async fn refresh_instance(
         unloaded_hints = unloaded_hints.len(),
     )
     .in_scope(|| build_refresh_records(outcome, unloaded_hints, instance_id, dcc_type));
+
+    index.set_etag(instance_id, new_etag);
 
     // Short-circuit when nothing changed. This is the common path —
     // most periodic refreshes find an identical tool list.

@@ -26,7 +26,7 @@ mod resources;
 mod skill_error;
 mod skill_mgmt;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use call::route_tools_call;
 pub use fingerprint::compute_tools_fingerprint;

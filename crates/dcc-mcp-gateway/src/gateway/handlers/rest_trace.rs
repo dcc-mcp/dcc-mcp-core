@@ -5,10 +5,8 @@ use crate::gateway::admin::trace::{
     AgentContext, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, TraceContext, TracePayload,
 };
 use crate::gateway::agent_telemetry::{AgentWorkflowEvent, policy_reason_from_value};
-use crate::gateway::capability::{RefreshReason, parse_slug};
-use crate::gateway::capability_service::{
-    ServiceError, call_service, refresh_all_live_backends_now, service_error_to_json,
-};
+use crate::gateway::capability::parse_slug;
+use crate::gateway::capability_service::{ServiceError, call_service, service_error_to_json};
 use crate::gateway::middleware::{CallContext, CallResult};
 use crate::gateway::response_codec::compact_call_batch_payload;
 use crate::gateway::search_telemetry::search_id_from_payload;
@@ -164,8 +162,9 @@ pub(super) async fn call_service_with_admin_trace(
         ctx.agent_context.as_ref(),
     )
     .await;
-    if matches!(&result, Err(err) if crate::gateway::tools::call_error_needs_refresh(err)) {
-        refresh_all_live_backends_now(gs, RefreshReason::Periodic).await;
+    if matches!(&result, Err(err) if crate::gateway::tools::call_error_needs_refresh_for_slug(slug, err))
+    {
+        crate::gateway::capability_service::refresh_for_slug(gs, slug).await;
         result = call_service(
             gs,
             slug,

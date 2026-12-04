@@ -79,10 +79,7 @@ mod tests {
     }
 
     fn snapshot(records: Vec<CapabilityRecord>) -> IndexSnapshot {
-        IndexSnapshot {
-            records: Arc::from(records),
-            fingerprints: HashMap::new(),
-        }
+        IndexSnapshot::new(Arc::from(records), HashMap::new())
     }
 
     #[test]

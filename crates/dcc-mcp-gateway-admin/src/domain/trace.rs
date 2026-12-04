@@ -53,6 +53,10 @@ pub struct TraceContext {
     /// W3C `tracestate` header value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_state: Option<String>,
+    /// True when the gateway generated `trace_id` locally because the caller
+    /// supplied neither `traceparent` nor `x-trace-id`.
+    #[serde(default)]
+    pub trace_id_generated: bool,
 }
 
 impl TraceContext {
@@ -81,13 +85,14 @@ impl TraceContext {
             .map(|value| value.to_ascii_lowercase());
         let parent_request_id = header_str(headers, "x-dcc-mcp-parent-request-id");
         let trace_state = header_str(headers, "tracestate");
+        let caller_trace_id = parsed
+            .as_ref()
+            .map(|tp| tp.trace_id.clone())
+            .or(explicit_trace_id);
+        let trace_id_generated = caller_trace_id.is_none();
 
         Self {
-            trace_id: parsed
-                .as_ref()
-                .map(|tp| tp.trace_id.clone())
-                .or(explicit_trace_id)
-                .unwrap_or_else(new_trace_id),
+            trace_id: caller_trace_id.unwrap_or_else(new_trace_id),
             request_id: request_id.into(),
             span_id: Some(new_span_id()),
             parent_span_id: parsed.as_ref().map(|tp| tp.parent_span_id.clone()),
@@ -97,6 +102,7 @@ impl TraceContext {
                 .map(|tp| tp.trace_flags.clone())
                 .or_else(|| Some("00".to_string())),
             trace_state,
+            trace_id_generated,
         }
     }
 
@@ -120,6 +126,7 @@ impl TraceContext {
             parent_request_id: Some(self.request_id.clone()),
             trace_flags: self.trace_flags.clone(),
             trace_state: self.trace_state.clone(),
+            trace_id_generated: self.trace_id_generated,
         }
     }
 

@@ -125,6 +125,54 @@ impl MdnsInstanceRegistry {
             .map(|record| record.entry.clone())
             .collect()
     }
+
+    pub(crate) fn get_any(&self, instance_id: Uuid, now: SystemTime) -> Option<ServiceEntry> {
+        self.entries
+            .get(&instance_id)
+            .filter(|record| record.expires_at > now)
+            .map(|record| record.entry.clone())
+    }
+
+    pub(crate) fn get_live(&self, instance_id: Uuid, now: SystemTime) -> Option<ServiceEntry> {
+        self.entries
+            .get(&instance_id)
+            .filter(|record| record.expires_at > now)
+            .filter(|record| {
+                !matches!(
+                    record.entry.status,
+                    ServiceStatus::ShuttingDown
+                        | ServiceStatus::Unreachable
+                        | ServiceStatus::Booting
+                        | ServiceStatus::Stale
+                )
+            })
+            .map(|record| record.entry.clone())
+    }
+
+    pub(crate) fn has_live_sidecar_for_owner(
+        &self,
+        dcc_type: &str,
+        pid: u32,
+        now: SystemTime,
+    ) -> bool {
+        self.entries.values().any(|record| {
+            record.expires_at > now
+                && !matches!(
+                    record.entry.status,
+                    ServiceStatus::ShuttingDown
+                        | ServiceStatus::Unreachable
+                        | ServiceStatus::Booting
+                        | ServiceStatus::Stale
+                )
+                && record.entry.dcc_type.eq_ignore_ascii_case(dcc_type)
+                && record.entry.host_pid.or(record.entry.pid) == Some(pid)
+                && record
+                    .entry
+                    .metadata
+                    .get("dcc_mcp_role")
+                    .is_some_and(|role| role == "per-dcc-sidecar")
+        })
+    }
 }
 
 #[cfg(feature = "mdns")]

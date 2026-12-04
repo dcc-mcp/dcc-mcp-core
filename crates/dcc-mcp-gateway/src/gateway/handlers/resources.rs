@@ -143,6 +143,55 @@ fn rewrite_content_uris(result: &mut Value, backend_uri: &str, client_uri: &str)
     }
 }
 
+struct ResourceSubscriptionGuard<'a> {
+    subscriber: &'a crate::gateway::sse_subscriber::SubscriberManager,
+    backend_url: String,
+    backend_uri: String,
+    session_id: String,
+    client_uri: String,
+    token: u64,
+    armed: bool,
+}
+
+impl<'a> ResourceSubscriptionGuard<'a> {
+    fn new(
+        subscriber: &'a crate::gateway::sse_subscriber::SubscriberManager,
+        backend_url: String,
+        backend_uri: String,
+        session_id: String,
+        client_uri: String,
+        token: u64,
+    ) -> Self {
+        Self {
+            subscriber,
+            backend_url,
+            backend_uri,
+            session_id,
+            client_uri,
+            token,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ResourceSubscriptionGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.subscriber.cancel_resource_subscribe_attempt(
+                &self.backend_url,
+                &self.backend_uri,
+                &self.session_id,
+                &self.client_uri,
+                self.token,
+            );
+        }
+    }
+}
+
 pub(super) async fn handle_resource_subscription(
     gs: &GatewayState,
     id: Value,
@@ -158,18 +207,6 @@ pub(super) async fn handle_resource_subscription(
         .unwrap_or("")
         .to_owned();
 
-    {
-        let mut subscriptions = gs.resource_subscriptions.write().await;
-        if subscribe {
-            subscriptions
-                .entry(session_id.to_owned())
-                .or_default()
-                .insert(uri.clone());
-        } else if let Some(set) = subscriptions.get_mut(session_id) {
-            set.remove(&uri);
-        }
-    }
-
     if let Some((id8, backend_uri)) = decode_resource_uri(&uri) {
         let owning = aggregator::find_instance_by_prefix(gs, &id8).await;
         return match owning {
@@ -181,36 +218,32 @@ pub(super) async fn handle_resource_subscription(
                         "error": {"code": -32002, "kind": "unsafe-backend-target", "message": "backend target rejected by gateway safety policy"}
                     });
                 }
-                if subscribe {
-                    gs.subscriber.bind_resource_subscription(
+                let (subscribe_token, mut guard) = if subscribe {
+                    let token = gs.subscriber.begin_resource_subscribe_attempt(
                         &backend_url,
                         &backend_uri,
                         session_id,
                         &uri,
                     );
                     gs.subscriber.ensure_subscribed(&backend_url);
-                } else {
-                    gs.subscriber.unbind_resource_subscription(
-                        &backend_url,
-                        &backend_uri,
-                        session_id,
-                        &uri,
+                    let guard = ResourceSubscriptionGuard::new(
+                        &gs.subscriber,
+                        backend_url.clone(),
+                        backend_uri.clone(),
+                        session_id.to_owned(),
+                        uri.clone(),
+                        token,
                     );
-                }
+                    (Some(token), Some(guard))
+                } else {
+                    (None, None)
+                };
 
                 let Some(backend_session_id) = gs
                     .subscriber
                     .wait_for_backend_session_id(&backend_url, std::time::Duration::from_secs(3))
                     .await
                 else {
-                    if subscribe {
-                        gs.subscriber.unbind_resource_subscription(
-                            &backend_url,
-                            &backend_uri,
-                            session_id,
-                            &uri,
-                        );
-                    }
                     return json!({
                         "jsonrpc": "2.0", "id": id,
                         "error": {"code": -32002, "message": format!("Backend {backend_url} SSE subscriber not yet ready; retry")}
@@ -228,9 +261,30 @@ pub(super) async fn handle_resource_subscription(
                 )
                 .await
                 {
-                    Ok(_) => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-                    Err(e) => {
-                        if subscribe {
+                    Ok(_) => {
+                        {
+                            let mut subscriptions = gs.resource_subscriptions.write().await;
+                            if subscribe {
+                                subscriptions
+                                    .entry(session_id.to_owned())
+                                    .or_default()
+                                    .insert(uri.clone());
+                            } else if let Some(set) = subscriptions.get_mut(session_id) {
+                                set.remove(&uri);
+                            }
+                        }
+                        if let Some(token) = subscribe_token {
+                            gs.subscriber.confirm_resource_subscribe_attempt(
+                                &backend_url,
+                                &backend_uri,
+                                session_id,
+                                &uri,
+                                token,
+                            );
+                            if let Some(ref mut g) = guard {
+                                g.disarm();
+                            }
+                        } else {
                             gs.subscriber.unbind_resource_subscription(
                                 &backend_url,
                                 &backend_uri,
@@ -238,6 +292,9 @@ pub(super) async fn handle_resource_subscription(
                                 &uri,
                             );
                         }
+                        json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                    }
+                    Err(e) => {
                         json!({
                             "jsonrpc": "2.0", "id": id,
                             "error": {"code": -32002, "message": format!("Backend resources/{}: {e}", if subscribe { "subscribe" } else { "unsubscribe" })}
@@ -250,6 +307,16 @@ pub(super) async fn handle_resource_subscription(
                 "error": {"code": -32002, "message": format!("Resource not found: {uri} (no live instance matches prefix '{id8}')")}
             }),
         };
+    }
+
+    let mut subscriptions = gs.resource_subscriptions.write().await;
+    if subscribe {
+        subscriptions
+            .entry(session_id.to_owned())
+            .or_default()
+            .insert(uri);
+    } else if let Some(set) = subscriptions.get_mut(session_id) {
+        set.remove(&uri);
     }
 
     json!({"jsonrpc":"2.0","id":id,"result":{}})
@@ -286,6 +353,7 @@ mod tests {
             ),
             resilience: std::sync::Arc::new(Default::default()),
             registry,
+            registry_cache: Arc::new(Default::default()),
             http_instance_registry: Arc::new(parking_lot::RwLock::new(
                 crate::gateway::http_registration::HttpInstanceRegistry::default(),
             )),
@@ -502,3 +570,7 @@ mod tests {
         assert!(result["contents"][2].get("uri").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "resources_resilience_tests.rs"]
+mod resilience_tests;

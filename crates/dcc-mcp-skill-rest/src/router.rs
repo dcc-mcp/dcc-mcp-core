@@ -5,13 +5,15 @@
 //! SOLID service layer is the only thing tests exercise through axum.
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{
         Html, IntoResponse, Response,
@@ -257,6 +259,26 @@ async fn handle_list_skills(State(cfg): State<SkillRestConfig>, headers: HeaderM
         .into_response()
 }
 
+fn search_response_etag(total: usize, hits: &[impl serde::Serialize]) -> String {
+    let mut hasher = DefaultHasher::new();
+    total.hash(&mut hasher);
+    if let Ok(bytes) = serde_json::to_vec(hits) {
+        bytes.hash(&mut hasher);
+    }
+    format!("\"{:016x}\"", hasher.finish())
+}
+
+fn etag_matches(if_none_match: &str, current_etag: &str) -> bool {
+    let current_bare = current_etag.trim_matches('"');
+    if_none_match.split(',').any(|candidate| {
+        let trimmed = candidate.trim();
+        let without_weak = trimmed.strip_prefix("W/").unwrap_or(trimmed).trim();
+        without_weak == "*"
+            || without_weak == current_etag
+            || without_weak.trim_matches('"') == current_bare
+    })
+}
+
 async fn handle_search(
     State(cfg): State<SkillRestConfig>,
     headers: HeaderMap,
@@ -271,6 +293,12 @@ async fn handle_search(
     let started = std::time::Instant::now();
     let resp = cfg.service.search(&req);
     let total = resp.total;
+    let etag = search_response_etag(total, &resp.hits);
+    let etag_header = HeaderValue::from_str(&etag).ok();
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| etag_matches(value, &etag));
     emit_audit(
         &cfg,
         &rid,
@@ -280,7 +308,14 @@ async fn handle_search(
         AuditOutcome::Success,
         started,
     );
-    (
+    if not_modified {
+        let mut res = StatusCode::NOT_MODIFIED.into_response();
+        if let Some(etag_val) = etag_header {
+            res.headers_mut().insert(header::ETAG, etag_val);
+        }
+        return res;
+    }
+    let mut res = (
         StatusCode::OK,
         Json(json!({
             "total": total,
@@ -288,7 +323,11 @@ async fn handle_search(
             "request_id": rid,
         })),
     )
-        .into_response()
+        .into_response();
+    if let Some(etag_val) = etag_header {
+        res.headers_mut().insert(header::ETAG, etag_val);
+    }
+    res
 }
 
 async fn handle_load_skill(
@@ -1213,3 +1252,7 @@ pub fn op_job_events() {}
 )]
 #[allow(dead_code)]
 pub fn op_job_cancel() {}
+
+#[cfg(test)]
+#[path = "router_etag_tests.rs"]
+mod etag_tests;

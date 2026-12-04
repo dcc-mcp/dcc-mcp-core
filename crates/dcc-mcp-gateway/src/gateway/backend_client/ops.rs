@@ -13,8 +13,8 @@ use crate::gateway::resilience::{
 
 use super::error::{BackendCallError, rest_error_prometheus_kind};
 use super::http::{
-    percent_encode_uri, post_jsonrpc, post_jsonrpc_with_trace_context, rest_get, rest_post,
-    rest_post_with_trace_context, uuid_like_id,
+    ConditionalPostResponse, percent_encode_uri, post_jsonrpc, post_jsonrpc_with_trace_context,
+    rest_get, rest_post, rest_post_conditional, rest_post_with_trace_context, uuid_like_id,
 };
 use super::probe::{ProbeOutcome, probe_mcp_readiness};
 use super::urls::rest_base_from_mcp_url;
@@ -69,6 +69,56 @@ async fn rest_get_idempotent(
         }
     }
     unreachable!()
+}
+
+async fn rest_post_idempotent_conditional(
+    client: &reqwest::Client,
+    resilience: &GatewayResilienceState,
+    url: &str,
+    body: Value,
+    timeout: Duration,
+    backend_key: &str,
+    if_none_match: Option<&str>,
+) -> Result<ConditionalPostResponse, String> {
+    let max = resilience.read_retry_max();
+    for attempt in 0..=max {
+        if let Err(reason) = resilience.circuits().check_open(backend_key) {
+            let msg = format!("{url}: {reason}");
+            record_gateway_backend_error_kind(rest_error_prometheus_kind(&msg));
+            return Err(msg);
+        }
+        match rest_post_conditional(client, url, body.clone(), timeout, if_none_match).await {
+            Ok(outcome) => {
+                resilience.circuits().on_success(backend_key);
+                return Ok(outcome);
+            }
+            Err(e) => {
+                let will_retry = attempt < max && is_retryable_rest_error(&e);
+                if will_retry {
+                    jittered_backoff(attempt).await;
+                    continue;
+                }
+                if is_circuit_worthy_rest_error(&e) {
+                    resilience.circuits().on_transport_failure(backend_key);
+                } else {
+                    resilience.circuits().on_success(backend_key);
+                }
+                record_gateway_backend_error_kind(rest_error_prometheus_kind(&e));
+                return Err(e);
+            }
+        }
+    }
+    unreachable!()
+}
+
+/// Outcome of fetching tools from a backend `/v1/search` endpoint.
+pub enum FetchToolsOutcome {
+    Updated {
+        tools: Vec<McpTool>,
+        unloaded_hints: Vec<UnloadedCapabilityHint>,
+        etag: Option<String>,
+    },
+    NotModified,
 }
 
 async fn rest_post_idempotent(
@@ -284,19 +334,43 @@ pub async fn try_fetch_tools(
     mcp_url: &str,
     timeout: Duration,
 ) -> Result<(Vec<McpTool>, Vec<UnloadedCapabilityHint>), String> {
+    match try_fetch_tools_with_etag(client, resilience, mcp_url, timeout, None).await? {
+        FetchToolsOutcome::Updated {
+            tools,
+            unloaded_hints,
+            ..
+        } => Ok((tools, unloaded_hints)),
+        FetchToolsOutcome::NotModified => Ok((Vec::new(), Vec::new())),
+    }
+}
+
+/// Conditional variant of [`try_fetch_tools`] that sends `If-None-Match` when
+/// `if_none_match` is `Some` and short-circuits on `304 Not Modified`.
+pub async fn try_fetch_tools_with_etag(
+    client: &reqwest::Client,
+    resilience: &GatewayResilienceState,
+    mcp_url: &str,
+    timeout: Duration,
+    if_none_match: Option<&str>,
+) -> Result<FetchToolsOutcome, String> {
     let base = rest_base_from_mcp_url(mcp_url);
     let key = base.as_str();
     let url = format!("{base}/v1/search");
     // `/v1/search` is a POST endpoint; pass the filter params in the JSON body.
-    let val = rest_post_idempotent(
+    let (val, etag) = match rest_post_idempotent_conditional(
         client,
         resilience,
         &url,
         json!({"loaded_only": false, "limit": 5000}),
         timeout,
         key,
+        if_none_match,
     )
-    .await?;
+    .await?
+    {
+        ConditionalPostResponse::NotModified => return Ok(FetchToolsOutcome::NotModified),
+        ConditionalPostResponse::Ok { body, etag } => (body, etag),
+    };
 
     let mut loaded_tools: Vec<McpTool> = Vec::new();
     let mut unloaded_hints: Vec<UnloadedCapabilityHint> = Vec::new();
@@ -431,7 +505,11 @@ pub async fn try_fetch_tools(
         }
     }
 
-    Ok((loaded_tools, unloaded_hints))
+    Ok(FetchToolsOutcome::Updated {
+        tools: loaded_tools,
+        unloaded_hints,
+        etag,
+    })
 }
 
 /// Fetch the full tool definition (including `input_schema` with properties)

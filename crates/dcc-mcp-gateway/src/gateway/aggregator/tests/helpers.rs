@@ -75,6 +75,7 @@ pub(crate) async fn make_gateway_state(
         ingress: std::sync::Arc::new(crate::gateway::http_limits::GatewayIngressState::from_env()),
         resilience: std::sync::Arc::new(Default::default()),
         registry,
+        registry_cache: std::sync::Arc::new(Default::default()),
         http_instance_registry: std::sync::Arc::new(parking_lot::RwLock::new(
             crate::gateway::http_registration::HttpInstanceRegistry::default(),
         )),
@@ -417,6 +418,7 @@ pub(crate) async fn gateway_state_with_instances(
         ingress: std::sync::Arc::new(crate::gateway::http_limits::GatewayIngressState::from_env()),
         resilience: std::sync::Arc::new(Default::default()),
         registry,
+        registry_cache: std::sync::Arc::new(Default::default()),
         http_instance_registry: std::sync::Arc::new(parking_lot::RwLock::new(
             crate::gateway::http_registration::HttpInstanceRegistry::default(),
         )),

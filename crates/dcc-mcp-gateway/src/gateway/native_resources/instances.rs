@@ -196,13 +196,13 @@ pub async fn build_payload(gs: &GatewayState, query: &Query) -> Result<Value, St
                     .await
                     .map_err(|e| e.to_string())?
             } else {
-                // Prune owner/host-dead file rows before projecting the same
-                // live+routable view used by REST routing and dispatch.
-                let (_, evicted) = gs
+                // Prune owner/host-dead file rows once and project the live+routable
+                // view directly from the merged alive entries without re-reading FileRegistry.
+                let (alive, evicted) = gs
                     .read_alive_instances_async()
                     .await
                     .map_err(|e| e.to_string())?;
-                (gs.live_instances_async().await, evicted)
+                (gs.discovery().project_live_from_alive(&alive), evicted)
             };
 
             // ── Compute index health before filtering ──────────────────
@@ -277,9 +277,11 @@ pub async fn build_payload(gs: &GatewayState, query: &Query) -> Result<Value, St
                 .collect();
 
             // ── Project to JSON ────────────────────────────────────────
-            let capability_snapshot = gs.capability_index.snapshot();
+            let capability_snapshot = gs.capability_index.snapshot_arc();
             let instances: Vec<Value> = if *verbose {
-                page.iter().map(|e| gs.instance_json(e)).collect()
+                page.iter()
+                    .map(|e| gs.instance_json_with_snapshot(e, &capability_snapshot))
+                    .collect()
             } else {
                 page.iter()
                     .map(|e| {
@@ -455,6 +457,7 @@ mod tests {
             ingress: Arc::new(crate::gateway::http_limits::GatewayIngressState::from_env()),
             resilience: Arc::new(Default::default()),
             registry: reg,
+            registry_cache: Arc::new(Default::default()),
             http_instance_registry: Arc::new(parking_lot::RwLock::new(
                 crate::gateway::http_registration::HttpInstanceRegistry::default(),
             )),

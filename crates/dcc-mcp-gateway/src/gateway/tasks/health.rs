@@ -85,6 +85,8 @@ fn port_zero_boot_reason(entry: &ServiceEntry) -> String {
         .unwrap_or_else(|| "sidecar listener has not published an MCP port yet".to_string())
 }
 
+const MAX_CONCURRENT_HEALTH_PROBES: usize = 16;
+
 /// Spawn the periodic backend health-check task (issues #556 / #854).
 pub(crate) fn spawn_health_check_task(
     registry: Arc<FileRegistry>,
@@ -111,176 +113,205 @@ pub(crate) fn spawn_health_check_task(
             std::collections::HashSet::new();
         loop {
             interval.tick().await;
-            let entries = {
-                registry
-                    .list_all_async()
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|e| {
-                        e.dcc_type != GATEWAY_SENTINEL_DCC_TYPE
-                            && !crate::gateway::is_own_instance(e, &cfg.own_host, cfg.own_port)
-                    })
-                    .collect::<Vec<_>>()
-            };
+            run_health_check_tick(
+                &registry,
+                &http_client,
+                &event_log,
+                &instance_diagnostics,
+                &cfg,
+                effective_failures,
+                &mut failure_counts,
+                &mut port_zero_seen,
+            )
+            .await;
+        }
+    })
+}
 
-            // Probe the URLs dispatch and capability indexing resolve
-            // (#4209). The raw `host:port` fields are only a fallback: rows
-            // registered over HTTP, relay, or mDNS advertise their endpoint
-            // through metadata, and probing a different URL than dispatch left
-            // healthy instances pinned at not-ready with no explanation.
-            let probe_results: std::collections::HashMap<String, _> = {
-                let client = &http_client;
-                futures::future::join_all(entries.iter().filter(|e| e.port != 0).map(|e| {
-                    let key = format!("{}:{}", e.dcc_type, e.instance_id);
-                    let urls = probe_urls_for_entry(e);
-                    async move {
-                        (
-                            key,
-                            probe_candidates(client, &urls, Duration::from_secs(5)).await,
-                        )
-                    }
-                }))
-                .await
-                .into_iter()
-                .collect()
-            };
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_health_check_tick(
+    registry: &Arc<FileRegistry>,
+    http_client: &reqwest::Client,
+    event_log: &crate::gateway::event_log::EventLog,
+    instance_diagnostics: &InstanceDiagnosticsStore,
+    cfg: &HealthCheckConfig,
+    effective_failures: u32,
+    failure_counts: &mut std::collections::HashMap<String, u32>,
+    port_zero_seen: &mut std::collections::HashSet<String>,
+) {
+    use futures::stream::{self, StreamExt};
 
-            for entry in &entries {
-                let key = format!("{}:{}", entry.dcc_type, entry.instance_id);
-                let id8 = entry.instance_id.to_string()[..8].to_string();
-                if entry.port == 0 {
-                    let first_seen = port_zero_seen.insert(key.clone());
-                    failure_counts.remove(&key);
-                    if !matches!(entry.status, ServiceStatus::Booting) {
-                        let _ = registry
-                            .update_status_async(entry.key(), ServiceStatus::Booting)
-                            .await;
-                    }
-                    if first_seen || !matches!(entry.status, ServiceStatus::Booting) {
-                        let reason = port_zero_boot_reason(entry);
-                        tracing::warn!(
-                            dcc_type = %entry.dcc_type,
-                            instance_id = %entry.instance_id,
-                            reason = %reason,
-                            "Health check skipped port=0 backend; keeping row Booting"
-                        );
-                        crate::gateway::event_log::record_event(
-                            &event_log,
-                            #[cfg(feature = "prometheus")]
-                            &cfg.metrics,
-                            crate::gateway::event_log::EventKind::ProbeBooting,
-                            &entry.dcc_type,
-                            &id8,
-                            Some(reason),
-                        );
-                    }
-                    continue;
-                }
-                port_zero_seen.remove(&key);
-                let Some(result) = probe_results.get(&key) else {
-                    continue;
-                };
-                let outcome = result.outcome;
-                if let Some(report) = &result.report {
-                    instance_diagnostics.record_readiness(entry.instance_id, report.clone());
-                } else if let Some(failure) = &result.failure {
-                    // #4209: a red readiness report already explains itself, but
-                    // an unreachable probe previously left `readiness: null` and
-                    // no reason at all.
-                    instance_diagnostics.record_probe_failure(entry.instance_id, failure.clone());
-                } else {
-                    // A pre-#660 backend answered the legacy `/health` probe
-                    // with 200 but exposes no `/v1/readyz` report. Nothing to
-                    // cache — and anything an earlier round recorded is now
-                    // stale: leaving it behind made `GET /v1/readyz` call a
-                    // healthy, dispatched-to instance "unreachable".
-                    instance_diagnostics.clear_probe_state(entry.instance_id);
-                }
+    let entries = {
+        registry
+            .list_all_async()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| {
+                e.dcc_type != GATEWAY_SENTINEL_DCC_TYPE
+                    && !crate::gateway::is_own_instance(e, &cfg.own_host, cfg.own_port)
+            })
+            .collect::<Vec<_>>()
+    };
 
-                if outcome.is_ready() {
-                    let recovered_from_failure = failure_counts.remove(&key).is_some();
-                    let was_not_available = !matches!(entry.status, ServiceStatus::Available);
-                    if recovered_from_failure || was_not_available {
-                        let _ = registry
-                            .update_status_if_unchanged_async(
-                                entry.clone(),
-                                ServiceStatus::Available,
-                            )
-                            .await;
-                        tracing::info!(
-                            dcc_type = %entry.dcc_type,
-                            instance_id = %entry.instance_id,
-                            previous_status = %entry.status,
-                            "Readiness probe green — marking Available"
-                        );
-                    }
-                    #[cfg(feature = "prometheus")]
-                    cfg.metrics.inc_probe("ready");
-                    continue;
-                }
+    // Probe the URLs dispatch and capability indexing resolve (#4209) with
+    // bounded concurrency so large fleets do not open unbounded sockets.
+    let probes: Vec<(String, Vec<String>)> = entries
+        .iter()
+        .filter(|e| e.port != 0)
+        .map(|e| {
+            (
+                format!("{}:{}", e.dcc_type, e.instance_id),
+                probe_urls_for_entry(e),
+            )
+        })
+        .collect();
+    let probe_results: std::collections::HashMap<String, _> = stream::iter(probes)
+        .map(|(key, urls)| async move {
+            let res = probe_candidates(http_client, &urls, Duration::from_secs(5)).await;
+            (key, res)
+        })
+        .buffer_unordered(MAX_CONCURRENT_HEALTH_PROBES)
+        .collect()
+        .await;
 
-                if outcome.is_alive() {
-                    if !matches!(entry.status, ServiceStatus::Booting) {
-                        let _ = registry
-                            .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Booting)
-                            .await;
-                        tracing::info!(
-                            dcc_type = %entry.dcc_type,
-                            instance_id = %entry.instance_id,
-                            previous_status = %entry.status,
-                            "Backend booting (GET /v1/readyz red) — marking Booting without deregister"
-                        );
-                        crate::gateway::event_log::record_event(
-                            &event_log,
-                            #[cfg(feature = "prometheus")]
-                            &cfg.metrics,
-                            crate::gateway::event_log::EventKind::ProbeBooting,
-                            &entry.dcc_type,
-                            &id8,
-                            None,
-                        );
-                    }
-                    failure_counts.remove(&key);
-                    continue;
-                }
-
-                let count = {
-                    let c = failure_counts.entry(key.clone()).or_insert(0);
-                    *c = c.saturating_add(1);
-                    *c
-                };
+    for entry in &entries {
+        let key = format!("{}:{}", entry.dcc_type, entry.instance_id);
+        let id8 = entry.instance_id.to_string()[..8].to_string();
+        if entry.port == 0 {
+            let first_seen = port_zero_seen.insert(key.clone());
+            failure_counts.remove(&key);
+            if !matches!(entry.status, ServiceStatus::Booting) {
+                let _ = registry
+                    .update_status_async(entry.key(), ServiceStatus::Booting)
+                    .await;
+            }
+            if first_seen || !matches!(entry.status, ServiceStatus::Booting) {
+                let reason = port_zero_boot_reason(entry);
                 tracing::warn!(
                     dcc_type = %entry.dcc_type,
                     instance_id = %entry.instance_id,
-                    consecutive_failures = count,
-                    "Health check failed"
+                    reason = %reason,
+                    "Health check skipped port=0 backend; keeping row Booting"
                 );
-
-                if count >= effective_failures {
-                    let _ = registry
-                        .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Unreachable)
-                        .await;
-                    crate::gateway::event_log::record_event(
-                        &event_log,
-                        #[cfg(feature = "prometheus")]
-                        &cfg.metrics,
-                        crate::gateway::event_log::EventKind::ProbeUnreachable,
-                        &entry.dcc_type,
-                        &id8,
-                        Some(format!("{} consecutive failures", count)),
-                    );
-                }
-
-                // A transport/readiness timeout is not proof that the DCC
-                // process died: a monolithic host-main call can temporarily
-                // starve HTTP while the independent registry heartbeat and
-                // owner sentinel remain valid. Keep the row Unreachable so
-                // agents can rediscover/retry it. Owner-lock/PID pruning and
-                // remote-registration TTL are the authoritative death tests.
+                crate::gateway::event_log::record_event(
+                    event_log,
+                    #[cfg(feature = "prometheus")]
+                    &cfg.metrics,
+                    crate::gateway::event_log::EventKind::ProbeBooting,
+                    &entry.dcc_type,
+                    &id8,
+                    Some(reason),
+                );
             }
+            continue;
         }
-    })
+        port_zero_seen.remove(&key);
+        let Some(result) = probe_results.get(&key) else {
+            continue;
+        };
+        let outcome = result.outcome;
+        if let Some(report) = &result.report {
+            instance_diagnostics.record_readiness(entry.instance_id, report.clone());
+        } else if let Some(failure) = &result.failure {
+            // #4209: a red readiness report already explains itself, but
+            // an unreachable probe previously left `readiness: null` and
+            // no reason at all.
+            instance_diagnostics.record_probe_failure(entry.instance_id, failure.clone());
+        } else {
+            // A pre-#660 backend answered the legacy `/health` probe
+            // with 200 but exposes no `/v1/readyz` report. Nothing to
+            // cache — and anything an earlier round recorded is now
+            // stale: leaving it behind made `GET /v1/readyz` call a
+            // healthy, dispatched-to instance "unreachable".
+            instance_diagnostics.clear_probe_state(entry.instance_id);
+        }
+
+        if outcome.is_ready() {
+            let recovered_from_failure = failure_counts.remove(&key).is_some();
+            let was_not_available = !matches!(entry.status, ServiceStatus::Available);
+            if recovered_from_failure || was_not_available {
+                let _ = registry
+                    .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Available)
+                    .await;
+                tracing::info!(
+                    dcc_type = %entry.dcc_type,
+                    instance_id = %entry.instance_id,
+                    previous_status = %entry.status,
+                    "Readiness probe green — marking Available"
+                );
+            }
+            #[cfg(feature = "prometheus")]
+            cfg.metrics.inc_probe("ready");
+            continue;
+        }
+
+        if outcome.is_alive() {
+            if !matches!(entry.status, ServiceStatus::Booting) {
+                let _ = registry
+                    .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Booting)
+                    .await;
+                tracing::info!(
+                    dcc_type = %entry.dcc_type,
+                    instance_id = %entry.instance_id,
+                    previous_status = %entry.status,
+                    "Backend booting (GET /v1/readyz red) — marking Booting without deregister"
+                );
+                crate::gateway::event_log::record_event(
+                    event_log,
+                    #[cfg(feature = "prometheus")]
+                    &cfg.metrics,
+                    crate::gateway::event_log::EventKind::ProbeBooting,
+                    &entry.dcc_type,
+                    &id8,
+                    None,
+                );
+            }
+            failure_counts.remove(&key);
+            continue;
+        }
+
+        let count = {
+            let c = failure_counts.entry(key.clone()).or_insert(0);
+            *c = c.saturating_add(1);
+            *c
+        };
+        tracing::warn!(
+            dcc_type = %entry.dcc_type,
+            instance_id = %entry.instance_id,
+            consecutive_failures = count,
+            "Health check failed"
+        );
+
+        if count >= effective_failures {
+            let _ = registry
+                .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Unreachable)
+                .await;
+            crate::gateway::event_log::record_event(
+                event_log,
+                #[cfg(feature = "prometheus")]
+                &cfg.metrics,
+                crate::gateway::event_log::EventKind::ProbeUnreachable,
+                &entry.dcc_type,
+                &id8,
+                Some(format!("{} consecutive failures", count)),
+            );
+        }
+
+        // A transport/readiness timeout is not proof that the DCC
+        // process died: a monolithic host-main call can temporarily
+        // starve HTTP while the independent registry heartbeat and
+        // owner sentinel remain valid. Keep the row Unreachable so
+        // agents can rediscover/retry it. Owner-lock/PID pruning and
+        // remote-registration TTL are the authoritative death tests.
+    }
+
+    let active_keys: std::collections::HashSet<String> = entries
+        .iter()
+        .map(|e| format!("{}:{}", e.dcc_type, e.instance_id))
+        .collect();
+    failure_counts.retain(|key, _| active_keys.contains(key));
+    port_zero_seen.retain(|key| active_keys.contains(key));
 }
 
 #[cfg(test)]
@@ -788,3 +819,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "health_scaling_tests.rs"]
+mod scaling_tests;

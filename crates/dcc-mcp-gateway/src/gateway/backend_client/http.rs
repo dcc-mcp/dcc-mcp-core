@@ -59,6 +59,60 @@ pub(super) async fn rest_get(
         .map_err(|e| format!("{url}: invalid JSON response: {e}"))
 }
 
+/// Outcome of a conditional `POST` that sends `If-None-Match` when cached.
+pub(super) enum ConditionalPostResponse {
+    Ok { body: Value, etag: Option<String> },
+    NotModified,
+}
+
+/// Issue a `POST` with optional `If-None-Match` ETag header, returning
+/// [`ConditionalPostResponse::NotModified`] on HTTP `304 Not Modified`.
+pub(super) async fn rest_post_conditional(
+    client: &reqwest::Client,
+    url: &str,
+    body: Value,
+    timeout: Duration,
+    if_none_match: Option<&str>,
+) -> Result<ConditionalPostResponse, String> {
+    let mut request = client
+        .post(url)
+        .timeout(timeout)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(body.to_string());
+    if let Some(etag) = if_none_match {
+        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| format!("{url}: transport error: {e}"))?;
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(ConditionalPostResponse::NotModified);
+    }
+    let etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("{url}: invalid JSON response: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("{url}: HTTP {status}: {body}"));
+    }
+    let response: Value =
+        serde_json::from_str(&body).map_err(|e| format!("{url}: invalid JSON response: {e}"))?;
+    Ok(ConditionalPostResponse::Ok {
+        body: response,
+        etag,
+    })
+}
+
 /// Issue a `POST` to a backend REST endpoint with a JSON body and
 /// return the parsed JSON response body.
 pub(super) async fn rest_post(

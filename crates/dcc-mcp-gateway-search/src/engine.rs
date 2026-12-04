@@ -1,11 +1,12 @@
 //! Pure search pipeline: filter → score → sort → paginate.
 
 use std::borrow::Borrow;
+use std::cmp::Ordering;
 
 use crate::fallback::{CuaRuntimeProbe, SearchFallback, build_fallback};
 use crate::policy::{FallbackPolicy, FallbackTrigger, evaluate_fallback, is_fallback_target};
 use crate::query::{DEFAULT_LIMIT, MAX_LIMIT, SearchHit, SearchMode, SearchPage, SearchQuery};
-use crate::ranking::{FuzzyScorer, Scorer, SubstringScorer};
+use crate::ranking::{FuzzyScorer, PreparedClause, Scorer, SubstringScorer};
 use crate::record::SearchRecord;
 use crate::{LAYER_DOMAIN, LAYER_EXAMPLE, LAYER_INFRASTRUCTURE, LAYER_THIN_HARNESS};
 use crate::{RankPolicy, apply_rank_policy};
@@ -23,8 +24,7 @@ pub fn search<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> Ve
 /// route (PIP-3702).
 #[must_use]
 pub fn search_page<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> SearchPage<R> {
-    let hits = rank_all(records, query);
-    paginate(hits, query, None)
+    search_page_internal(records, query, None)
 }
 
 /// Paginated search that attaches explicit `dcc-cua` fallback advice when the
@@ -38,12 +38,72 @@ pub fn search_page_with_fallback<R: SearchRecord + Clone>(
     query: &SearchQuery,
     probe: &dyn CuaRuntimeProbe,
 ) -> SearchPage<R> {
-    let (hits, candidates) = rank_all_counted(records, query);
-    // `candidates` is the post-filter count, so neither an empty index nor a
-    // query-side filter that excluded every row is mistaken for "no skill can
-    // do this".
-    let fallback = resolve_fallback_among(&hits, &fallback_query_text(query), candidates, probe);
-    paginate(hits, query, fallback)
+    search_page_internal(records, query, Some(probe))
+}
+
+fn search_page_internal<R: SearchRecord + Clone>(
+    records: &[R],
+    query: &SearchQuery,
+    probe: Option<&dyn CuaRuntimeProbe>,
+) -> SearchPage<R> {
+    let (mut scored, candidates) = score_candidates_counted(records, query);
+    let total = scored.len() as u32;
+    let effective_limit = effective_limit(query.limit);
+    let offset = query.offset.unwrap_or(0).min(total);
+    let end = offset.saturating_add(effective_limit).min(total);
+    let end_idx = end as usize;
+    let offset_idx = offset as usize;
+
+    let cmp = |a: &ScoredRef, b: &ScoredRef| -> Ordering {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| b.rank_scope.cmp(&a.rank_scope))
+            .then_with(|| records[a.idx].tool_slug().cmp(records[b.idx].tool_slug()))
+            .then_with(|| a.idx.cmp(&b.idx))
+    };
+
+    if end_idx > 0 {
+        if end_idx < scored.len() {
+            scored.select_nth_unstable_by(end_idx - 1, cmp);
+            scored[..end_idx].sort_unstable_by(cmp);
+        } else {
+            scored.sort_unstable_by(cmp);
+        }
+    }
+
+    let fallback = probe.and_then(|p| {
+        let top = scored.first().map(|s| (&records[s.idx], s.score));
+        let trigger = classify_top(
+            top,
+            &fallback_query_text(query),
+            candidates,
+            policy_default(),
+        )?;
+        Some(build_fallback(trigger, p.probe()))
+    });
+
+    let page = if offset_idx < end_idx {
+        scored[offset_idx..end_idx]
+            .iter_mut()
+            .enumerate()
+            .map(|(rel_i, s)| SearchHit {
+                record: records[s.idx].clone(),
+                rank: (offset_idx + rel_i) as u32 + 1,
+                score: s.score,
+                match_reasons: std::mem::take(&mut s.match_reasons),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    SearchPage {
+        hits: page,
+        total,
+        offset,
+        limit: effective_limit,
+        fallback,
+    }
 }
 
 /// Decide whether `hits` should be routed to the `dcc-cua` fallback.
@@ -130,8 +190,8 @@ fn policy_default() -> FallbackPolicy {
 /// discovery problem, not evidence that no skill can do the job. Sending that
 /// to the CUA route would mask a rescan or a bad `dcc=` filter behind a
 /// plausible-sounding suggestion.
-fn classify<R: SearchRecord, H: Borrow<SearchHit<R>>>(
-    hits: &[H],
+fn classify_top<R: SearchRecord>(
+    top: Option<(&R, u32)>,
     query: &str,
     candidates_considered: usize,
     policy: FallbackPolicy,
@@ -140,26 +200,39 @@ fn classify<R: SearchRecord, H: Borrow<SearchHit<R>>>(
         return None;
     }
     let len = query.trim().chars().count();
-    match hits.first().map(Borrow::borrow) {
-        Some(top) => {
+    match top {
+        Some((record, score)) => {
             // A request the fallback target already answered is not an
             // unanswered request. Routing it would tell the caller to use the
             // thing it just found.
-            if is_fallback_target(top.record.skill_name())
-                || is_fallback_target(Some(top.record.tool_slug()))
-                || is_fallback_target(Some(top.record.backend_tool()))
+            if is_fallback_target(record.skill_name())
+                || is_fallback_target(Some(record.tool_slug()))
+                || is_fallback_target(Some(record.backend_tool()))
             {
                 return None;
             }
             // `executable_interface_count() == Some(0)` is the only proof of a
             // missing interface; `None` (unmodelled) counts as having one.
-            let has_interface = top.record.executable_interface_count() != Some(0);
-            evaluate_fallback(len, Some(top.score), has_interface, policy)
+            let has_interface = record.executable_interface_count() != Some(0);
+            evaluate_fallback(len, Some(score), has_interface, policy)
         }
         // No hits at all is the strongest signal, but it is still the policy's
         // call: a discovery request must stay silent.
         None => evaluate_fallback(len, None, true, policy),
     }
+}
+
+fn classify<R: SearchRecord, H: Borrow<SearchHit<R>>>(
+    hits: &[H],
+    query: &str,
+    candidates_considered: usize,
+    policy: FallbackPolicy,
+) -> Option<FallbackTrigger> {
+    let top = hits
+        .first()
+        .map(Borrow::borrow)
+        .map(|h| (&h.record, h.score));
+    classify_top(top, query, candidates_considered, policy)
 }
 
 /// Query text the fallback judgement should measure.
@@ -181,30 +254,6 @@ fn fallback_query_text(query: &SearchQuery) -> String {
         .join(" ")
 }
 
-fn paginate<R: SearchRecord + Clone>(
-    hits: Vec<SearchHit<R>>,
-    query: &SearchQuery,
-    fallback: Option<SearchFallback>,
-) -> SearchPage<R> {
-    let total = hits.len() as u32;
-    let effective_limit = effective_limit(query.limit);
-    let offset = query.offset.unwrap_or(0).min(total);
-    let end = offset.saturating_add(effective_limit).min(total);
-    let page = if offset < total {
-        hits[offset as usize..end as usize].to_vec()
-    } else {
-        Vec::new()
-    };
-
-    SearchPage {
-        hits: page,
-        total,
-        offset,
-        limit: effective_limit,
-        fallback,
-    }
-}
-
 /// Rank every matching record, also reporting how many rows survived filtering.
 ///
 /// Scoring and ordering are identical to [`rank_all`]. The extra value is the
@@ -220,93 +269,47 @@ pub fn rank_all_counted<R: SearchRecord + Clone>(
     records: &[R],
     query: &SearchQuery,
 ) -> (Vec<SearchHit<R>>, usize) {
-    (rank_all(records, query), count_candidates(records, query))
+    let (mut scored, candidates) = score_candidates_counted(records, query);
+    scored.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| b.rank_scope.cmp(&a.rank_scope))
+            .then_with(|| records[a.idx].tool_slug().cmp(records[b.idx].tool_slug()))
+    });
+    let hits = scored
+        .into_iter()
+        .enumerate()
+        .map(|(rank_idx, s)| SearchHit {
+            record: records[s.idx].clone(),
+            rank: rank_idx as u32 + 1,
+            score: s.score,
+            match_reasons: s.match_reasons,
+        })
+        .collect();
+    (hits, candidates)
 }
 
-/// Number of rows eligible to be scored, after the query's scope filters.
-///
-/// Covers the filters that make a row *ineligible*: `dcc_type` / `dcc_types` /
-/// `instance_id` / `loaded_only` / `tags` / `tags_any` / `exclude_tags`.
-///
-/// `min_score` is deliberately excluded: it is applied after scoring and only
-/// decides whether a hit is good enough to return, so it does not shrink the
-/// eligible set. A bar nothing clears means "nothing here was good enough",
-/// which is still worth routing on.
-///
-/// Mirrors the candidate filter in [`rank_all`]. Kept as a second pass so the
-/// ranking path keeps its current shape; the extra linear scan is paid only by
-/// callers that ask for the count.
-fn count_candidates<R: SearchRecord>(records: &[R], query: &SearchQuery) -> usize {
-    let dcc_filter = query
-        .dcc_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase);
-    let dcc_types: Vec<String> = query
-        .dcc_types
-        .iter()
-        .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect();
-    let tags_filter: Vec<String> = query
-        .tags
-        .iter()
-        .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect();
-    let tags_any: Vec<String> = query
-        .tags_any
-        .iter()
-        .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect();
-    let exclude_tags: Vec<String> = query
-        .exclude_tags
-        .iter()
-        .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect();
-
-    records
-        .iter()
-        .filter(|r| {
-            dcc_filter.is_none() && dcc_types.is_empty()
-                || dcc_filter
-                    .as_deref()
-                    .is_some_and(|f| r.dcc_type().eq_ignore_ascii_case(f))
-                || dcc_types
-                    .iter()
-                    .any(|d| r.dcc_type().eq_ignore_ascii_case(d))
-        })
-        .filter(|r| query.instance_id.is_none_or(|iid| r.instance_id() == iid))
-        .filter(|r| query.loaded_only != Some(true) || r.loaded())
-        .filter(|r| {
-            tags_filter
-                .iter()
-                .all(|t| r.tags().iter().any(|rt| rt.to_ascii_lowercase() == *t))
-        })
-        .filter(|r| {
-            tags_any.is_empty()
-                || tags_any
-                    .iter()
-                    .any(|t| r.tags().iter().any(|rt| rt.to_ascii_lowercase() == *t))
-        })
-        .filter(|r| {
-            !exclude_tags
-                .iter()
-                .any(|ex| r.tags().iter().any(|rt| rt.to_ascii_lowercase() == *ex))
-        })
-        .count()
+struct ScoredRef {
+    idx: usize,
+    score: u32,
+    rank_scope: u8,
+    match_reasons: Vec<String>,
 }
 
-/// Rank every matching record without applying pagination limits or offsets.
-///
-/// Filtering, scoring, and ordering are identical to [`search_page`]. This is
-/// useful for callers that own their own pagination contract, such as package
-/// catalogs that must not inherit the gateway's [`MAX_LIMIT`] page cap.
-#[must_use]
-pub fn rank_all<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> Vec<SearchHit<R>> {
+fn record_has_tag<R: SearchRecord>(r: &R, target_lower: &str) -> bool {
+    match r.precomputed() {
+        Some(pre) => pre.tags_lower.iter().any(|t| t == target_lower),
+        None => r
+            .tags()
+            .iter()
+            .any(|rt| rt.to_ascii_lowercase() == target_lower),
+    }
+}
+
+fn score_candidates_counted<R: SearchRecord>(
+    records: &[R],
+    query: &SearchQuery,
+) -> (Vec<ScoredRef>, usize) {
     let qnorm = query.query.trim().to_ascii_lowercase();
     let dcc_filter = query
         .dcc_type
@@ -360,9 +363,10 @@ pub fn rank_all<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> 
         )
     });
 
-    let candidates: Vec<&R> = records
+    let candidates: Vec<(usize, &R)> = records
         .iter()
-        .filter(|r| {
+        .enumerate()
+        .filter(|(_, r)| {
             dcc_filter.is_none() && dcc_types.is_empty()
                 || dcc_filter
                     .as_deref()
@@ -371,33 +375,26 @@ pub fn rank_all<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> 
                     .iter()
                     .any(|d| r.dcc_type().eq_ignore_ascii_case(d))
         })
-        .filter(|r| instance_filter.is_none_or(|iid| r.instance_id() == iid))
-        .filter(|r| loaded_filter != Some(true) || r.loaded())
-        .filter(|r| {
-            tags_filter
-                .iter()
-                .all(|t| r.tags().iter().any(|rt| rt.to_ascii_lowercase() == *t))
-        })
-        .filter(|r| {
-            tags_any.is_empty()
-                || tags_any
-                    .iter()
-                    .any(|t| r.tags().iter().any(|rt| rt.to_ascii_lowercase() == *t))
-        })
-        .filter(|r| {
-            !exclude_tags
-                .iter()
-                .any(|ex| r.tags().iter().any(|rt| rt.to_ascii_lowercase() == *ex))
-        })
+        .filter(|(_, r)| instance_filter.is_none_or(|iid| r.instance_id() == iid))
+        .filter(|(_, r)| loaded_filter != Some(true) || r.loaded())
+        .filter(|(_, r)| tags_filter.iter().all(|t| record_has_tag(*r, t)))
+        .filter(|(_, r)| tags_any.is_empty() || tags_any.iter().any(|t| record_has_tag(*r, t)))
+        .filter(|(_, r)| !exclude_tags.iter().any(|ex| record_has_tag(*r, ex)))
         .collect();
 
-    let mut hits: Vec<SearchHit<R>> = match query.mode {
+    let candidate_count = candidates.len();
+
+    let mut scored: Vec<ScoredRef> = match query.mode {
         SearchMode::Fuzzy | SearchMode::Hybrid => {
             let mut scorer = FuzzyScorer::new();
-            rank_multi(
+            let prepared_clauses: Vec<PreparedClause<'_>> = clauses
+                .iter()
+                .map(|c| PreparedClause::new(c.as_str()))
+                .collect();
+            rank_multi_fuzzy(
                 &candidates,
                 &mut scorer,
-                &clauses,
+                &prepared_clauses,
                 has_clauses,
                 scene.as_deref(),
                 explicit_layer,
@@ -405,7 +402,7 @@ pub fn rank_all<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> 
         }
         SearchMode::Exact => {
             let mut scorer = SubstringScorer;
-            rank_multi(
+            rank_multi_exact(
                 &candidates,
                 &mut scorer,
                 &clauses,
@@ -416,78 +413,126 @@ pub fn rank_all<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> 
         }
     };
 
-    for hit in &mut hits {
-        apply_skill_hint_boost(hit, query.skill_hint.as_deref());
+    let skill_hint_lower = query
+        .skill_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .filter(|s| s.len() >= 2);
+
+    if let Some(hint) = skill_hint_lower.as_deref() {
+        for s in &mut scored {
+            apply_skill_hint_boost_ref(
+                &mut s.score,
+                &mut s.match_reasons,
+                records[s.idx].borrow(),
+                hint,
+            );
+        }
     }
 
     if let Some(min) = query.min_score
         && has_clauses
     {
-        hits.retain(|h| h.score >= min);
+        scored.retain(|s| s.score >= min);
     }
 
-    hits.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then_with(|| b.record.rank_scope().cmp(&a.record.rank_scope()))
-            .then_with(|| a.record.tool_slug().cmp(b.record.tool_slug()))
-    });
-
-    for (idx, hit) in hits.iter_mut().enumerate() {
-        hit.rank = idx as u32 + 1;
-    }
-
-    hits
+    (scored, candidate_count)
 }
 
-fn apply_skill_hint_boost<R: SearchRecord>(hit: &mut SearchHit<R>, hint: Option<&str>) {
-    let Some(h) = hint.map(str::trim).filter(|s| !s.is_empty()) else {
-        return;
+/// Rank every matching record without applying pagination limits or offsets.
+///
+/// Filtering, scoring, and ordering are identical to [`search_page`]. This is
+/// useful for callers that own their own pagination contract, such as package
+/// catalogs that must not inherit the gateway's [`MAX_LIMIT`] page cap.
+#[must_use]
+pub fn rank_all<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> Vec<SearchHit<R>> {
+    rank_all_counted(records, query).0
+}
+
+fn apply_skill_hint_boost_ref<R: SearchRecord>(
+    score: &mut u32,
+    match_reasons: &mut Vec<String>,
+    record: &R,
+    hint_lower: &str,
+) {
+    let matches = match record.precomputed() {
+        Some(pre) => pre
+            .skill_name_lower
+            .as_deref()
+            .is_some_and(|s| s.contains(hint_lower)),
+        None => record
+            .skill_name()
+            .is_some_and(|s| s.to_ascii_lowercase().contains(hint_lower)),
     };
-    let h = h.to_ascii_lowercase();
-    if h.len() < 2 {
-        return;
-    }
-    if hit
-        .record
-        .skill_name()
-        .is_some_and(|s| s.to_ascii_lowercase().contains(h.as_str()))
-    {
-        hit.score = hit.score.saturating_add(8);
-        if !hit
-            .match_reasons
-            .iter()
-            .any(|reason| reason == "skill_hint")
-        {
-            hit.match_reasons.push("skill_hint".to_string());
+    if matches {
+        *score = score.saturating_add(8);
+        if !match_reasons.iter().any(|reason| reason == "skill_hint") {
+            match_reasons.push("skill_hint".to_string());
         }
     }
 }
 
-fn rank_multi<R: SearchRecord + Clone, S: Scorer>(
-    candidates: &[&R],
-    scorer: &mut S,
-    clauses: &[String],
+fn finalize_scored_ref<R: SearchRecord>(
+    idx: usize,
+    r: &R,
+    breakdown: crate::query::ScoreBreakdown,
+    clauses: &[impl AsRef<str>],
+    has_clauses: bool,
+    explicit_layer: bool,
+) -> Option<ScoredRef> {
+    let exact_name = clauses.iter().any(|clause| {
+        let c = clause.as_ref();
+        r.backend_tool().eq_ignore_ascii_case(c)
+            || r.skill_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(c))
+    });
+    let score = apply_rank_policy(
+        breakdown.score,
+        r.rank_layer(),
+        r.rank_path_source(),
+        RankPolicy {
+            exact_name,
+            explicit_layer,
+        },
+    )?;
+    let final_score = if exact_name { u32::MAX } else { score };
+    if has_clauses && final_score == 0 {
+        return None;
+    }
+    Some(ScoredRef {
+        idx,
+        score: final_score,
+        rank_scope: r.rank_scope(),
+        match_reasons: breakdown.match_reasons,
+    })
+}
+
+fn rank_multi_fuzzy<R: SearchRecord>(
+    candidates: &[(usize, &R)],
+    scorer: &mut FuzzyScorer,
+    clauses: &[PreparedClause<'_>],
     has_clauses: bool,
     scene: Option<&str>,
     explicit_layer: bool,
-) -> Vec<SearchHit<R>> {
+) -> Vec<ScoredRef> {
     candidates
         .iter()
-        .filter_map(|r| {
+        .filter_map(|&(idx, r)| {
             let breakdown = if has_clauses {
                 clauses
                     .iter()
-                    .map(|c| scorer.explain(*r as &dyn SearchRecord, c, scene))
+                    .map(|c| scorer.explain_prepared(r as &dyn SearchRecord, c, scene))
                     .max_by(|a, b| a.score.cmp(&b.score))
                     .unwrap_or_default()
             } else {
                 Default::default()
             };
             let exact_name = clauses.iter().any(|clause| {
-                r.backend_tool().eq_ignore_ascii_case(clause)
+                r.backend_tool().eq_ignore_ascii_case(clause.q)
                     || r.skill_name()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(clause))
+                        .is_some_and(|name| name.eq_ignore_ascii_case(clause.q))
             });
             let score = apply_rank_policy(
                 breakdown.score,
@@ -497,15 +542,43 @@ fn rank_multi<R: SearchRecord + Clone, S: Scorer>(
                     exact_name,
                     explicit_layer,
                 },
-            );
-            score.map(|score| SearchHit {
-                record: (*r).clone(),
-                rank: 0,
-                score: if exact_name { u32::MAX } else { score },
+            )?;
+            let final_score = if exact_name { u32::MAX } else { score };
+            if has_clauses && final_score == 0 {
+                return None;
+            }
+            Some(ScoredRef {
+                idx,
+                score: final_score,
+                rank_scope: r.rank_scope(),
                 match_reasons: breakdown.match_reasons,
             })
         })
-        .filter(|hit| !has_clauses || hit.score > 0)
+        .collect()
+}
+
+fn rank_multi_exact<R: SearchRecord, S: Scorer>(
+    candidates: &[(usize, &R)],
+    scorer: &mut S,
+    clauses: &[String],
+    has_clauses: bool,
+    scene: Option<&str>,
+    explicit_layer: bool,
+) -> Vec<ScoredRef> {
+    candidates
+        .iter()
+        .filter_map(|&(idx, r)| {
+            let breakdown = if has_clauses {
+                clauses
+                    .iter()
+                    .map(|c| scorer.explain(r as &dyn SearchRecord, c, scene))
+                    .max_by(|a, b| a.score.cmp(&b.score))
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            finalize_scored_ref(idx, r, breakdown, clauses, has_clauses, explicit_layer)
+        })
         .collect()
 }
 
@@ -1140,3 +1213,7 @@ mod tests {
         assert_eq!(hits[0].record.backend_tool(), "create_sphere");
     }
 }
+
+#[cfg(test)]
+#[path = "engine_scaling_tests.rs"]
+mod scaling_tests;

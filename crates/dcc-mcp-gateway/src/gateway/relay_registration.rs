@@ -100,6 +100,7 @@ struct RelayInstanceRecord {
 #[derive(Debug, Default)]
 pub struct RelayInstanceRegistry {
     entries: HashMap<(String, String), RelayInstanceRecord>,
+    by_instance_id: HashMap<Uuid, (String, String)>,
 }
 
 impl RelayInstanceRegistry {
@@ -112,8 +113,10 @@ impl RelayInstanceRegistry {
         now: SystemTime,
     ) {
         let expires_at = now + ttl;
+        let key = (source_key.clone(), tunnel_id.clone());
+        self.by_instance_id.insert(entry.instance_id, key.clone());
         self.entries.insert(
-            (source_key.clone(), tunnel_id.clone()),
+            key,
             RelayInstanceRecord {
                 source_key,
                 entry,
@@ -131,12 +134,20 @@ impl RelayInstanceRegistry {
         self.entries.retain(|(_, tunnel_id), rec| {
             source_key != rec.source_key || live_tunnels.contains(tunnel_id)
         });
+        if self.entries.len() != before {
+            self.by_instance_id
+                .retain(|_, key| self.entries.contains_key(key));
+        }
         before.saturating_sub(self.entries.len())
     }
 
     pub(crate) fn prune_expired(&mut self, now: SystemTime) -> usize {
         let before = self.entries.len();
         self.entries.retain(|_, rec| rec.expires_at > now);
+        if self.entries.len() != before {
+            self.by_instance_id
+                .retain(|_, key| self.entries.contains_key(key));
+        }
         before.saturating_sub(self.entries.len())
     }
 
@@ -150,6 +161,36 @@ impl RelayInstanceRegistry {
 
     pub(crate) fn all_entries(&self, now: SystemTime) -> Vec<ServiceEntry> {
         self.live_entries(now)
+    }
+
+    pub(crate) fn get_live(&self, instance_id: Uuid, now: SystemTime) -> Option<ServiceEntry> {
+        let key = self.by_instance_id.get(&instance_id)?;
+        self.entries
+            .get(key)
+            .filter(|rec| rec.expires_at > now)
+            .map(|rec| rec.entry.clone())
+    }
+
+    pub(crate) fn get_any(&self, instance_id: Uuid, now: SystemTime) -> Option<ServiceEntry> {
+        self.get_live(instance_id, now)
+    }
+
+    pub(crate) fn has_live_sidecar_for_owner(
+        &self,
+        dcc_type: &str,
+        pid: u32,
+        now: SystemTime,
+    ) -> bool {
+        self.entries.values().any(|rec| {
+            rec.expires_at > now
+                && rec.entry.dcc_type.eq_ignore_ascii_case(dcc_type)
+                && rec.entry.host_pid.or(rec.entry.pid) == Some(pid)
+                && rec
+                    .entry
+                    .metadata
+                    .get("dcc_mcp_role")
+                    .is_some_and(|role| role == "per-dcc-sidecar")
+        })
     }
 }
 

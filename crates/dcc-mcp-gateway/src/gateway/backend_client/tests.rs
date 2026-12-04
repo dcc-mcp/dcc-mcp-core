@@ -990,6 +990,7 @@ async fn forward_tools_call_propagates_trace_context_headers() {
         parent_request_id: Some("req-parent".into()),
         trace_flags: Some("01".into()),
         trace_state: Some("vendor=value".into()),
+        trace_id_generated: false,
     };
 
     forward_tools_call(
@@ -1152,6 +1153,7 @@ async fn call_backend_with_observability_propagates_trace_and_captures_traffic()
         parent_request_id: Some("req-parent".into()),
         trace_flags: Some("01".into()),
         trace_state: Some("vendor=value".into()),
+        trace_id_generated: false,
     };
     let dir = tempfile::tempdir().unwrap();
     let capture =

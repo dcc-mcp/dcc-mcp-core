@@ -23,12 +23,13 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use parking_lot::RwLock;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
 use super::record::CapabilityRecord;
@@ -38,6 +39,20 @@ pub use dcc_mcp_gateway_core::capability::index::{
     IndexSnapshot, InstanceFingerprint, InstanceTombstone,
 };
 
+/// Immutable published snapshot + precomputed generation published atomically on write.
+#[derive(Debug, Clone)]
+pub struct PublishedIndex {
+    pub snapshot: Arc<IndexSnapshot>,
+    pub generation: String,
+    pub revision: u64,
+}
+
+/// Coordinates single-flight coalescing for `refresh_all_live_backends*`.
+pub(crate) struct InFlightFullRefresh {
+    pub(crate) done_rx: watch::Receiver<bool>,
+    pub(crate) trailing_rerun: AtomicBool,
+}
+
 /// The canonical gateway-scoped capability index.
 ///
 /// One `CapabilityIndex` is owned by `GatewayState` and shared with
@@ -46,33 +61,23 @@ pub use dcc_mcp_gateway_core::capability::index::{
 pub struct CapabilityIndex {
     /// Per-instance records, keyed by the UUID that
     /// [`dcc_mcp_transport`] assigns to each `ServiceEntry`.
-    ///
-    /// A `BTreeMap` keeps the ordering stable without paying for a
-    /// `HashMap::iter` resort on every snapshot build — the index is
-    /// small enough that the log-n insert cost is noise.
     inner: RwLock<CapabilityIndexState>,
+    /// Lock-free published snapshot + precomputed generation string,
+    /// swapped atomically whenever `inner` mutates.
+    published: ArcSwap<PublishedIndex>,
     /// Process-unique identity plus a monotonic content revision.
-    ///
-    /// This keeps cache validation O(1): callers do not need to clone and hash
-    /// the full index merely to learn whether its content changed.
     generation_seed: Uuid,
     revision: AtomicU64,
     /// Serialises backend refreshes and remembers the last completed live set.
-    ///
-    /// On-demand discovery calls use this checkpoint to share one fresh index
-    /// snapshot instead of each re-fetching every backend catalog.
     pub(crate) refresh_checkpoint: Mutex<Option<(Instant, Vec<Uuid>)>>,
+    /// Single-flight coordinator for concurrent full-fleet refreshes.
+    pub(crate) in_flight_full_refresh: parking_lot::Mutex<Option<Arc<InFlightFullRefresh>>>,
     /// Serialises refreshes of the same backend without coupling unrelated DCCs.
-    ///
-    /// ponytail: gates live for the gateway lifetime; prune only if
-    /// high-churn instance registration makes this map measurably large.
     refresh_gates: DashMap<Uuid, Arc<Mutex<()>>>,
     /// Last completed discovery refresh per backend.
-    ///
-    /// Search uses this independently from the full-live-set checkpoint so a
-    /// targeted query can reuse its own backend snapshot without waiting for
-    /// unrelated DCCs.
     search_refresh_completed: RwLock<HashMap<Uuid, Instant>>,
+    /// Cached backend `/v1/search` ETag per instance for `If-None-Match` / 304.
+    instance_etags: RwLock<HashMap<Uuid, String>>,
     /// Timestamp (epoch ms) of the last completed admin capability/skill-path refresh.
     last_admin_refresh: RwLock<Option<u64>>,
 }
@@ -80,13 +85,23 @@ pub struct CapabilityIndex {
 impl CapabilityIndex {
     /// Create an empty index.
     pub fn new() -> Self {
+        let generation_seed = Uuid::new_v4();
+        let initial_generation = format!("{}:{:016x}", generation_seed.simple(), 0u64);
+        let initial_published = Arc::new(PublishedIndex {
+            snapshot: Arc::new(IndexSnapshot::default()),
+            generation: initial_generation,
+            revision: 0,
+        });
         Self {
             inner: RwLock::new(CapabilityIndexState::default()),
-            generation_seed: Uuid::new_v4(),
+            published: ArcSwap::new(initial_published),
+            generation_seed,
             revision: AtomicU64::new(0),
             refresh_checkpoint: Mutex::new(None),
+            in_flight_full_refresh: parking_lot::Mutex::new(None),
             refresh_gates: DashMap::new(),
             search_refresh_completed: RwLock::new(HashMap::new()),
+            instance_etags: RwLock::new(HashMap::new()),
             last_admin_refresh: RwLock::new(None),
         }
     }
@@ -113,12 +128,15 @@ impl CapabilityIndex {
         records: Vec<CapabilityRecord>,
         fingerprint: InstanceFingerprint,
     ) -> Option<InstanceFingerprint> {
-        let (previous, changed) =
-            self.inner
-                .write()
-                .upsert_instance(instance_id, records, fingerprint);
+        let is_empty = records.is_empty();
+        let mut guard = self.inner.write();
+        let (previous, changed) = guard.upsert_instance(instance_id, records, fingerprint);
         if changed {
-            self.bump_revision();
+            self.publish_locked(&guard);
+        }
+        drop(guard);
+        if is_empty {
+            self.instance_etags.write().remove(&instance_id);
         }
         previous
     }
@@ -126,11 +144,14 @@ impl CapabilityIndex {
     /// Drop every record belonging to `instance_id`. Returns `true`
     /// if the instance was present.
     pub fn remove_instance(&self, instance_id: Uuid) -> bool {
-        let removed = self.inner.write().remove_instance(instance_id);
+        let mut guard = self.inner.write();
+        let removed = guard.remove_instance(instance_id);
         if removed {
-            self.bump_revision();
+            self.publish_locked(&guard);
         }
+        drop(guard);
         self.search_refresh_completed.write().remove(&instance_id);
+        self.instance_etags.write().remove(&instance_id);
         removed
     }
 
@@ -140,15 +161,31 @@ impl CapabilityIndex {
         instance_id: Uuid,
         previous_status: &str,
     ) -> bool {
-        let (removed, changed) = self
-            .inner
-            .write()
-            .remove_instance_with_status(instance_id, previous_status);
+        let mut guard = self.inner.write();
+        let (removed, changed) = guard.remove_instance_with_status(instance_id, previous_status);
         if changed {
-            self.bump_revision();
+            self.publish_locked(&guard);
         }
+        drop(guard);
         self.search_refresh_completed.write().remove(&instance_id);
+        self.instance_etags.write().remove(&instance_id);
         removed
+    }
+
+    pub(crate) fn etag_for(&self, instance_id: Uuid) -> Option<String> {
+        self.instance_etags.read().get(&instance_id).cloned()
+    }
+
+    pub(crate) fn set_etag(&self, instance_id: Uuid, etag: Option<String>) {
+        let mut guard = self.instance_etags.write();
+        match etag {
+            Some(tag) => {
+                guard.insert(instance_id, tag);
+            }
+            None => {
+                guard.remove(&instance_id);
+            }
+        }
     }
 
     /// Resolve the most recent lifecycle row by DCC and UUID/prefix.
@@ -203,39 +240,49 @@ impl CapabilityIndex {
         );
     }
 
-    /// Take an owned snapshot of the whole index. Intended for REST /
-    /// MCP handlers that want a single stable view across a search /
-    /// describe / call sequence.
+    /// Lock-free snapshot read.
     ///
-    /// Includes both loaded (from live backends) and unloaded (from
-    /// skill metadata) records so `search_tools` can discover skills
-    /// that aren't connected yet.
+    /// Clones the outer `IndexSnapshot` handle (`Arc<[CapabilityRecord]>` +
+    /// `Arc<SnapshotLookup>` + fingerprints map) from the currently published
+    /// snapshot without locking or re-sorting.
     pub fn snapshot(&self) -> IndexSnapshot {
-        let guard = self.inner.read();
-        guard.snapshot()
+        self.published.load().snapshot.as_ref().clone()
     }
 
-    /// Return a coherent owned snapshot and its generation.
-    ///
-    /// The read guard remains held until both values are captured, so search
-    /// results produced from the snapshot can be cached under exactly the
-    /// generation that produced them.
+    /// Lock-free shared snapshot handle (zero `HashMap` or `Arc` deep-clone).
+    #[must_use]
+    pub fn snapshot_arc(&self) -> Arc<IndexSnapshot> {
+        Arc::clone(&self.published.load().snapshot)
+    }
+
+    /// Return a coherent owned snapshot and its precomputed generation.
     pub fn snapshot_with_generation(&self) -> (IndexSnapshot, String) {
-        let guard = self.inner.read();
-        let snapshot = guard.snapshot();
-        let generation = self.generation_string(self.revision.load(Ordering::Acquire));
-        (snapshot, generation)
+        let published = self.published.load();
+        (
+            published.snapshot.as_ref().clone(),
+            published.generation.clone(),
+        )
     }
 
-    /// Return the current opaque generation without cloning index records.
+    /// Return a coherent shared snapshot handle and its precomputed generation.
+    #[must_use]
+    pub fn snapshot_arc_with_generation(&self) -> (Arc<IndexSnapshot>, String) {
+        let published = self.published.load();
+        (
+            Arc::clone(&published.snapshot),
+            published.generation.clone(),
+        )
+    }
+
+    /// Return the current opaque generation without locking or formatting.
     pub fn generation(&self) -> String {
-        self.generation_string(self.revision.load(Ordering::Acquire))
+        self.published.load().generation.clone()
     }
 
     /// Return the current monotonic index revision number.
     #[must_use]
     pub fn current_revision(&self) -> u64 {
-        self.revision.load(Ordering::Acquire)
+        self.published.load().revision
     }
 
     /// Record that an admin-initiated or bootstrap capability refresh completed now.
@@ -260,8 +307,15 @@ impl CapabilityIndex {
         self.last_admin_refresh.read().is_some()
     }
 
-    fn bump_revision(&self) {
-        self.revision.fetch_add(1, Ordering::Release);
+    fn publish_locked(&self, state: &CapabilityIndexState) {
+        let rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let generation = self.generation_string(rev);
+        let snapshot = Arc::new(state.snapshot());
+        self.published.store(Arc::new(PublishedIndex {
+            snapshot,
+            generation,
+            revision: rev,
+        }));
     }
 
     fn generation_string(&self, revision: u64) -> String {
@@ -296,8 +350,9 @@ impl CapabilityIndex {
     /// to avoid a direct dependency from `dcc-mcp-gateway` on
     /// `dcc-mcp-models`.
     pub fn set_unloaded_records(&self, records: Vec<CapabilityRecord>) {
-        if self.inner.write().set_unloaded_records(records) {
-            self.bump_revision();
+        let mut guard = self.inner.write();
+        if guard.set_unloaded_records(records) {
+            self.publish_locked(&guard);
         }
     }
 

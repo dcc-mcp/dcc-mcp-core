@@ -66,6 +66,7 @@ fn make_gateway_state() -> GatewayState {
         ingress: std::sync::Arc::new(crate::gateway::http_limits::GatewayIngressState::from_env()),
         resilience: std::sync::Arc::new(Default::default()),
         registry,
+        registry_cache: Arc::new(Default::default()),
         http_instance_registry: Arc::new(parking_lot::RwLock::new(
             crate::gateway::http_registration::HttpInstanceRegistry::default(),
         )),
@@ -198,6 +199,7 @@ async fn test_admin_workflows_group_steps_and_quality_signals() {
         parent_request_id: None,
         trace_flags: None,
         trace_state: None,
+        trace_id_generated: false,
     };
     gs.search_telemetry.record_search(SearchTelemetryInput {
         search_id: search_id.clone(),
@@ -257,6 +259,7 @@ async fn test_admin_workflows_group_steps_and_quality_signals() {
             parent_request_id: Some("req-search".to_string()),
             trace_flags: None,
             trace_state: None,
+            trace_id_generated: false,
         }),
     }));
     tokio::time::sleep(Duration::from_millis(2)).await;
@@ -274,6 +277,7 @@ async fn test_admin_workflows_group_steps_and_quality_signals() {
             parent_request_id: Some("req-describe".to_string()),
             trace_flags: None,
             trace_state: None,
+            trace_id_generated: false,
         }),
     }));
     tokio::time::sleep(Duration::from_millis(2)).await;
@@ -291,6 +295,7 @@ async fn test_admin_workflows_group_steps_and_quality_signals() {
             parent_request_id: Some("req-load".to_string()),
             trace_flags: None,
             trace_state: None,
+            trace_id_generated: false,
         }),
     }));
     traces.push(DispatchTrace {

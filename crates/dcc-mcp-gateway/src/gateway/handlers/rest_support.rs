@@ -6,14 +6,14 @@ use crate::gateway::response_codec::{
     compact_search_payload, negotiate_response_format, negotiated_response,
     token_telemetry_for_response,
 };
-use crate::gateway::search_telemetry::{RANKER_VERSION, SearchFollowupInput, SearchTelemetryHit};
+use crate::gateway::search_telemetry::{RANKER_VERSION, SearchFollowupInput};
 
 #[derive(Debug, Clone)]
-pub(super) struct RestResponseMetadata {
-    pub(super) request_id: String,
-    pub(super) trace_id: String,
+pub(crate) struct RestResponseMetadata {
+    pub(crate) request_id: String,
+    pub(crate) trace_id: String,
     traceparent: Option<String>,
-    pub(super) index_generation: Option<String>,
+    pub(crate) index_generation: Option<String>,
     search_id: Option<String>,
     ranker_version: Option<String>,
     search_cache_hit: bool,
@@ -24,7 +24,7 @@ impl RestResponseMetadata {
         Self::from_trace_context(&TraceContext::from_headers(headers))
     }
 
-    pub(super) fn from_trace_context(trace_context: &TraceContext) -> Self {
+    pub(crate) fn from_trace_context(trace_context: &TraceContext) -> Self {
         Self {
             request_id: trace_context.request_id.clone(),
             trace_id: trace_context.trace_id.clone(),
@@ -36,14 +36,14 @@ impl RestResponseMetadata {
         }
     }
 
-    pub(super) fn with_index_generation(mut self, generation: String) -> Self {
+    pub(crate) fn with_index_generation(mut self, generation: String) -> Self {
         if !generation.is_empty() {
             self.index_generation = Some(generation);
         }
         self
     }
 
-    pub(super) fn with_search(mut self, search_id: String, ranker_version: String) -> Self {
+    pub(crate) fn with_search(mut self, search_id: String, ranker_version: String) -> Self {
         if !search_id.is_empty() {
             self.search_id = Some(search_id);
         }
@@ -54,7 +54,7 @@ impl RestResponseMetadata {
     }
 
     /// Mark this response as served from the search cache (PIP-2471).
-    pub(super) fn with_search_cache_hit(mut self, hit: bool) -> Self {
+    pub(crate) fn with_search_cache_hit(mut self, hit: bool) -> Self {
         self.search_cache_hit = hit;
         self
     }
@@ -84,7 +84,7 @@ impl RestResponseMetadata {
         }
     }
 
-    fn attach_headers(&self, headers: &mut HeaderMap) {
+    pub(crate) fn attach_headers(&self, headers: &mut HeaderMap) {
         insert_header(
             headers,
             crate::gateway::response_codec::HEADER_REQUEST_ID,
@@ -194,7 +194,7 @@ pub(super) fn negotiated_response_with_metadata(
     response
 }
 
-pub(super) fn search_response_with_metadata(
+pub(crate) fn search_response_with_metadata(
     headers: &HeaderMap,
     body: &Value,
     hits: Vec<Value>,
@@ -230,22 +230,6 @@ pub(super) fn search_response_with_metadata(
         metadata,
         false,
     )
-}
-
-pub(super) fn search_hits_for_telemetry(
-    hits: &[crate::gateway::capability::SearchHit],
-) -> Vec<SearchTelemetryHit> {
-    hits.iter()
-        .map(|hit| SearchTelemetryHit {
-            tool_slug: hit.record.tool_slug.clone(),
-            skill_name: hit.record.skill_name.clone(),
-            dcc_type: hit.record.dcc_type.clone(),
-            rank: hit.rank,
-            score: hit.score,
-            match_reasons: hit.match_reasons.clone(),
-            loaded: hit.record.loaded,
-        })
-        .collect()
 }
 
 pub(super) fn record_search_followup(

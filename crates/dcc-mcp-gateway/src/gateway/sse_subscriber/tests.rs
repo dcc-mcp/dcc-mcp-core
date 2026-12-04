@@ -88,6 +88,8 @@ fn empty_inner() -> SubscriberManagerInner {
         client_sinks: DashMap::new(),
         job_event_buses: DashMap::new(),
         resource_subscriptions: DashMap::new(),
+        resource_sub_states: DashMap::new(),
+        next_resource_sub_token: std::sync::atomic::AtomicU64::new(1),
         http_client: reqwest::Client::new(),
         route_ttl: DEFAULT_ROUTE_TTL,
         max_routes_per_session: DEFAULT_MAX_ROUTES_PER_SESSION,
@@ -597,6 +599,46 @@ async fn forget_client_drops_resource_subscriptions() {
         "params": {"uri": "scene://current"}
     });
     assert!(!mgr.dispatch_resource_updated(&update, "http://127.0.0.1:9999/mcp"));
+}
+
+#[test]
+fn resource_subscribe_attempt_tokens_preserve_confirmed_and_pending_routes() {
+    let mgr = SubscriberManager::default();
+    let backend = "http://127.0.0.1:9999/mcp";
+    let backend_uri = "scene://current";
+    let session = "sess-tok";
+    let client_uri = "scene://aaaaaaaa/current";
+    let key = (backend.to_string(), backend_uri.to_string());
+
+    // Two overlapping in-flight attempts: tok_a and tok_b.
+    let tok_a = mgr.begin_resource_subscribe_attempt(backend, backend_uri, session, client_uri);
+    let tok_b = mgr.begin_resource_subscribe_attempt(backend, backend_uri, session, client_uri);
+    assert_ne!(tok_a, tok_b);
+    assert!(mgr.inner.resource_subscriptions.contains_key(&key));
+
+    // Confirm tok_b first; cancelling tok_a later MUST NOT unbind the confirmed route.
+    mgr.confirm_resource_subscribe_attempt(backend, backend_uri, session, client_uri, tok_b);
+    mgr.cancel_resource_subscribe_attempt(backend, backend_uri, session, client_uri, tok_a);
+    assert!(mgr.inner.resource_subscriptions.contains_key(&key));
+
+    // New retry attempt tok_c on an already-confirmed route preserves confirmed=true on cancel.
+    let tok_c = mgr.begin_resource_subscribe_attempt(backend, backend_uri, session, client_uri);
+    mgr.cancel_resource_subscribe_attempt(backend, backend_uri, session, client_uri, tok_c);
+    assert!(mgr.inner.resource_subscriptions.contains_key(&key));
+
+    // Explicit unbind clears both route and tracking state cleanly.
+    assert!(mgr.unbind_resource_subscription(backend, backend_uri, session, client_uri));
+    assert!(!mgr.inner.resource_subscriptions.contains_key(&key));
+    assert!(!mgr.inner.resource_sub_states.contains_key(&key));
+
+    // When two unconfirmed attempts both cancel, the route stays until the last cancels.
+    let tok_1 = mgr.begin_resource_subscribe_attempt(backend, backend_uri, session, client_uri);
+    let tok_2 = mgr.begin_resource_subscribe_attempt(backend, backend_uri, session, client_uri);
+    mgr.cancel_resource_subscribe_attempt(backend, backend_uri, session, client_uri, tok_1);
+    assert!(mgr.inner.resource_subscriptions.contains_key(&key));
+    mgr.cancel_resource_subscribe_attempt(backend, backend_uri, session, client_uri, tok_2);
+    assert!(!mgr.inner.resource_subscriptions.contains_key(&key));
+    assert!(!mgr.inner.resource_sub_states.contains_key(&key));
 }
 
 // ── SubscriberManagerInner direct helper tests (post-refactor) ─────────

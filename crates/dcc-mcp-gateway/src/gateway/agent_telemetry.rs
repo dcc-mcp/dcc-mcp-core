@@ -952,6 +952,7 @@ mod tests {
             parent_request_id: Some("parent-1".to_string()),
             trace_flags: Some("01".to_string()),
             trace_state: None,
+            trace_id_generated: false,
         }
     }
 

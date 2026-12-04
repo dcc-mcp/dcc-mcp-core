@@ -17,7 +17,7 @@
 //! footprint.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -80,6 +80,59 @@ pub fn compute_fingerprint(records: &[CapabilityRecord]) -> InstanceFingerprint 
     InstanceFingerprint(hasher.finish())
 }
 
+#[derive(Debug, Default)]
+struct SnapshotLookup {
+    by_slug: HashMap<String, usize>,
+    by_instance: HashMap<Uuid, Vec<usize>>,
+    by_instance_callable: HashMap<Uuid, HashMap<String, Vec<usize>>>,
+    by_dcc_instances: HashMap<String, Vec<(String, Uuid)>>,
+    by_dcc_id8: HashMap<(String, String), Vec<Uuid>>,
+}
+
+impl SnapshotLookup {
+    fn build(records: &[CapabilityRecord]) -> Self {
+        let mut by_slug = HashMap::with_capacity(records.len());
+        let mut by_instance: HashMap<Uuid, Vec<usize>> = HashMap::new();
+        let mut by_instance_callable: HashMap<Uuid, HashMap<String, Vec<usize>>> = HashMap::new();
+        let mut by_dcc_instances: HashMap<String, Vec<(String, Uuid)>> = HashMap::new();
+        let mut by_dcc_id8: HashMap<(String, String), Vec<Uuid>> = HashMap::new();
+        let mut seen_dcc_instance: HashSet<(String, Uuid)> = HashSet::new();
+
+        for (idx, r) in records.iter().enumerate() {
+            by_slug.entry(r.tool_slug.clone()).or_insert(idx);
+            by_instance.entry(r.instance_id).or_default().push(idx);
+            by_instance_callable
+                .entry(r.instance_id)
+                .or_default()
+                .entry(r.callable_id.clone())
+                .or_default()
+                .push(idx);
+
+            let dcc_lower = r.dcc_type.to_ascii_lowercase();
+            if seen_dcc_instance.insert((dcc_lower.clone(), r.instance_id)) {
+                let simple = r.instance_id.simple().to_string();
+                let id8 = simple[..8].to_string();
+                by_dcc_id8
+                    .entry((dcc_lower.clone(), id8))
+                    .or_default()
+                    .push(r.instance_id);
+                by_dcc_instances
+                    .entry(dcc_lower)
+                    .or_default()
+                    .push((simple, r.instance_id));
+            }
+        }
+
+        Self {
+            by_slug,
+            by_instance,
+            by_instance_callable,
+            by_dcc_instances,
+            by_dcc_id8,
+        }
+    }
+}
+
 /// Owned snapshot of the capability index returned to REST / MCP
 /// callers.
 ///
@@ -98,6 +151,8 @@ pub struct IndexSnapshot {
     /// diagnostics can trace which `refresh_instance` cycles produced
     /// which snapshot.
     pub fingerprints: HashMap<Uuid, InstanceFingerprint>,
+    /// Precomputed O(1) lookup indices built once per snapshot swap.
+    lookup: Arc<SnapshotLookup>,
 }
 
 /// Bounded lifecycle provenance for an instance removed from the live index.
@@ -153,6 +208,9 @@ impl CapabilityIndexState {
             return (Some(current.fingerprint), false);
         }
 
+        for record in &records {
+            record.warm_search_cache();
+        }
         let previous = self
             .per_instance
             .insert(
@@ -254,10 +312,7 @@ impl CapabilityIndexState {
         }
         records.extend_from_slice(&self.unloaded);
         records.sort_by(|a, b| a.tool_slug.cmp(&b.tool_slug));
-        IndexSnapshot {
-            records: Arc::from(records),
-            fingerprints,
-        }
+        IndexSnapshot::new(Arc::from(records), fingerprints)
     }
 
     /// Return the fingerprint stored for one instance.
@@ -289,6 +344,9 @@ impl CapabilityIndexState {
         if self.unloaded.as_ref() == records.as_slice() {
             return false;
         }
+        for record in &records {
+            record.warm_search_cache();
+        }
         self.unloaded = Arc::from(records);
         true
     }
@@ -301,19 +359,99 @@ impl CapabilityIndexState {
 }
 
 impl IndexSnapshot {
+    /// Build a snapshot and precompute its O(1) lookup indices.
+    #[must_use]
+    pub fn new(
+        records: Arc<[CapabilityRecord]>,
+        fingerprints: HashMap<Uuid, InstanceFingerprint>,
+    ) -> Self {
+        let lookup = Arc::new(SnapshotLookup::build(&records));
+        Self {
+            records,
+            fingerprints,
+            lookup,
+        }
+    }
+
     /// Convenience predicate for diagnostics.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
 
-    /// Resolve a capability record by its slug in O(n). The index is
-    /// bounded (every live backend × ~tens of actions) so the linear
-    /// scan is the right default; a hash map would add per-refresh
-    /// cost without a proven win until indices exceed ~10 k records.
+    /// Resolve a capability record by its exact slug in O(1).
     #[must_use]
     pub fn find_by_slug(&self, slug: &str) -> Option<&CapabilityRecord> {
-        self.records.iter().find(|r| r.tool_slug == slug)
+        self.lookup
+            .by_slug
+            .get(slug)
+            .and_then(|&idx| self.records.get(idx))
+    }
+
+    /// Resolve indexed instance UUIDs matching `(dcc, instance_hint)` in O(1)
+    /// for full UUIDs and 8-char prefixes, or O(instances_for_dcc) for arbitrary prefixes.
+    #[must_use]
+    pub fn resolve_instances(&self, dcc: &str, instance_hint: &str) -> Vec<Uuid> {
+        let dcc_lower = dcc.to_ascii_lowercase();
+        if let Ok(uuid) = Uuid::parse_str(instance_hint) {
+            let matched = self
+                .lookup
+                .by_dcc_instances
+                .get(&dcc_lower)
+                .is_some_and(|list| list.iter().any(|(_, id)| *id == uuid));
+            return if matched { vec![uuid] } else { Vec::new() };
+        }
+        let hint_lower = instance_hint.to_ascii_lowercase();
+        if hint_lower.len() == 8 {
+            return self
+                .lookup
+                .by_dcc_id8
+                .get(&(dcc_lower, hint_lower))
+                .cloned()
+                .unwrap_or_default();
+        }
+        self.lookup
+            .by_dcc_instances
+            .get(&dcc_lower)
+            .map(|list| {
+                list.iter()
+                    .filter(|(simple, _)| simple.starts_with(&hint_lower))
+                    .map(|(_, id)| *id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Return `true` when at least one record in this snapshot belongs to `(dcc, instance_hint)`.
+    #[must_use]
+    pub fn is_instance_indexed(&self, dcc: &str, instance_hint: &str) -> bool {
+        !self.resolve_instances(dcc, instance_hint).is_empty()
+    }
+
+    /// Iterate all records belonging to `instance_id` in O(instance_records).
+    pub fn records_for_instance(
+        &self,
+        instance_id: Uuid,
+    ) -> impl Iterator<Item = &CapabilityRecord> {
+        self.lookup
+            .by_instance
+            .get(&instance_id)
+            .into_iter()
+            .flat_map(|indices| indices.iter().filter_map(|&idx| self.records.get(idx)))
+    }
+
+    /// Iterate records matching exact `(instance_id, callable_id)` in O(1).
+    pub fn records_for_instance_callable(
+        &self,
+        instance_id: Uuid,
+        callable_id: &str,
+    ) -> impl Iterator<Item = &CapabilityRecord> {
+        self.lookup
+            .by_instance_callable
+            .get(&instance_id)
+            .and_then(|by_callable| by_callable.get(callable_id))
+            .into_iter()
+            .flat_map(|indices| indices.iter().filter_map(|&idx| self.records.get(idx)))
     }
 }
 
@@ -423,13 +561,13 @@ mod tests {
 
     #[test]
     fn snapshot_find_by_slug_returns_first_match() {
-        let snap = IndexSnapshot {
-            records: Arc::from(vec![
+        let snap = IndexSnapshot::new(
+            Arc::from(vec![
                 make_record("maya.abcdef01.create_sphere"),
                 make_record("maya.abcdef01.create_cube"),
             ]),
-            fingerprints: HashMap::new(),
-        };
+            HashMap::new(),
+        );
         let hit = snap.find_by_slug("maya.abcdef01.create_cube");
         assert!(hit.is_some());
         assert_eq!(hit.unwrap().tool_slug, "maya.abcdef01.create_cube");
@@ -438,10 +576,7 @@ mod tests {
 
     #[test]
     fn snapshot_clone_shares_records_allocation() {
-        let snap = IndexSnapshot {
-            records: Arc::from(vec![make_record("x.abcdef01.a")]),
-            fingerprints: HashMap::new(),
-        };
+        let snap = IndexSnapshot::new(Arc::from(vec![make_record("x.abcdef01.a")]), HashMap::new());
         let snap2 = snap.clone();
         // Arc is the cheap-clone contract callers rely on; verify the
         // backing allocation is shared, not deep-copied.
@@ -454,10 +589,7 @@ mod tests {
         let mut fingerprints = HashMap::new();
         fingerprints.insert(iid, InstanceFingerprint(0xdead_beef));
 
-        let snap = IndexSnapshot {
-            records: Arc::from(Vec::<CapabilityRecord>::new()),
-            fingerprints,
-        };
+        let snap = IndexSnapshot::new(Arc::from(Vec::<CapabilityRecord>::new()), fingerprints);
         assert_eq!(
             snap.fingerprints.get(&iid),
             Some(&InstanceFingerprint(0xdead_beef))
@@ -540,3 +672,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "index_scaling_tests.rs"]
+mod scaling_tests;

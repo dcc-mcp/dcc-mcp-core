@@ -96,20 +96,24 @@ impl MarketplaceWsState {
         };
 
         // Spawn the single global heartbeat task.
-        let heartbeat_tx = state.events_tx.clone();
+        let heartbeat_tx = Arc::downgrade(&state.events_tx);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
+            let mut interval = tokio::time::interval_at(
+                tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
+                HEARTBEAT_INTERVAL,
+            );
             loop {
                 interval.tick().await;
+                let Some(tx) = heartbeat_tx.upgrade() else {
+                    // MarketplaceWsState dropped — shut down the global heartbeat task.
+                    break;
+                };
                 let payload = serde_json::to_string(&JsonRpcNotification::new(
                     "gateway.heartbeat",
                     Value::Null,
                 ))
                 .unwrap_or_default();
-                if heartbeat_tx.send(payload).is_err() {
-                    // No receivers left — broadcast channel closed.
-                    break;
-                }
+                let _ = tx.send(payload);
             }
             debug!("global heartbeat task exiting");
         });
@@ -234,7 +238,16 @@ async fn serve_socket(socket: WebSocket, state: MarketplaceWsState) {
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(n)) => {
-                            warn!(n, "events_rx lagged, skipping");
+                            warn!(n, "events_rx lagged, notifying subscriber");
+                            let notif = JsonRpcNotification::new(
+                                events::EVENTS_LAGGED,
+                                serde_json::json!({ "skipped": n }),
+                            );
+                            if let Ok(text) = serde_json::to_string(&notif)
+                                && tx.send(Message::Text(text.into())).await.is_err()
+                            {
+                                break;
+                            }
                             continue;
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
@@ -942,6 +955,7 @@ mod tests {
             ),
             resilience: std::sync::Arc::new(Default::default()),
             registry,
+            registry_cache: Arc::new(Default::default()),
             http_instance_registry: Arc::new(parking_lot::RwLock::new(
                 crate::gateway::http_registration::HttpInstanceRegistry::default(),
             )),
@@ -1155,5 +1169,279 @@ mod tests {
         assert!(!is_origin_trusted("http://example.com"));
         assert!(!is_origin_trusted("null"));
         assert!(!is_origin_trusted("file://"));
+    }
+
+    #[test]
+    fn test_events_lagged_notification_serializes_with_skipped_count() {
+        let notif =
+            JsonRpcNotification::new(events::EVENTS_LAGGED, serde_json::json!({ "skipped": 7 }));
+        let text = serde_json::to_string(&notif).unwrap();
+        assert!(text.contains(events::EVENTS_LAGGED));
+        assert!(text.contains("\"skipped\":7"));
+    }
+
+    async fn write_ws_masked_text_frame(stream: &mut tokio::net::TcpStream, payload: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+        let mut frame = Vec::with_capacity(6 + payload.len());
+        frame.push(0x81); // FIN + text opcode
+        assert!(
+            payload.len() < 126,
+            "test helper supports payloads < 126 bytes"
+        );
+        frame.push(0x80 | (payload.len() as u8)); // MASK bit + len
+        let mask = [0x12u8, 0x34, 0x56, 0x78];
+        frame.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            frame.push(b ^ mask[i % 4]);
+        }
+        stream.write_all(&frame).await.unwrap();
+        stream.flush().await.unwrap();
+    }
+
+    async fn read_ws_text_frame(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        loop {
+            let mut hdr = [0u8; 2];
+            stream.read_exact(&mut hdr).await.unwrap();
+            let opcode = hdr[0] & 0x0f;
+            let masked = (hdr[1] & 0x80) != 0;
+            let mut len = u64::from(hdr[1] & 0x7f);
+            if len == 126 {
+                let mut ext = [0u8; 2];
+                stream.read_exact(&mut ext).await.unwrap();
+                len = u64::from(u16::from_be_bytes(ext));
+            } else if len == 127 {
+                let mut ext = [0u8; 8];
+                stream.read_exact(&mut ext).await.unwrap();
+                len = u64::from_be_bytes(ext);
+            }
+            let mask = if masked {
+                let mut m = [0u8; 4];
+                stream.read_exact(&mut m).await.unwrap();
+                Some(m)
+            } else {
+                None
+            };
+            let mut payload = vec![0u8; usize::try_from(len).unwrap()];
+            stream.read_exact(&mut payload).await.unwrap();
+            if let Some(m) = mask {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= m[i % 4];
+                }
+            }
+            if opcode == 0x1 {
+                return String::from_utf8(payload).unwrap();
+            }
+            if opcode == 0x8 {
+                panic!("unexpected WebSocket close frame");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn marketplace_ws_lag_emits_events_lagged_over_live_websocket() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("marketplace");
+        std::fs::create_dir_all(&root).unwrap();
+        unsafe {
+            std::env::set_var(
+                "DCC_MCP_MARKETPLACE_INSTALL_ROOT",
+                root.to_string_lossy().as_ref(),
+            );
+            std::env::set_var("DCC_MCP_MARKETPLACE_NO_DEFAULT_SOURCES", "1");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let registry = std::sync::Arc::new(
+            dcc_mcp_transport::discovery::file_registry::FileRegistry::new(dir.path()).unwrap(),
+        );
+        let (yield_tx, _) = tokio::sync::watch::channel(false);
+        let (gw_events_tx, _) = broadcast::channel::<String>(8);
+        let gw_state = crate::gateway::state::GatewayState {
+            instance_resolver: std::sync::Arc::new(
+                crate::gateway::instance_resolver::InstanceResolver::new(),
+            ),
+            ingress: std::sync::Arc::new(
+                crate::gateway::http_limits::GatewayIngressState::from_env(),
+            ),
+            resilience: std::sync::Arc::new(Default::default()),
+            registry,
+            registry_cache: Arc::new(Default::default()),
+            http_instance_registry: Arc::new(parking_lot::RwLock::new(
+                crate::gateway::http_registration::HttpInstanceRegistry::default(),
+            )),
+            mdns_instance_registry: Arc::new(parking_lot::RwLock::new(
+                crate::gateway::mdns_registration::MdnsInstanceRegistry::default(),
+            )),
+            relay_instance_registry: Arc::new(parking_lot::RwLock::new(
+                crate::gateway::relay_registration::RelayInstanceRegistry::default(),
+            )),
+            stale_timeout: Duration::from_secs(30),
+            backend_timeout: Duration::from_secs(10),
+            async_dispatch_timeout: Duration::from_secs(60),
+            wait_terminal_timeout: Duration::from_secs(600),
+            server_name: "test-gateway".into(),
+            server_version: "0.0.0-test".into(),
+            own_host: "127.0.0.1".into(),
+            own_port: 9765,
+            http_client: reqwest::Client::new(),
+            yield_tx: Arc::new(yield_tx),
+            events_tx: Arc::new(gw_events_tx),
+            protocol_version: Arc::new(RwLock::new(None)),
+            resource_subscriptions: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            client_attribution: Arc::new(
+                crate::gateway::caller_attribution::ClientAttributionStore::default(),
+            ),
+            pending_calls: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            subscriber: crate::gateway::sse_subscriber::SubscriberManager::default(),
+            allow_unknown_tools: false,
+            policy: Arc::new(crate::gateway::GatewayPolicy::default()),
+            adapter_version: None,
+            adapter_dcc: None,
+            capability_index: Arc::new(crate::gateway::capability::CapabilityIndex::new()),
+            search_cache: Arc::new(crate::gateway::capability::search_cache::SearchCache::new(
+                Default::default(),
+            )),
+            event_log: Arc::new(crate::gateway::event_log::EventLog::new()),
+            #[cfg(feature = "prometheus")]
+            gateway_metrics: Arc::new(crate::gateway::event_log::GatewayMetrics::new()),
+            middleware_chain: Arc::new(crate::gateway::middleware::MiddlewareChain::new()),
+            instance_diagnostics: Arc::new(
+                crate::gateway::instance_diagnostics::InstanceDiagnosticsStore::new(),
+            ),
+            traffic_capture: Arc::new(crate::gateway::traffic::TrafficCapture::disabled()),
+            search_telemetry: Arc::new(
+                crate::gateway::search_telemetry::SearchTelemetryStore::new(),
+            ),
+            debug_routes_enabled: false,
+            auth: std::sync::Arc::new(crate::gateway::security::GatewayAuth::disabled()),
+            update_manifest_url: None,
+            gateway_persist: false,
+            gateway_idle_timeout_secs: 30,
+            semantic_search_enabled: false,
+            #[cfg(feature = "admin-persist-sqlite")]
+            admin_sqlite_lane: None,
+        };
+
+        let ws_state = MarketplaceWsState::new(AdminState::new(gw_state));
+        let app = axum::Router::new()
+            .route("/marketplace/ws", axum::routing::get(handle_marketplace_ws))
+            .with_state(ws_state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stop_rx.await;
+                })
+                .await
+                .ok();
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let handshake = format!(
+            "GET /marketplace/ws HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Protocol: dcc-mcp-marketplace.v1\r\n\r\n"
+        );
+        stream.write_all(handshake.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut header_buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while !header_buf.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).await.unwrap();
+            header_buf.push(byte[0]);
+            assert!(header_buf.len() < 4096, "HTTP upgrade header too large");
+        }
+        let header_str = String::from_utf8_lossy(&header_buf);
+        assert!(
+            header_str.starts_with("HTTP/1.1 101"),
+            "expected 101 Switching Protocols, got: {header_str}"
+        );
+
+        // Perform a ping/pong round-trip so serve_socket's broadcast subscription is active.
+        write_ws_masked_text_frame(&mut stream, br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+            .await;
+        let pong_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut pong_json: Option<Value> = None;
+        for _ in 0..32 {
+            let remaining = pong_deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for pong");
+            let frame = tokio::time::timeout(remaining, read_ws_text_frame(&mut stream))
+                .await
+                .expect("timed out reading WS frame while waiting for pong");
+            let parsed: Value = serde_json::from_str(&frame).unwrap();
+            if parsed.get("id") == Some(&serde_json::json!(1)) {
+                pong_json = Some(parsed);
+                break;
+            }
+            assert_eq!(
+                parsed.get("method").and_then(Value::as_str),
+                Some("gateway.heartbeat"),
+                "unexpected frame before pong: {parsed}"
+            );
+        }
+        let pong_json = pong_json.expect("never received ping response id=1");
+        assert_eq!(pong_json["result"], "pong");
+
+        // Overflow the 256-slot broadcast channel synchronously without yielding so
+        // `events_rx.recv()` returns `RecvError::Lagged(n)`, followed by a post-lag marker.
+        for i in 0..300usize {
+            let msg = serde_json::to_string(&JsonRpcNotification::new(
+                "test.burst",
+                serde_json::json!({ "seq": i }),
+            ))
+            .unwrap();
+            let _ = ws_state.events_tx.send(msg);
+        }
+        let after = serde_json::to_string(&JsonRpcNotification::new(
+            "test.after_lag",
+            serde_json::json!({ "seq": 999 }),
+        ))
+        .unwrap();
+        let _ = ws_state.events_tx.send(after);
+
+        let mut saw_lagged = false;
+        let mut saw_after = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline && !(saw_lagged && saw_after) {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let frame = tokio::time::timeout(remaining, read_ws_text_frame(&mut stream))
+                .await
+                .unwrap();
+            let parsed: Value = serde_json::from_str(&frame).unwrap();
+            if parsed.get("method").and_then(Value::as_str) == Some(events::EVENTS_LAGGED) {
+                assert!(
+                    parsed["params"]["skipped"].as_u64().unwrap_or(0) > 0,
+                    "expected positive skipped count in lagged notification: {parsed}"
+                );
+                saw_lagged = true;
+            } else if parsed.get("method").and_then(Value::as_str) == Some("test.after_lag") {
+                assert_eq!(parsed["params"]["seq"], 999);
+                saw_after = true;
+            }
+        }
+        assert!(
+            saw_lagged,
+            "WebSocket client never received {}",
+            events::EVENTS_LAGGED
+        );
+        assert!(
+            saw_after,
+            "WebSocket client stopped receiving events after lag"
+        );
+
+        let _ = stop.send(());
     }
 }

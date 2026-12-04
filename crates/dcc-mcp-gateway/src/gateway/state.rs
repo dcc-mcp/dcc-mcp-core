@@ -86,7 +86,9 @@ use super::capability::search_cache::SearchCache;
 /// path working for the ~30 files that already import it.
 pub use dcc_mcp_gateway_core::PendingCall;
 
+mod registry_cache;
 mod views;
+pub use registry_cache::RegistrySnapshotCache;
 pub(crate) use views::merge_gateway_sources;
 pub use views::{DiscoveryState, EventState, RoutingState, ServerState};
 
@@ -152,6 +154,8 @@ impl fmt::Display for ResolveInstanceError {
 #[derive(Clone)]
 pub struct GatewayState {
     pub registry: Arc<FileRegistry>,
+    /// Gateway-level non-blocking snapshot cache for `FileRegistry` reads.
+    pub registry_cache: Arc<RegistrySnapshotCache>,
     pub ingress: Arc<GatewayIngressState>,
     /// Gateway-scoped outbound retry policy and per-backend circuit table.
     pub resilience: Arc<GatewayResilienceState>,
@@ -350,6 +354,7 @@ impl GatewayState {
     pub fn discovery(&self) -> DiscoveryState<'_> {
         DiscoveryState {
             registry: &self.registry,
+            registry_cache: &self.registry_cache,
             http_instance_registry: &self.http_instance_registry,
             mdns_instance_registry: &self.mdns_instance_registry,
             relay_instance_registry: &self.relay_instance_registry,
@@ -412,16 +417,24 @@ impl GatewayState {
     /// Serialize a registry row with optional cached diagnostics (#1076).
     #[must_use]
     pub fn instance_json(&self, e: &ServiceEntry) -> Value {
+        let snap = self.capability_index.snapshot_arc();
+        self.instance_json_with_snapshot(e, &snap)
+    }
+
+    /// Serialize a registry row reusing an already-acquired [`IndexSnapshot`].
+    #[must_use]
+    pub fn instance_json_with_snapshot(
+        &self,
+        e: &ServiceEntry,
+        snap: &crate::gateway::capability::IndexSnapshot,
+    ) -> Value {
         let diag = self.instance_diagnostics.get(&e.instance_id);
         let mut row = entry_to_json(e, self.stale_timeout, diag.as_ref());
-        row["capabilities"] = super::capability_projection::capabilities_json(
-            e,
-            &self.capability_index.snapshot(),
-            self.policy.as_ref(),
-        );
+        row["capabilities"] =
+            super::capability_projection::capabilities_json(e, snap, self.policy.as_ref());
         row["transport"] = super::capability_projection::transport_ready_json(&row);
         row["dispatch_ready"] = super::capability_projection::dispatch_ready_json(&row);
-        let ui_control = ui_control_diagnostics(e, &self.capability_index.snapshot());
+        let ui_control = ui_control_diagnostics(e, snap);
         if !row.get("diagnostics").is_some_and(Value::is_object) {
             row["diagnostics"] = json!({});
         }
@@ -462,6 +475,24 @@ impl GatewayState {
     pub async fn live_instances_async(&self) -> Vec<ServiceEntry> {
         self.prune_expired_http_instances();
         self.discovery().live_instances_async().await
+    }
+
+    /// Resolve a single live instance by UUID in O(1) without cloning the full
+    /// live instance list.
+    pub async fn resolve_live_instance_async(&self, instance_id: Uuid) -> Option<ServiceEntry> {
+        self.prune_expired_http_instances();
+        self.discovery()
+            .resolve_live_instance_async(instance_id)
+            .await
+    }
+
+    /// Resolve a single known instance (including stale/unreachable/booting)
+    /// by UUID without cloning the full instance list.
+    pub async fn resolve_known_instance_async(&self, instance_id: Uuid) -> Option<ServiceEntry> {
+        self.prune_expired_http_instances();
+        self.discovery()
+            .resolve_known_instance_async(instance_id)
+            .await
     }
 
     /// Return every parseable registry row that an operator-facing tool
@@ -615,10 +646,11 @@ impl GatewayState {
     }
 
     fn prune_expired_http_instances(&self) {
-        let expired = self
-            .http_instance_registry
-            .write()
-            .prune_expired(std::time::SystemTime::now());
+        let now = std::time::SystemTime::now();
+        if !self.http_instance_registry.read().has_expired(now) {
+            return;
+        }
+        let expired = self.http_instance_registry.write().prune_expired(now);
         for instance_id in expired {
             self.capability_index
                 .remove_instance_with_status(instance_id, "heartbeat-timeout");
@@ -959,9 +991,7 @@ fn ui_control_diagnostics(
     );
 
     let mut tools: Vec<String> = snap
-        .records
-        .iter()
-        .filter(|record| record.instance_id == e.instance_id)
+        .records_for_instance(e.instance_id)
         .filter(|record| record.loaded)
         .filter(|record| record.callable_id.starts_with("ui_control__"))
         .map(|record| record.callable_id.clone())

@@ -37,7 +37,7 @@ mod proxy_impl;
 mod registration_impl;
 pub(crate) mod resources;
 mod rest_impl;
-mod rest_support;
+pub(crate) mod rest_support;
 mod rest_trace;
 mod sse_impl;
 mod update_impl;

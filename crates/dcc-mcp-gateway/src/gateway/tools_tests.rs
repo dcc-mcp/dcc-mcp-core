@@ -20,6 +20,7 @@ fn test_gateway_state() -> GatewayState {
         ingress: std::sync::Arc::new(crate::gateway::http_limits::GatewayIngressState::from_env()),
         resilience: std::sync::Arc::new(Default::default()),
         registry: std::sync::Arc::new(FileRegistry::new(dir.path()).unwrap()),
+        registry_cache: Arc::new(Default::default()),
         http_instance_registry: Arc::new(parking_lot::RwLock::new(
             crate::gateway::http_registration::HttpInstanceRegistry::default(),
         )),
