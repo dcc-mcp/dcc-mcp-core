@@ -816,7 +816,7 @@ class DccServerBase(HostCapabilityRegistrationMixin):
     # --- lifecycle --------------------------------------------------------------
 
     def register_quit_hook(self, callback: Callable[[], Any]) -> Callable[[], Any]:
-        """Register a callback to run before the server shuts down."""
+        """Register a callback to run when the server stops (after handle shutdown)."""
         return self._get_lifecycle_ctrl().register_quit_hook(callback)
 
     def unregister_quit_hook(self, callback: Callable[[], Any]) -> bool:

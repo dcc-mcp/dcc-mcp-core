@@ -81,3 +81,42 @@ def test_dcc_server_base_lazy_seam_is_instance_owned() -> None:
     assert maya_state is not blender_state
     assert maya_state.instance_context["dcc_name"] == "maya"
     assert blender_state.instance_context["dcc_name"] == "blender"
+
+
+def test_diagnostic_runtime_state_multithread_property_concurrency(monkeypatch) -> None:
+    import threading
+
+    class FakeRecorder:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    monkeypatch.setitem(sys.modules, "dcc_mcp_core._core", SimpleNamespace(ToolRecorder=FakeRecorder))
+    maya = DiagnosticRuntimeState("maya")
+    houdini = DiagnosticRuntimeState("houdini")
+    errors: list[BaseException] = []
+
+    def _worker(state: DiagnosticRuntimeState, dcc: str, idx: int) -> None:
+        try:
+            for step in range(40):
+                state.dispatcher = f"{dcc}-disp-{idx}-{step}"
+                state.server = f"{dcc}-srv-{idx}-{step}"
+                state.configure_instance(dcc_pid=idx * 100 + step, dcc_name=dcc)
+                snap = state.snapshot_instance_context()
+                assert snap["dcc_name"] == dcc
+                _ = state.dispatcher
+                _ = state.server
+                rec = state.get_action_recorder(dcc)
+                assert rec.name == f"dcc-mcp-{dcc}"
+                if step % 15 == 0:
+                    state.reset_for_tests(dcc)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(maya, "maya", i)) for i in range(4)] + [
+        threading.Thread(target=_worker, args=(houdini, "houdini", i)) for i in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert errors == []

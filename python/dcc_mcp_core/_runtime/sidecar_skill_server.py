@@ -6,6 +6,8 @@ from contextlib import suppress
 import logging
 import os
 from pathlib import Path
+import subprocess
+import threading
 from typing import Any
 from typing import Callable
 
@@ -33,6 +35,7 @@ from dcc_mcp_core.constants import ENV_USER_SKILL_PATHS
 from dcc_mcp_core.env import env_flag
 
 logger = logging.getLogger(__name__)
+_DEFAULT_SHUTDOWN_TIMEOUT_SECS = 5.0
 
 
 class SidecarServerHandle:
@@ -92,6 +95,7 @@ class SidecarBackedSkillServer:
         self._registry = PurePythonToolRegistry()
         self._catalog = PurePythonSkillCatalog(self._dcc_name)
         self._pending_skill_paths: list[str] = []
+        self._lock = threading.RLock()
         self._handle: SidecarServerHandle | None = None
         self._launch_result: dict[str, Any] = {}
 
@@ -155,75 +159,92 @@ class SidecarBackedSkillServer:
         return overrides
 
     def start(self) -> SidecarServerHandle:
-        if self._handle is not None:
-            return self._handle
-        if not self._host_rpc:
-            raise RuntimeError(
-                "host_rpc is required for py37-lite sidecar mode; "
-                "set DccServerOptions.sidecar.host_rpc or DCC_MCP_HOST_RPC"
+        with self._lock:
+            if self._handle is not None:
+                return self._handle
+            if not self._host_rpc:
+                raise RuntimeError(
+                    "host_rpc is required for py37-lite sidecar mode; "
+                    "set DccServerOptions.sidecar.host_rpc or DCC_MCP_HOST_RPC"
+                )
+
+            configured_gateway_port = getattr(self._config, "gateway_port", None)
+            gateway_port = int(configured_gateway_port) if configured_gateway_port is not None else None
+            registry_dir = getattr(self._config, "registry_dir", None)
+            launch_env = self._launch_environment()
+            command = build_sidecar_command(
+                dcc_type=self._dcc_name,
+                host_rpc=self._host_rpc,
+                watch_pid=self._watch_pid,
+                registry_dir=registry_dir,
+                display_name=self._display_name,
+                adapter_version=self._adapter_version,
+                gateway_port=gateway_port,
+                gateway_remote_host=getattr(self._config, "gateway_remote_host", None),
+                gateway_remote_port=getattr(self._config, "gateway_remote_port", None),
+                # DccServerBase owns daemon ensure/guardian. The sidecar keeps
+                # its embedded election so a failed daemon can still recover.
+                no_ensure_gateway=self._gateway_managed_by_adapter,
+                legacy_gateway_election=self._gateway_managed_by_adapter,
+                require_dispatch_capable=True,
+                env=launch_env or None,
             )
+            if not command.get("success"):
+                raise RuntimeError(command.get("message") or "failed to build sidecar launch command")
 
-        configured_gateway_port = getattr(self._config, "gateway_port", None)
-        gateway_port = int(configured_gateway_port) if configured_gateway_port is not None else None
-        registry_dir = getattr(self._config, "registry_dir", None)
-        launch_env = self._launch_environment()
-        command = build_sidecar_command(
-            dcc_type=self._dcc_name,
-            host_rpc=self._host_rpc,
-            watch_pid=self._watch_pid,
-            registry_dir=registry_dir,
-            display_name=self._display_name,
-            adapter_version=self._adapter_version,
-            gateway_port=gateway_port,
-            gateway_remote_host=getattr(self._config, "gateway_remote_host", None),
-            gateway_remote_port=getattr(self._config, "gateway_remote_port", None),
-            # DccServerBase owns daemon ensure/guardian. The sidecar keeps
-            # its embedded election so a failed daemon can still recover.
-            no_ensure_gateway=self._gateway_managed_by_adapter,
-            legacy_gateway_election=self._gateway_managed_by_adapter,
-            require_dispatch_capable=True,
-            env=launch_env or None,
-        )
-        if not command.get("success"):
-            raise RuntimeError(command.get("message") or "failed to build sidecar launch command")
+            launch = launch_sidecar(
+                dcc_type=self._dcc_name,
+                host_rpc=self._host_rpc,
+                watch_pid=self._watch_pid,
+                registry_dir=registry_dir,
+                display_name=self._display_name,
+                adapter_version=self._adapter_version,
+                gateway_port=gateway_port,
+                gateway_remote_host=getattr(self._config, "gateway_remote_host", None),
+                gateway_remote_port=getattr(self._config, "gateway_remote_port", None),
+                # DccServerBase owns daemon ensure/guardian. The sidecar keeps
+                # its embedded election so a failed daemon can still recover.
+                no_ensure_gateway=self._gateway_managed_by_adapter,
+                legacy_gateway_election=self._gateway_managed_by_adapter,
+                wait_ready_timeout_secs=self._wait_ready_timeout_secs,
+                require_dispatch_capable=True,
+                server_bin=self._server_bin,
+                extra_args=self._extra_args or None,
+                env=launch_env or None,
+                return_process=True,
+            )
+            self._launch_result = dict(launch)
+            proc = launch.get("process")
+            if not launch.get("success"):
+                _terminate_sidecar_process(
+                    proc,
+                    timeout=_DEFAULT_SHUTDOWN_TIMEOUT_SECS,
+                    dcc_name=self._dcc_name,
+                )
+                raise RuntimeError(launch.get("message") or "sidecar launch failed")
 
-        launch = launch_sidecar(
-            dcc_type=self._dcc_name,
-            host_rpc=self._host_rpc,
-            watch_pid=self._watch_pid,
-            registry_dir=registry_dir,
-            display_name=self._display_name,
-            adapter_version=self._adapter_version,
-            gateway_port=gateway_port,
-            gateway_remote_host=getattr(self._config, "gateway_remote_host", None),
-            gateway_remote_port=getattr(self._config, "gateway_remote_port", None),
-            # DccServerBase owns daemon ensure/guardian. The sidecar keeps
-            # its embedded election so a failed daemon can still recover.
-            no_ensure_gateway=self._gateway_managed_by_adapter,
-            legacy_gateway_election=self._gateway_managed_by_adapter,
-            wait_ready_timeout_secs=self._wait_ready_timeout_secs,
-            require_dispatch_capable=True,
-            server_bin=self._server_bin,
-            extra_args=self._extra_args or None,
-            env=launch_env or None,
-        )
-        self._launch_result = dict(launch)
-        if not launch.get("success"):
-            raise RuntimeError(launch.get("message") or "sidecar launch failed")
+            mcp_url = _resolve_mcp_url(launch)
+            port = _port_from_url(mcp_url)
+            closed = False
+            handle: SidecarServerHandle
 
-        mcp_url = _resolve_mcp_url(launch)
-        port = _port_from_url(mcp_url)
-        proc = launch.get("process")
+            def _shutdown() -> None:
+                nonlocal closed
+                with self._lock:
+                    if closed:
+                        return
+                    closed = True
+                    if self._handle is handle:
+                        self._handle = None
+                _terminate_sidecar_process(
+                    proc,
+                    timeout=_DEFAULT_SHUTDOWN_TIMEOUT_SECS,
+                    dcc_name=self._dcc_name,
+                )
 
-        def _shutdown() -> None:
-            if proc is not None:
-                try:
-                    proc.terminate()
-                except Exception as exc:
-                    logger.debug("[%s] sidecar terminate failed: %s", self._dcc_name, exc)
-
-        self._handle = SidecarServerHandle(port=port, mcp_url=mcp_url, shutdown=_shutdown)
-        return self._handle
+            handle = SidecarServerHandle(port=port, mcp_url=mcp_url, shutdown=_shutdown)
+            self._handle = handle
+            return handle
 
     # Metadata discovery is local; activation remains unsupported because the
     # Rust sidecar intentionally exposes dispatch-only tools/call.
@@ -263,6 +284,32 @@ class SidecarBackedSkillServer:
 
     def set_readiness_probe(self, probe: Any) -> bool:
         return False
+
+
+def _terminate_sidecar_process(proc: Any, *, timeout: float, dcc_name: str) -> None:
+    if proc is None:
+        return
+    try:
+        poll = getattr(proc, "poll", None)
+        if callable(poll):
+            rc = poll()
+            if isinstance(rc, int):
+                wait = getattr(proc, "wait", None)
+                if callable(wait):
+                    wait(timeout=0)
+                return
+        proc.terminate()
+        wait = getattr(proc, "wait", None)
+        if callable(wait):
+            try:
+                wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                kill = getattr(proc, "kill", None)
+                if callable(kill):
+                    kill()
+                    wait(timeout=timeout)
+    except Exception as exc:
+        logger.debug("[%s] sidecar terminate failed: %s", dcc_name, exc)
 
 
 def _resolve_mcp_url(launch: dict[str, Any]) -> str:

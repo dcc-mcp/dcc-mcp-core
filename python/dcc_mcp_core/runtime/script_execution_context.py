@@ -16,6 +16,7 @@ so existing imports keep working unchanged.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import threading
 from typing import Any
 from typing import Callable
@@ -34,14 +35,38 @@ except ImportError:  # pragma: no cover - py37-lite has no native transaction bo
     _run_with_scene_digest_transaction = None
 
 
+DEFAULT_MAX_NAMESPACE_ENTRIES = 1024
+
+
 class ScriptExecutionContext:
     """Persistent script globals owned by one DCC server instance."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_namespace_entries: int | None = DEFAULT_MAX_NAMESPACE_ENTRIES) -> None:
+        if max_namespace_entries is not None and max_namespace_entries <= 0:
+            raise ValueError("max_namespace_entries must be > 0 or None")
         self._lock = threading.RLock()
+        self._max_namespace_entries = max_namespace_entries
         self._dcc_namespace: dict[str, Any] = {}
-        self._script_namespace: dict[str, Any] = {}
+        self._script_namespace: OrderedDict[str, Any] = OrderedDict()
         self._state_digest_provider: StateDigestProvider | None = None
+
+    @property
+    def max_namespace_entries(self) -> int | None:
+        """Maximum number of persistent entries retained (``None`` for unbounded)."""
+        return self._max_namespace_entries
+
+    def _set_namespace_entry(self, key: str, value: Any) -> None:
+        """Insert or update *key* with LRU eviction under ``self._lock``."""
+        if str(key).startswith("__"):
+            return
+        if key in self._script_namespace:
+            self._script_namespace[key] = value
+            self._script_namespace.move_to_end(key)
+        else:
+            self._script_namespace[key] = value
+            if self._max_namespace_entries is not None:
+                while len(self._script_namespace) > self._max_namespace_entries:
+                    self._script_namespace.popitem(last=False)
 
     def register_dcc_namespace(self, namespace: dict[str, Any]) -> None:
         """Use *namespace* as the live DCC globals for later executions."""
@@ -91,9 +116,7 @@ class ScriptExecutionContext:
         """
         with self._lock:
             for key, value in values.items():
-                if str(key).startswith("__"):
-                    continue
-                self._script_namespace[key] = value
+                self._set_namespace_entry(key, value)
 
     def run_with_shared_namespace(self, runner: Callable[[dict[str, Any]], Any]) -> tuple[Any, dict[str, Any]]:
         """Run *runner* against a snapshot of the namespace, then merge it back.
@@ -111,14 +134,15 @@ class ScriptExecutionContext:
 
         Returns:
             A ``(result, shared)`` tuple: whatever *runner* returned, and the
-            namespace snapshot it ran against after the merge.
+            surviving persistent namespace snapshot after the merge and any LRU
+            eviction.
 
         """
         with self._lock:
             shared: dict[str, Any] = dict(self._script_namespace)
             result = runner(shared)
             self.update_script_namespace(shared)
-            return result, shared
+            return result, dict(self._script_namespace)
 
     def execute(self, code: str, *, filename: str = "<execute_python>") -> Any:
         """Execute code and persist variables atomically in this context."""
@@ -128,7 +152,8 @@ class ScriptExecutionContext:
             namespace.update(self._script_namespace)
             local_namespace: dict[str, Any] = {}
             exec(compile(code, filename, "exec"), namespace, local_namespace)
-            self._script_namespace.update(local_namespace)
+            for key, value in local_namespace.items():
+                self._set_namespace_entry(key, value)
             return local_namespace.get("result")
 
     def execute_with_state_digest(

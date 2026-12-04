@@ -21,6 +21,9 @@ import weakref
 
 from dcc_mcp_core._server.lifecycle import ServerLifecycleController
 from dcc_mcp_core._server.runtime import ServerRuntimeController
+from dcc_mcp_core._server.runtime import _is_stopping
+from dcc_mcp_core._server.runtime import _owner_lock
+from dcc_mcp_core._server.runtime import _set_stopping
 from dcc_mcp_core.plugin_manifest import build_plugin_manifest
 
 logger = logging.getLogger(__name__)
@@ -87,32 +90,45 @@ class LifecycleController:
     def start(self, *, install_atexit_hook: bool = True) -> Any:
         """Start the MCP HTTP server."""
         owner = self._owner
-        if owner._handle is not None:
-            logger.warning(
-                "[%s] Server already running on port %d",
-                owner._dcc_name,
-                owner._handle.port,
-            )
-            return owner._handle
+        lock = _owner_lock(owner)
+        with lock:
+            if owner._handle is not None:
+                logger.warning(
+                    "[%s] Server already running on port %d",
+                    owner._dcc_name,
+                    owner._handle.port,
+                )
+                return owner._handle
+            _set_stopping(owner, False)
 
         host_error_capture = getattr(owner, "_host_error_capture", None)
         if host_error_capture is not None:
             host_error_capture.install()
 
         try:
-            owner._get_execution().prepare_start()
-            self._lifecycle_ctrl().prepare_start(
-                install_atexit_hook=install_atexit_hook,
-                stop_from_atexit=LifecycleController._stop_from_atexit,
-                atexit_register=atexit.register,
-            )
+            with lock:
+                if _is_stopping(owner):
+                    return None
+                owner._get_execution().prepare_start()
+                self._lifecycle_ctrl().prepare_start(
+                    install_atexit_hook=install_atexit_hook,
+                    stop_from_atexit=LifecycleController._stop_from_atexit,
+                    atexit_register=atexit.register,
+                )
 
-            # Initialise in-process metrics just before start.
-            owner._init_telemetry()
+                # Initialise in-process metrics just before start.
+                owner._init_telemetry()
 
-            self._runtime_ctrl().ensure_gateway_daemon_if_needed()
-            owner._stage_gateway_runtime_metadata()
-            owner._handle = owner._server.start()
+            runtime = self._runtime_ctrl()
+            runtime.ensure_gateway_daemon_if_needed()
+
+            with lock:
+                if _is_stopping(owner):
+                    return None
+                if owner._handle is not None:
+                    return owner._handle
+                owner._stage_gateway_runtime_metadata()
+                owner._handle = owner._server.start()
         except Exception as exc:
             if host_error_capture is not None:
                 # A primary startup exception is already active. Auxiliary
@@ -129,43 +145,67 @@ class LifecycleController:
                 with contextlib.suppress(BaseException):
                     host_error_capture.close()
             raise
+        with lock:
+            if _is_stopping(owner):
+                runtime.shutdown_server_handle()
+                return None
+            handle = owner._handle
         server_version = getattr(owner._config, "server_version", _PKG_VERSION)
         logger.info(
             "[%s] MCP server v%s started at %s",
             owner._dcc_name,
             server_version,
-            owner._handle.mcp_url(),
+            handle.mcp_url(),
         )
-        self._runtime_ctrl().start_gateway_guardian_if_needed()
-        self._runtime_ctrl().start_gateway_election_if_needed()
+        runtime.start_gateway_guardian_if_needed()
+        runtime.start_gateway_election_if_needed()
 
-        return owner._handle
+        return handle
 
     def stop(self) -> None:
-        """Gracefully stop the server and gateway election thread."""
+        """Gracefully stop the server, background threads, and quit hooks."""
         owner = self._owner
-        bridge = getattr(owner, "_execution_bridge", None)
-        close_admission = getattr(bridge, "close_script_admission", None)
-        if callable(close_admission):
-            close_admission()
-        # Advance the Rust split-phase lifecycle at the same admission
-        # boundary.  This invalidates already-taken continuations before
-        # quit hooks or transport teardown can race with durable commits.
-        handle = getattr(owner, "_handle", None)
-        signal_shutdown = getattr(handle, "signal_shutdown", None)
-        if callable(signal_shutdown):
-            signal_shutdown()
-        self._run_quit_hooks()
-        self._runtime_ctrl().stop_gateway_guardian()
-        self._runtime_ctrl().stop_gateway_election()
+        lock = _owner_lock(owner)
+        with lock:
+            if _is_stopping(owner):
+                return
+            _set_stopping(owner, True)
+            bridge = getattr(owner, "_execution_bridge", None)
+            close_admission = getattr(bridge, "close_script_admission", None)
+            if callable(close_admission):
+                close_admission()
+            # Advance the Rust split-phase lifecycle at the same admission
+            # boundary.  This invalidates already-taken continuations before
+            # transport teardown or quit hooks can race with durable commits.
+            handle = getattr(owner, "_handle", None)
+            signal_shutdown = getattr(handle, "signal_shutdown", None)
+            if callable(signal_shutdown):
+                signal_shutdown()
+            runtime = self._runtime_ctrl()
+            watchdog_stop = getattr(runtime, "_guardian_watchdog_stop", None)
+            if watchdog_stop is not None:
+                watchdog_stop.set()
+            election = getattr(owner, "_gateway_election", None)
+            election_stop = getattr(election, "_stop_event", None)
+            if election_stop is not None:
+                election_stop.set()
 
-        if owner._hot_reloader is not None:
-            with contextlib.suppress(Exception):
-                owner._hot_reloader.disable()
-        self._runtime_ctrl().shutdown_server_handle()
-        host_error_capture = getattr(owner, "_host_error_capture", None)
-        if host_error_capture is not None:
-            host_error_capture.close()
+        # Release lock before joining guardian/election threads and shutting down
+        # the server handle so concurrent election promotions cannot deadlock.
+        try:
+            runtime.stop_gateway_guardian()
+            runtime.stop_gateway_election()
+            if owner._hot_reloader is not None:
+                with contextlib.suppress(Exception):
+                    owner._hot_reloader.disable()
+            runtime.shutdown_server_handle()
+        finally:
+            try:
+                self._run_quit_hooks()
+            finally:
+                host_error_capture = getattr(owner, "_host_error_capture", None)
+                if host_error_capture is not None:
+                    host_error_capture.close()
 
     # -- gateway runtime metadata ---------------------------------------------
 
@@ -227,39 +267,42 @@ class LifecycleController:
     def _upgrade_to_gateway(self) -> bool:
         """Promote this instance to the active gateway by re-running bind."""
         owner = self._owner
-        if owner.is_gateway:
-            return True
+        with _owner_lock(owner):
+            if _is_stopping(owner):
+                return False
+            if owner.is_gateway:
+                return True
 
-        gateway_port = getattr(owner._config, "gateway_port", 0)
-        if not gateway_port or gateway_port <= 0:
-            logger.debug(
-                "[%s] Cannot promote to gateway: gateway_port is not configured",
-                owner._dcc_name,
-            )
-            return False
+            gateway_port = getattr(owner._config, "gateway_port", 0)
+            if not gateway_port or gateway_port <= 0:
+                logger.debug(
+                    "[%s] Cannot promote to gateway: gateway_port is not configured",
+                    owner._dcc_name,
+                )
+                return False
 
-        old_handle = owner._handle
-        if old_handle is not None:
-            with contextlib.suppress(Exception):
-                old_handle.shutdown()
-            owner._handle = None
+            old_handle = owner._handle
+            if old_handle is not None:
+                with contextlib.suppress(Exception):
+                    old_handle.shutdown()
+                owner._handle = None
 
-        try:
-            owner._handle = owner._server.start()
-        except Exception as exc:
-            logger.error("[%s] Gateway promotion restart failed: %s", owner._dcc_name, exc)
-            owner._handle = None
-            return False
+            try:
+                owner._handle = owner._server.start()
+            except Exception as exc:
+                logger.error("[%s] Gateway promotion restart failed: %s", owner._dcc_name, exc)
+                owner._handle = None
+                return False
 
-        promoted = bool(getattr(owner._handle, "is_gateway", False))
-        if promoted:
-            logger.info("[%s] Gateway promotion succeeded (re-bound on %d)", owner._dcc_name, gateway_port)
-        else:
-            logger.info(
-                "[%s] Gateway promotion attempted but another instance won the bind; running as plain instance",
-                owner._dcc_name,
-            )
-        return promoted
+            promoted = bool(getattr(owner._handle, "is_gateway", False))
+            if promoted:
+                logger.info("[%s] Gateway promotion succeeded (re-bound on %d)", owner._dcc_name, gateway_port)
+            else:
+                logger.info(
+                    "[%s] Gateway promotion attempted but another instance won the bind; running as plain instance",
+                    owner._dcc_name,
+                )
+            return promoted
 
     # -- gateway metadata update ----------------------------------------------
 

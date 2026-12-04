@@ -30,10 +30,32 @@ class DiagnosticRuntimeState:
         self.sandbox_context: Any = None
         self.action_recorder: Any = None
         self.action_recorder_dcc_name: str | None = None
-        self.dispatcher: Any = None
-        self.server: Any = None
+        self._dispatcher: Any = None
+        self._server: Any = None
         self.window_capturer: Any = None
         self.full_capturer: Any = None
+
+    @property
+    def dispatcher(self) -> Any:
+        """Thread-safe accessor for the registered ToolDispatcher."""
+        with self._lock:
+            return self._dispatcher
+
+    @dispatcher.setter
+    def dispatcher(self, value: Any) -> None:
+        with self._lock:
+            self._dispatcher = value
+
+    @property
+    def server(self) -> Any:
+        """Thread-safe accessor for the registered McpHttpServer."""
+        with self._lock:
+            return self._server
+
+    @server.setter
+    def server(self, value: Any) -> None:
+        with self._lock:
+            self._server = value
 
     def configure_instance(self, **values: Any) -> None:
         """Update this instance's diagnostic context atomically."""
@@ -100,8 +122,8 @@ class DiagnosticRuntimeState:
             self.sandbox_context = None
             self.action_recorder = None
             self.action_recorder_dcc_name = None
-            self.dispatcher = None
-            self.server = None
+            self._dispatcher = None
+            self._server = None
             self.window_capturer = None
             self.full_capturer = None
 

@@ -318,46 +318,193 @@ class QtHostTimerAdapter:
         self.timer: Any | None = None
         self.tick: HostTick | None = None
         self.installed = False
+        self._lock = threading.RLock()
+        self._owner_thread_id: int | None = None
+        self._bridge: Any | None = None
+        self._generation = 0
+        self._retiring: set[tuple[Any, Any]] = set()
 
     def install(self, tick: HostTick) -> None:
-        if self.installed:
+        with self._lock:
+            if self.installed:
+                self.tick = tick
+                return
+            qt_core = self.qt_core or _import_qt_core()
+            self._generation += 1
+            gen = self._generation
+            owner_thread_id = threading.get_ident()
+            timer = qt_core.QTimer()
+            if callable(getattr(timer, "setSingleShot", None)):
+                timer.setSingleShot(True)
+            timer.timeout.connect(self._fire)
+            bridge = self._create_timer_bridge(qt_core, timer, gen)
+            self.qt_core = qt_core
+            self.timer = timer
             self.tick = tick
-            return
-        qt_core = self.qt_core or _import_qt_core()
-        timer = qt_core.QTimer()
-        if callable(getattr(timer, "setSingleShot", None)):
-            timer.setSingleShot(True)
-        timer.timeout.connect(self._fire)
-        self.qt_core = qt_core
-        self.timer = timer
-        self.tick = tick
-        self.installed = True
+            self._owner_thread_id = owner_thread_id
+            self._bridge = bridge
+            self.installed = True
+
+    def _create_timer_bridge(self, qt_core: Any, timer: Any, gen: int) -> Any | None:
+        qobject_cls = getattr(qt_core, "QObject", None)
+        signal_cls = getattr(qt_core, "Signal", None) or getattr(qt_core, "pyqtSignal", None)
+        queued_conn = _resolve_queued_connection(qt_core)
+        if not isinstance(qobject_cls, type) or signal_cls is None or queued_conn is None:
+            return None
+
+        class _QtTimerBridge(qobject_cls):  # type: ignore[valid-type, misc]
+            start_requested = signal_cls(int)
+            stop_requested = signal_cls()
+
+        try:
+            bridge = _QtTimerBridge(timer) if isinstance(timer, qobject_cls) else _QtTimerBridge()
+        except TypeError:
+            bridge = _QtTimerBridge()
+
+        def _on_start(ms: int) -> None:
+            with self._lock:
+                if not self.installed or self._generation != gen or self.timer is not timer:
+                    return
+            timer.start(ms)
+
+        def _on_stop() -> None:
+            try:
+                if callable(getattr(timer, "stop", None)):
+                    timer.stop()
+                if callable(getattr(timer, "deleteLater", None)):
+                    timer.deleteLater()
+                if callable(getattr(bridge, "deleteLater", None)):
+                    bridge.deleteLater()
+            finally:
+                with self._lock:
+                    self._retiring.discard((timer, bridge))
+
+        bridge.start_requested.connect(_on_start, queued_conn)
+        bridge.stop_requested.connect(_on_stop, queued_conn)
+        return bridge
 
     def uninstall(self) -> None:
-        if self.timer is not None:
-            if callable(getattr(self.timer, "stop", None)):
-                self.timer.stop()
-            if callable(getattr(self.timer, "deleteLater", None)):
-                self.timer.deleteLater()
-        self.installed = False
-        self.tick = None
-        self.timer = None
+        with self._lock:
+            self._generation += 1
+            timer = self.timer
+            bridge = self._bridge
+            qt_core = self.qt_core
+            owner_thread_id = self._owner_thread_id
+            self.installed = False
+            self.tick = None
+            self.timer = None
+            self._bridge = None
+            self._owner_thread_id = None
+            if timer is None:
+                return
+            on_owner_thread = _is_owner_thread(qt_core, timer, owner_thread_id)
+            if not on_owner_thread and bridge is not None:
+                self._retiring.add((timer, bridge))
+
+        if on_owner_thread:
+            if callable(getattr(timer, "stop", None)):
+                timer.stop()
+            if callable(getattr(timer, "deleteLater", None)):
+                timer.deleteLater()
+            if bridge is not None and callable(getattr(bridge, "deleteLater", None)):
+                bridge.deleteLater()
+            return
+
+        if bridge is not None:
+            bridge.stop_requested.emit()
+            return
+
+        queued_conn = _resolve_queued_connection(qt_core)
+        if _invoke_meta_method(qt_core, timer, "stop", queued_conn):
+            if callable(getattr(timer, "deleteLater", None)):
+                timer.deleteLater()
+            return
+
+        if callable(getattr(timer, "stop", None)):
+            timer.stop()
+        if callable(getattr(timer, "deleteLater", None)):
+            timer.deleteLater()
 
     def schedule_soon(self) -> None:
         self._start(0.0)
 
     def _fire(self) -> None:
-        tick = self.tick if self.installed else None
-        if tick is None:
-            return
+        with self._lock:
+            if not self.installed or self.tick is None:
+                return
+            tick = self.tick
+            gen = self._generation
         interval = tick()
         if interval is not None:
-            self._start(interval)
+            self._start(interval, expected_generation=gen)
 
-    def _start(self, interval_secs: float) -> None:
-        if not self.installed or self.timer is None:
+    def _start(self, interval_secs: float, *, expected_generation: int | None = None) -> None:
+        with self._lock:
+            if not self.installed or self.timer is None:
+                return
+            if expected_generation is not None and self._generation != expected_generation:
+                return
+            timer = self.timer
+            bridge = self._bridge
+            qt_core = self.qt_core
+            owner_thread_id = self._owner_thread_id
+        ms = max(int(interval_secs * 1000), 0)
+        if _is_owner_thread(qt_core, timer, owner_thread_id):
+            timer.start(ms)
             return
-        self.timer.start(max(int(interval_secs * 1000), 0))
+        if bridge is not None:
+            bridge.start_requested.emit(ms)
+            return
+        queued_conn = _resolve_queued_connection(qt_core)
+        if _invoke_meta_method(qt_core, timer, "start", queued_conn, ms):
+            return
+        timer.start(ms)
+
+
+def _resolve_queued_connection(qt_core: Any) -> Any:
+    qt_enum = getattr(qt_core, "Qt", None)
+    if qt_enum is None:
+        return None
+    conn_type = getattr(qt_enum, "ConnectionType", None)
+    if conn_type is not None:
+        queued = getattr(conn_type, "QueuedConnection", None)
+        if queued is not None:
+            return queued
+    return getattr(qt_enum, "QueuedConnection", None)
+
+
+def _is_owner_thread(qt_core: Any, timer: Any, owner_thread_id: int | None) -> bool:
+    qthread = getattr(qt_core, "QThread", None)
+    timer_thread_fn = getattr(timer, "thread", None)
+    if qthread is not None and callable(timer_thread_fn) and callable(getattr(qthread, "currentThread", None)):
+        try:
+            return bool(qthread.currentThread() == timer_thread_fn())
+        except Exception:
+            pass
+    if owner_thread_id is not None:
+        return threading.get_ident() == owner_thread_id
+    return True
+
+
+def _invoke_meta_method(
+    qt_core: Any,
+    timer: Any,
+    method_name: str,
+    queued_conn: Any,
+    arg: int | None = None,
+) -> bool:
+    meta_obj = getattr(qt_core, "QMetaObject", None)
+    invoke = getattr(meta_obj, "invokeMethod", None)
+    if not callable(invoke) or queued_conn is None:
+        return False
+    if arg is None:
+        invoke(timer, method_name, queued_conn)
+        return True
+    q_arg = getattr(qt_core, "Q_ARG", None)
+    if callable(q_arg):
+        invoke(timer, method_name, queued_conn, q_arg(int, arg))
+        return True
+    return False
 
 
 def _normalize_drain_outcome(raw: Any, *, elapsed_ms: float, budget_ms: int) -> _DrainOutcome:

@@ -11,9 +11,10 @@ Authoring contract
 You must implement exactly three methods:
 
 1. ``is_background()`` — return ``True`` when the DCC is running
-   headless (no idle callback will fire). In GUI mode the base class
-   attaches your tick to the DCC's native timer; in background mode it
-   runs ``run_headless`` on a daemon thread instead.
+   headless (no idle callback will fire). In GUI mode ``start()``
+   attaches your tick to the DCC's native timer; in background mode
+   call ``run_headless()`` on the main thread (``start()`` raises
+   ``RuntimeError`` unless ``allow_background_thread=True``).
 2. ``attach_tick(tick_fn)`` — register ``tick_fn`` with the DCC's
    native idle primitive. ``tick_fn`` is a zero-arg callable that
    returns the next interval in seconds (or ``None`` to cancel).

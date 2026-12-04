@@ -637,3 +637,182 @@ def test_start_qt_server_returns_bound_port_and_is_idempotent(
         assert again["reused"] is True
     finally:
         dispatcher_module.stop_qt_server()
+
+
+def test_qt_command_server_stop_restores_stdio_and_bounds_buffers(
+    dispatcher_module: types.ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSignal:
+        def __init__(self):
+            self.callbacks = []
+
+        def connect(self, callback):
+            self.callbacks.append(callback)
+
+    class FakeTimer:
+        def __init__(self):
+            self.timeout = FakeSignal()
+
+        def start(self, _interval):
+            pass
+
+        def stop(self):
+            pass
+
+    class FakeTcpServer:
+        def __init__(self):
+            self.newConnection = FakeSignal()
+
+        def listen(self, _address, _port):
+            return True
+
+        def serverPort(self):
+            return 19001
+
+        def hasPendingConnections(self):
+            return False
+
+        def close(self):
+            pass
+
+    class FakeQtCore:
+        QTimer = FakeTimer
+
+    class FakeQtNetwork:
+        QTcpServer = FakeTcpServer
+        QHostAddress = str
+
+    class FakeSocket:
+        def __init__(self, chunks):
+            self.chunks = list(chunks)
+            self.writes = []
+            self.disconnected = False
+
+        def readAll(self):
+            return self.chunks.pop(0) if self.chunks else b""
+
+        def write(self, data):
+            self.writes.append(bytes(data))
+
+        def flush(self):
+            pass
+
+        def disconnectFromHost(self):
+            self.disconnected = True
+
+    monkeypatch.setattr(dispatcher_module, "_import_qt", lambda: (FakeQtCore, FakeQtNetwork, "FakeQt"))
+
+    orig_stdout, orig_stderr = sys.stdout, sys.stderr
+    server = dispatcher_module.QtCommandServer(port=0, max_client_buffer_bytes=32)
+    try:
+        # 1. Stream capture installs tee, drain keeps tee identity, stop() restores stdio.
+        server._registry.dispatch("install_stream_capture", {})
+        assert sys.stdout is not orig_stdout
+        tee_stdout = sys.stdout
+        print("captured-tail-only")
+        drained = server._registry.dispatch("get_buffered_output", {"drain": True})
+        assert "captured-tail-only" in drained["result"]["output"]
+        assert sys.stdout is tee_stdout
+
+        # 2. _BoundedTextBuffer enforces max_chars cap keeping tail.
+        ring = dispatcher_module._BoundedTextBuffer(max_chars=10)
+        ring.write("012345")
+        ring.write("6789ABCDEF")
+        assert ring.getvalue() == "6789ABCDEF"
+        assert ring.drain() == "6789ABCDEF"
+        assert ring.getvalue() == ""
+
+        # 3. _on_ready_read enforces max_client_buffer_bytes and disconnects.
+        sock = FakeSocket([b"x" * 20, b"y" * 20])
+        server._clients[sock] = bytearray()
+        server._on_ready_read(sock)
+        assert len(server._clients[sock]) == 20
+        assert sock.disconnected is False
+        server._on_ready_read(sock)
+        assert sock.disconnected is True
+        assert len(server._clients[sock]) == 0
+        err_payload = json.loads(sock.writes[-1].decode("utf-8"))
+        assert err_payload["error"]["code"] == "buffer-overflow"
+    finally:
+        server.stop()
+
+    assert sys.stdout is orig_stdout
+    assert sys.stderr is orig_stderr
+
+
+def test_qt_command_server_execute_serializes_value_only_once(
+    dispatcher_module: types.ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSignal:
+        def connect(self, _cb):
+            pass
+
+    class FakeTimer:
+        def __init__(self):
+            self.timeout = FakeSignal()
+
+        def start(self, _ms):
+            pass
+
+        def stop(self):
+            pass
+
+    class FakeTcpServer:
+        def __init__(self):
+            self.newConnection = FakeSignal()
+
+        def listen(self, _a, _p):
+            return True
+
+        def serverPort(self):
+            return 19002
+
+        def hasPendingConnections(self):
+            return False
+
+        def close(self):
+            pass
+
+    class FakeSocket:
+        def __init__(self):
+            self.writes = []
+
+        def write(self, data):
+            self.writes.append(bytes(data))
+
+        def flush(self):
+            pass
+
+        def disconnectFromHost(self):
+            pass
+
+    monkeypatch.setattr(
+        dispatcher_module,
+        "_import_qt",
+        lambda: (
+            type("QtCore", (), {"QTimer": FakeTimer}),
+            type("QtNet", (), {"QTcpServer": FakeTcpServer, "QHostAddress": str}),
+            "FakeQt",
+        ),
+    )
+
+    dumps_targets = []
+    real_dumps = json.dumps
+
+    def _spy_dumps(obj, *args, **kwargs):
+        dumps_targets.append(obj)
+        return real_dumps(obj, *args, **kwargs)
+
+    monkeypatch.setattr(dispatcher_module.json, "dumps", _spy_dumps)
+    server = dispatcher_module.QtCommandServer(port=0)
+    try:
+        sock = FakeSocket()
+        server._handle_line(sock, b'{"id":"exec-1","method":"execute","params":{"code":"{\\"items\\": [1, 2, 3]}"}}')
+        parsed = json.loads(sock.writes[-1].decode("utf-8"))
+        assert parsed == {"id": "exec-1", "result": {"value": {"items": [1, 2, 3]}, "result_type": "value"}}
+        dict_dumps = [obj for obj in dumps_targets if obj == {"items": [1, 2, 3]}]
+        assert len(dict_dumps) == 1
+    finally:
+        server.stop()
