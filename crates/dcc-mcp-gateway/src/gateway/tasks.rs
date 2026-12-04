@@ -1,10 +1,12 @@
 use super::*;
 
+mod early_tasks;
 mod health;
 #[cfg(feature = "prometheus")]
 mod metrics;
 mod probe;
 
+use early_tasks::EarlyTaskCollector;
 use probe::probe_and_mark_unreachable_instances;
 pub(crate) use probe::self_probe_listener;
 
@@ -106,41 +108,6 @@ impl Drop for GatewayTaskGroup {
     fn drop(&mut self) {
         for handle in &self.handles {
             handle.abort();
-        }
-    }
-}
-
-/// Tracks every task spawned before the combined supervisor exists.
-///
-/// `start_gateway_tasks` spawns cleanup/watcher/prompt/resource/route-GC tasks
-/// before its first `await`. If the caller cancels during one of those awaits,
-/// the local `JoinHandle`s are dropped and the tasks detach — the later
-/// `TasksStartupGuard`/`GatewayTaskGroup` never see them. Each spawn registers
-/// its `AbortHandle` here; dropping this collector aborts them all, and it is
-/// disarmed once `TasksStartupGuard` owns the combined supervisor.
-#[derive(Default)]
-struct EarlyTaskCollector {
-    aborts: Vec<AbortHandle>,
-}
-
-impl EarlyTaskCollector {
-    fn track<T: Send + 'static>(
-        &mut self,
-        handle: tokio::task::JoinHandle<T>,
-    ) -> tokio::task::JoinHandle<T> {
-        self.aborts.push(handle.abort_handle());
-        handle
-    }
-
-    fn disarm(&mut self) {
-        self.aborts.clear();
-    }
-}
-
-impl Drop for EarlyTaskCollector {
-    fn drop(&mut self) {
-        for abort in self.aborts.drain(..) {
-            abort.abort();
         }
     }
 }
