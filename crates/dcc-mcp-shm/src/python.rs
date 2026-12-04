@@ -17,9 +17,10 @@ use pyo3_stub_gen_derive::{
     gen_stub_pyclass, gen_stub_pyclass_enum, gen_stub_pyfunction, gen_stub_pymethods,
 };
 
-use crate::buffer::{BufferDescriptor, SharedBuffer, gc_orphans, short_id};
+use crate::buffer::{BufferDescriptor, SharedBuffer, short_id};
 use crate::compress;
 use crate::error::ShmError;
+use crate::gc::gc_orphans;
 use crate::pool::{BufferPool, PooledBuffer};
 use crate::scene::{SceneDataKind, SharedSceneBuffer};
 

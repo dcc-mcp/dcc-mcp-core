@@ -1,6 +1,11 @@
 //! Unit tests for the `SharedBuffer` type and orphan GC.
 
 use super::*;
+use crate::gc::gc_orphans;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::gc::segment_age;
+#[cfg(unix)]
+use crate::sentinel::sentinel_lock_path;
 
 mod test_create {
     use super::*;
