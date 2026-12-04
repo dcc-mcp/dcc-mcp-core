@@ -1,6 +1,8 @@
 //! Unit tests for [`crate::job::JobManager`].
 
-use super::persistence::{JobPersistenceState, PERSISTENCE_FAILURE_THRESHOLD};
+use super::persistence::{
+    JobPersistenceState, PERSISTENCE_FAILURE_THRESHOLD, PERSISTENCE_QUEUE_CAPACITY,
+};
 use super::*;
 use crate::job_storage::{InMemoryStorage, JobFilter, JobStorage, JobStorageError};
 use serde_json::json;
@@ -528,7 +530,7 @@ fn full_lifecycle_create_start_progress_complete_get() {
     let job = jm.get(&id).expect("job exists");
     let job = job.read();
     assert_eq!(job.status, JobStatus::Completed);
-    assert_eq!(job.result.as_ref().unwrap(), &json!({"ok": true}));
+    assert_eq!(job.result.as_deref(), Some(&json!({"ok": true})));
 }
 
 #[test]
@@ -754,7 +756,7 @@ fn chunked_runner_yields_between_steps_and_updates_shared_jobs() {
     let job = job.read();
     assert_eq!(job.status, JobStatus::Completed);
     assert_eq!(job.progress.as_ref().unwrap().current, 3);
-    assert_eq!(job.result, Some(json!([0, 1, 2])));
+    assert_eq!(job.result.as_deref(), Some(&json!([0, 1, 2])));
 }
 
 #[test]
@@ -1351,7 +1353,7 @@ fn offloaded_storage_queue_full_disable_cancels_cleanup_before_backend() {
     jobs.complete(&job_id, json!({"ok": true})).unwrap();
     job.write().updated_at = chrono::Utc::now() - chrono::Duration::hours(2);
     assert_eq!(jobs.cleanup_older_than_hours(1), 0);
-    for index in 0..65 {
+    for index in 0..=PERSISTENCE_QUEUE_CAPACITY {
         jobs.create(format!("scene.inspect.queue-full-cleanup.{index}"));
     }
     assert_eq!(
@@ -1419,7 +1421,7 @@ fn offloaded_storage_queue_is_bounded_and_fails_closed_without_blocking_callers(
     let flood_jobs = jobs.clone();
     let (done_tx, done_rx) = mpsc::sync_channel(1);
     let flood = thread::spawn(move || {
-        for index in 0..65 {
+        for index in 0..=PERSISTENCE_QUEUE_CAPACITY {
             flood_jobs.create(format!("scene.inspect.queued.{index}"));
         }
         done_tx.send(()).unwrap();
@@ -1436,7 +1438,7 @@ fn offloaded_storage_queue_is_bounded_and_fails_closed_without_blocking_callers(
             last_error_kind: Some("queue_full".to_string()),
         }
     );
-    assert_eq!(jobs.list().len(), 66);
+    assert_eq!(jobs.list().len(), PERSISTENCE_QUEUE_CAPACITY + 2);
 
     release_tx.send(()).unwrap();
     flood.join().unwrap();

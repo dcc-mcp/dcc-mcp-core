@@ -125,6 +125,13 @@ pub trait JobStorage: Send + Sync + std::fmt::Debug {
     /// Non-terminal jobs are never deleted. Returns the number of rows
     /// removed.
     fn delete_older_than(&self, cutoff: DateTime<Utc>) -> Result<u64, JobStorageError>;
+
+    /// Delete terminal jobs whose ids appear in `job_ids`.
+    /// Non-terminal jobs are never deleted. Returns the number of rows
+    /// removed.
+    fn delete_terminal_by_ids(&self, _job_ids: &[String]) -> Result<u64, JobStorageError> {
+        Ok(0)
+    }
 }
 
 // ── In-memory implementation ─────────────────────────────────────────────
@@ -225,6 +232,23 @@ impl JobStorage for InMemoryStorage {
         });
         Ok(removed)
     }
+
+    fn delete_terminal_by_ids(&self, job_ids: &[String]) -> Result<u64, JobStorageError> {
+        if job_ids.is_empty() {
+            return Ok(0);
+        }
+        let targets: std::collections::HashSet<&str> = job_ids.iter().map(String::as_str).collect();
+        let mut rows = self.rows.lock();
+        let mut removed = 0u64;
+        rows.retain(|id, r| {
+            let should_delete = r.status.is_terminal() && targets.contains(id.as_str());
+            if should_delete {
+                removed += 1;
+            }
+            !should_delete
+        });
+        Ok(removed)
+    }
 }
 
 // ── Wire-format helper ──────────────────────────────────────────────────
@@ -240,7 +264,7 @@ pub struct PersistedJob {
     pub tool_name: String,
     pub status: JobStatus,
     pub progress: Option<JobProgress>,
-    pub result: Option<serde_json::Value>,
+    pub result: Option<Arc<serde_json::Value>>,
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
@@ -369,7 +393,7 @@ mod tests {
             let handle = mgr.get(&done_id).unwrap();
             let mut job = handle.write();
             job.status = JobStatus::Completed;
-            job.result = Some(json!({"ok": true}));
+            job.result = Some(Arc::new(json!({"ok": true})));
             job.updated_at = Utc::now() - chrono::Duration::hours(24);
             store.put(&job).unwrap();
         }

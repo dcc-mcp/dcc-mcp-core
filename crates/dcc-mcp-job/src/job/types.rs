@@ -10,6 +10,26 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// Transparent `serde` adapter for `Option<Arc<serde_json::Value>>` so
+/// `Job::clone` and `PersistedJob::from_job` share payloads by refcount without
+/// enabling the workspace-wide `serde/rc` feature.
+pub(crate) mod serde_opt_arc_value {
+    use std::sync::Arc;
+
+    use serde::{Serialize, Serializer};
+    use serde_json::Value;
+
+    pub fn serialize<S>(value: &Option<Arc<Value>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(arc) => arc.as_ref().serialize(serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+}
+
 /// Event emitted whenever a job transitions between [`JobStatus`] values.
 ///
 /// Subscribers receive a snapshot of the job **after** the transition.
@@ -121,8 +141,11 @@ pub struct Job {
     /// output directory in [`Self::result`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<JobOutputTarget>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub result: Option<serde_json::Value>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serde_opt_arc_value::serialize"
+    )]
+    pub result: Option<Arc<serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -181,6 +204,22 @@ impl Job {
         Some(ms.max(0))
     }
 
+    /// Build a lightweight [`JobEvent`] snapshot without cloning `result` or `output`.
+    #[must_use]
+    pub fn to_event(&self) -> JobEvent {
+        JobEvent {
+            id: self.id.clone(),
+            tool_name: self.tool_name.clone(),
+            status: self.status,
+            progress: self.progress.clone(),
+            error: self.error.clone(),
+            updated_at: self.updated_at,
+            created_at: self.created_at,
+            started_at: self.started_at,
+            completed_at: self.completed_at,
+        }
+    }
+
     /// JSON status snapshot used by `jobs_get_status` (#319) and the async
     /// dispatch envelope returned by `tools/call` (#318).
     pub fn to_status_json(&self) -> serde_json::Value {
@@ -190,7 +229,7 @@ impl Job {
             "status": self.status,
             "parent_job_id": self.parent_job_id,
             "progress": self.progress,
-            "result": self.result,
+            "result": self.result.as_deref(),
             "error": self.error,
             "created_at": self.created_at,
             "started_at": self.started_at,

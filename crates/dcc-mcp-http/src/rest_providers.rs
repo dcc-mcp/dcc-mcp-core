@@ -42,7 +42,11 @@ impl JobManagerAdapter {
             JobStatus::Completed => JobEvent::Done {
                 result: CallOutcome {
                     slug: ToolSlug(job.tool_name.clone()),
-                    output: job.result.clone().unwrap_or(serde_json::Value::Null),
+                    output: job
+                        .result
+                        .as_deref()
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null),
                     validation_skipped: false,
                 },
             },

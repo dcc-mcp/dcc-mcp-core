@@ -30,7 +30,7 @@ fn native_lifecycle_emits_ordered_terminal_snapshots() {
     let snapshot = manager.get(&id).unwrap();
     let snapshot = snapshot.read();
     assert_eq!(snapshot.status, JobStatus::Completed);
-    assert_eq!(snapshot.result, Some(json!({"frames": 48})));
+    assert_eq!(snapshot.result.as_deref(), Some(&json!({"frames": 48})));
     assert!(snapshot.completed_at.is_some());
 
     let statuses: Vec<_> = observed

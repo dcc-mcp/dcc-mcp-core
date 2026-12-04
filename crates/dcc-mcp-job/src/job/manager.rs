@@ -3,31 +3,51 @@
 //! See [`crate::job`] for the module-level overview and state diagram.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration as StdDuration;
 
 use chrono::{Duration, Utc};
 use dashmap::DashMap;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
+use super::gc::{GcSignal, GcWorker, JobGcConfig, decrement_terminal_count};
 use super::types::{Job, JobEvent, JobOutputTarget, JobProgress, JobStatus, JobSubscriber};
 use super::{
     JobPersistenceStatus,
-    persistence::{PersistenceCircuit, PersistenceWriter},
+    persistence::{PERSISTENCE_SHUTDOWN_TIMEOUT, PersistenceCircuit, PersistenceWriter},
 };
 
-/// Thread-safe registry of [`Job`]s.
-pub struct JobManager {
-    jobs: DashMap<String, Arc<RwLock<Job>>>,
-    /// Subscribers invoked on every status transition. See [`Self::subscribe`].
+pub(super) struct JobManagerInner {
+    pub(super) jobs: DashMap<String, Arc<RwLock<Job>>>,
+    /// Subscribers invoked on every status transition. See [`JobManager::subscribe`].
     subscribers: RwLock<Vec<JobSubscriber>>,
     /// Optional persistence backend (issue #328). When `Some`, every
     /// mutation is submitted to the owned persistence worker so the next
     /// process incarnation can see and mark-interrupted in-flight jobs.
     storage: Option<Arc<dyn crate::job_storage::JobStorage>>,
-    persistence: Arc<parking_lot::Mutex<PersistenceCircuit>>,
-    persistence_writer: Option<PersistenceWriter>,
+    pub(super) persistence: Arc<Mutex<PersistenceCircuit>>,
+    pub(super) persistence_writer: Option<PersistenceWriter>,
+    pub(super) gc_config: JobGcConfig,
+    pub(super) terminal_count: AtomicUsize,
+    pub(super) gc_signal: Arc<GcSignal>,
+}
+
+impl JobManagerInner {
+    pub(super) fn list_handles(&self) -> Vec<Arc<RwLock<Job>>> {
+        self.jobs.iter().map(|e| Arc::clone(e.value())).collect()
+    }
+
+    pub(super) fn persistence_status(&self) -> JobPersistenceStatus {
+        self.persistence.lock().status()
+    }
+}
+
+/// Thread-safe registry of [`Job`]s.
+pub struct JobManager {
+    inner: Arc<JobManagerInner>,
+    gc_worker: Mutex<Option<GcWorker>>,
 }
 
 impl Default for JobManager {
@@ -36,26 +56,44 @@ impl Default for JobManager {
     }
 }
 
+impl Drop for JobManager {
+    fn drop(&mut self) {
+        self.shutdown_gc(PERSISTENCE_SHUTDOWN_TIMEOUT);
+    }
+}
+
 impl std::fmt::Debug for JobManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JobManager")
-            .field("jobs", &self.jobs.len())
-            .field("subscribers", &self.subscribers.read().len())
-            .field("has_storage", &self.storage.is_some())
+            .field("jobs", &self.inner.jobs.len())
+            .field("subscribers", &self.inner.subscribers.read().len())
+            .field("has_storage", &self.inner.storage.is_some())
             .field("persistence", &self.persistence_status())
+            .field("gc_config", &self.inner.gc_config)
             .finish()
     }
 }
 
 impl JobManager {
-    /// Create an empty manager with no persistence backend.
+    /// Create an empty manager with no persistence backend and default auto-GC.
     pub fn new() -> Self {
+        Self::with_gc_config(JobGcConfig::default())
+    }
+
+    /// Create an empty manager with no persistence backend and custom auto-GC.
+    pub fn with_gc_config(gc_config: JobGcConfig) -> Self {
         Self {
-            jobs: DashMap::new(),
-            subscribers: RwLock::new(Vec::new()),
-            storage: None,
-            persistence: Arc::new(parking_lot::Mutex::new(PersistenceCircuit::default())),
-            persistence_writer: None,
+            inner: Arc::new(JobManagerInner {
+                jobs: DashMap::new(),
+                subscribers: RwLock::new(Vec::new()),
+                storage: None,
+                persistence: Arc::new(Mutex::new(PersistenceCircuit::default())),
+                persistence_writer: None,
+                gc_config,
+                terminal_count: AtomicUsize::new(0),
+                gc_signal: Arc::new(GcSignal::default()),
+            }),
+            gc_worker: Mutex::new(None),
         }
     }
 
@@ -67,7 +105,7 @@ impl JobManager {
     /// [`Self::recover_from_storage`] once after construction if the
     /// backend may already contain rows from a previous process.
     pub fn with_storage(storage: Arc<dyn crate::job_storage::JobStorage>) -> Self {
-        Self::with_storage_mode(storage, true)
+        Self::with_storage_and_gc_config(storage, true, JobGcConfig::default())
     }
 
     /// Create a manager whose storage writes run on a single bounded worker.
@@ -78,32 +116,55 @@ impl JobManager {
     /// a bounded shutdown window; a backend call that never returns cannot
     /// block the owning runtime indefinitely.
     pub fn with_offloaded_storage(storage: Arc<dyn crate::job_storage::JobStorage>) -> Self {
-        Self::with_storage_mode(storage, false)
+        Self::with_storage_and_gc_config(storage, false, JobGcConfig::default())
     }
 
-    fn with_storage_mode(
+    /// Create a storage-backed manager with an explicit persistence mode and
+    /// automatic GC configuration.
+    pub fn with_storage_and_gc_config(
         storage: Arc<dyn crate::job_storage::JobStorage>,
         wait_for_completion: bool,
+        gc_config: JobGcConfig,
     ) -> Self {
         let (persistence, persistence_writer) =
             Self::build_persistence_runtime(&storage, wait_for_completion);
         Self {
-            jobs: DashMap::new(),
-            subscribers: RwLock::new(Vec::new()),
-            storage: Some(storage),
-            persistence,
-            persistence_writer,
+            inner: Arc::new(JobManagerInner {
+                jobs: DashMap::new(),
+                subscribers: RwLock::new(Vec::new()),
+                storage: Some(storage),
+                persistence,
+                persistence_writer,
+                gc_config,
+                terminal_count: AtomicUsize::new(0),
+                gc_signal: Arc::new(GcSignal::default()),
+            }),
+            gc_worker: Mutex::new(None),
         }
+    }
+
+    /// Builder: override the automatic GC policy before wrapping in `Arc`.
+    #[must_use]
+    pub fn with_gc(mut self, gc_config: JobGcConfig) -> Self {
+        self.shutdown_gc(PERSISTENCE_SHUTDOWN_TIMEOUT);
+        let inner = Arc::get_mut(&mut self.inner)
+            .expect("JobManager::with_gc requires exclusive access before sharing");
+        inner.gc_config = gc_config;
+        inner.gc_signal.reset();
+        self
+    }
+
+    /// Return the active automatic GC configuration.
+    #[must_use]
+    pub fn gc_config(&self) -> JobGcConfig {
+        self.inner.gc_config
     }
 
     fn build_persistence_runtime(
         storage: &Arc<dyn crate::job_storage::JobStorage>,
         wait_for_completion: bool,
-    ) -> (
-        Arc<parking_lot::Mutex<PersistenceCircuit>>,
-        Option<PersistenceWriter>,
-    ) {
-        let persistence = Arc::new(parking_lot::Mutex::new(PersistenceCircuit::configured()));
+    ) -> (Arc<Mutex<PersistenceCircuit>>, Option<PersistenceWriter>) {
+        let persistence = Arc::new(Mutex::new(PersistenceCircuit::configured()));
         let persistence_writer =
             PersistenceWriter::new(storage.clone(), persistence.clone(), wait_for_completion)
                 .map_err(|error| {
@@ -118,20 +179,36 @@ impl JobManager {
     /// uncommon build-up paths; the primary entry point is
     /// [`Self::with_storage`].
     pub fn set_storage(&mut self, storage: Arc<dyn crate::job_storage::JobStorage>) {
+        self.shutdown_gc(PERSISTENCE_SHUTDOWN_TIMEOUT);
         let (persistence, persistence_writer) = Self::build_persistence_runtime(&storage, true);
-        self.storage = Some(storage);
-        self.persistence = persistence;
-        self.persistence_writer = persistence_writer;
+        let inner = Arc::get_mut(&mut self.inner)
+            .expect("JobManager::set_storage requires exclusive access");
+        inner.storage = Some(storage);
+        inner.persistence = persistence;
+        inner.persistence_writer = persistence_writer;
+        inner.gc_signal.reset();
     }
 
     /// Borrow the underlying storage, if any.
     pub fn storage(&self) -> Option<Arc<dyn crate::job_storage::JobStorage>> {
-        self.storage.clone()
+        self.inner.storage.clone()
     }
 
     /// Return a payload-safe snapshot of persistence health.
     pub fn persistence_status(&self) -> JobPersistenceStatus {
-        self.persistence.lock().status()
+        self.inner.persistence_status()
+    }
+
+    /// Stop the background GC worker within `timeout`.
+    ///
+    /// Callers shutting down an HTTP server should invoke this before
+    /// [`Self::shutdown_persistence`] so background GC cannot race backend
+    /// lease release.
+    pub fn shutdown_gc(&self, timeout: StdDuration) {
+        self.inner.gc_signal.request_shutdown();
+        if let Some(mut worker) = self.gc_worker.lock().take() {
+            worker.shutdown(timeout);
+        }
     }
 
     /// Close process-owned persistence resources before the HTTP server stops.
@@ -144,13 +221,15 @@ impl JobManager {
     pub fn shutdown_persistence(&self, timeout: StdDuration) -> bool {
         let started = std::time::Instant::now();
         let drained = self
+            .inner
             .persistence_writer
             .as_ref()
             .map(|writer| writer.drain(timeout))
             .unwrap_or(true);
-        self.persistence.lock().disable("server_shutdown");
+        self.inner.persistence.lock().disable("server_shutdown");
         let remaining = timeout.saturating_sub(started.elapsed());
         let released = self
+            .inner
             .storage
             .as_ref()
             .map(|storage| {
@@ -170,7 +249,7 @@ impl JobManager {
 
     /// Disable persistence after a startup or administrative boundary fails.
     pub fn disable_persistence(&self, error_kind: &str) {
-        self.persistence.lock().disable(error_kind);
+        self.inner.persistence.lock().disable(error_kind);
     }
 
     /// Disable persistence after a storage operation fails outside the
@@ -180,7 +259,8 @@ impl JobManager {
         &self,
         error: &crate::job_storage::JobStorageError,
     ) {
-        self.persistence
+        self.inner
+            .persistence
             .lock()
             .disable(super::persistence::error_kind(error));
     }
@@ -196,7 +276,7 @@ impl JobManager {
     ///
     /// Returns the number of rows that were flipped to `Interrupted`.
     pub fn recover_from_storage(&self) -> Result<usize, crate::job_storage::JobStorageError> {
-        let storage = match &self.storage {
+        let storage = match &self.inner.storage {
             Some(s) => Arc::clone(s),
             None => return Ok(0),
         };
@@ -214,7 +294,7 @@ impl JobManager {
                 // back out so a second crash does not re-flip it.  A failed
                 // retention pass may have opened the circuit; never bypass
                 // that decision with a direct storage write during recovery.
-                if self.persistence.lock().can_write() {
+                if self.inner.persistence.lock().can_write() {
                     if let Err(error) = storage.put(&job) {
                         self.disable_persistence_for_storage_error(&error);
                         return Err(error);
@@ -227,48 +307,97 @@ impl JobManager {
             // Rehydrate the in-process map so reads and the next
             // `gc_stale` pass see recovered rows.
             let id = job.id.clone();
-            let should_emit = was_inflight;
-            let snapshot = job.clone();
-            self.jobs.insert(id, Arc::new(RwLock::new(job)));
-            if should_emit {
-                self.emit(&snapshot);
+            let event = was_inflight.then(|| job.to_event());
+            let is_terminal = job.status.is_terminal();
+            if is_terminal {
+                let _ = self.record_terminal_transition();
             }
+            let previous = self.inner.jobs.insert(id, Arc::new(RwLock::new(job)));
+            let prev_terminal = previous.is_some_and(|entry| entry.read().status.is_terminal());
+            if prev_terminal {
+                decrement_terminal_count(&self.inner.terminal_count);
+            }
+            if let Some(event) = event {
+                self.emit_event(event);
+            }
+        }
+        let terminal_count = self.inner.terminal_count.load(Ordering::Acquire);
+        if terminal_count > 0 {
+            self.maybe_start_and_notify_gc(terminal_count);
         }
         Ok(interrupted)
     }
 
-    fn persist_put(&self, job: &Job) {
-        if let Some(writer) = &self.persistence_writer {
-            writer.put(job);
+    fn snapshot_for_persistence(&self, job: &Job) -> Option<Box<Job>> {
+        if self.inner.persistence_writer.is_some() && self.inner.persistence.lock().can_write() {
+            Some(Box::new(job.clone()))
+        } else {
+            None
         }
+    }
+
+    fn persist_put_owned(&self, job: Box<Job>) {
+        if let Some(writer) = &self.inner.persistence_writer {
+            writer.put_owned(job);
+        }
+    }
+
+    fn ensure_gc_worker(&self) {
+        if !self.inner.gc_config.is_enabled() || self.inner.gc_signal.is_shutdown() {
+            return;
+        }
+        let mut slot = self.gc_worker.lock();
+        if slot.is_some() || self.inner.gc_signal.is_shutdown() {
+            return;
+        }
+        match GcWorker::spawn(
+            Arc::downgrade(&self.inner),
+            Arc::clone(&self.inner.gc_signal),
+            self.inner.gc_config.gc_interval,
+        ) {
+            Ok(worker) => {
+                *slot = Some(worker);
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "failed to start job GC worker");
+            }
+        }
+    }
+
+    fn maybe_start_and_notify_gc(&self, terminal_count: usize) {
+        if !self.inner.gc_config.is_enabled() || self.inner.gc_signal.is_shutdown() {
+            return;
+        }
+        self.ensure_gc_worker();
+        if self
+            .inner
+            .gc_config
+            .max_terminal_jobs
+            .is_some_and(|cap| terminal_count > cap)
+        {
+            self.inner.gc_signal.notify_wake();
+        }
+    }
+
+    fn record_terminal_transition(&self) -> usize {
+        self.inner.terminal_count.fetch_add(1, Ordering::AcqRel) + 1
     }
 
     /// Register a subscriber invoked on every status transition.
     ///
-    /// Subscribers are called synchronously while the internal write lock is
-    /// held, so they MUST be cheap and non-blocking. The notification
-    /// layer (#326) queues events onto a `broadcast::Sender` inside the
-    /// callback — it never performs I/O itself.
+    /// Subscribers are called synchronously with no internal `DashMap` or `Job`
+    /// locks held, so re-entrant [`JobManager`] calls from inside a subscriber
+    /// will not deadlock. Callers should still keep callbacks cheap and
+    /// non-blocking.
     pub fn subscribe<F>(&self, f: F)
     where
         F: Fn(JobEvent) + Send + Sync + 'static,
     {
-        self.subscribers.write().push(Arc::new(f));
+        self.inner.subscribers.write().push(Arc::new(f));
     }
 
-    fn emit(&self, job: &Job) {
-        let event = JobEvent {
-            id: job.id.clone(),
-            tool_name: job.tool_name.clone(),
-            status: job.status,
-            progress: job.progress.clone(),
-            error: job.error.clone(),
-            updated_at: job.updated_at,
-            created_at: job.created_at,
-            started_at: job.started_at,
-            completed_at: job.completed_at,
-        };
-        let subs = self.subscribers.read().clone();
+    fn emit_event(&self, event: JobEvent) {
+        let subs = self.inner.subscribers.read().clone();
         for sub in subs {
             sub(event.clone());
         }
@@ -295,7 +424,7 @@ impl JobManager {
         parent_job_id: Option<String>,
     ) -> Arc<RwLock<Job>> {
         let cancel_token = match &parent_job_id {
-            Some(pid) => match self.jobs.get(pid) {
+            Some(pid) => match self.get(pid) {
                 Some(parent) => parent.read().cancel_token.child_token(),
                 None => CancellationToken::new(),
             },
@@ -303,13 +432,14 @@ impl JobManager {
         };
         let job = Job::new(tool_name.into(), parent_job_id, cancel_token);
         let id = job.id.clone();
+        let event = job.to_event();
+        let persist_job = self.snapshot_for_persistence(&job);
         let entry = Arc::new(RwLock::new(job));
-        self.jobs.insert(id, Arc::clone(&entry));
-        {
-            let guard = entry.read();
-            self.persist_put(&guard);
-            self.emit(&guard);
+        self.inner.jobs.insert(id, Arc::clone(&entry));
+        if let Some(snap) = persist_job {
+            self.persist_put_owned(snap);
         }
+        self.emit_event(event);
         entry
     }
 
@@ -322,18 +452,15 @@ impl JobManager {
     /// and `updated_at` is left alone because nothing observable about the
     /// job's lifecycle moved.
     pub fn set_output(&self, id: &str, output: Option<JobOutputTarget>) -> Option<()> {
-        let entry = self.jobs.get(id)?;
+        let entry = self.get(id)?;
         let mut job = entry.write();
         job.output = output;
-        let snapshot = job.clone();
-        drop(job);
-        self.persist_put(&snapshot);
         Some(())
     }
 
     /// Transition `Pending → Running`.
     pub fn start(&self, id: &str) -> Option<()> {
-        let entry = self.jobs.get(id)?;
+        let entry = self.get(id)?;
         let mut job = entry.write();
         if job.status != JobStatus::Pending {
             debug!(
@@ -348,16 +475,19 @@ impl JobManager {
         job.status = JobStatus::Running;
         job.started_at = Some(now);
         job.updated_at = now;
-        let snapshot = job.clone();
+        let event = job.to_event();
+        let persist_job = self.snapshot_for_persistence(&job);
         drop(job);
-        self.persist_put(&snapshot);
-        self.emit(&snapshot);
+        if let Some(snap) = persist_job {
+            self.persist_put_owned(snap);
+        }
+        self.emit_event(event);
         Some(())
     }
 
     /// Transition `Running → Completed` and attach a result.
-    pub fn complete(&self, id: &str, result: serde_json::Value) -> Option<()> {
-        let entry = self.jobs.get(id)?;
+    pub fn complete(&self, id: &str, result: impl Into<Arc<serde_json::Value>>) -> Option<()> {
+        let entry = self.get(id)?;
         let mut job = entry.write();
         if job.status != JobStatus::Running {
             debug!(
@@ -370,19 +500,24 @@ impl JobManager {
         }
         let now = Utc::now();
         job.status = JobStatus::Completed;
-        job.result = Some(result);
+        job.result = Some(result.into());
         job.completed_at = Some(now);
         job.updated_at = now;
-        let snapshot = job.clone();
+        let event = job.to_event();
+        let persist_job = self.snapshot_for_persistence(&job);
+        let terminal_count = self.record_terminal_transition();
         drop(job);
-        self.persist_put(&snapshot);
-        self.emit(&snapshot);
+        if let Some(snap) = persist_job {
+            self.persist_put_owned(snap);
+        }
+        self.emit_event(event);
+        self.maybe_start_and_notify_gc(terminal_count);
         Some(())
     }
 
     /// Transition `Running → Failed` and attach an error message.
     pub fn fail(&self, id: &str, error: impl Into<String>) -> Option<()> {
-        let entry = self.jobs.get(id)?;
+        let entry = self.get(id)?;
         let mut job = entry.write();
         if job.status != JobStatus::Running {
             debug!(
@@ -398,10 +533,15 @@ impl JobManager {
         job.error = Some(error.into());
         job.completed_at = Some(now);
         job.updated_at = now;
-        let snapshot = job.clone();
+        let event = job.to_event();
+        let persist_job = self.snapshot_for_persistence(&job);
+        let terminal_count = self.record_terminal_transition();
         drop(job);
-        self.persist_put(&snapshot);
-        self.emit(&snapshot);
+        if let Some(snap) = persist_job {
+            self.persist_put_owned(snap);
+        }
+        self.emit_event(event);
+        self.maybe_start_and_notify_gc(terminal_count);
         Some(())
     }
 
@@ -412,23 +552,24 @@ impl JobManager {
     /// the execution lane observes the request and calls
     /// [`Self::acknowledge_cancel`].
     pub fn cancel(&self, id: &str) -> Option<()> {
-        let entry = self.jobs.get(id)?;
-        let job = entry.read();
-        match job.status {
-            JobStatus::Pending | JobStatus::Running => {
-                job.cancel_token.cancel();
-                Some(())
+        let entry = self.get(id)?;
+        let cancel_token = {
+            let job = entry.read();
+            match job.status {
+                JobStatus::Pending | JobStatus::Running => job.cancel_token.clone(),
+                other => {
+                    debug!(
+                        job_id = %id,
+                        from = ?other,
+                        to = ?JobStatus::Cancelled,
+                        "invalid job transition"
+                    );
+                    return None;
+                }
             }
-            other => {
-                debug!(
-                    job_id = %id,
-                    from = ?other,
-                    to = ?JobStatus::Cancelled,
-                    "invalid job transition"
-                );
-                None
-            }
-        }
+        };
+        cancel_token.cancel();
+        Some(())
     }
 
     /// Confirm that the execution lane observed a cancellation checkpoint.
@@ -437,7 +578,7 @@ impl JobManager {
     /// [`JobStatus::Cancelled`]. A bare cancellation request must not call
     /// this method until queued work was skipped or active work yielded.
     pub fn acknowledge_cancel(&self, id: &str) -> Option<()> {
-        let entry = self.jobs.get(id)?;
+        let entry = self.get(id)?;
         let mut job = entry.write();
         match job.status {
             JobStatus::Pending | JobStatus::Running if job.cancel_token.is_cancelled() => {
@@ -445,10 +586,15 @@ impl JobManager {
                 job.status = JobStatus::Cancelled;
                 job.completed_at = Some(now);
                 job.updated_at = now;
-                let snapshot = job.clone();
+                let event = job.to_event();
+                let persist_job = self.snapshot_for_persistence(&job);
+                let terminal_count = self.record_terminal_transition();
                 drop(job);
-                self.persist_put(&snapshot);
-                self.emit(&snapshot);
+                if let Some(snap) = persist_job {
+                    self.persist_put_owned(snap);
+                }
+                self.emit_event(event);
+                self.maybe_start_and_notify_gc(terminal_count);
                 Some(())
             }
             other => {
@@ -465,7 +611,7 @@ impl JobManager {
 
     /// Update the progress of a running job.  Only valid while `Running`.
     pub fn update_progress(&self, id: &str, progress: JobProgress) -> Option<()> {
-        let entry = self.jobs.get(id)?;
+        let entry = self.get(id)?;
         let mut job = entry.write();
         if job.status != JobStatus::Running {
             debug!(
@@ -490,21 +636,47 @@ impl JobManager {
         }
         job.progress = Some(progress);
         job.updated_at = Utc::now();
-        let snapshot = job.clone();
+        let event = job.to_event();
+        let persist_job = self.snapshot_for_persistence(&job);
         drop(job);
-        self.persist_put(&snapshot);
-        self.emit(&snapshot);
+        if let Some(snap) = persist_job {
+            self.persist_put_owned(snap);
+        }
+        self.emit_event(event);
         Some(())
     }
 
     /// Get a handle to a job by id.
     pub fn get(&self, id: &str) -> Option<Arc<RwLock<Job>>> {
-        self.jobs.get(id).map(|e| Arc::clone(e.value()))
+        self.inner.jobs.get(id).map(|e| Arc::clone(e.value()))
     }
 
     /// Snapshot of all currently tracked jobs.
     pub fn list(&self) -> Vec<Arc<RwLock<Job>>> {
-        self.jobs.iter().map(|e| Arc::clone(e.value())).collect()
+        self.inner.list_handles()
+    }
+
+    /// Run automatic GC policy (TTL + `max_terminal_jobs` cap) immediately.
+    pub fn run_gc(&self) -> usize {
+        self.run_gc_blocking(StdDuration::from_secs(5)).unwrap_or(0)
+    }
+
+    /// Bounded variant of [`Self::run_gc`]. Returns `None` if durable delete
+    /// confirmation timed out or failed.
+    pub fn run_gc_blocking(&self, timeout: StdDuration) -> Option<usize> {
+        self.inner.run_gc_blocking_with_cancel(timeout, None, false)
+    }
+
+    fn saturating_cutoff(older_than: Duration) -> chrono::DateTime<Utc> {
+        Utc::now()
+            .checked_sub_signed(older_than)
+            .unwrap_or_else(|| {
+                if older_than < Duration::zero() {
+                    chrono::DateTime::<Utc>::MAX_UTC
+                } else {
+                    chrono::DateTime::<Utc>::MIN_UTC
+                }
+            })
     }
 
     /// Purge terminal jobs whose `updated_at` is older than `older_than`.
@@ -516,16 +688,16 @@ impl JobManager {
     /// required.
     pub fn gc_stale(&self, older_than: Duration) -> usize {
         if self.persistence_status().state == super::JobPersistenceState::Disabled
-            && !self.persistence.lock().can_retry_retention()
+            && !self.inner.persistence.lock().can_retry_retention()
         {
             return 0;
         }
-        let cutoff = Utc::now() - older_than;
+        let cutoff = Self::saturating_cutoff(older_than);
         let stale: Vec<String> = self
-            .jobs
-            .iter()
-            .filter_map(|e| {
-                let job = e.value().read();
+            .list()
+            .into_iter()
+            .filter_map(|handle| {
+                let job = handle.read();
                 if job.status.is_terminal() && job.updated_at < cutoff {
                     Some(job.id.clone())
                 } else {
@@ -536,18 +708,12 @@ impl JobManager {
         if stale.is_empty() {
             return 0;
         }
-        if let Some(writer) = &self.persistence_writer
+        if let Some(writer) = &self.inner.persistence_writer
             && !writer.delete_older_than(cutoff)
         {
             return 0;
         }
-        let mut removed = 0usize;
-        for id in stale {
-            if self.jobs.remove(&id).is_some() {
-                removed += 1;
-            }
-        }
-        removed
+        self.inner.remove_terminal_ids(stale)
     }
 
     /// TTL-based cleanup used by the built-in `jobs_cleanup` MCP tool
@@ -592,16 +758,16 @@ impl JobManager {
 
     fn gc_stale_blocking(&self, older_than: Duration, timeout: StdDuration) -> Option<usize> {
         if self.persistence_status().state == super::JobPersistenceState::Disabled
-            && !self.persistence.lock().can_retry_retention()
+            && !self.inner.persistence.lock().can_retry_retention()
         {
             return Some(0);
         }
-        let cutoff = Utc::now() - older_than;
+        let cutoff = Self::saturating_cutoff(older_than);
         let stale: Vec<String> = self
-            .jobs
-            .iter()
-            .filter_map(|e| {
-                let job = e.value().read();
+            .list()
+            .into_iter()
+            .filter_map(|handle| {
+                let job = handle.read();
                 if job.status.is_terminal() && job.updated_at < cutoff {
                     Some(job.id.clone())
                 } else {
@@ -612,16 +778,11 @@ impl JobManager {
         if stale.is_empty() {
             return Some(0);
         }
-        if let Some(writer) = &self.persistence_writer
+        if let Some(writer) = &self.inner.persistence_writer
             && !writer.delete_older_than_blocking(cutoff, timeout)
         {
             return None;
         }
-        Some(
-            stale
-                .into_iter()
-                .filter(|id| self.jobs.remove(id).is_some())
-                .count(),
-        )
+        Some(self.inner.remove_terminal_ids(stale))
     }
 }

@@ -12,8 +12,8 @@ use crate::job_storage::JobStorage;
 use crate::job_storage::JobStorageError;
 
 pub(super) const PERSISTENCE_FAILURE_THRESHOLD: u32 = 3;
-const PERSISTENCE_QUEUE_CAPACITY: usize = 64;
-const PERSISTENCE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+pub(super) const PERSISTENCE_QUEUE_CAPACITY: usize = 1024;
+pub(super) const PERSISTENCE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Runtime state of the optional job-persistence backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +141,10 @@ enum PersistenceCommand {
         cutoff: DateTime<Utc>,
         completed: Option<SyncSender<bool>>,
     },
+    DeleteByIds {
+        ids: Vec<String>,
+        completed: Option<SyncSender<bool>>,
+    },
     Shutdown {
         completed: SyncSender<()>,
     },
@@ -218,6 +222,30 @@ impl PersistenceWriter {
                                 let _ = completed.send(succeeded);
                             }
                         }
+                        PersistenceCommand::DeleteByIds { ids, completed } => {
+                            let can_prune = {
+                                let circuit = worker_circuit.lock();
+                                circuit.can_write() || circuit.can_retry_retention()
+                            };
+                            let succeeded = if can_prune {
+                                match worker_storage.delete_terminal_by_ids(&ids) {
+                                    Ok(_) => {
+                                        worker_circuit.lock().record_retention_success();
+                                        true
+                                    }
+                                    Err(error) => {
+                                        worker_circuit.lock().disable("retention_prune_failed");
+                                        tracing::warn!(error = %error, "JobStorage.delete_terminal_by_ids failed during gc");
+                                        false
+                                    }
+                                }
+                            } else {
+                                false
+                            };
+                            if let Some(completed) = completed {
+                                let _ = completed.send(succeeded);
+                            }
+                        }
                         PersistenceCommand::Shutdown { completed } => {
                             let _ = completed.send(());
                             break;
@@ -237,7 +265,12 @@ impl PersistenceWriter {
         })
     }
 
+    #[allow(dead_code)]
     pub(super) fn put(&self, job: &Job) {
+        self.put_owned(Box::new(job.clone()));
+    }
+
+    pub(super) fn put_owned(&self, job: Box<Job>) {
         if self.wait_for_completion {
             let (completed_tx, completed_rx) = mpsc::sync_channel(0);
             let sent = {
@@ -250,7 +283,7 @@ impl PersistenceWriter {
                     return;
                 };
                 match sender.send(PersistenceCommand::Put {
-                    job: Box::new(job.clone()),
+                    job,
                     completed: Some(completed_tx),
                 }) {
                     Ok(()) => true,
@@ -278,7 +311,7 @@ impl PersistenceWriter {
             return;
         };
         match sender.try_send(PersistenceCommand::Put {
-            job: Box::new(job.clone()),
+            job,
             completed: None,
         }) {
             Ok(()) => {}
@@ -368,43 +401,129 @@ impl PersistenceWriter {
         cutoff: DateTime<Utc>,
         timeout: Duration,
     ) -> bool {
+        self.delete_older_than_blocking_until(cutoff, timeout, None, false)
+            .unwrap_or(false)
+    }
+
+    pub(super) fn delete_older_than_blocking_until(
+        &self,
+        cutoff: DateTime<Utc>,
+        timeout: Duration,
+        cancel: Option<&AtomicBool>,
+        defer_on_full: bool,
+    ) -> Option<bool> {
+        self.send_blocking_delete(
+            |completed| PersistenceCommand::DeleteOlderThan {
+                cutoff,
+                completed: Some(completed),
+            },
+            timeout,
+            cancel,
+            defer_on_full,
+        )
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn delete_terminal_by_ids_blocking(
+        &self,
+        ids: Vec<String>,
+        timeout: Duration,
+    ) -> bool {
+        self.delete_terminal_by_ids_blocking_until(ids, timeout, None, false)
+            .unwrap_or(false)
+    }
+
+    pub(super) fn delete_terminal_by_ids_blocking_until(
+        &self,
+        ids: Vec<String>,
+        timeout: Duration,
+        cancel: Option<&AtomicBool>,
+        defer_on_full: bool,
+    ) -> Option<bool> {
+        self.send_blocking_delete(
+            |completed| PersistenceCommand::DeleteByIds {
+                ids,
+                completed: Some(completed),
+            },
+            timeout,
+            cancel,
+            defer_on_full,
+        )
+    }
+
+    fn send_blocking_delete(
+        &self,
+        make_cmd: impl FnOnce(SyncSender<bool>) -> PersistenceCommand,
+        timeout: Duration,
+        cancel: Option<&AtomicBool>,
+        defer_on_full: bool,
+    ) -> Option<bool> {
         let (completed_tx, completed_rx) = mpsc::sync_channel(0);
         {
             let _enqueue_guard = self.enqueue_gate.lock();
-            if self.closing.load(Ordering::Acquire) || {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+                || self.closing.load(Ordering::Acquire)
+            {
+                return None;
+            }
+            {
                 let circuit = self.circuit.lock();
-                !circuit.can_write() && !circuit.can_retry_retention()
-            } {
-                return false;
+                if !circuit.can_write() && !circuit.can_retry_retention() {
+                    return Some(false);
+                }
             }
             let Some(sender) = &self.sender else {
                 self.disable("worker_unavailable");
-                return false;
+                return Some(false);
             };
-            match sender.try_send(PersistenceCommand::DeleteOlderThan {
-                cutoff,
-                completed: Some(completed_tx),
-            }) {
+            match sender.try_send(make_cmd(completed_tx)) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
-                    self.disable("queue_full");
-                    return false;
+                    if !defer_on_full {
+                        self.disable("queue_full");
+                    }
+                    return Some(false);
                 }
                 Err(TrySendError::Disconnected(_)) => {
                     self.disable("worker_unavailable");
-                    return false;
+                    return Some(false);
                 }
             }
         }
-        match completed_rx.recv_timeout(timeout) {
-            Ok(succeeded) => succeeded,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.disable("retention_prune_failed");
-                false
+        self.wait_delete_reply(&completed_rx, timeout, cancel)
+    }
+
+    fn wait_delete_reply(
+        &self,
+        completed_rx: &Receiver<bool>,
+        timeout: Duration,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<bool> {
+        let deadline = std::time::Instant::now().checked_add(timeout);
+        loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire))
+                || self.closing.load(Ordering::Acquire)
+            {
+                return None;
             }
-            Err(_) => {
-                self.disable("worker_unavailable");
-                false
+            let slice = match deadline {
+                Some(deadline) => {
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        self.disable("retention_prune_failed");
+                        return Some(false);
+                    }
+                    (deadline - now).min(Duration::from_millis(25))
+                }
+                None => Duration::from_millis(25),
+            };
+            match completed_rx.recv_timeout(slice) {
+                Ok(succeeded) => return Some(succeeded),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.disable("worker_unavailable");
+                    return Some(false);
+                }
             }
         }
     }
@@ -420,21 +539,28 @@ impl PersistenceWriter {
             return true;
         };
         let (completed_tx, completed_rx) = mpsc::sync_channel(0);
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now().checked_add(timeout);
         loop {
             match sender.try_send(PersistenceCommand::Shutdown {
                 completed: completed_tx.clone(),
             }) {
                 Ok(()) => break,
                 Err(TrySendError::Disconnected(_)) => return true,
-                Err(TrySendError::Full(_)) if std::time::Instant::now() < deadline => {
+                Err(TrySendError::Full(_))
+                    if deadline.is_none_or(|d| std::time::Instant::now() < d) =>
+                {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 Err(TrySendError::Full(_)) => return false,
             }
         }
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        completed_rx.recv_timeout(remaining).is_ok()
+        match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                completed_rx.recv_timeout(remaining).is_ok()
+            }
+            None => completed_rx.recv().is_ok(),
+        }
     }
 
     fn disable(&self, error_kind: &'static str) {

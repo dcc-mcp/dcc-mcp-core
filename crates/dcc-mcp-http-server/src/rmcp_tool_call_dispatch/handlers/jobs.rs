@@ -129,7 +129,7 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_jobs_get_status(
     // captured from its launch arguments — that is the case #2262 describes.
     let observed_outputs = job
         .result
-        .as_ref()
+        .as_deref()
         .and_then(output_counter_from_result)
         .or_else(|| job.output.as_ref().map(output_counter_from_target))
         .and_then(|counter| counter.count());
@@ -147,21 +147,21 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_jobs_get_status(
         && job.status.is_terminal()
         && let Some(ref r) = job.result
     {
-        envelope.insert("result".into(), r.clone());
+        envelope.insert("result".into(), r.as_ref().clone());
     }
     if job.status.is_terminal()
         && let Some(adapter_job) = job
             .result
-            .as_ref()
+            .as_deref()
             .and_then(|result| linked_adapter_job_from_result(result, &job.id))
     {
         // Resolve through the poller so the contract advertised here is one
         // `jobs_poll_contract` can also resolve (issue #2262).
-        let launch_result = job.result.clone().unwrap_or(Value::Null);
+        let launch_result = job.result.as_deref().unwrap_or(&Value::Null);
         let poll_contract = state
             .registry
             .get_action(&job.tool_name, None)
-            .and_then(|action| ensure_poll_contract(state, &action, &launch_result, None));
+            .and_then(|action| ensure_poll_contract(state, &action, launch_result, None));
         let poll_tool = poll_contract.as_ref().map(|contract| contract.tool.clone());
         let poll_registered = poll_tool.is_some();
         let hint = match poll_tool.as_deref() {
