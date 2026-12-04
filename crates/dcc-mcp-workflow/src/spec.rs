@@ -16,6 +16,11 @@ use crate::policy::{RawStepPolicy, StepPolicy};
 /// `foreach` level consumes two of those levels, so a depth of 32 leaves ample
 /// headroom for the parser to succeed and for this validation to be the one
 /// that rejects overly deep specs (rather than a generic parse error).
+///
+/// This is a public contract change: step trees with 33–64 nesting levels that
+/// were previously accepted are now rejected with
+/// [`ValidationError::MaxDepthExceeded`]. Such specs must be flattened or split
+/// into smaller workflows. See `docs/guide/workflows.md`.
 pub const MAX_STEP_DEPTH: usize = 32;
 
 // ── Newtype ids ──────────────────────────────────────────────────────────

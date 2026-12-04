@@ -3343,6 +3343,10 @@ spec.validate()?;   // unique step ids, client-safe tool names, JSONPath parse
 
 Validation uses `dcc_mcp_naming::validate_tool_name` for tool refs and
 `jsonpath_rust::parser::parse_json_path` for `branch.on` / `foreach.items`.
+Step trees deeper than `MAX_STEP_DEPTH` (32 nesting levels, counted from the
+top-level `steps` list) are rejected with `ValidationError::MaxDepthExceeded`;
+the threshold stays below the YAML parser's recursion budget so the error is
+reachable from YAML input. See `docs/guide/workflows.md` for details.
 
 #### `WorkflowExecutor`
 

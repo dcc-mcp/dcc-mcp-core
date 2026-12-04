@@ -907,7 +907,7 @@ export DCC_MCP_SKILL_PATHS="/path/to/skills1:/path/to/skills2"
 Opt-in via the `workflow` Cargo feature. Full spec-driven pipeline engine with six step kinds, step-level policies, artefact hand-off, and persistence.
 
 - **Types**: `WorkflowSpec`, `WorkflowStep`, `StepKind` (`Tool`/`ToolRemote`/`Foreach`/`Parallel`/`Approve`/`Branch`), `WorkflowStatus`, `WorkflowJob`, `WorkflowProgress`, `StepPolicy`, `RetryPolicy`, `BackoffKind`
-- **Parser / validator**: `WorkflowSpec::from_yaml_str(&str)` + `.validate()` — checks unique step ids, client-safe tool names, JSONPath in `branch.on` / `foreach.items`
+- **Parser / validator**: `WorkflowSpec::from_yaml_str(&str)` + `.validate()` — checks unique step ids, client-safe tool names, JSONPath in `branch.on` / `foreach.items`; rejects step trees deeper than `MAX_STEP_DEPTH` (32 levels) with `MaxDepthExceeded`
 - **Catalog**: `WorkflowCatalog::from_skill(&SkillMetadata, skill_root)` reads the `metadata["dcc-mcp.workflows"]` glob
 - **Execution engine**: `WorkflowExecutor::run(spec, inputs, parent)` — drives steps sequentially, dispatches by kind, applies retry/timeout/idempotency policies, handles cancellation cascade
 - **Tools** (registered via `register_builtin_workflow_tools` + `register_workflow_handlers`):

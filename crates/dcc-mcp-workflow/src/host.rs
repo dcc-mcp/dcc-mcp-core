@@ -201,6 +201,17 @@ impl WorkflowRegistry {
             })
             .collect()
     }
+
+    /// Raw number of stored records, including terminal ones pending eviction.
+    ///
+    /// Unlike [`Self::len`] and [`Self::snapshots`], this does **not** run
+    /// TTL/LRU eviction, so tests can observe whether `track()` really prunes
+    /// on the terminal transition instead of merely deferring cleanup to the
+    /// next reader call.
+    #[cfg(test)]
+    fn raw_len(&self) -> usize {
+        self.inner.lock().runs.len()
+    }
 }
 
 /// Coordinator that owns a [`WorkflowExecutor`] plus a [`WorkflowRegistry`].
@@ -583,10 +594,10 @@ steps:
     #[tokio::test]
     async fn fire_and_forget_runs_prune_without_status_polling() {
         // Regression: track() must prune on the terminal transition, not only
-        // lazily on the next reader call. `snapshots()` reads terminal status
-        // via each record's lock but must never trigger reader-side pruning —
-        // it is used here purely as an observation that the background task
-        // already bounded the registry.
+        // lazily on the next reader call. Observation uses `raw_len()`, which
+        // deliberately performs no TTL/LRU eviction, so the only way the
+        // registry can shrink here is the eager prune in the tracker task.
+        // Public `len()`/`snapshots()` cannot serve as observers: both evict.
         let caller = Arc::new(MockToolCaller::new());
         caller.add("maya__snapshot", Ok);
         let executor = WorkflowExecutor::builder().tool_caller(caller).build();
@@ -604,18 +615,18 @@ steps:
         }
 
         // Wait only for the fire-and-forget tracker tasks to settle. No status
-        // polling — snapshots() does not prune, so an eager prune in track() is
-        // the only way the registry can be bounded here.
+        // polling and no pruning read — raw_len() sees the stored records as-is,
+        // so an eager prune in track() is the only way they can be bounded here.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let snap_count = host.registry().snapshots().len();
-            if snap_count <= max_runs {
-                assert_eq!(snap_count, max_runs);
+            let stored = host.registry().raw_len();
+            if stored <= max_runs {
+                assert_eq!(stored, max_runs);
                 return;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "tracker prune did not bound registry: {snap_count} records"
+                "tracker prune did not bound registry: {stored} records"
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
