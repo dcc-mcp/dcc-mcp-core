@@ -103,11 +103,24 @@ pub struct SkillRuntimeDescriptor {
 impl SkillRuntimeDescriptor {
     /// Resolve a descriptor without importing or executing the skill's tool script.
     pub fn resolve(&self) -> SkillRuntimeReport {
+        let python_available = match self.kind {
+            SkillRuntimeKind::PythonPackage | SkillRuntimeKind::PythonExtra => {
+                self.module.as_deref().and_then(python_module_available)
+            }
+            _ => None,
+        };
+        self.resolve_with_python_probe(python_available)
+    }
+
+    fn resolve_with_python_probe(&self, python_available: Option<bool>) -> SkillRuntimeReport {
         let state = match self.kind {
             SkillRuntimeKind::EnvVar => self.resolve_env_var(),
             SkillRuntimeKind::Binary => self.resolve_binary(),
             SkillRuntimeKind::PythonPackage | SkillRuntimeKind::PythonExtra => {
-                self.resolve_python_runtime()
+                match (self.module.as_deref(), python_available) {
+                    (Some(_), Some(true)) => SkillRuntimeState::Available,
+                    _ => self.default_absent_state(),
+                }
             }
             SkillRuntimeKind::Feature => self.default_absent_state(),
         };
@@ -170,17 +183,6 @@ impl SkillRuntimeDescriptor {
             self.default_absent_state()
         }
     }
-
-    fn resolve_python_runtime(&self) -> SkillRuntimeState {
-        let Some(module) = self.module.as_deref() else {
-            return self.default_absent_state();
-        };
-        match python_module_available(module) {
-            Some(true) => SkillRuntimeState::Available,
-            Some(false) => self.default_absent_state(),
-            None => self.default_absent_state(),
-        }
-    }
 }
 
 /// Resolved runtime row exposed by search/list/describe surfaces.
@@ -229,9 +231,21 @@ pub struct SkillRuntimeSummary {
 }
 
 pub fn resolve_runtime_reports(runtimes: &[SkillRuntimeDescriptor]) -> Vec<SkillRuntimeReport> {
+    if runtimes.is_empty() {
+        return Vec::new();
+    }
+    let python_modules: Vec<Option<&str>> = runtimes
+        .iter()
+        .map(|rt| match rt.kind {
+            SkillRuntimeKind::PythonPackage | SkillRuntimeKind::PythonExtra => rt.module.as_deref(),
+            _ => None,
+        })
+        .collect();
+    let python_results = python_modules_available(&python_modules);
     runtimes
         .iter()
-        .map(SkillRuntimeDescriptor::resolve)
+        .zip(python_results)
+        .map(|(rt, py_ok)| rt.resolve_with_python_probe(py_ok))
         .collect()
 }
 
@@ -299,7 +313,39 @@ fn python_module_available(module: &str) -> Option<bool> {
     .and_then(|result| result)
 }
 
+#[cfg(feature = "python-bindings")]
+fn python_modules_available(modules: &[Option<&str>]) -> Vec<Option<bool>> {
+    use pyo3::prelude::*;
+    let mut results = vec![None; modules.len()];
+    if !modules.iter().any(Option::is_some) {
+        return results;
+    }
+    Python::try_attach(|py| {
+        let Ok(importlib) = py.import("importlib.util") else {
+            return;
+        };
+        let mut cache: std::collections::HashMap<&str, Option<bool>> =
+            std::collections::HashMap::new();
+        for (slot, maybe_mod) in results.iter_mut().zip(modules.iter()) {
+            let Some(module) = *maybe_mod else {
+                continue;
+            };
+            let entry = cache.entry(module).or_insert_with(|| {
+                let spec = importlib.call_method1("find_spec", (module,)).ok()?;
+                Some(!spec.is_none())
+            });
+            *slot = *entry;
+        }
+    });
+    results
+}
+
 #[cfg(not(feature = "python-bindings"))]
 fn python_module_available(_module: &str) -> Option<bool> {
     None
+}
+
+#[cfg(not(feature = "python-bindings"))]
+fn python_modules_available(modules: &[Option<&str>]) -> Vec<Option<bool>> {
+    vec![None; modules.len()]
 }

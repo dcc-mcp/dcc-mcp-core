@@ -36,12 +36,8 @@ impl SkillCatalog {
         let key = dcc.to_ascii_lowercase();
         if let Some(shard) = self.dcc_shards.get(&key) {
             shard.remove(name);
-            // Clean up empty shards to avoid unbounded growth.
-            if shard.is_empty() {
-                drop(shard);
-                self.dcc_shards.remove(&key);
-            }
         }
+        self.dcc_shards.remove_if(&key, |_, shard| shard.is_empty());
     }
 
     /// Move a skill name from an old dcc shard to a new one (used on
@@ -58,30 +54,77 @@ impl SkillCatalog {
     /// initialising or repairing consistency.
     #[allow(dead_code)]
     pub(crate) fn shard_rebuild_all(&self) {
+        let _state_guard = self.load_state_lock.lock();
+        let pairs: Vec<(String, String)> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let e = entry.value();
+                (e.metadata.name.clone(), e.metadata.dcc.clone())
+            })
+            .collect();
         self.dcc_shards.clear();
-        for entry in self.entries.iter() {
-            let e = entry.value();
-            self.shard_insert(&e.metadata.name, &e.metadata.dcc);
+        for (name, dcc) in pairs {
+            self.shard_insert(&name, &dcc);
         }
     }
 
-    // ── dependency state ──
+    // ── dependency & runtime state ──
 
     pub(crate) fn refresh_dependency_states(&self) {
+        // Serialize the name snapshot through the state writes so a concurrent
+        // register/remove cannot interleave and leave a stale dependency state.
+        let _state_guard = self.load_state_lock.lock();
         let names: std::collections::HashSet<String> = self
             .entries
             .iter()
             .map(|entry| entry.key().clone())
             .collect();
         for mut entry in self.entries.iter_mut() {
-            if self.loaded.contains(entry.key()) {
-                entry.state = SkillState::Loaded;
+            // Never overwrite `Loaded` (or `Error`) from a point-in-time
+            // `loaded` snapshot; load/unload transitions own `SkillState::Loaded`.
+            if matches!(entry.state, SkillState::Loaded | SkillState::Error(_)) {
                 continue;
             }
-            if matches!(entry.state, SkillState::Error(_)) {
-                continue;
+            let new_state = dependency_state_for(&entry.metadata, &names);
+            if entry.state != new_state {
+                Arc::make_mut(entry.value_mut()).state = new_state;
             }
-            entry.state = dependency_state_for(&entry.metadata, &names);
+        }
+    }
+
+    /// Recompute optional runtime reports and summaries for all catalog entries.
+    ///
+    /// Snapshots metadata outside all `DashMap` guards, resolves runtime probes
+    /// (attaching Python at most once per skill's runtime slice), and updates
+    /// changed entries via copy-on-write (`Arc::make_mut`).
+    pub fn refresh_runtime_states(&self) {
+        let snapshot: Vec<(String, Vec<dcc_mcp_models::SkillRuntimeDescriptor>)> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                !e.value().metadata.runtimes.is_empty() || !e.value().runtime_reports.is_empty()
+            })
+            .map(|e| (e.key().clone(), e.value().metadata.runtimes.clone()))
+            .collect();
+        let mut updates = Vec::with_capacity(snapshot.len());
+        for (name, runtimes) in snapshot {
+            let (reports, summary) = SkillEntry::compute_runtime_state(&runtimes);
+            updates.push((name, runtimes, reports, summary));
+        }
+        for (name, runtimes, reports, summary) in updates {
+            // Validate the descriptor snapshot under the write guard: a
+            // concurrent rediscovery may have replaced the entry with a
+            // different runtime declaration, in which case these reports
+            // no longer belong to it and must be discarded.
+            if let Some(mut entry) = self.entries.get_mut(&name)
+                && entry.metadata.runtimes == runtimes
+                && (entry.runtime_reports != reports || entry.runtime_summary != summary)
+            {
+                let entry_mut = Arc::make_mut(entry.value_mut());
+                entry_mut.runtime_reports = reports;
+                entry_mut.runtime_summary = summary;
+            }
         }
     }
 
@@ -103,6 +146,7 @@ impl SkillCatalog {
             active_groups: DashSet::new(),
             dcc_shards: DashMap::new(),
             generation: std::sync::atomic::AtomicU64::new(0),
+            load_state_lock: Mutex::new(()),
         }
     }
 
@@ -128,6 +172,7 @@ impl SkillCatalog {
             active_groups: DashSet::new(),
             dcc_shards: DashMap::new(),
             generation: std::sync::atomic::AtomicU64::new(0),
+            load_state_lock: Mutex::new(()),
         }
     }
 
@@ -307,26 +352,49 @@ impl SkillCatalog {
             }
         };
 
-        let mut new_count = 0;
+        // Precompute SkillEntry (runtime probes & tokens) outside `load_state_lock`.
+        let mut seen_names = Vec::with_capacity(result.skills.len());
+        let mut prepared = Vec::with_capacity(result.skills.len());
         for (skill, path_source) in result.skills {
             let name = skill.name.clone();
-            let dcc = skill.dcc.clone();
-            self.skipped.remove(&name);
-            if !self.entries.contains_key(&name) {
-                self.entries.insert(
-                    name.clone(),
-                    SkillEntry::new(
-                        skill,
-                        SkillState::Discovered,
-                        Vec::new(),
-                        SkillScope::Repo,
-                        path_source,
-                    ),
-                );
-                self.shard_insert(&name, &dcc);
-                new_count += 1;
+            seen_names.push(name.clone());
+            if self.entries.contains_key(&name) {
+                continue;
             }
+            let dcc = skill.dcc.clone();
+            let entry = Arc::new(SkillEntry::new(
+                skill,
+                SkillState::Discovered,
+                Vec::new(),
+                SkillScope::Repo,
+                path_source,
+            ));
+            prepared.push((name, dcc, entry));
         }
+
+        let new_count = {
+            let _state_guard = self.load_state_lock.lock();
+            for name in &seen_names {
+                self.skipped.remove(name);
+            }
+            let mut new_count = 0;
+            for (name, dcc, entry) in prepared {
+                let inserted = {
+                    match self.entries.entry(name.clone()) {
+                        dashmap::mapref::entry::Entry::Vacant(vac) => {
+                            vac.insert(entry);
+                            true
+                        }
+                        dashmap::mapref::entry::Entry::Occupied(_) => false,
+                    }
+                };
+                if inserted {
+                    self.shard_insert(&name, &dcc);
+                    new_count += 1;
+                }
+            }
+            new_count
+        };
         self.refresh_dependency_states();
         if new_count > 0 {
             self.bump_generation();
@@ -378,58 +446,102 @@ impl SkillCatalog {
             })?;
 
         let mut seen = std::collections::HashSet::new();
-        self.skipped.clear();
+        // Prepare every scanned skill up front (runtime probing / token
+        // precomputation stays outside catalog locks). The commit phase below
+        // rechecks each entry under a single mutation lock, so a concurrent
+        // register/clear cannot cause an unchanged or mixed-catalog commit.
+        let mut prepared = Vec::with_capacity(result.skills.len());
+        for (skill, path_source) in result.skills {
+            let name = skill.name.clone();
+            seen.insert(name.clone());
+            let dcc = skill.dcc.clone();
+            let entry = Arc::new(SkillEntry::new(
+                skill,
+                SkillState::Discovered,
+                Vec::new(),
+                SkillScope::Repo,
+                path_source,
+            ));
+            prepared.push((name, dcc, entry));
+        }
+
         let mut added = 0usize;
         let mut updated = 0usize;
         let mut loaded_to_reload = Vec::new();
 
-        for (skill, path_source) in result.skills {
-            let name = skill.name.clone();
-            let dcc = skill.dcc.clone();
-            self.skipped.remove(&name);
-            seen.insert(name.clone());
-            if let Some(mut entry) = self.entries.get_mut(&name) {
-                let old_dcc = entry.metadata.dcc.clone();
-                let metadata_changed = entry.metadata != skill;
-                let source_changed = entry.path_source != path_source;
-                if metadata_changed || source_changed {
-                    let was_loaded = entry.state == SkillState::Loaded;
-                    entry.metadata = skill;
-                    entry.path_source = path_source;
-                    entry.refresh_tokens();
-                    if !was_loaded {
-                        entry.state = SkillState::Discovered;
-                    } else if metadata_changed {
-                        loaded_to_reload.push(name.clone());
-                    }
-                    updated += 1;
-                }
-                // Update shard if dcc changed.
-                self.shard_move(&name, &old_dcc, &dcc);
-            } else {
-                self.entries.insert(
-                    name.clone(),
-                    SkillEntry::new(
-                        skill,
-                        SkillState::Discovered,
-                        Vec::new(),
-                        SkillScope::Repo,
-                        path_source,
-                    ),
-                );
-                self.shard_insert(&name, &dcc);
-                added += 1;
-            }
-        }
+        let remove_outcomes = {
+            let _state_guard = self.load_state_lock.lock();
+            self.skipped.clear();
 
-        let existing: Vec<String> = self
-            .entries
-            .iter()
-            .map(|entry| entry.key().clone())
-            .collect();
+            for (name, dcc, new_entry) in prepared {
+                let shard_action: Option<Option<String>> = {
+                    match self.entries.entry(name.clone()) {
+                        dashmap::mapref::entry::Entry::Vacant(vac) => {
+                            vac.insert(new_entry);
+                            Some(None)
+                        }
+                        dashmap::mapref::entry::Entry::Occupied(mut occ) => {
+                            let was_loaded = occ.get().state == SkillState::Loaded;
+                            let prev_meta_changed = occ.get().metadata != new_entry.metadata;
+                            let prev_source_changed =
+                                occ.get().path_source != new_entry.path_source;
+                            let runtime_changed = occ.get().runtime_reports
+                                != new_entry.runtime_reports
+                                || occ.get().runtime_summary != new_entry.runtime_summary;
+                            if prev_meta_changed || prev_source_changed || runtime_changed {
+                                let old_dcc = occ.get().metadata.dcc.clone();
+                                let entry_mut = Arc::make_mut(occ.get_mut());
+                                if prev_meta_changed || prev_source_changed {
+                                    entry_mut.metadata = new_entry.metadata.clone();
+                                    entry_mut.path_source = new_entry.path_source;
+                                    entry_mut.field_tokens = new_entry.field_tokens.clone();
+                                    entry_mut.doc_len = new_entry.doc_len;
+                                    entry_mut.ranking_tokens = new_entry.ranking_tokens.clone();
+                                    if !was_loaded {
+                                        entry_mut.state = SkillState::Discovered;
+                                    } else if prev_meta_changed {
+                                        loaded_to_reload.push(name.clone());
+                                    }
+                                    updated += 1;
+                                }
+                                entry_mut.runtime_reports = new_entry.runtime_reports.clone();
+                                entry_mut.runtime_summary = new_entry.runtime_summary.clone();
+                                Some(Some(old_dcc))
+                            } else {
+                                None
+                            }
+                        }
+                    }
+                };
+                match shard_action {
+                    Some(None) => {
+                        self.shard_insert(&name, &dcc);
+                        added += 1;
+                    }
+                    Some(Some(old_dcc)) => {
+                        self.shard_move(&name, &old_dcc, &dcc);
+                    }
+                    None => {}
+                }
+            }
+
+            let existing: Vec<String> = self
+                .entries
+                .iter()
+                .map(|entry| entry.key().clone())
+                .collect();
+            let mut remove_outcomes = Vec::new();
+            for name in existing {
+                if !seen.contains(&name) {
+                    remove_outcomes.push((name.clone(), self.remove_skill_locked(&name)));
+                }
+            }
+            remove_outcomes
+        };
+
         let mut removed = 0usize;
-        for name in existing {
-            if !seen.contains(&name) && self.remove_skill(&name) {
+        for (name, outcome) in remove_outcomes {
+            if self.finish_remove_notifications(&name, outcome) {
                 removed += 1;
             }
         }
@@ -471,28 +583,58 @@ impl SkillCatalog {
     pub fn add_skill(&self, metadata: SkillMetadata) {
         let name = metadata.name.clone();
         let dcc = metadata.dcc.clone();
-        self.skipped.remove(&name);
-        if let Some(mut entry) = self.entries.get_mut(&name) {
-            if entry.state != SkillState::Loaded {
-                let old_dcc = entry.metadata.dcc.clone();
-                entry.metadata = metadata;
-                entry.refresh_tokens();
-                entry.state = SkillState::Discovered;
-                // Update shard if dcc changed.
-                self.shard_move(&name, &old_dcc, &dcc);
+        if self
+            .entries
+            .get(&name)
+            .is_some_and(|e| e.state == SkillState::Loaded)
+        {
+            self.skipped.remove(&name);
+            self.refresh_dependency_states();
+            return;
+        }
+        let new_entry = Arc::new(SkillEntry::new(
+            metadata,
+            SkillState::Discovered,
+            Vec::new(),
+            SkillScope::Repo,
+            Default::default(),
+        ));
+        {
+            let _state_guard = self.load_state_lock.lock();
+            self.skipped.remove(&name);
+            let shard_action: Option<Option<String>> = {
+                match self.entries.entry(name.clone()) {
+                    dashmap::mapref::entry::Entry::Occupied(mut occ) => {
+                        if occ.get().state != SkillState::Loaded {
+                            let old_dcc = occ.get().metadata.dcc.clone();
+                            // Preserve the existing entry's discovery provenance;
+                            // wholesale replacement would reset a User/Team
+                            // scoped skill to Repo + Unknown path source.
+                            let entry_mut = Arc::make_mut(occ.get_mut());
+                            entry_mut.metadata = new_entry.metadata.clone();
+                            entry_mut.state = SkillState::Discovered;
+                            entry_mut.registered_tools.clear();
+                            entry_mut.field_tokens = new_entry.field_tokens.clone();
+                            entry_mut.doc_len = new_entry.doc_len;
+                            entry_mut.ranking_tokens = new_entry.ranking_tokens.clone();
+                            entry_mut.runtime_reports = new_entry.runtime_reports.clone();
+                            entry_mut.runtime_summary = new_entry.runtime_summary.clone();
+                            Some(Some(old_dcc))
+                        } else {
+                            None
+                        }
+                    }
+                    dashmap::mapref::entry::Entry::Vacant(vac) => {
+                        vac.insert(new_entry);
+                        Some(None)
+                    }
+                }
+            };
+            match shard_action {
+                Some(Some(old_dcc)) => self.shard_move(&name, &old_dcc, &dcc),
+                Some(None) => self.shard_insert(&name, &dcc),
+                None => {}
             }
-        } else {
-            self.entries.insert(
-                name.clone(),
-                SkillEntry::new(
-                    metadata,
-                    SkillState::Discovered,
-                    Vec::new(),
-                    SkillScope::Repo,
-                    Default::default(),
-                ),
-            );
-            self.shard_insert(&name, &dcc);
         }
         self.refresh_dependency_states();
         self.bump_generation();
@@ -527,21 +669,40 @@ impl SkillCatalog {
                 );
             }
 
+            let mut seen_names = Vec::with_capacity(result.skills.len());
+            let mut prepared = Vec::with_capacity(result.skills.len());
             for skill in result.skills {
                 let name = skill.name.clone();
+                seen_names.push(name.clone());
+                if self.entries.contains_key(&name) {
+                    continue;
+                }
                 let dcc = skill.dcc.clone();
-                self.skipped.remove(&name);
-                if !self.entries.contains_key(&name) {
-                    self.entries.insert(
-                        name.clone(),
-                        SkillEntry::new(
-                            skill,
-                            SkillState::Discovered,
-                            Vec::new(),
-                            *scope,
-                            Default::default(),
-                        ),
-                    );
+                let entry = Arc::new(SkillEntry::new(
+                    skill,
+                    SkillState::Discovered,
+                    Vec::new(),
+                    *scope,
+                    Default::default(),
+                ));
+                prepared.push((name, dcc, entry));
+            }
+
+            let _state_guard = self.load_state_lock.lock();
+            for name in &seen_names {
+                self.skipped.remove(name);
+            }
+            for (name, dcc, entry) in prepared {
+                let inserted = {
+                    match self.entries.entry(name.clone()) {
+                        dashmap::mapref::entry::Entry::Vacant(vac) => {
+                            vac.insert(entry);
+                            true
+                        }
+                        dashmap::mapref::entry::Entry::Occupied(_) => false,
+                    }
+                };
+                if inserted {
                     self.shard_insert(&name, &dcc);
                     total_new += 1;
                 }

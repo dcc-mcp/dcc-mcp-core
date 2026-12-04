@@ -1,17 +1,43 @@
 use super::*;
 use serde_json::{Map, Value, json};
 
-fn activate_skill_groups(catalog: &SkillCatalog, skill_name: &str, metadata: &SkillMetadata) {
+fn activate_skill_groups_inner(
+    catalog: &SkillCatalog,
+    skill_name: &str,
+    metadata: &SkillMetadata,
+) -> Vec<super::groups::GroupHookNotice> {
+    let mut notices = Vec::new();
     for group in &metadata.groups {
         if !group.name.is_empty() {
-            catalog.activate_skill_group(skill_name, &group.name);
+            let (_, n) = catalog.activate_skill_group_inner(skill_name, &group.name);
+            notices.extend(n);
         }
     }
     for tool in &metadata.tools {
         if !tool.group.is_empty() {
-            catalog.activate_skill_group(skill_name, &tool.group);
+            let (_, n) = catalog.activate_skill_group_inner(skill_name, &tool.group);
+            notices.extend(n);
         }
     }
+    notices
+}
+
+struct UnloadOutcome {
+    count: usize,
+    metadata: Option<SkillMetadata>,
+    action_names: Vec<String>,
+    group_notices: Vec<super::groups::GroupHookNotice>,
+}
+
+enum LoadMetadataOutcome {
+    Done(Vec<String>),
+    Retry,
+}
+
+pub(super) struct RemoveOutcome {
+    unload_outcome: Option<UnloadOutcome>,
+    extra_group_notices: Vec<super::groups::GroupHookNotice>,
+    removed: Option<(String, Arc<SkillEntry>)>,
 }
 
 impl SkillCatalog {
@@ -214,20 +240,58 @@ impl SkillCatalog {
             .map(|entry| (entry.scope, entry.path_source))
             .unwrap_or((SkillScope::Repo, Default::default()));
 
-        if self.loaded.contains(skill_name.as_str()) {
-            self.unload_skill(&skill_name)?;
+        let dcc = metadata.dcc.clone();
+        // Build `new_entry` before acquiring `load_state_lock` so runtime
+        // probes and token precomputation remain outside catalog locks.
+        let new_entry = Arc::new(SkillEntry::new(
+            metadata,
+            SkillState::Discovered,
+            Vec::new(),
+            scope,
+            path_source,
+        ));
+
+        // Phase 1: unload the previous generation and deliver its notifications
+        // while the old entry is still installed, so an after-unload hook that
+        // removes the entry invalidates the *old* definition rather than the
+        // replacement. Notifications run outside `load_state_lock` to avoid
+        // re-entrant deadlocks.
+        let unload_outcome = {
+            let _state_guard = self.load_state_lock.lock();
+            if self.loaded.contains(skill_name.as_str()) {
+                Some(self.unload_skill_locked(&skill_name)?)
+            } else {
+                None
+            }
+        };
+        if let Some(outcome) = unload_outcome {
+            let _ = self.finish_unload_notifications(&skill_name, outcome);
         }
 
-        self.entries.insert(
-            skill_name.clone(),
-            SkillEntry::new(
-                metadata,
-                SkillState::Discovered,
-                Vec::new(),
-                scope,
-                path_source,
-            ),
-        );
+        // Phase 2: install the replacement. Check for an intervening
+        // replacement (e.g. a concurrent load or unload hook removing the old
+        // entry) before inserting so we do not clobber a newer generation.
+        {
+            let _state_guard = self.load_state_lock.lock();
+            if self.loaded.contains(skill_name.as_str()) {
+                // A concurrent load installed the skill again; do not
+                // clobber it with a stale replacement.
+                return Ok(self
+                    .entries
+                    .get(&skill_name)
+                    .map(|e| e.registered_tools.clone())
+                    .unwrap_or_default());
+            }
+            self.skipped.remove(&skill_name);
+            let old_dcc = self
+                .entries
+                .insert(skill_name.clone(), new_entry)
+                .map(|old| old.metadata.dcc.clone());
+            match old_dcc {
+                Some(old) => self.shard_move(&skill_name, &old, &dcc),
+                None => self.shard_insert(&skill_name, &dcc),
+            }
+        }
         self.refresh_dependency_states();
         self.bump_generation();
         self.load_skill(&skill_name)
@@ -240,140 +304,192 @@ impl SkillCatalog {
         target_group: Option<&str>,
         visiting: &mut Vec<String>,
     ) -> Result<Vec<String>, String> {
-        if self.loaded.contains(skill_name) {
-            let actions = self
-                .entries
-                .get(skill_name)
-                .map(|entry| {
-                    if activate_groups {
-                        activate_skill_groups(self, skill_name, &entry.metadata);
+        loop {
+            {
+                let _state_guard = self.load_state_lock.lock();
+                if self.loaded.contains(skill_name) {
+                    let entry = self.entries.get(skill_name).map(|e| Arc::clone(e.value()));
+                    if let Some(entry) = entry {
+                        let notices = if activate_groups {
+                            activate_skill_groups_inner(self, skill_name, &entry.metadata)
+                        } else {
+                            Vec::new()
+                        };
+                        let tools = entry.registered_tools.clone();
+                        drop(_state_guard);
+                        self.emit_group_hook_notices(notices);
+                        return Ok(tools);
                     }
-                    entry.registered_tools.clone()
-                })
-                .unwrap_or_default();
-            return Ok(actions);
-        }
+                    return Ok(Vec::new());
+                }
+            }
 
-        if let Some(pos) = visiting.iter().position(|name| name == skill_name) {
-            let mut cycle = visiting[pos..].to_vec();
-            cycle.push(skill_name.to_string());
-            let err = format!(
-                "Cannot load skill '{skill_name}' because its dependencies contain a cycle: {}",
-                cycle.join(" -> ")
-            );
-            self.emit_skill_event(
-                "skill.validation_failed",
-                skill_name,
-                None,
-                json!({
-                    "error_kind": "dependency_cycle",
-                    "error_message": err,
-                    "cycle": cycle,
-                }),
-            );
-            return Err(err);
-        }
-
-        let metadata = match self.entries.get(skill_name) {
-            Some(entry) => entry.metadata.clone(),
-            None => {
-                let err = if let Some(diagnostic) = self.skipped_skill_diagnostic(skill_name) {
-                    format!(
-                        "Skill '{skill_name}' not found in catalog, but a matching skill directory was skipped because {} Suggested fix: {}",
-                        diagnostic.message, diagnostic.suggested_fix
-                    )
-                } else {
-                    format!("Skill '{skill_name}' not found in catalog")
-                };
+            if let Some(pos) = visiting.iter().position(|name| name == skill_name) {
+                let mut cycle = visiting[pos..].to_vec();
+                cycle.push(skill_name.to_string());
+                let err = format!(
+                    "Cannot load skill '{skill_name}' because its dependencies contain a cycle: {}",
+                    cycle.join(" -> ")
+                );
                 self.emit_skill_event(
                     "skill.validation_failed",
                     skill_name,
                     None,
                     json!({
-                        "error_kind": "not_found",
+                        "error_kind": "dependency_cycle",
                         "error_message": err,
+                        "cycle": cycle,
                     }),
                 );
                 return Err(err);
             }
-        };
-        let metadata = self.apply_skill_load_transform(skill_name, metadata, activate_groups)?;
 
-        let known_names: std::collections::HashSet<String> = self
-            .entries
-            .iter()
-            .map(|entry| entry.key().clone())
-            .collect();
-        let missing: Vec<String> = metadata
-            .depends
-            .iter()
-            .filter(|dep| !known_names.contains(dep.as_str()))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            if let Some(mut entry) = self.entries.get_mut(skill_name) {
-                entry.state = SkillState::PendingDeps {
-                    missing: missing.clone(),
-                };
-            }
-            let err = format!(
-                "Skill '{skill_name}' is pending dependencies: missing {}. \
-                 Discover or install the dependency skill(s), then retry load_skill('{skill_name}').",
-                missing.join(", ")
-            );
-            self.emit_skill_event(
-                "skill.validation_failed",
-                skill_name,
-                Some(&metadata),
-                json!({
-                    "error_kind": "missing_dependencies",
-                    "error_message": err,
-                    "missing_dependencies": missing,
-                }),
-            );
-            return Err(err);
-        }
+            let expected_entry = match self.entries.get(skill_name) {
+                Some(entry) => Arc::clone(entry.value()),
+                None => {
+                    let err = if let Some(diagnostic) = self.skipped_skill_diagnostic(skill_name) {
+                        format!(
+                            "Skill '{skill_name}' not found in catalog, but a matching skill directory was skipped because {} Suggested fix: {}",
+                            diagnostic.message, diagnostic.suggested_fix
+                        )
+                    } else {
+                        format!("Skill '{skill_name}' not found in catalog")
+                    };
+                    self.emit_skill_event(
+                        "skill.validation_failed",
+                        skill_name,
+                        None,
+                        json!({
+                            "error_kind": "not_found",
+                            "error_message": err,
+                        }),
+                    );
+                    return Err(err);
+                }
+            };
+            let metadata = expected_entry.metadata.clone();
+            let metadata =
+                self.apply_skill_load_transform(skill_name, metadata, activate_groups)?;
 
-        visiting.push(skill_name.to_string());
-        for dep in &metadata.depends {
-            if !self.loaded.contains(dep.as_str())
-                && let Err(err) = self.load_skill_recursive(dep, activate_groups, None, visiting)
-            {
-                let err =
-                    format!("Failed to load dependency '{dep}' for skill '{skill_name}': {err}");
+            let known_names: std::collections::HashSet<String> = self
+                .entries
+                .iter()
+                .map(|entry| entry.key().clone())
+                .collect();
+            let missing: Vec<String> = metadata
+                .depends
+                .iter()
+                .filter(|dep| !known_names.contains(dep.as_str()))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                let mut retry = false;
+                {
+                    let _state_guard = self.load_state_lock.lock();
+                    if !self.loaded.contains(skill_name) {
+                        if let Some(mut entry) = self.entries.get_mut(skill_name) {
+                            if Arc::ptr_eq(entry.value(), &expected_entry) {
+                                Arc::make_mut(entry.value_mut()).state = SkillState::PendingDeps {
+                                    missing: missing.clone(),
+                                };
+                            } else {
+                                retry = true;
+                            }
+                        } else {
+                            retry = true;
+                        }
+                    }
+                }
+                if retry {
+                    std::thread::yield_now();
+                    continue;
+                }
+                let err = format!(
+                    "Skill '{skill_name}' is pending dependencies: missing {}. \
+                     Discover or install the dependency skill(s), then retry load_skill('{skill_name}').",
+                    missing.join(", ")
+                );
                 self.emit_skill_event(
                     "skill.validation_failed",
                     skill_name,
                     Some(&metadata),
                     json!({
-                        "error_kind": "dependency_load_failed",
+                        "error_kind": "missing_dependencies",
                         "error_message": err,
-                        "dependency": dep,
+                        "missing_dependencies": missing,
                     }),
                 );
                 return Err(err);
             }
-        }
-        visiting.pop();
 
-        if self.loaded.contains(skill_name) {
-            return Ok(self
-                .entries
-                .get(skill_name)
-                .map(|entry| entry.registered_tools.clone())
-                .unwrap_or_default());
-        }
+            visiting.push(skill_name.to_string());
+            for dep in &metadata.depends {
+                if !self.loaded.contains(dep.as_str())
+                    && let Err(err) =
+                        self.load_skill_recursive(dep, activate_groups, None, visiting)
+                {
+                    visiting.pop();
+                    let err = format!(
+                        "Failed to load dependency '{dep}' for skill '{skill_name}': {err}"
+                    );
+                    self.emit_skill_event(
+                        "skill.validation_failed",
+                        skill_name,
+                        Some(&metadata),
+                        json!({
+                            "error_kind": "dependency_load_failed",
+                            "error_message": err,
+                            "dependency": dep,
+                        }),
+                    );
+                    return Err(err);
+                }
+            }
+            visiting.pop();
 
-        self.load_skill_metadata(skill_name, &metadata, activate_groups, target_group)
+            {
+                let _state_guard = self.load_state_lock.lock();
+                if self.loaded.contains(skill_name) {
+                    let entry = self.entries.get(skill_name).map(|e| Arc::clone(e.value()));
+                    if let Some(entry) = entry {
+                        let notices = if activate_groups {
+                            activate_skill_groups_inner(self, skill_name, &entry.metadata)
+                        } else {
+                            Vec::new()
+                        };
+                        let tools = entry.registered_tools.clone();
+                        drop(_state_guard);
+                        self.emit_group_hook_notices(notices);
+                        return Ok(tools);
+                    }
+                    return Ok(Vec::new());
+                }
+            }
+
+            match self.load_skill_metadata(
+                skill_name,
+                &metadata,
+                &expected_entry,
+                activate_groups,
+                target_group,
+            )? {
+                LoadMetadataOutcome::Done(registered) => return Ok(registered),
+                LoadMetadataOutcome::Retry => {
+                    std::thread::yield_now();
+                    continue;
+                }
+            }
+        }
     }
 
     fn load_skill_metadata(
         &self,
         skill_name: &str,
         metadata: &SkillMetadata,
+        expected_entry: &Arc<SkillEntry>,
         activate_groups: bool,
         target_group: Option<&str>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<LoadMetadataOutcome, String> {
         // Pin one executor for the complete registration. A concurrent clear or
         // replacement must not make later tools silently fall back to subprocesses.
         let script_executor = self.script_executor.read().clone();
@@ -451,23 +567,29 @@ impl SkillCatalog {
             return Err(err);
         }
 
-        if let Some(group) = target_group {
-            if !metadata.groups.iter().any(|item| item.name == group) {
-                return Err(format!(
-                    "Tool group '{group}' was not found in skill '{skill_name}'"
-                ));
-            }
-            self.activate_skill_group(skill_name, group);
-        } else if activate_groups {
-            activate_skill_groups(self, skill_name, metadata);
-        } else {
-            for group in &metadata.groups {
-                if group.default_active {
-                    self.activate_skill_group(skill_name, &group.name);
-                }
-            }
+        if let Some(group) = target_group
+            && !metadata.groups.iter().any(|item| item.name == group)
+        {
+            return Err(format!(
+                "Tool group '{group}' was not found in skill '{skill_name}'"
+            ));
         }
 
+        struct PreparedTool {
+            action_name: String,
+            meta: ToolMeta,
+            script_path: Option<String>,
+            timeout_hint_secs: Option<u32>,
+            thread_affinity: dcc_mcp_models::ThreadAffinity,
+            enforce_thread_affinity: bool,
+            execution: dcc_mcp_models::ExecutionMode,
+            job_strategy: dcc_mcp_models::JobStrategy,
+            check_existing: bool,
+            use_timeout_executor: bool,
+            requires_in_process: bool,
+        }
+
+        let mut prepared_tools = Vec::new();
         for tool_decl in &metadata.tools {
             let action_name = if tool_decl.name.contains("__") {
                 tool_decl.name.clone()
@@ -536,47 +658,19 @@ impl SkillCatalog {
                 ),
             };
 
-            // Guard: if a tool with the same name is already registered (e.g.
-            // a builtin inline handler from register_diagnostic_mcp_tools),
-            // skip the YAML-skill overwrite so the original entry — and its
-            // handler binding — is preserved.  GH-1696
-            if self.registry.get_action(&action_name, None).is_some() {
-                tracing::debug!(
-                    tool = %action_name,
-                    skill = %skill_name,
-                    "Skipping YAML-skill tool registration — already registered (likely builtin inline handler)"
-                );
-                registered.push(action_name);
-                continue;
-            }
-
-            self.registry.register_action(meta);
-
-            if let (Some(dispatcher), Some(script_path)) = (&self.dispatcher, script_path) {
-                let script_path_owned = script_path.clone();
-                let action_name_clone = action_name.clone();
-                let dcc_owned = metadata.dcc.clone();
-                if let Some(executor) = script_executor.clone() {
-                    let context = execute::ScriptExecutionContext {
-                        action_name: action_name.clone(),
-                        skill_name: Some(skill_name.to_string()),
-                        thread_affinity: tool_decl.thread_affinity,
-                        enforce_thread_affinity: tool_decl.enforce_thread_affinity,
-                        execution: tool_decl.execution,
-                        timeout_hint_secs: tool_decl.timeout_hint_secs,
-                        job_strategy: tool_decl.job_strategy,
-                    };
-                    dispatcher.register_handler(&action_name_clone, move |params| {
-                        executor(script_path_owned.clone(), params, context.clone())
-                    });
-                } else {
-                    dispatcher.register_handler(&action_name_clone, move |params| {
-                        execute_script(&script_path_owned, params, Some(dcc_owned.as_str()))
-                    });
-                }
-            }
-
-            registered.push(action_name);
+            prepared_tools.push(PreparedTool {
+                action_name,
+                meta,
+                script_path,
+                timeout_hint_secs: tool_decl.timeout_hint_secs,
+                thread_affinity: tool_decl.thread_affinity,
+                enforce_thread_affinity: tool_decl.enforce_thread_affinity,
+                execution: tool_decl.execution,
+                job_strategy: tool_decl.job_strategy,
+                check_existing: true,
+                use_timeout_executor: true,
+                requires_in_process: tool_decl.requires_in_process,
+            });
         }
 
         if metadata.tools.is_empty() {
@@ -615,24 +709,143 @@ impl SkillCatalog {
                     next_tools: dcc_mcp_models::NextTools::default(),
                 };
 
-                self.registry.register_action(meta);
+                prepared_tools.push(PreparedTool {
+                    action_name,
+                    meta,
+                    script_path: Some(script_path.clone()),
+                    timeout_hint_secs: None,
+                    thread_affinity: dcc_mcp_models::ThreadAffinity::Any,
+                    enforce_thread_affinity: false,
+                    execution: dcc_mcp_models::ExecutionMode::Sync,
+                    job_strategy: dcc_mcp_models::JobStrategy::Monolithic,
+                    check_existing: false,
+                    use_timeout_executor: false,
+                    requires_in_process: false,
+                });
+            }
+        }
 
-                if let Some(dispatcher) = &self.dispatcher {
-                    let script_path_owned = script_path.clone();
-                    let action_name_clone = action_name.clone();
+        // Precompute tokens and runtime reports outside any DashMap guard or lock.
+        let field_tokens = crate::catalog::scoring::FieldTokens::from_metadata(metadata);
+        let doc_len = field_tokens.doc_len();
+        let ranking_tokens = SkillEntry::compute_ranking_tokens(metadata, &field_tokens);
+        let (runtime_reports, runtime_summary) =
+            SkillEntry::compute_runtime_state(&metadata.runtimes);
+
+        let group_notices = {
+            let _state_guard = self.load_state_lock.lock();
+            if self.loaded.contains(skill_name) {
+                let entry = self.entries.get(skill_name).map(|e| Arc::clone(e.value()));
+                if let Some(entry) = entry {
+                    let notices = if activate_groups {
+                        activate_skill_groups_inner(self, skill_name, &entry.metadata)
+                    } else {
+                        Vec::new()
+                    };
+                    let tools = entry.registered_tools.clone();
+                    drop(_state_guard);
+                    self.emit_group_hook_notices(notices);
+                    return Ok(LoadMetadataOutcome::Done(tools));
+                }
+                return Ok(LoadMetadataOutcome::Done(Vec::new()));
+            }
+            let Some(current_entry) = self.entries.get(skill_name).map(|e| Arc::clone(e.value()))
+            else {
+                return Err(format!("Skill '{skill_name}' not found in catalog"));
+            };
+            if !Arc::ptr_eq(&current_entry, expected_entry) {
+                return Ok(LoadMetadataOutcome::Retry);
+            }
+            let prev_dcc = current_entry.metadata.dcc.clone();
+
+            // Recheck the in-process requirement for the tools actually about
+            // to be installed. The earlier preflight exemption (an existing
+            // action) can disappear while schemas were prepared; installing a
+            // subprocess handler for `requires_in_process` in that window
+            // would silently lose access to the live DCC session.
+            for tool in &prepared_tools {
+                // Inline/builtin tools without a script never use a subprocess
+                // handler, so they do not require an in-process executor.
+                if tool.script_path.is_none() {
+                    continue;
+                }
+                let preserved = tool.check_existing
+                    && self.registry.get_action(&tool.action_name, None).is_some();
+                if preserved {
+                    continue;
+                }
+                if script_executor.is_none()
+                    && (tool.thread_affinity.is_main() || tool.requires_in_process)
+                {
+                    return Err(format!(
+                        "Tool '{}' requires a persistent in-process executor, but none is set. \
+                         Ensure the DCC adapter calls set_in_process_executor() before loading this stateful skill.",
+                        tool.action_name
+                    ));
+                }
+            }
+
+            let mut notices = Vec::new();
+            if let Some(group) = target_group {
+                let (_, n) = self.activate_skill_group_inner(skill_name, group);
+                notices.extend(n);
+            } else if activate_groups {
+                notices.extend(activate_skill_groups_inner(self, skill_name, metadata));
+            } else {
+                for group in &metadata.groups {
+                    if group.default_active {
+                        let (_, n) = self.activate_skill_group_inner(skill_name, &group.name);
+                        notices.extend(n);
+                    }
+                }
+            }
+
+            for tool in prepared_tools {
+                // Guard: if a tool with the same name is already registered (e.g.
+                // a builtin inline handler from register_diagnostic_mcp_tools),
+                // skip the YAML-skill overwrite so the original entry — and its
+                // handler binding — is preserved.  GH-1696
+                if tool.check_existing
+                    && self.registry.get_action(&tool.action_name, None).is_some()
+                {
+                    tracing::debug!(
+                        tool = %tool.action_name,
+                        skill = %skill_name,
+                        "Skipping YAML-skill tool registration — already registered (likely builtin inline handler)"
+                    );
+                    registered.push(tool.action_name);
+                    continue;
+                }
+
+                self.registry.register_action(tool.meta);
+
+                if let (Some(dispatcher), Some(script_path)) = (&self.dispatcher, tool.script_path)
+                {
+                    let script_path_owned = script_path;
+                    let action_name_clone = tool.action_name.clone();
                     let dcc_owned = metadata.dcc.clone();
                     if let Some(executor) = script_executor.clone() {
                         let context = execute::ScriptExecutionContext {
-                            action_name: action_name.clone(),
+                            action_name: tool.action_name.clone(),
                             skill_name: Some(skill_name.to_string()),
-                            thread_affinity: dcc_mcp_models::ThreadAffinity::Any,
-                            enforce_thread_affinity: false,
-                            execution: dcc_mcp_models::ExecutionMode::Sync,
-                            timeout_hint_secs: None,
-                            job_strategy: dcc_mcp_models::JobStrategy::Monolithic,
+                            thread_affinity: tool.thread_affinity,
+                            enforce_thread_affinity: tool.enforce_thread_affinity,
+                            execution: tool.execution,
+                            timeout_hint_secs: tool.timeout_hint_secs,
+                            job_strategy: tool.job_strategy,
                         };
                         dispatcher.register_handler(&action_name_clone, move |params| {
                             executor(script_path_owned.clone(), params, context.clone())
+                        });
+                    } else if tool.use_timeout_executor {
+                        let timeout_hint_secs = tool.timeout_hint_secs;
+                        dispatcher.register_handler(&action_name_clone, move |params| {
+                            execute_script_with_timeout(
+                                &script_path_owned,
+                                params,
+                                Some(dcc_owned.as_str()),
+                                timeout_hint_secs,
+                            )
                         });
                     } else {
                         dispatcher.register_handler(&action_name_clone, move |params| {
@@ -641,21 +854,36 @@ impl SkillCatalog {
                     }
                 }
 
-                registered.push(action_name);
+                registered.push(tool.action_name);
             }
-        }
 
-        if let Some(mut entry) = self.entries.get_mut(skill_name) {
-            entry.metadata = metadata.clone();
-            entry.refresh_tokens();
-            entry.state = SkillState::Loaded;
-            entry.registered_tools = registered.clone();
-        }
-        self.loaded.insert(skill_name.to_string());
-        self.bump_generation();
+            if let Some(mut entry) = self.entries.get_mut(skill_name) {
+                let entry_mut = Arc::make_mut(entry.value_mut());
+                entry_mut.metadata = metadata.clone();
+                entry_mut.field_tokens = field_tokens;
+                entry_mut.doc_len = doc_len;
+                entry_mut.ranking_tokens = ranking_tokens;
+                entry_mut.runtime_reports = runtime_reports;
+                entry_mut.runtime_summary = runtime_summary;
+                entry_mut.state = SkillState::Loaded;
+                entry_mut.registered_tools = registered.clone();
+            }
+            self.shard_move(skill_name, &prev_dcc, &metadata.dcc);
+            self.loaded.insert(skill_name.to_string());
+            self.bump_generation();
+            notices
+        };
+
+        // Deliver this load's own notification batch before the group-activation
+        // hooks, which may reentrantly unload the skill now that it is committed.
+        // The group state itself was already activated inside the lock above;
+        // only observer callback order changes here. This keeps the load's
+        // `after_load` / `skill.loaded` notifications ahead of any nested
+        // unload notification instead of letting the reentrant call overtake
+        // them.
         self.notify_after_load_hook(skill_name, metadata, &registered);
 
-        let handler_mode = match (&self.dispatcher, &*self.script_executor.read()) {
+        let handler_mode = match (&self.dispatcher, &script_executor) {
             (Some(_), Some(_)) => "in-process",
             (Some(_), None) => "subprocess",
             (None, _) => "none",
@@ -678,7 +906,9 @@ impl SkillCatalog {
             handler_mode,
         );
 
-        Ok(registered)
+        self.emit_group_hook_notices(group_notices);
+
+        Ok(LoadMetadataOutcome::Done(registered))
     }
 
     /// Load multiple skills at once.
@@ -693,21 +923,15 @@ impl SkillCatalog {
         results
     }
 
-    /// Unload a skill — removes its tools from ToolRegistry and dispatcher.
-    pub fn unload_skill(&self, skill_name: &str) -> Result<usize, String> {
+    fn unload_skill_locked(&self, skill_name: &str) -> Result<UnloadOutcome, String> {
         if !self.loaded.contains(skill_name) {
             return Err(format!("Skill '{skill_name}' is not loaded"));
         }
-        let metadata = self
+        let (metadata, action_names) = self
             .entries
             .get(skill_name)
-            .map(|entry| entry.metadata.clone());
-
-        let action_names: Vec<String> = self
-            .entries
-            .get(skill_name)
-            .map(|entry| entry.registered_tools.clone())
-            .unwrap_or_default();
+            .map(|entry| (Some(entry.metadata.clone()), entry.registered_tools.clone()))
+            .unwrap_or((None, Vec::new()));
 
         if let Some(dispatcher) = &self.dispatcher {
             for name in &action_names {
@@ -737,49 +961,109 @@ impl SkillCatalog {
             .iter()
             .filter_map(|key| key.strip_prefix(&scoped_prefix).map(str::to_string))
             .collect();
+        let mut group_notices = Vec::new();
         for group_name in scoped_groups {
-            self.deactivate_skill_group(skill_name, &group_name);
+            let (_, notices) = self.deactivate_skill_group_inner(skill_name, &group_name);
+            group_notices.extend(notices);
         }
 
         let count = self.registry.unregister_skill(skill_name);
-
-        if let Some(mut entry) = self.entries.get_mut(skill_name) {
-            entry.state = SkillState::Discovered;
-            entry.registered_tools.clear();
-        }
         self.loaded.remove(skill_name);
         self.bump_generation();
 
+        if let Some(mut entry) = self.entries.get_mut(skill_name) {
+            let entry_mut = Arc::make_mut(entry.value_mut());
+            entry_mut.state = SkillState::Discovered;
+            entry_mut.registered_tools.clear();
+        }
+
+        Ok(UnloadOutcome {
+            count,
+            metadata,
+            action_names,
+            group_notices,
+        })
+    }
+
+    fn finish_unload_notifications(&self, skill_name: &str, outcome: UnloadOutcome) -> usize {
+        self.emit_group_hook_notices(outcome.group_notices);
         self.emit_skill_event(
             "skill.unloaded",
             skill_name,
-            metadata.as_ref(),
+            outcome.metadata.as_ref(),
             json!({
-                "registered_tools": action_names,
-                "removed_tool_count": count,
+                "registered_tools": outcome.action_names,
+                "removed_tool_count": outcome.count,
             }),
         );
-        self.notify_after_unload_hook(skill_name, &action_names);
+        self.notify_after_unload_hook(skill_name, &outcome.action_names);
         tracing::info!(
             "SkillCatalog: unloaded skill '{}' ({} tools removed)",
             skill_name,
-            count
+            outcome.count
         );
+        outcome.count
+    }
 
-        Ok(count)
+    /// Unload a skill — removes its tools from ToolRegistry and dispatcher.
+    pub fn unload_skill(&self, skill_name: &str) -> Result<usize, String> {
+        let outcome = {
+            let _state_guard = self.load_state_lock.lock();
+            self.unload_skill_locked(skill_name)?
+        };
+        Ok(self.finish_unload_notifications(skill_name, outcome))
+    }
+
+    pub(super) fn remove_skill_locked(&self, skill_name: &str) -> RemoveOutcome {
+        let unload_outcome = if self.loaded.contains(skill_name) {
+            self.unload_skill_locked(skill_name).ok()
+        } else {
+            None
+        };
+        let scoped_prefix = format!("{skill_name}:");
+        let leftover_keys: Vec<String> = self
+            .active_groups
+            .iter()
+            .filter(|key| key.starts_with(&scoped_prefix))
+            .map(|key| key.key().clone())
+            .collect();
+        let mut extra_group_notices = Vec::new();
+        for key in leftover_keys {
+            if self.active_groups.remove(&key).is_some() {
+                extra_group_notices.push(super::groups::GroupHookNotice::Scoped(key, false));
+            }
+        }
+        self.skipped.remove(skill_name);
+        let removed = self.entries.remove(skill_name);
+        if let Some((_, ref entry)) = removed {
+            self.shard_remove(skill_name, &entry.metadata.dcc);
+        }
+        RemoveOutcome {
+            unload_outcome,
+            extra_group_notices,
+            removed,
+        }
+    }
+
+    pub(super) fn finish_remove_notifications(
+        &self,
+        skill_name: &str,
+        outcome: RemoveOutcome,
+    ) -> bool {
+        if let Some(unload_outcome) = outcome.unload_outcome {
+            let _ = self.finish_unload_notifications(skill_name, unload_outcome);
+        }
+        self.emit_group_hook_notices(outcome.extra_group_notices);
+        outcome.removed.is_some()
     }
 
     /// Remove a skill from the catalog entirely.
     pub fn remove_skill(&self, skill_name: &str) -> bool {
-        if self.loaded.contains(skill_name) {
-            let _ = self.unload_skill(skill_name);
-        }
-        self.skipped.remove(skill_name);
-        // Remove from dcc shard before removing from entries.
-        if let Some(entry) = self.entries.get(skill_name) {
-            self.shard_remove(skill_name, &entry.metadata.dcc);
-        }
-        let removed = self.entries.remove(skill_name).is_some();
+        let outcome = {
+            let _state_guard = self.load_state_lock.lock();
+            self.remove_skill_locked(skill_name)
+        };
+        let removed = self.finish_remove_notifications(skill_name, outcome);
         if removed {
             self.refresh_dependency_states();
             self.bump_generation();
@@ -789,18 +1073,53 @@ impl SkillCatalog {
 
     /// Clear all skills from the catalog.
     pub fn clear(&self) {
-        let loaded_names: Vec<String> = self
-            .loaded
-            .iter()
-            .map(|entry| entry.key().clone())
-            .collect();
-        for name in loaded_names {
-            let _ = self.unload_skill(&name);
+        let (unload_outcomes, extra_group_notices) = {
+            let _state_guard = self.load_state_lock.lock();
+            let loaded_names: Vec<String> = self
+                .loaded
+                .iter()
+                .map(|entry| entry.key().clone())
+                .collect();
+            let mut unload_outcomes = Vec::with_capacity(loaded_names.len());
+            for name in loaded_names {
+                if let Ok(outcome) = self.unload_skill_locked(&name) {
+                    unload_outcomes.push((name, outcome));
+                }
+            }
+            // Clear any remaining active group keys (e.g. legacy bare group
+            // keys) under `load_state_lock`, emitting notices after drop.
+            let remaining_groups: Vec<String> = self
+                .active_groups
+                .iter()
+                .map(|key| key.key().clone())
+                .collect();
+            let mut extra_group_notices = Vec::new();
+            for key in remaining_groups {
+                if self.active_groups.remove(&key).is_some() {
+                    if let Some((_, group_name)) = key.rsplit_once(':') {
+                        extra_group_notices.push(super::groups::GroupHookNotice::Public(
+                            group_name.to_string(),
+                            false,
+                        ));
+                    } else {
+                        extra_group_notices
+                            .push(super::groups::GroupHookNotice::Public(key.clone(), false));
+                    }
+                    extra_group_notices.push(super::groups::GroupHookNotice::Scoped(key, false));
+                }
+            }
+            self.loaded.clear();
+            self.entries.clear();
+            self.skipped.clear();
+            self.dcc_shards.clear();
+            (unload_outcomes, extra_group_notices)
+        };
+
+        for (name, outcome) in unload_outcomes {
+            let _ = self.finish_unload_notifications(&name, outcome);
         }
-        self.entries.clear();
-        self.skipped.clear();
-        self.dcc_shards.clear();
         self.bump_generation();
+        self.emit_group_hook_notices(extra_group_notices);
     }
 
     /// Replay a persisted set of loaded skills + active groups (#1405).
@@ -892,10 +1211,19 @@ impl SkillCatalog {
         // Bare names remain supported for legacy catalog-wide snapshots.
         for group in &state.active_groups {
             if let Some((skill, name)) = group.split_once(':') {
-                if !self.loaded.contains(skill) || !self.has_skill_group(skill, name) {
+                let (activated, notices) = {
+                    let _state_guard = self.load_state_lock.lock();
+                    if !self.loaded.contains(skill) || !self.has_skill_group(skill, name) {
+                        (false, Vec::new())
+                    } else {
+                        let (_, notices) = self.activate_skill_group_inner(skill, name);
+                        (true, notices)
+                    }
+                };
+                if !activated {
                     continue;
                 }
-                self.activate_skill_group(skill, name);
+                self.emit_group_hook_notices(notices);
             } else {
                 self.activate_group(group);
             }

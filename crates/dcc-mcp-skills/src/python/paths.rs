@@ -80,15 +80,23 @@ pub fn py_get_team_skills_dir(dcc_name: Option<&str>) -> PyResult<String> {
 #[pyfunction]
 #[pyo3(name = "copy_skill_to_user_dir")]
 #[pyo3(signature = (src, dcc_name=None))]
-pub fn py_copy_skill_to_user_dir(src: &str, dcc_name: Option<&str>) -> PyResult<String> {
-    let dest = copy_skill_to_user_dir(Path::new(src), dcc_name)?;
+pub fn py_copy_skill_to_user_dir(
+    py: Python<'_>,
+    src: &str,
+    dcc_name: Option<&str>,
+) -> PyResult<String> {
+    let dest = py.detach(|| copy_skill_to_user_dir(Path::new(src), dcc_name))?;
     Ok(path_to_string(&dest))
 }
 
 #[pyfunction]
 #[pyo3(name = "copy_skill_to_team_dir")]
 #[pyo3(signature = (src, dcc_name=None))]
-pub fn py_copy_skill_to_team_dir(src: &str, dcc_name: Option<&str>) -> PyResult<String> {
-    let dest = copy_skill_to_team_dir(Path::new(src), dcc_name)?;
+pub fn py_copy_skill_to_team_dir(
+    py: Python<'_>,
+    src: &str,
+    dcc_name: Option<&str>,
+) -> PyResult<String> {
+    let dest = py.detach(|| copy_skill_to_team_dir(Path::new(src), dcc_name))?;
     Ok(path_to_string(&dest))
 }

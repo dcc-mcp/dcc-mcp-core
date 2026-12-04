@@ -195,7 +195,7 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_load_skill(
         }
         let group_exists = state
             .catalog
-            .get_skill_info(&requested[0])
+            .get_skill_info_with_options(&requested[0], false)
             .is_some_and(|detail| detail.groups.iter().any(|item| item.name == group));
         if !group_exists {
             return CallToolResult::error(format!(
@@ -346,7 +346,7 @@ fn group_state_payloads(
         .collect();
     let mut groups = Vec::new();
     for skill_name in skill_names {
-        let Some(detail) = catalog.get_skill_info(skill_name) else {
+        let Some(detail) = catalog.get_skill_info_with_options(skill_name, false) else {
             continue;
         };
         for group in detail.groups {

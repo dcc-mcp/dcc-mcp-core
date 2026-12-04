@@ -8,6 +8,9 @@ use crate::versioning::{SkillVersionManifest, get_skill_version_manifest};
 
 #[pyfunction]
 #[pyo3(name = "get_skill_version_manifest")]
-pub fn py_get_skill_version_manifest(skill_dir: &str) -> PyResult<SkillVersionManifest> {
-    Ok(get_skill_version_manifest(Path::new(skill_dir))?)
+pub fn py_get_skill_version_manifest(
+    py: Python<'_>,
+    skill_dir: &str,
+) -> PyResult<SkillVersionManifest> {
+    Ok(py.detach(|| get_skill_version_manifest(Path::new(skill_dir)))?)
 }

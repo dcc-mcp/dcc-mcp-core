@@ -1999,6 +1999,7 @@ dependencies = [
  "dcc-mcp-pybridge",
  "dcc-mcp-test-utils",
  "dirs",
+ "libc",
  "notify",
  "parking_lot",
  "pyo3",
@@ -2013,6 +2014,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
  "workspace-hack",
 ]
 

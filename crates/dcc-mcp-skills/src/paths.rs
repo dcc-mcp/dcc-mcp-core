@@ -12,8 +12,24 @@ use crate::constants::{
     app_skill_paths_env_key, team_skill_paths_env_key, user_skill_paths_env_key,
 };
 use dcc_mcp_paths::{FilesystemError, get_data_dir, path_to_string};
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+/// Per-destination replacement locks. Detached Python bindings may replace the
+/// same installed skill concurrently; the archive/remove/copy sequence is not
+/// atomic, so serialize complete replacements by destination path.
+static REPLACE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn replace_lock_for(dest: &Path) -> Arc<Mutex<()>> {
+    let locks = REPLACE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = locks.lock();
+    map.entry(dest.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 const ENV_MARKETPLACE_INSTALL_ROOT: &str = "DCC_MCP_MARKETPLACE_INSTALL_ROOT";
 const MARKETPLACE_HOST_NEUTRAL_DIR: &str = "any";
@@ -311,6 +327,10 @@ fn copy_skill_to_scope_dir(src: &Path, dest_base: &str) -> Result<PathBuf, Files
         .and_then(|n| n.to_str())
         .unwrap_or("unknown");
     let dest = Path::new(dest_base).join(skill_name);
+    // Hold the destination lock across the whole replacement so a concurrent
+    // detached caller cannot remove files we have just enumerated.
+    let replace_lock = replace_lock_for(&dest);
+    let _replace_guard = replace_lock.lock();
 
     // If destination already exists, archive current version before overwrite.
     if dest.exists() {

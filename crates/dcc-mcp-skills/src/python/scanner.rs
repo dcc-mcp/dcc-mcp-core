@@ -18,11 +18,12 @@ impl SkillScanner {
     #[pyo3(signature = (extra_paths=None, dcc_name=None, force_refresh=false))]
     fn py_scan(
         &mut self,
+        py: Python<'_>,
         extra_paths: Option<Vec<String>>,
         dcc_name: Option<&str>,
         force_refresh: bool,
     ) -> Vec<String> {
-        self.scan(extra_paths.as_deref(), dcc_name, force_refresh)
+        py.detach(|| self.scan(extra_paths.as_deref(), dcc_name, force_refresh))
     }
 
     #[pyo3(name = "clear_cache")]
@@ -50,9 +51,12 @@ impl SkillScanner {
 #[pyo3(name = "scan_skill_paths")]
 #[pyo3(signature = (extra_paths=None, dcc_name=None))]
 pub fn py_scan_skill_paths(
+    py: Python<'_>,
     extra_paths: Option<Vec<String>>,
     dcc_name: Option<&str>,
 ) -> Vec<String> {
-    let mut scanner = SkillScanner::new();
-    scanner.scan(extra_paths.as_deref(), dcc_name, false)
+    py.detach(|| {
+        let mut scanner = SkillScanner::new();
+        scanner.scan(extra_paths.as_deref(), dcc_name, false)
+    })
 }

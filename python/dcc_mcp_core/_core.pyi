@@ -2672,6 +2672,10 @@ class SkillCatalog:
         ones, because saving the roots of a failed scan would make the saved
         configuration disagree with the catalog.
         """
+    def refresh_runtime_states(self) -> None:
+        r"""
+        Recompute cached optional runtime probes for all skills in the catalog.
+        """
     def set_in_process_executor(self, executor: typing.Optional[typing.Any]) -> None:
         r"""
         Register a Python callable as the in-process script executor.
@@ -2817,12 +2821,13 @@ class SkillCatalog:
         r"""
         List all skills with their load status.
         """
-    def get_skill_info(self, skill_name: builtins.str) -> typing.Optional[typing.Any]:
+    def get_skill_info(self, skill_name: builtins.str, include_markdown: builtins.bool = True) -> typing.Optional[typing.Any]:
         r"""
         Get detailed info about a specific skill.
 
         Returns None if the skill is not found. The detail is returned as a
-        Python dict (serialized via serde_json).
+        Python dict (serialized via serde_json). Pass ``include_markdown=False``
+        to skip reading ``SKILL.md`` from disk when only metadata is needed.
         """
     def __len__(self) -> builtins.int:
         r"""

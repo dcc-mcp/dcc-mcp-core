@@ -76,13 +76,13 @@ pub fn add_skill_with_scope(catalog: &SkillCatalog, meta: SkillMetadata, scope: 
     let dcc = meta.dcc.clone();
     catalog.entries.insert(
         name.clone(),
-        SkillEntry::new(
+        Arc::new(SkillEntry::new(
             meta,
             SkillState::Discovered,
             Vec::new(),
             scope,
             Default::default(),
-        ),
+        )),
     );
     catalog.shard_insert(&name, &dcc);
 }

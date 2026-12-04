@@ -21,7 +21,7 @@
 //! use dcc_mcp_skills::watcher::SkillWatcher;
 //! use std::time::Duration;
 //!
-//! let mut watcher = SkillWatcher::new(Duration::from_millis(300)).unwrap();
+//! let watcher = SkillWatcher::new(Duration::from_millis(300)).unwrap();
 //! watcher.watch("/path/to/skills").unwrap();
 //!
 //! // Wait a moment for the initial load…
@@ -54,16 +54,17 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use dcc_mcp_models::SkillMetadata;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use parking_lot::Mutex;
 use tracing::{debug, warn};
 
 pub use inner::WatcherError;
 
 use filter::should_reload;
-use inner::WatcherInner;
+use inner::{WatcherInner, canonicalize_for_match};
 
 // ── SkillWatcher ──
 
@@ -73,8 +74,31 @@ use inner::WatcherInner;
 /// SKILL.md file or its adjacent assets change.
 pub struct SkillWatcher {
     inner: Arc<WatcherInner>,
-    _watcher: RecommendedWatcher,
+    watcher: Mutex<Option<RecommendedWatcher>>,
+    debounce_thread: Option<std::thread::JoinHandle<()>>,
     debounce: Duration,
+}
+
+impl Drop for SkillWatcher {
+    fn drop(&mut self) {
+        self.inner.request_shutdown();
+        // Drop the OS watcher first (outside the mutex) so its notify callback
+        // releases any strong Arc<WatcherInner> references immediately.
+        let os_watcher = self.watcher.lock().take();
+        drop(os_watcher);
+        if let Some(handle) = self.debounce_thread.take() {
+            // A reload callback running on the debounce thread may drop the
+            // last strong Arc<SkillWatcher>. Joining the current thread
+            // panics in Rust, so only join from a different thread.
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            } else {
+                // Shutdown was already requested above; let the handle drop
+                // detached so the debounce thread can finish the callback.
+                drop(handle);
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for SkillWatcher {
@@ -107,7 +131,7 @@ impl SkillWatcher {
             Ok(event) => {
                 debug!("SkillWatcher: fs event {:?}", event.kind);
                 if should_reload(&event) {
-                    inner_cb.mark_event();
+                    inner_cb.mark_event_paths(&event.paths);
                 }
             }
             Err(e) => {
@@ -116,32 +140,37 @@ impl SkillWatcher {
         })?;
 
         let inner_poll = Arc::downgrade(&inner);
-        let debounce_ms = debounce.as_millis() as u64;
-        std::thread::Builder::new()
+        let debounce_thread = std::thread::Builder::new()
             .name("skill-watcher-debounce".into())
             .spawn(move || {
                 let poll_interval = Duration::from_millis(50);
-                let mut last_fired_ms: u64 = 0;
 
                 loop {
-                    std::thread::sleep(poll_interval);
                     let Some(inner) = inner_poll.upgrade() else {
                         break;
                     };
-
-                    let last_event = inner.last_event_ms.load(Ordering::Acquire);
-                    if last_event == 0 || last_event == last_fired_ms {
-                        continue;
+                    if inner.shutdown.load(Ordering::Acquire) {
+                        break;
                     }
 
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
+                    {
+                        let (lock, cvar) = &inner.shutdown_signal;
+                        let mut stopped = lock.lock();
+                        if !*stopped && !inner.shutdown.load(Ordering::Acquire) {
+                            let _ = cvar.wait_for(&mut stopped, poll_interval);
+                        }
+                        if *stopped || inner.shutdown.load(Ordering::Acquire) {
+                            break;
+                        }
+                    }
 
-                    if now_ms.saturating_sub(last_event) >= debounce_ms {
-                        inner.reload();
-                        last_fired_ms = last_event;
+                    if let Some(pending) = inner.take_if_debounced(debounce) {
+                        if pending.reload_all {
+                            inner.reload_roots(None);
+                        } else if !pending.roots.is_empty() {
+                            let roots: Vec<PathBuf> = pending.roots.into_iter().collect();
+                            inner.reload_roots(Some(&roots));
+                        }
                     }
                 }
             })
@@ -149,43 +178,59 @@ impl SkillWatcher {
 
         Ok(Self {
             inner,
-            _watcher: watcher,
+            watcher: Mutex::new(Some(watcher)),
+            debounce_thread: Some(debounce_thread),
             debounce,
         })
     }
 
-    /// Add a directory to the watch list and trigger an immediate reload.
-    pub fn watch<P: AsRef<Path>>(&mut self, path: P) -> Result<(), WatcherError> {
+    /// Add a directory to the watch list and trigger an immediate reload for that root.
+    pub fn watch<P: AsRef<Path>>(&self, path: P) -> Result<(), WatcherError> {
         let path = path.as_ref().to_path_buf();
 
-        self._watcher
-            .watch(&path, RecursiveMode::Recursive)
-            .map_err(|source| WatcherError::Watch {
-                path: path.clone(),
-                source,
-            })?;
+        // Keep strict lock order `self.watcher` -> `self.inner.watched_paths`
+        // so OS watch registration and `watched_paths` stay atomic against
+        // concurrent `unwatch` on the same path, then drop both locks before
+        // `reload_roots` (which scans disk and fires user callbacks).
+        {
+            let mut guard = self.watcher.lock();
+            if let Some(watcher) = guard.as_mut() {
+                watcher
+                    .watch(&path, RecursiveMode::Recursive)
+                    .map_err(|source| WatcherError::Watch {
+                        path: path.clone(),
+                        source,
+                    })?;
+            }
+            self.inner.watched_paths.write().push(path.clone());
+        }
 
-        self.inner.watched_paths.write().push(path.clone());
         tracing::info!("SkillWatcher: watching '{}'", path.display());
 
-        self.inner.reload();
+        let canon = canonicalize_for_match(&path);
+        self.inner.reload_roots(Some(&[canon]));
 
         Ok(())
     }
 
     /// Stop watching a previously added directory.
-    pub fn unwatch<P: AsRef<Path>>(&mut self, path: P) -> bool {
+    pub fn unwatch<P: AsRef<Path>>(&self, path: P) -> bool {
         let path = path.as_ref();
-        let _ = self._watcher.unwatch(path);
-
-        let mut paths = self.inner.watched_paths.write();
-        let before = paths.len();
-        paths.retain(|p| p != path);
-        let removed = paths.len() < before;
+        // Keep strict lock order `self.watcher` -> `self.inner.watched_paths`
+        // and drop both locks before `rebuild_without_scan` invokes callbacks.
+        let removed = {
+            let mut guard = self.watcher.lock();
+            if let Some(watcher) = guard.as_mut() {
+                let _ = watcher.unwatch(path);
+            }
+            let mut paths = self.inner.watched_paths.write();
+            let before = paths.len();
+            paths.retain(|p| p != path);
+            paths.len() < before
+        };
 
         if removed {
-            drop(paths);
-            self.inner.reload();
+            self.inner.rebuild_without_scan();
         }
 
         removed
@@ -216,7 +261,7 @@ impl SkillWatcher {
 
     /// Register a callback that is invoked **after every reload**.
     pub fn on_reload(&self, callback: impl Fn() + Send + Sync + 'static) {
-        self.inner.add_on_reload_callback(Box::new(callback));
+        self.inner.add_on_reload_callback(Arc::new(callback));
     }
 }
 
