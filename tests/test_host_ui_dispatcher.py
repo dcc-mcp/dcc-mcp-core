@@ -345,3 +345,56 @@ def test_async_any_affinity_uses_bounded_thread_pool():
     rejected = disp.submit_async_callable("after-shutdown", lambda: 1, affinity="any")
     assert rejected["success"] is False
     assert rejected["status"] == "interrupted"
+
+
+def test_async_any_affinity_workers_are_daemon():
+    """``affinity="any"`` workers must be daemons so a blocked worker cannot
+    keep the interpreter alive after shutdown (base used daemon threads).
+    """
+    disp = _SyncPumpDispatcher(max_any_thread_workers=2)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _blocking():
+        started.set()
+        release.wait(timeout=5.0)
+        return "done"
+
+    # First submit spawns the executor and its worker(s).
+    disp.submit_async_callable("daemon-1", _blocking, affinity="any")
+    assert started.wait(timeout=2.0)
+
+    workers = [t for t in threading.enumerate() if getattr(t, "name", "").startswith(disp._label + "-any")]
+    assert workers, "expected at least one affinity=any worker thread"
+    assert all(t.daemon for t in workers), "affinity=any workers must be daemon threads"
+
+    release.set()
+    disp.shutdown("Interrupted")
+
+
+def test_async_any_worker_survives_baseexception_and_does_not_starve_queue():
+    """A task raising SystemExit/KeyboardInterrupt must not kill a bounded
+    daemon worker or starve later ``affinity="any"`` submissions.
+    """
+    from dcc_mcp_core._server.host_ui_dispatcher import _new_any_executor
+
+    pool = _new_any_executor(1, "baseexc")
+    completed = threading.Event()
+
+    def _kill_worker():
+        raise SystemExit("simulated worker kill")
+
+    def _after():
+        completed.set()
+
+    pool.submit(_kill_worker)
+    # Wait for the dead worker to be reaped.
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and pool._threads[0].is_alive():
+        time.sleep(0.01)
+    pool.submit(_after)
+
+    assert completed.wait(timeout=2.0), "later task starved after worker died"
+    live = [t for t in pool._threads if t.is_alive()]
+    assert live, "pool must self-heal with a replacement worker"
+    pool.shutdown("done")

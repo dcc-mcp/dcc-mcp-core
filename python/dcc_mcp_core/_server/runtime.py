@@ -65,6 +65,23 @@ def _set_stopping(owner: Any, value: bool) -> None:
             owner._stopping = bool(value)
 
 
+def _is_stop_in_progress(owner: Any) -> bool:
+    """Read the ``_stop_in_progress`` teardown guard from ``owner.__dict__``."""
+    try:
+        return bool(owner.__dict__.get("_stop_in_progress", False))
+    except AttributeError:
+        return bool(getattr(owner, "_stop_in_progress", False))
+
+
+def _set_stop_in_progress(owner: Any, value: bool) -> None:
+    """Write the ``_stop_in_progress`` teardown guard to ``owner.__dict__``."""
+    try:
+        owner.__dict__["_stop_in_progress"] = bool(value)
+    except AttributeError:
+        with contextlib.suppress(Exception):
+            owner._stop_in_progress = bool(value)
+
+
 def _resolve_watchdog_interval() -> float:
     """Resolve watchdog interval from env var, floor 0.1 s."""
     try:

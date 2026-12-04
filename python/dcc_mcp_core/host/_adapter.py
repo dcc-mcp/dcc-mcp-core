@@ -219,7 +219,12 @@ class HostAdapter:
         """
         if self.is_running:
             raise RuntimeError(f"HostAdapter {self._name!r} is already running")
-        if self.is_background() and not allow_background_thread:
+        # Probe the host exactly once per start() call (docs/guide/host-adapter.md).
+        # Caching the result keeps the fail-closed guard and the execution branch
+        # consistent even when the probe has side effects or returns a dynamic
+        # value (e.g. a host that reports background only after first query).
+        is_background = self.is_background()
+        if is_background and not allow_background_thread:
             raise RuntimeError(
                 f"HostAdapter {self._name!r} cannot start() in background/headless mode "
                 "(is_background() returned True): running dispatcher.tick() on a background "
@@ -227,7 +232,7 @@ class HostAdapter:
                 "Call run_headless() on the main thread instead."
             )
         self._stop_event.clear()
-        if self.is_background():
+        if is_background:
             t = threading.Thread(
                 target=self._run_headless_inner,
                 name=f"{self._name}-headless",

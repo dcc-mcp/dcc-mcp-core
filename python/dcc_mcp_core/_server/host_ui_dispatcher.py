@@ -18,10 +18,10 @@ Type annotations use ``typing.Optional`` / ``Dict`` / … for Python 3.7
 from __future__ import annotations
 
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import contextvars
 import logging
+import queue
 import threading
 import time
 from typing import Any
@@ -54,6 +54,87 @@ __all__ = [
 DEFAULT_UI_JOB_TIMEOUT_MS = 30_000
 #: Default max worker threads for ``affinity="any"`` async callables.
 DEFAULT_ANY_THREAD_WORKERS = 8
+
+
+class _BoundedDaemonWorkerPool:
+    """Minimal bounded pool of daemon threads (Python 3.7-compatible).
+
+    ``ThreadPoolExecutor`` (Python 3.7-3.12) always spawns non-daemon
+    workers, so a worker blocked on a long-running ``affinity="any"``
+    callable would keep the interpreter alive even after
+    ``shutdown(wait=False)``. This pool restores the daemon-thread
+    semantics the base implementation had while keeping the worker count
+    bounded. It uses only public stdlib APIs, so it is stable across every
+    supported Python version (including 3.7).
+
+    Only the two operations the dispatcher needs are exposed: ``submit``
+    and ``shutdown``.
+    """
+
+    def __init__(self, max_workers: int, thread_name_prefix: str) -> None:
+        self._max_workers = max_workers
+        self._prefix = thread_name_prefix
+        self._tasks: queue.Queue = queue.Queue()
+        self._threads: List[threading.Thread] = []
+        self._next_worker_id = 0
+        self._shutdown = False
+        self._lock = threading.Lock()
+
+    def submit(self, fn: Callable[[], None]) -> None:
+        """Queue ``fn`` to run on a daemon worker; spawn up to the bound.
+
+        Dead workers are pruned and replaced so a crashed worker cannot
+        permanently shrink the pool and starve later submissions.
+        """
+        with self._lock:
+            if self._shutdown:
+                return
+            self._tasks.put(fn)
+            self._threads = [t for t in self._threads if t.is_alive()]
+            if len(self._threads) < self._max_workers:
+                worker = threading.Thread(
+                    target=self._worker,
+                    name=f"{self._prefix}_{self._next_worker_id}",
+                    daemon=True,
+                )
+                self._next_worker_id += 1
+                self._threads.append(worker)
+                worker.start()
+
+    def _worker(self) -> None:
+        while True:
+            fn = self._tasks.get()
+            if fn is None:  # shutdown sentinel
+                return
+            try:
+                fn()
+            except BaseException:
+                # A task raising SystemExit / KeyboardInterrupt must not kill
+                # a bounded worker and starve every later affinity=any job.
+                # Task-level failures are normally converted to an outcome by
+                # run_on_any_thread; this is the last line of defence.
+                logger.exception("affinity=any background task raised")
+
+    def shutdown(self, wait: bool = False) -> None:
+        """Stop accepting work and signal every worker to exit."""
+        with self._lock:
+            if self._shutdown:
+                return
+            self._shutdown = True
+            threads = [t for t in self._threads if t.is_alive()]
+            for _ in threads:
+                self._tasks.put(None)  # one sentinel per live worker
+        if wait:
+            for worker in threads:
+                worker.join()
+
+
+def _new_any_executor(max_workers: int, label: str) -> _BoundedDaemonWorkerPool:
+    """Build an ``affinity="any"`` pool whose workers cannot block exit."""
+    return _BoundedDaemonWorkerPool(
+        max_workers=max_workers,
+        thread_name_prefix=f"{label}-any",
+    )
 
 
 class DispatcherErrorCode:
@@ -260,7 +341,7 @@ class HostUiDispatcherBase:
         self._label = label or type(self).__name__
         self._pre_flight_check: Optional[Callable[[], bool]] = None
         self._max_any_thread_workers = int(max_any_thread_workers)
-        self._any_executor: Optional[ThreadPoolExecutor] = None
+        self._any_executor: Optional[_BoundedDaemonWorkerPool] = None
 
     # ── Host hook ─────────────────────────────────────────────────────────
 
@@ -410,10 +491,7 @@ class HostUiDispatcherBase:
                         "error": DispatcherErrorCode.INTERRUPTED,
                     }
                 if self._any_executor is None:
-                    self._any_executor = ThreadPoolExecutor(
-                        max_workers=self._max_any_thread_workers,
-                        thread_name_prefix=f"{self._label}-any",
-                    )
+                    self._any_executor = _new_any_executor(self._max_any_thread_workers, self._label)
                 self._any_executor.submit(_bg)
         else:
             job = HostUiJobEntry(

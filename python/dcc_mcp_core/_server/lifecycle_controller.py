@@ -21,8 +21,10 @@ import weakref
 
 from dcc_mcp_core._server.lifecycle import ServerLifecycleController
 from dcc_mcp_core._server.runtime import ServerRuntimeController
+from dcc_mcp_core._server.runtime import _is_stop_in_progress
 from dcc_mcp_core._server.runtime import _is_stopping
 from dcc_mcp_core._server.runtime import _owner_lock
+from dcc_mcp_core._server.runtime import _set_stop_in_progress
 from dcc_mcp_core._server.runtime import _set_stopping
 from dcc_mcp_core.plugin_manifest import build_plugin_manifest
 
@@ -62,6 +64,18 @@ class LifecycleController:
         if server is not None:
             server.stop()
 
+    @staticmethod
+    def _start_superseded(owner: Any, generation: int) -> bool:
+        """Return True if a ``stop()`` ran since this ``start()`` began.
+
+        ``stop()`` bumps ``_start_generation`` and sets ``_stopping``. A
+        concurrent late ``start()`` can legitimately clear ``_stopping`` for
+        the *next* run, so checking the flag alone is not enough — the
+        generation number keeps an in-flight start from committing a handle
+        after it was superseded. Must be called while holding ``_owner_lock``.
+        """
+        return _is_stopping(owner) or int(owner.__dict__.get("_start_generation", 0)) != generation
+
     def _lifecycle_ctrl(self) -> ServerLifecycleController:
         owner_dict = self._owner.__dict__
         if "_lifecycle" not in owner_dict:
@@ -92,6 +106,12 @@ class LifecycleController:
         owner = self._owner
         lock = _owner_lock(owner)
         with lock:
+            # A stop() is still unwinding (joining threads, running quit hooks).
+            # A late start() must neither clear its fail-closed _stopping flag
+            # nor resurrect the server handle during that teardown window.
+            if _is_stop_in_progress(owner):
+                logger.debug("[%s] start() ignored: stop still in progress", owner._dcc_name)
+                return None
             if owner._handle is not None:
                 logger.warning(
                     "[%s] Server already running on port %d",
@@ -100,6 +120,12 @@ class LifecycleController:
                 )
                 return owner._handle
             _set_stopping(owner, False)
+            # Snapshot the generation so a stop() that supersedes this start()
+            # can be detected before we commit the server handle.
+            start_generation = int(owner.__dict__.get("_start_generation", 0))
+        # Handle this call commits (may stay None if another start already
+        # committed a handle before we reach the commit block).
+        committed_handle = None
 
         host_error_capture = getattr(owner, "_host_error_capture", None)
         if host_error_capture is not None:
@@ -107,7 +133,7 @@ class LifecycleController:
 
         try:
             with lock:
-                if _is_stopping(owner):
+                if self._start_superseded(owner, start_generation):
                     return None
                 owner._get_execution().prepare_start()
                 self._lifecycle_ctrl().prepare_start(
@@ -123,12 +149,13 @@ class LifecycleController:
             runtime.ensure_gateway_daemon_if_needed()
 
             with lock:
-                if _is_stopping(owner):
+                if self._start_superseded(owner, start_generation):
                     return None
                 if owner._handle is not None:
                     return owner._handle
                 owner._stage_gateway_runtime_metadata()
-                owner._handle = owner._server.start()
+                committed_handle = owner._server.start()
+                owner._handle = committed_handle
         except Exception as exc:
             if host_error_capture is not None:
                 # A primary startup exception is already active. Auxiliary
@@ -146,8 +173,15 @@ class LifecycleController:
                     host_error_capture.close()
             raise
         with lock:
-            if _is_stopping(owner):
-                runtime.shutdown_server_handle()
+            if self._start_superseded(owner, start_generation):
+                # Only tear down the handle this start() committed. A stop()
+                # after commit may have cleared it and a later start() may
+                # have committed a new one; an unscoped shutdown would close
+                # and clear that newer handle (and its owner reference).
+                if owner._handle is committed_handle:
+                    owner._handle = None
+                    with contextlib.suppress(BaseException):
+                        committed_handle.shutdown()
                 return None
             handle = owner._handle
         server_version = getattr(owner._config, "server_version", _PKG_VERSION)
@@ -169,43 +203,69 @@ class LifecycleController:
         with lock:
             if _is_stopping(owner):
                 return
+            # Mark teardown active and poison the current generation first.
+            # A late start() will now refuse to clear _stopping or rebuild the
+            # handle, and any in-flight start() will see the bumped generation
+            # and bail out before committing a handle.
+            _set_stop_in_progress(owner, True)
+            owner.__dict__["_start_generation"] = int(owner.__dict__.get("_start_generation", 0)) + 1
             _set_stopping(owner, True)
-            bridge = getattr(owner, "_execution_bridge", None)
-            close_admission = getattr(bridge, "close_script_admission", None)
-            if callable(close_admission):
-                close_admission()
-            # Advance the Rust split-phase lifecycle at the same admission
-            # boundary.  This invalidates already-taken continuations before
-            # transport teardown or quit hooks can race with durable commits.
-            handle = getattr(owner, "_handle", None)
-            signal_shutdown = getattr(handle, "signal_shutdown", None)
-            if callable(signal_shutdown):
-                signal_shutdown()
-            runtime = self._runtime_ctrl()
-            watchdog_stop = getattr(runtime, "_guardian_watchdog_stop", None)
-            if watchdog_stop is not None:
-                watchdog_stop.set()
-            election = getattr(owner, "_gateway_election", None)
-            election_stop = getattr(election, "_stop_event", None)
-            if election_stop is not None:
-                election_stop.set()
 
-        # Release lock before joining guardian/election threads and shutting down
-        # the server handle so concurrent election promotions cannot deadlock.
+        # The whole teardown runs under this outer try/finally so the
+        # stop-in-progress guard is released even if admission shutdown,
+        # signal_shutdown, an election/guardian join, or a quit hook raises.
+        # Otherwise start() would be blocked forever after a failed stop.
         try:
-            runtime.stop_gateway_guardian()
-            runtime.stop_gateway_election()
-            if owner._hot_reloader is not None:
-                with contextlib.suppress(Exception):
-                    owner._hot_reloader.disable()
-            runtime.shutdown_server_handle()
-        finally:
+            with lock:
+                bridge = getattr(owner, "_execution_bridge", None)
+                close_admission = getattr(bridge, "close_script_admission", None)
+                if callable(close_admission):
+                    close_admission()
+                # Advance the Rust split-phase lifecycle at the same admission
+                # boundary.  This invalidates already-taken continuations before
+                # transport teardown or quit hooks can race with durable commits.
+                handle = getattr(owner, "_handle", None)
+                signal_shutdown = getattr(handle, "signal_shutdown", None)
+                if callable(signal_shutdown):
+                    signal_shutdown()
+                runtime = self._runtime_ctrl()
+                watchdog_stop = getattr(runtime, "_guardian_watchdog_stop", None)
+                if watchdog_stop is not None:
+                    watchdog_stop.set()
+                election = getattr(owner, "_gateway_election", None)
+                election_stop = getattr(election, "_stop_event", None)
+                if election_stop is not None:
+                    election_stop.set()
+
+            # Release lock before joining guardian/election threads and shutting
+            # down the server handle so concurrent election promotions cannot
+            # deadlock.
             try:
-                self._run_quit_hooks()
+                runtime.stop_gateway_guardian()
+                runtime.stop_gateway_election()
+                if owner._hot_reloader is not None:
+                    with contextlib.suppress(Exception):
+                        owner._hot_reloader.disable()
+                runtime.shutdown_server_handle()
             finally:
+                self._run_quit_hooks()
+        finally:
+            # Even if an auxiliary cleanup raises, the guard must be released
+            # or every later start() is blocked forever. Use a nested finally
+            # so the release cannot be skipped by whatever happens above.
+            try:
                 host_error_capture = getattr(owner, "_host_error_capture", None)
                 if host_error_capture is not None:
-                    host_error_capture.close()
+                    # Auxiliary cleanup must never mask the primary teardown
+                    # outcome — align with the startup path which suppresses
+                    # BaseException (SystemExit/KeyboardInterrupt included).
+                    with contextlib.suppress(BaseException):
+                        host_error_capture.close()
+            finally:
+                # Teardown is complete (or failed). Either way the guard must
+                # be released so a subsequent start() can run; _stopping + the
+                # bumped generation keep fail-closed semantics during teardown.
+                _set_stop_in_progress(owner, False)
 
     # -- gateway runtime metadata ---------------------------------------------
 
