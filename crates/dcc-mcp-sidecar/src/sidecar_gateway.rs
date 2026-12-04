@@ -392,8 +392,12 @@ fn spawn_failover_probe_with_settings(
     handle.abort_handle()
 }
 
-static PROBE_CLIENT: std::sync::LazyLock<reqwest::Client> =
-    std::sync::LazyLock::new(reqwest::Client::new);
+static PROBE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
 
 async fn probe_gateway_health(host: &str, port: u16, timeout: Duration) -> bool {
     let readiness_url = format!("http://{host}:{port}/v1/readyz");

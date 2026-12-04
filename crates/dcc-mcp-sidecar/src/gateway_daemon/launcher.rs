@@ -32,8 +32,12 @@ pub struct EnsureGatewayOptions {
     pub gateway_idle_timeout_secs: u64,
 }
 
-static GATEWAY_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> =
-    std::sync::LazyLock::new(reqwest::Client::new);
+static GATEWAY_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
 
 /// Guard for a takeover sentinel registered with a `RegistrationCancelToken`.
 ///

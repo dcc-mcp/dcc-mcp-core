@@ -115,8 +115,12 @@ pub struct GatewayReadyDiagnostics<'a> {
     pub remote_port: Option<u16>,
 }
 
-static HEALTH_CLIENT: std::sync::LazyLock<reqwest::Client> =
-    std::sync::LazyLock::new(reqwest::Client::new);
+static HEALTH_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
 
 // ── Health check ───────────────────────────────────────────────────────────
 
