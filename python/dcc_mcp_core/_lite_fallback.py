@@ -442,6 +442,7 @@ else:
             action_name: str,
             payload: str | None = None,
             affinity: str = "any",
+            timeout_ms: int | None = None,
         ) -> dict[str, Any]:
             self.total_dispatched += 1
             self.total_processed += 1

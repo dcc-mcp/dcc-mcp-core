@@ -375,7 +375,7 @@ def test_py_pumped_dispatcher_fallback(monkeypatch) -> None:
     assert disp.total_processed == 1
 
     # Submit "main" affinity — queued for pump
-    result = disp.submit("main-action", payload="world", affinity="main")
+    result = disp.submit("main-action", payload="world", affinity="main", timeout_ms=500)
     assert result["success"] is True
     assert result["output"] == "world"
     assert disp.total_dispatched == 2

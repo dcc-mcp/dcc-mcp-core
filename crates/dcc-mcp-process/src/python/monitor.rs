@@ -60,12 +60,14 @@ impl PyProcessMonitor {
     }
 
     /// Refresh underlying system data.  Must be called before querying.
-    pub fn refresh(&self) -> PyResult<()> {
-        self.inner
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("monitor lock poisoned"))?
-            .refresh();
-        Ok(())
+    pub fn refresh(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| {
+            self.inner
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("monitor lock poisoned"))?
+                .refresh();
+            Ok(())
+        })
     }
 
     /// Return a dict snapshot for `pid`, or `None` if not found.
@@ -117,11 +119,13 @@ impl PyProcessMonitor {
     ///
     /// Performs a fresh OS query for the given PID so `track()` does not need
     /// to be called first.
-    pub fn is_alive(&self, pid: u32) -> PyResult<bool> {
-        use sysinfo::{Pid, ProcessesToUpdate, System};
-        let mut sys = System::new();
-        sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
-        Ok(sys.process(Pid::from_u32(pid)).is_some())
+    pub fn is_alive(&self, py: Python<'_>, pid: u32) -> PyResult<bool> {
+        py.detach(|| {
+            use sysinfo::{Pid, ProcessesToUpdate, System};
+            let mut sys = System::new();
+            sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
+            Ok(sys.process(Pid::from_u32(pid)).is_some())
+        })
     }
 
     /// Return the number of currently tracked PIDs.

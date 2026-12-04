@@ -4,13 +4,20 @@
 //! `[u32 len][u8 version tag][u8 type][u64 seq][msgpack body]`.
 //! It provides:
 //! - `DccLinkFrame` encode/decode helpers
-//! - `IpcChannelAdapter` over `ipckit::IpcChannel<Vec<u8>>`
-//! - `GracefulIpcChannelAdapter` over `ipckit::GracefulIpcChannel<Vec<u8>>`
+//! - `IpcChannelAdapter` over split `ipckit::AsyncLocalSocketStream` halves
+//! - `GracefulIpcChannelAdapter` with lock-free shutdown wakeup & reentrancy dispatch
 //! - `SocketServerAdapter` over `ipckit::SocketServer`
 
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use ipckit::{GracefulIpcChannel, IpcChannel, SocketServer, SocketServerConfig};
+use ipckit::{
+    AsyncLocalSocketListener, AsyncLocalSocketStream, ReentrantDispatch, ShutdownState,
+    SocketServer, SocketServerConfig,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::error::{TransportError, TransportResult};
 
@@ -174,85 +181,373 @@ impl DccLinkFrame {
     }
 }
 
-/// Thin adapter over `ipckit::IpcChannel<Vec<u8>>` using DCC-Link framing.
+type BoxedReader = Box<dyn AsyncRead + Unpin + Send>;
+type BoxedWriter = Box<dyn AsyncWrite + Unpin + Send>;
+
+fn ipc_runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("dcc-link-ipc")
+            .enable_all()
+            .build()
+            .expect("failed to build dcc-link tokio runtime")
+    })
+}
+
+fn block_on_ipc<F, T>(fut: F) -> T
+where
+    F: Future<Output = T> + Send,
+    T: Send,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|s| {
+            s.spawn(|| ipc_runtime().block_on(fut))
+                .join()
+                .expect("dcc-link ipc worker thread panicked")
+        })
+    } else {
+        ipc_runtime().block_on(fut)
+    }
+}
+
+#[cfg(unix)]
+fn cleanup_stale_unix_socket(name: &str) {
+    let path = if name.starts_with('/') {
+        std::path::PathBuf::from(name)
+    } else {
+        std::path::PathBuf::from(format!("/tmp/{name}.sock"))
+    };
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow_and_update() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow_and_update() {
+            return;
+        }
+    }
+}
+
+async fn read_exact_or_shutdown<R: AsyncRead + Unpin + ?Sized>(
+    reader: &mut R,
+    buf: &mut [u8],
+    shutdown_rx: Option<&mut watch::Receiver<bool>>,
+) -> TransportResult<()> {
+    if let Some(rx) = shutdown_rx {
+        tokio::select! {
+            _ = wait_for_shutdown(rx) => Err(TransportError::ConnectionClosed),
+            res = reader.read_exact(buf) => res.map(|_| ()).map_err(map_io_err),
+        }
+    } else {
+        reader.read_exact(buf).await.map(|_| ()).map_err(map_io_err)
+    }
+}
+
+/// Full-duplex adapter over `ipckit::AsyncLocalSocketStream` using DCC-Link framing.
+///
+/// The read and write halves are stored under independent `tokio::sync::Mutex`es so
+/// concurrent `send_frame_concurrent` and `recv_frame_concurrent` calls never block
+/// behind each other on Windows or Unix.
 pub struct IpcChannelAdapter {
-    inner: IpcChannel<Vec<u8>>,
+    is_server: bool,
+    #[cfg(unix)]
+    socket_name: String,
+    listener: AsyncMutex<Option<AsyncLocalSocketListener>>,
+    reader: AsyncMutex<Option<BoxedReader>>,
+    writer: AsyncMutex<Option<BoxedWriter>>,
 }
 
 impl IpcChannelAdapter {
     pub fn create(name: &str) -> TransportResult<Self> {
-        let inner = IpcChannel::<Vec<u8>>::create(name).map_err(map_ipckit_err)?;
-        Ok(Self { inner })
+        #[cfg(unix)]
+        cleanup_stale_unix_socket(name);
+
+        let name_owned = name.to_string();
+        let listener =
+            block_on_ipc(async move { AsyncLocalSocketListener::bind(&name_owned).await })
+                .map_err(map_ipckit_err)?;
+
+        Ok(Self {
+            is_server: true,
+            #[cfg(unix)]
+            socket_name: name.to_string(),
+            listener: AsyncMutex::new(Some(listener)),
+            reader: AsyncMutex::new(None),
+            writer: AsyncMutex::new(None),
+        })
     }
 
     pub fn connect(name: &str) -> TransportResult<Self> {
-        let inner = IpcChannel::<Vec<u8>>::connect(name).map_err(map_ipckit_err)?;
-        Ok(Self { inner })
+        let name_owned = name.to_string();
+        let stream =
+            block_on_ipc(async move { AsyncLocalSocketStream::connect(&name_owned).await })
+                .map_err(map_ipckit_err)?;
+        let (r, w) = stream.into_split();
+        Ok(Self {
+            is_server: false,
+            #[cfg(unix)]
+            socket_name: name.to_string(),
+            listener: AsyncMutex::new(None),
+            reader: AsyncMutex::new(Some(Box::new(r))),
+            writer: AsyncMutex::new(Some(Box::new(w))),
+        })
     }
 
     pub fn wait_for_client(&mut self) -> TransportResult<()> {
-        self.inner.wait_for_client().map_err(map_ipckit_err)
+        self.wait_for_client_concurrent()
+    }
+
+    /// Wait for a client to connect while allowing concurrent `&self` access.
+    pub fn wait_for_client_concurrent(&self) -> TransportResult<()> {
+        block_on_ipc(self.wait_for_client_async(None))
     }
 
     pub fn send_frame(&mut self, frame: &DccLinkFrame) -> TransportResult<()> {
+        self.send_frame_concurrent(frame)
+    }
+
+    /// Send a DCC-Link frame using only the writer half lock.
+    pub fn send_frame_concurrent(&self, frame: &DccLinkFrame) -> TransportResult<()> {
         let bytes = frame.encode()?;
-        self.inner.send_bytes(&bytes).map_err(map_ipckit_err)
+        block_on_ipc(self.send_bytes_async(bytes))
     }
 
     pub fn recv_frame(&mut self) -> TransportResult<DccLinkFrame> {
-        let bytes = self.inner.recv_bytes().map_err(map_ipckit_err)?;
-        DccLinkFrame::decode(&bytes)
+        self.recv_frame_concurrent()
+    }
+
+    /// Receive a DCC-Link frame using only the reader half lock.
+    pub fn recv_frame_concurrent(&self) -> TransportResult<DccLinkFrame> {
+        block_on_ipc(self.recv_frame_async(None))
+    }
+
+    async fn wait_for_client_async(
+        &self,
+        mut shutdown_rx: Option<watch::Receiver<bool>>,
+    ) -> TransportResult<()> {
+        if !self.is_server {
+            return Err(TransportError::IpcConnectionFailed {
+                address: "ipckit://local".to_string(),
+                reason: "wait_for_client called on client channel".to_string(),
+            });
+        }
+        if self.reader.lock().await.is_some() {
+            return Ok(());
+        }
+        let mut listener_guard = self.listener.lock().await;
+        if self.reader.lock().await.is_some() {
+            return Ok(());
+        }
+        let listener =
+            listener_guard
+                .as_ref()
+                .ok_or_else(|| TransportError::IpcConnectionFailed {
+                    address: "ipckit://local".to_string(),
+                    reason: "IPC listener already consumed or closed".to_string(),
+                })?;
+
+        let stream = if let Some(ref mut rx) = shutdown_rx {
+            tokio::select! {
+                _ = wait_for_shutdown(rx) => {
+                    return Err(TransportError::Shutdown);
+                }
+                res = listener.accept() => {
+                    res.map_err(map_ipckit_err)?
+                }
+            }
+        } else {
+            listener.accept().await.map_err(map_ipckit_err)?
+        };
+
+        let (r, w) = stream.into_split();
+        *self.reader.lock().await = Some(Box::new(r));
+        *self.writer.lock().await = Some(Box::new(w));
+        *listener_guard = None;
+        Ok(())
+    }
+
+    async fn send_bytes_async(&self, bytes: Vec<u8>) -> TransportResult<()> {
+        let mut writer_guard = self.writer.lock().await;
+        let writer = writer_guard
+            .as_mut()
+            .ok_or_else(|| TransportError::IpcConnectionFailed {
+                address: "ipckit://local".to_string(),
+                reason: "IPC channel is not connected".to_string(),
+            })?;
+        writer.write_all(&bytes).await.map_err(map_io_err)?;
+        #[cfg(windows)]
+        {
+            // Wait for the overlapped IOCP write to settle so peer disconnect
+            // (BrokenPipe / ERROR_NO_DATA) is surfaced on send rather than
+            // deferred to a subsequent call.
+            let _ = writer.write(&[]).await.map_err(map_io_err)?;
+        }
+        writer.flush().await.map_err(map_io_err)?;
+        Ok(())
+    }
+
+    async fn recv_frame_async(
+        &self,
+        mut shutdown_rx: Option<watch::Receiver<bool>>,
+    ) -> TransportResult<DccLinkFrame> {
+        let mut reader_guard = self.reader.lock().await;
+        let reader = reader_guard
+            .as_mut()
+            .ok_or_else(|| TransportError::IpcConnectionFailed {
+                address: "ipckit://local".to_string(),
+                reason: "IPC channel is not connected".to_string(),
+            })?;
+
+        let mut len_buf = [0u8; 4];
+        read_exact_or_shutdown(reader.as_mut(), &mut len_buf, shutdown_rx.as_mut()).await?;
+
+        let payload_len = u32::from_be_bytes(len_buf) as usize;
+        if payload_len > crate::connector::MAX_FRAME_SIZE as usize {
+            return Err(TransportError::FrameTooLarge {
+                size: payload_len,
+                max_size: crate::connector::MAX_FRAME_SIZE as usize,
+            });
+        }
+        if payload_len < DccLinkFrame::LEGACY_HEADER_LEN {
+            return Err(TransportError::Serialization(
+                "dcc-link frame too short".to_string(),
+            ));
+        }
+
+        let mut buf = vec![0u8; 4 + payload_len];
+        buf[..4].copy_from_slice(&len_buf);
+        read_exact_or_shutdown(reader.as_mut(), &mut buf[4..], shutdown_rx.as_mut()).await?;
+        DccLinkFrame::decode(&buf)
     }
 }
 
-/// Thin adapter over `ipckit::GracefulIpcChannel<Vec<u8>>` using DCC-Link framing.
+#[cfg(unix)]
+impl Drop for IpcChannelAdapter {
+    fn drop(&mut self) {
+        if self.is_server {
+            cleanup_stale_unix_socket(&self.socket_name);
+        }
+    }
+}
+
+/// Graceful full-duplex IPC channel adapter using DCC-Link framing.
 ///
 /// Also exposes reentrancy-safe dispatch via [`bind_affinity_thread`],
 /// [`submit_reentrant`], and [`pump_pending`], mirroring the ipckit API
 /// so that DCC host adapters can safely dispatch work to the main thread
 /// without deadlocking when the caller *is* the main thread.
 ///
+/// Calling [`shutdown`](Self::shutdown) is completely lock-free and immediately
+/// unblocks any concurrent [`recv_frame_concurrent`](Self::recv_frame_concurrent)
+/// or [`wait_for_client_concurrent`](Self::wait_for_client_concurrent) calls.
+///
 /// [`bind_affinity_thread`]: GracefulIpcChannelAdapter::bind_affinity_thread
 /// [`submit_reentrant`]: GracefulIpcChannelAdapter::submit_reentrant
 /// [`pump_pending`]: GracefulIpcChannelAdapter::pump_pending
 pub struct GracefulIpcChannelAdapter {
-    inner: GracefulIpcChannel<Vec<u8>>,
+    channel: IpcChannelAdapter,
+    state: Arc<ShutdownState>,
+    dispatch: ReentrantDispatch,
+    shutdown_tx: watch::Sender<bool>,
+    shutdown_rx: watch::Receiver<bool>,
 }
 
 impl GracefulIpcChannelAdapter {
     pub fn create(name: &str) -> TransportResult<Self> {
-        let inner = GracefulIpcChannel::<Vec<u8>>::create(name).map_err(map_ipckit_err)?;
-        Ok(Self { inner })
+        let channel = IpcChannelAdapter::create(name)?;
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        Ok(Self {
+            channel,
+            state: Arc::new(ShutdownState::new()),
+            dispatch: ReentrantDispatch::new(),
+            shutdown_tx,
+            shutdown_rx,
+        })
     }
 
     pub fn connect(name: &str) -> TransportResult<Self> {
-        let inner = GracefulIpcChannel::<Vec<u8>>::connect(name).map_err(map_ipckit_err)?;
-        Ok(Self { inner })
+        let channel = IpcChannelAdapter::connect(name)?;
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        Ok(Self {
+            channel,
+            state: Arc::new(ShutdownState::new()),
+            dispatch: ReentrantDispatch::new(),
+            shutdown_tx,
+            shutdown_rx,
+        })
     }
 
     pub fn wait_for_client(&mut self) -> TransportResult<()> {
-        self.inner.wait_for_client().map_err(map_ipckit_err)
+        self.wait_for_client_concurrent()
+    }
+
+    /// Wait for a client to connect while remaining cancellable by [`shutdown`](Self::shutdown).
+    pub fn wait_for_client_concurrent(&self) -> TransportResult<()> {
+        if self.state.is_shutdown() {
+            return Err(TransportError::Shutdown);
+        }
+        let _guard = self
+            .state
+            .begin_operation()
+            .map_err(|_| TransportError::Shutdown)?;
+        block_on_ipc(
+            self.channel
+                .wait_for_client_async(Some(self.shutdown_rx.clone())),
+        )
     }
 
     pub fn send_frame(&mut self, frame: &DccLinkFrame) -> TransportResult<()> {
-        let bytes = frame.encode()?;
-        self.inner.send_bytes(&bytes).map_err(map_ipckit_err)
+        self.send_frame_concurrent(frame)
+    }
+
+    /// Send a DCC-Link frame concurrently with any active receive.
+    pub fn send_frame_concurrent(&self, frame: &DccLinkFrame) -> TransportResult<()> {
+        if self.state.is_shutdown() {
+            return Err(TransportError::Shutdown);
+        }
+        let _guard = self
+            .state
+            .begin_operation()
+            .map_err(|_| TransportError::Shutdown)?;
+        self.channel.send_frame_concurrent(frame)
     }
 
     pub fn recv_frame(&mut self) -> TransportResult<DccLinkFrame> {
-        let bytes = self.inner.recv_bytes().map_err(map_ipckit_err)?;
-        DccLinkFrame::decode(&bytes)
+        self.recv_frame_concurrent()
     }
 
+    /// Receive a DCC-Link frame concurrently; immediately unblocked by [`shutdown`](Self::shutdown).
+    pub fn recv_frame_concurrent(&self) -> TransportResult<DccLinkFrame> {
+        if self.state.is_shutdown() {
+            return Err(TransportError::ConnectionClosed);
+        }
+        let _guard = self
+            .state
+            .begin_operation()
+            .map_err(|_| TransportError::ConnectionClosed)?;
+        block_on_ipc(
+            self.channel
+                .recv_frame_async(Some(self.shutdown_rx.clone())),
+        )
+    }
+
+    /// Lock-free graceful shutdown that unblocks waiting receivers and listeners.
     pub fn shutdown(&self) {
-        use ipckit::GracefulChannel;
-        self.inner.shutdown();
+        self.state.shutdown();
+        let _ = self.shutdown_tx.send(true);
     }
 
     /// Bind the current thread as the affinity thread for reentrancy-safe
     /// dispatch. Call this **once** on the DCC main thread.
     pub fn bind_affinity_thread(&self) {
-        self.inner.bind_affinity_thread();
+        self.dispatch.bind_current_thread();
     }
 
     /// Submit a closure to the affinity thread in a deadlock-free way.
@@ -265,7 +560,10 @@ impl GracefulIpcChannelAdapter {
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        self.inner.submit_reentrant(f).map_err(map_ipckit_err)
+        if self.state.is_shutdown() {
+            return Err(TransportError::Shutdown);
+        }
+        self.dispatch.submit_reentrant(f).map_err(map_ipckit_err)
     }
 
     /// Drain pending work items on the current (affinity) thread within
@@ -274,7 +572,7 @@ impl GracefulIpcChannelAdapter {
     /// Call from the DCC host's idle callback (e.g. Maya `scriptJob
     /// idleEvent`, Blender `bpy.app.timers`).
     pub fn pump_pending(&self, budget: Duration) -> usize {
-        self.inner.pump_pending(budget)
+        self.dispatch.pump(budget)
     }
 }
 
@@ -313,6 +611,20 @@ fn map_ipckit_err(err: ipckit::IpcError) -> TransportError {
     TransportError::IpcConnectionFailed {
         address: "ipckit://local".to_string(),
         reason: err.to_string(),
+    }
+}
+
+fn map_io_err(err: std::io::Error) -> TransportError {
+    use std::io::ErrorKind;
+    match err.kind() {
+        ErrorKind::UnexpectedEof
+        | ErrorKind::BrokenPipe
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted => TransportError::ConnectionClosed,
+        _ => TransportError::IpcConnectionFailed {
+            address: "ipckit://local".to_string(),
+            reason: err.to_string(),
+        },
     }
 }
 
@@ -447,5 +759,65 @@ mod tests {
 
         let result = handle.join().expect("thread should not panic");
         assert_eq!(result, "hello");
+    }
+
+    #[test]
+    fn full_duplex_concurrent_send_while_recv_blocked() {
+        let name = format!("dcc-link-duplex-test-{}", std::process::id());
+        let server = Arc::new(IpcChannelAdapter::create(&name).unwrap());
+        let client = Arc::new(IpcChannelAdapter::connect(&name).unwrap());
+        server.wait_for_client_concurrent().unwrap();
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let server_rx = Arc::clone(&server);
+        let recv_thread = std::thread::spawn(move || {
+            let _ = ready_tx.send(());
+            server_rx.recv_frame_concurrent()
+        });
+
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        // While server is blocked in recv_frame_concurrent, server must still
+        // be able to send concurrently without stalling on a shared mutex.
+        let maya_push = DccLinkFrame::new(DccLinkType::Push, 10, b"maya-viewport-ready".to_vec());
+        server.send_frame_concurrent(&maya_push).unwrap();
+        let got_push = client.recv_frame_concurrent().unwrap();
+        assert_eq!(got_push.seq, 10);
+        assert_eq!(got_push.body, b"maya-viewport-ready");
+
+        // Now client sends to unblock server's receiver thread.
+        let houdini_call = DccLinkFrame::new(DccLinkType::Call, 11, b"houdini-cook".to_vec());
+        client.send_frame_concurrent(&houdini_call).unwrap();
+        let got_call = recv_thread.join().unwrap().unwrap();
+        assert_eq!(got_call.seq, 11);
+        assert_eq!(got_call.body, b"houdini-cook");
+    }
+
+    #[test]
+    fn graceful_shutdown_unblocks_blocked_recv() {
+        let name = format!("dcc-link-unblock-test-{}", std::process::id());
+        let server = Arc::new(GracefulIpcChannelAdapter::create(&name).unwrap());
+        let _client = GracefulIpcChannelAdapter::connect(&name).unwrap();
+        server.wait_for_client_concurrent().unwrap();
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let server_rx = Arc::clone(&server);
+        let recv_thread = std::thread::spawn(move || {
+            let _ = ready_tx.send(());
+            server_rx.recv_frame_concurrent()
+        });
+
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        let start = std::time::Instant::now();
+        server.shutdown();
+        let res = recv_thread.join().unwrap();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "shutdown should unblock recv promptly"
+        );
+        assert!(matches!(res, Err(TransportError::ConnectionClosed)));
     }
 }

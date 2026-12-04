@@ -6,12 +6,17 @@
 
 use std::sync::Arc;
 
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyTimeoutError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use tokio::runtime::Runtime;
 
+use crate::dispatcher::ActionOutcome;
 use crate::error::ProcessError;
 use crate::types::ProcessStatus;
+
+/// Default timeout for Python dispatcher `submit()` waits when `timeout_ms` is `None`.
+pub(super) const DEFAULT_SUBMIT_TIMEOUT_MS: u64 = 30_000;
 
 pub(super) fn runtime() -> PyResult<Arc<Runtime>> {
     static RT: std::sync::OnceLock<Arc<Runtime>> = std::sync::OnceLock::new();
@@ -30,7 +35,30 @@ pub(super) fn runtime() -> PyResult<Arc<Runtime>> {
 }
 
 pub(super) fn map_process_err(e: ProcessError) -> PyErr {
-    PyRuntimeError::new_err(e.to_string())
+    match e {
+        ProcessError::DispatchTimeout { .. } => PyTimeoutError::new_err(e.to_string()),
+        other => PyRuntimeError::new_err(other.to_string()),
+    }
+}
+
+/// Convert an [`ActionOutcome`] into a Python `dict`.
+pub(super) fn outcome_to_dict<'py>(
+    py: Python<'py>,
+    outcome: ActionOutcome,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("request_id", outcome.request_id)?;
+    d.set_item("affinity", outcome.affinity.to_string())?;
+    d.set_item("success", outcome.success)?;
+    match outcome.output {
+        Some(v) => d.set_item("output", v.to_string())?,
+        None => d.set_item("output", py.None())?,
+    }
+    match outcome.error {
+        Some(e) => d.set_item("error", e)?,
+        None => d.set_item("error", py.None())?,
+    }
+    Ok(d)
 }
 
 /// Convert `ProcessStatus` to its string representation.

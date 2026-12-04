@@ -210,16 +210,29 @@ async fn watch_loop(
     info!("process watch loop stopped");
 }
 
-/// Perform one poll cycle: refresh sysinfo, compare with last known status,
-/// emit events for any changes.
-async fn poll_once(inner: &WatcherInner, event_tx: &mpsc::Sender<ProcessEvent>) {
-    // Refresh synchronously (sysinfo is not async)
-    let all_info: Vec<ProcessInfo> = {
-        let mut monitor = inner.monitor.lock();
-        monitor.refresh();
+/// Perform one poll cycle: refresh sysinfo off the async worker thread,
+/// compare with last known status, and emit events for any changes.
+async fn poll_once(inner: &Arc<WatcherInner>, event_tx: &mpsc::Sender<ProcessEvent>) {
+    if inner.monitor.lock().tracked_count() == 0 {
+        return;
+    }
+
+    // Refresh synchronously inside spawn_blocking (sysinfo is blocking OS I/O).
+    let inner_clone = Arc::clone(inner);
+    let all_info: Vec<ProcessInfo> = tokio::task::spawn_blocking(move || {
+        let mut monitor = inner_clone.monitor.lock();
+        if !monitor.refresh_tracked() {
+            return Vec::new();
+        }
         monitor.list_all()
         // MutexGuard dropped here
-    };
+    })
+    .await
+    .unwrap_or_default();
+
+    if all_info.is_empty() {
+        return;
+    }
 
     // Build the list of (pid, new_status, old_status) pairs without holding the lock.
     // We snapshot last_status, mutate it locally, then write back.
@@ -455,6 +468,51 @@ mod tests {
             assert!(result.is_ok(), "timed out before seeing both heartbeats");
             assert!(saw_self, "did not receive heartbeat for self");
             assert!(saw_ghost, "did not receive heartbeat for ghost");
+        }
+
+        /// Empty watcher must skip sysinfo refresh and emit no heartbeats until PIDs are tracked.
+        #[tokio::test]
+        async fn empty_watcher_skips_poll_and_tracks_multi_dcc_pids() {
+            let watcher = ProcessWatcher::new(30);
+            let self_pid = std::process::id();
+
+            let (mut rx, handle) = watcher.spawn_watch_loop();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            // No processes tracked -> no sysinfo scan should have populated self_pid.
+            assert!(
+                !watcher.inner.monitor.lock().is_alive(self_pid),
+                "empty watcher must not run ProcessesToUpdate::All"
+            );
+            assert!(rx.try_recv().is_err(), "empty watcher must emit no events");
+
+            // Track multiple DCC roles and verify heartbeats arrive.
+            watcher.track(self_pid, "maya");
+            watcher.track(u32::MAX, "houdini");
+
+            let mut saw_maya = false;
+            let mut saw_houdini = false;
+            let res = timeout(Duration::from_secs(3), async {
+                while let Some(ev) = rx.recv().await {
+                    match ev {
+                        ProcessEvent::Heartbeat { info } if info.name == "maya" => {
+                            saw_maya = true;
+                        }
+                        ProcessEvent::Heartbeat { info } if info.name == "houdini" => {
+                            saw_houdini = true;
+                        }
+                        _ => {}
+                    }
+                    if saw_maya && saw_houdini {
+                        break;
+                    }
+                }
+            })
+            .await;
+
+            handle.shutdown().await;
+            assert!(res.is_ok(), "timed out waiting for multi-DCC heartbeats");
+            assert!(saw_maya && saw_houdini);
         }
     }
 

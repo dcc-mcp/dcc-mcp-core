@@ -6,6 +6,7 @@ import os
 import pathlib
 import tempfile
 import threading
+import time
 
 import pytest
 
@@ -74,25 +75,155 @@ class TestIpcChannelAdapter:
         server = IpcChannelAdapter.create(name)
         assert server is not None
 
-    @pytest.mark.skipif(os.name == "nt", reason="Named pipe race on Windows CI")
     def test_send_recv_roundtrip(self) -> None:
         name = f"test-ipc-send-{os.getpid()}-{id(object())}"
         server = IpcChannelAdapter.create(name)
-
-        # Client connects in a background thread (wait_for_client blocks).
-        connected = threading.Event()
+        clients: list[IpcChannelAdapter] = []
 
         def client_connect() -> None:
-            IpcChannelAdapter.connect(name)
-            connected.set()
+            clients.append(IpcChannelAdapter.connect(name))
 
         t = threading.Thread(target=client_connect, daemon=True)
         t.start()
 
         server.wait_for_client()
-        connected.wait(timeout=5)
+        t.join(timeout=5)
+        assert len(clients) == 1
+        client = clients[0]
 
-        # IPC send/recv is tested at Rust level.
+        call_frame = DccLinkFrame(msg_type=1, seq=1, body=b"maya.create_sphere")
+        client.send_frame(call_frame)
+        got_call = server.recv_frame()
+        assert got_call is not None
+        assert got_call.seq == 1
+        assert got_call.body == b"maya.create_sphere"
+
+        reply_frame = DccLinkFrame(msg_type=2, seq=1, body=b"houdini.ok")
+        server.send_frame(reply_frame)
+        got_reply = client.recv_frame()
+        assert got_reply is not None
+        assert got_reply.seq == 1
+        assert got_reply.body == b"houdini.ok"
+
+    def test_full_duplex_concurrent_send_recv_and_gil_release(self) -> None:
+        name = f"test-ipc-duplex-{os.getpid()}-{id(object())}"
+        server = IpcChannelAdapter.create(name)
+        clients: list[IpcChannelAdapter] = []
+
+        gil_ticks = 0
+        stop_ticks = threading.Event()
+
+        def ticker() -> None:
+            nonlocal gil_ticks
+            while not stop_ticks.is_set():
+                gil_ticks += 1
+                time.sleep(0.002)
+
+        ticker_thread = threading.Thread(target=ticker, daemon=True)
+        ticker_thread.start()
+
+        def client_connect() -> None:
+            time.sleep(0.04)
+            clients.append(IpcChannelAdapter.connect(name))
+
+        t = threading.Thread(target=client_connect, daemon=True)
+        ticks_before_wait = gil_ticks
+        t.start()
+        server.wait_for_client()
+        t.join(timeout=5)
+        assert gil_ticks > ticks_before_wait, "GIL must be released during wait_for_client"
+        assert len(clients) == 1
+        client = clients[0]
+
+        recv_results: list[DccLinkFrame | None] = []
+        recv_ready = threading.Event()
+
+        def server_recv() -> None:
+            recv_ready.set()
+            recv_results.append(server.recv_frame())
+
+        recv_thread = threading.Thread(target=server_recv, daemon=True)
+        recv_thread.start()
+
+        assert recv_ready.wait(timeout=2)
+        time.sleep(0.03)
+        ticks_before = gil_ticks
+        time.sleep(0.05)
+        assert gil_ticks > ticks_before, "GIL must be released while recv_frame is blocked"
+
+        # Send concurrently on server while server.recv_frame() is blocked.
+        push_frame = DccLinkFrame(msg_type=6, seq=42, body=b"blender-scene-sync")
+        server.send_frame(push_frame)
+        got_push = client.recv_frame()
+        assert got_push is not None
+        assert got_push.seq == 42
+        assert got_push.body == b"blender-scene-sync"
+
+        # Now send from client to unblock server.recv_frame().
+        client.send_frame(DccLinkFrame(msg_type=1, seq=43, body=b"maya-eval"))
+        recv_thread.join(timeout=5)
+        stop_ticks.set()
+        ticker_thread.join(timeout=2)
+
+        assert not recv_thread.is_alive()
+        assert len(recv_results) == 1
+        assert recv_results[0] is not None
+        assert recv_results[0].seq == 43
+        assert recv_results[0].body == b"maya-eval"
+
+        # Concurrent bidirectional stress burst (50 frames each way).
+        count = 50
+        server_received: list[int] = []
+        client_received: list[int] = []
+        errors: list[Exception] = []
+
+        def server_writer() -> None:
+            try:
+                for i in range(count):
+                    server.send_frame(DccLinkFrame(msg_type=6, seq=i, body=b"s2c"))
+            except Exception as exc:
+                errors.append(exc)
+
+        def client_writer() -> None:
+            try:
+                for i in range(count):
+                    client.send_frame(DccLinkFrame(msg_type=1, seq=1000 + i, body=b"c2s"))
+            except Exception as exc:
+                errors.append(exc)
+
+        def server_reader() -> None:
+            try:
+                for _ in range(count):
+                    f = server.recv_frame()
+                    if f is not None:
+                        server_received.append(f.seq)
+            except Exception as exc:
+                errors.append(exc)
+
+        def client_reader() -> None:
+            try:
+                for _ in range(count):
+                    f = client.recv_frame()
+                    if f is not None:
+                        client_received.append(f.seq)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=server_writer),
+            threading.Thread(target=client_writer),
+            threading.Thread(target=server_reader),
+            threading.Thread(target=client_reader),
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=10)
+            assert not th.is_alive()
+
+        assert not errors, f"unexpected concurrent IPC errors: {errors}"
+        assert server_received == [1000 + i for i in range(count)]
+        assert client_received == list(range(count))
 
 
 # ── GracefulIpcChannelAdapter ─────────────────────────────────────────────────
@@ -123,25 +254,80 @@ class TestGracefulIpcChannelAdapter:
         assert isinstance(count, int)
         assert count == 0  # Nothing queued
 
-    @pytest.mark.skipif(os.name == "nt", reason="Named pipe race on Windows CI")
     def test_send_recv_roundtrip(self) -> None:
         name = f"test-graceful-send-{os.getpid()}-{id(object())}"
         server = GracefulIpcChannelAdapter.create(name)
-
-        # Client connects in a background thread.
-        connected = threading.Event()
+        clients: list[GracefulIpcChannelAdapter] = []
 
         def client_connect() -> None:
-            GracefulIpcChannelAdapter.connect(name)
-            connected.set()
+            clients.append(GracefulIpcChannelAdapter.connect(name))
 
         t = threading.Thread(target=client_connect, daemon=True)
         t.start()
 
         server.wait_for_client()
-        connected.wait(timeout=5)
+        t.join(timeout=5)
+        assert len(clients) == 1
+        client = clients[0]
 
-        # IPC send/recv is tested at Rust level.
+        try:
+            client.send_frame(DccLinkFrame(msg_type=1, seq=7, body=b"houdini.cook"))
+            got = server.recv_frame()
+            assert got is not None
+            assert got.seq == 7
+            assert got.body == b"houdini.cook"
+
+            server.send_frame(DccLinkFrame(msg_type=2, seq=7, body=b"maya.done"))
+            reply = client.recv_frame()
+            assert reply is not None
+            assert reply.seq == 7
+            assert reply.body == b"maya.done"
+        finally:
+            server.shutdown()
+            client.shutdown()
+
+    def test_full_duplex_and_shutdown_unblocks_recv(self) -> None:
+        name = f"test-graceful-unblock-{os.getpid()}-{id(object())}"
+        server = GracefulIpcChannelAdapter.create(name)
+        clients: list[GracefulIpcChannelAdapter] = []
+
+        def client_connect() -> None:
+            clients.append(GracefulIpcChannelAdapter.connect(name))
+
+        t = threading.Thread(target=client_connect, daemon=True)
+        t.start()
+        server.wait_for_client()
+        t.join(timeout=5)
+        client = clients[0]
+
+        recv_results: list[DccLinkFrame | None] = []
+        recv_started = threading.Event()
+
+        def server_recv() -> None:
+            recv_started.set()
+            recv_results.append(server.recv_frame())
+
+        recv_thread = threading.Thread(target=server_recv, daemon=True)
+        recv_thread.start()
+        assert recv_started.wait(timeout=2)
+        time.sleep(0.05)
+
+        # Send concurrently while server.recv_frame() is blocked.
+        server.send_frame(DccLinkFrame(msg_type=6, seq=9, body=b"ping-while-recv"))
+        got = client.recv_frame()
+        assert got is not None
+        assert got.body == b"ping-while-recv"
+
+        # Shutdown must unblock recv_frame() promptly and return None.
+        start = time.monotonic()
+        server.shutdown()
+        recv_thread.join(timeout=2)
+        elapsed = time.monotonic() - start
+        client.shutdown()
+
+        assert not recv_thread.is_alive()
+        assert elapsed < 1.0
+        assert recv_results == [None]
 
 
 # ── SocketServerAdapter ───────────────────────────────────────────────────────
