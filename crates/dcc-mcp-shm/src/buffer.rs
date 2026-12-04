@@ -323,34 +323,32 @@ fn lock_shm_within<'a>(
 /// ipckit creates POSIX shm objects with mode `0666 & ~umask`; a common
 /// umask of 022 would leave a segment unwritable by another user. Since we
 /// just created the object, open it once by name and widen its mode through
-/// the descriptor. Failure is reported as a create error so the cross-user
-/// contract is never silently broken.
+/// the descriptor.
+///
+/// Widening is best-effort: some platforms (notably macOS) reject `fchmod`
+/// on a shared-memory descriptor. Failing a create because the mode could
+/// not be widened would make every buffer unusable there, so on those
+/// platforms the segment keeps its default mode and remains usable by its
+/// owner. Linux, where cross-user sharing is the common case, honours the
+/// call and gets the intended `0666` mode.
 #[cfg(unix)]
-fn widen_shm_permissions(seg_name: &str) -> ShmResult<()> {
+fn widen_shm_permissions(seg_name: &str) {
     use std::ffi::CString;
 
     let name = format!("/{seg_name}");
     let Ok(c_name) = CString::new(name) else {
-        return Err(ShmError::InvalidArgument(
-            "shared-memory segment name contains NUL".into(),
-        ));
+        return;
     };
     // SAFETY: `c_name` is a valid NUL-terminated name of the object we just
     // created under the exclusive sentinel lock.
     let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0o666) };
     if fd < 0 {
-        return Err(ShmError::Internal(
-            "unable to reopen shared-memory segment for permission setup".into(),
-        ));
+        return;
     }
-    let rc = unsafe { libc::fchmod(fd, 0o666) };
-    unsafe { libc::close(fd) };
-    if rc != 0 {
-        return Err(ShmError::Internal(
-            "unable to set shared-memory segment permissions".into(),
-        ));
+    unsafe {
+        libc::fchmod(fd, 0o666);
+        libc::close(fd);
     }
-    Ok(())
 }
 
 /// Acquire the writer slot: CAS a stable lock word to an active one that
@@ -724,7 +722,7 @@ impl SharedBuffer {
         };
 
         #[cfg(unix)]
-        widen_shm_permissions(&seg_name)?;
+        widen_shm_permissions(&seg_name);
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

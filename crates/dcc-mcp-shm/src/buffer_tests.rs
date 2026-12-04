@@ -34,6 +34,38 @@ mod test_create {
         let data = buf.read().unwrap();
         assert!(data.is_empty());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_create_succeeds_with_cross_process_access() {
+        // Permission widening must never make buffer creation fail. Some
+        // platforms (e.g. macOS) reject fchmod on a shared-memory descriptor;
+        // there creation must still succeed and remain usable by its owner.
+        let id = short_id();
+        let buf = SharedBuffer::create_with_id(&id, 256).unwrap();
+        buf.write(b"cross-process").unwrap();
+
+        // A second handle opened by descriptor can read the same payload,
+        // which is the contract cross-user / cross-process sharing relies on.
+        let desc = BufferDescriptor::from_buffer(&buf).unwrap();
+        let reopened = SharedBuffer::open(&desc.name, &desc.id).unwrap();
+        assert_eq!(reopened.read().unwrap(), b"cross-process");
+
+        // On Linux, where fchmod on shm is honoured, confirm the segment was
+        // actually widened to 0666 so the cross-user case stays fixed.
+        #[cfg(target_os = "linux")]
+        {
+            use std::ffi::CString;
+
+            let c_name = CString::new(format!("/{}", buf.name())).unwrap();
+            let fd = unsafe { libc::shm_open(c_name.as_ptr(), libc::O_RDWR, 0) };
+            assert!(fd >= 0, "created segment must be openable by name");
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::fstat(fd, &mut stat) }, 0);
+            unsafe { libc::close(fd) };
+            assert_eq!(stat.st_mode & 0o777, 0o666);
+        }
+    }
 }
 
 mod test_write_read {
