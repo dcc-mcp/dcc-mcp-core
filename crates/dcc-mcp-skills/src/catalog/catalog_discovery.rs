@@ -72,6 +72,9 @@ impl SkillCatalog {
     // ── dependency & runtime state ──
 
     pub(crate) fn refresh_dependency_states(&self) {
+        // Serialize the name snapshot through the state writes so a concurrent
+        // register/remove cannot interleave and leave a stale dependency state.
+        let _state_guard = self.load_state_lock.lock();
         let names: std::collections::HashSet<String> = self
             .entries
             .iter()
@@ -107,10 +110,15 @@ impl SkillCatalog {
         let mut updates = Vec::with_capacity(snapshot.len());
         for (name, runtimes) in snapshot {
             let (reports, summary) = SkillEntry::compute_runtime_state(&runtimes);
-            updates.push((name, reports, summary));
+            updates.push((name, runtimes, reports, summary));
         }
-        for (name, reports, summary) in updates {
+        for (name, runtimes, reports, summary) in updates {
+            // Validate the descriptor snapshot under the write guard: a
+            // concurrent rediscovery may have replaced the entry with a
+            // different runtime declaration, in which case these reports
+            // no longer belong to it and must be discarded.
             if let Some(mut entry) = self.entries.get_mut(&name)
+                && entry.metadata.runtimes == runtimes
                 && (entry.runtime_reports != reports || entry.runtime_summary != summary)
             {
                 let entry_mut = Arc::make_mut(entry.value_mut());
@@ -438,49 +446,32 @@ impl SkillCatalog {
             })?;
 
         let mut seen = std::collections::HashSet::new();
+        // Prepare every scanned skill up front (runtime probing / token
+        // precomputation stays outside catalog locks). The commit phase below
+        // rechecks each entry under a single mutation lock, so a concurrent
+        // register/clear cannot cause an unchanged or mixed-catalog commit.
         let mut prepared = Vec::with_capacity(result.skills.len());
-        let mut unchanged = Vec::new();
         for (skill, path_source) in result.skills {
             let name = skill.name.clone();
             seen.insert(name.clone());
-            let existing = self.entries.get(&name).map(|e| Arc::clone(e.value()));
-            let needs_build = match existing {
-                Some(prev) => {
-                    prev.metadata != skill
-                        || prev.path_source != path_source
-                        || !skill.runtimes.is_empty()
-                }
-                None => true,
-            };
-            if needs_build {
-                let dcc = skill.dcc.clone();
-                let entry = Arc::new(SkillEntry::new(
-                    skill,
-                    SkillState::Discovered,
-                    Vec::new(),
-                    SkillScope::Repo,
-                    path_source,
-                ));
-                prepared.push((name, dcc, entry));
-            } else {
-                unchanged.push((name, skill, path_source));
-            }
+            let dcc = skill.dcc.clone();
+            let entry = Arc::new(SkillEntry::new(
+                skill,
+                SkillState::Discovered,
+                Vec::new(),
+                SkillScope::Repo,
+                path_source,
+            ));
+            prepared.push((name, dcc, entry));
         }
 
         let mut added = 0usize;
         let mut updated = 0usize;
         let mut loaded_to_reload = Vec::new();
-        let mut missing_unchanged = Vec::new();
 
         let remove_outcomes = {
             let _state_guard = self.load_state_lock.lock();
             self.skipped.clear();
-
-            for (name, _, _) in &unchanged {
-                if !self.entries.contains_key(name) {
-                    missing_unchanged.push(name.clone());
-                }
-            }
 
             for (name, dcc, new_entry) in prepared {
                 let shard_action: Option<Option<String>> = {
@@ -547,45 +538,6 @@ impl SkillCatalog {
             }
             remove_outcomes
         };
-
-        // If a concurrent `clear()` or `remove_skill()` dropped an unchanged
-        // entry between our pre-scan read and `load_state_lock`, build and
-        // insert it now outside then inside `load_state_lock`.
-        if !missing_unchanged.is_empty() {
-            let missing_set: std::collections::HashSet<String> =
-                missing_unchanged.into_iter().collect();
-            let fallback_entries: Vec<_> = unchanged
-                .into_iter()
-                .filter(|(name, _, _)| missing_set.contains(name))
-                .map(|(name, skill, path_source)| {
-                    let dcc = skill.dcc.clone();
-                    let entry = Arc::new(SkillEntry::new(
-                        skill,
-                        SkillState::Discovered,
-                        Vec::new(),
-                        SkillScope::Repo,
-                        path_source,
-                    ));
-                    (name, dcc, entry)
-                })
-                .collect();
-            if !fallback_entries.is_empty() {
-                let _state_guard = self.load_state_lock.lock();
-                for (name, dcc, entry) in fallback_entries {
-                    let inserted = match self.entries.entry(name.clone()) {
-                        dashmap::mapref::entry::Entry::Vacant(vac) => {
-                            vac.insert(entry);
-                            true
-                        }
-                        dashmap::mapref::entry::Entry::Occupied(_) => false,
-                    };
-                    if inserted {
-                        self.shard_insert(&name, &dcc);
-                        added += 1;
-                    }
-                }
-            }
-        }
 
         let mut removed = 0usize;
         for (name, outcome) in remove_outcomes {
@@ -655,7 +607,18 @@ impl SkillCatalog {
                     dashmap::mapref::entry::Entry::Occupied(mut occ) => {
                         if occ.get().state != SkillState::Loaded {
                             let old_dcc = occ.get().metadata.dcc.clone();
-                            *occ.get_mut() = new_entry;
+                            // Preserve the existing entry's discovery provenance;
+                            // wholesale replacement would reset a User/Team
+                            // scoped skill to Repo + Unknown path source.
+                            let entry_mut = Arc::make_mut(occ.get_mut());
+                            entry_mut.metadata = new_entry.metadata.clone();
+                            entry_mut.state = SkillState::Discovered;
+                            entry_mut.registered_tools.clear();
+                            entry_mut.field_tokens = new_entry.field_tokens.clone();
+                            entry_mut.doc_len = new_entry.doc_len;
+                            entry_mut.ranking_tokens = new_entry.ranking_tokens.clone();
+                            entry_mut.runtime_reports = new_entry.runtime_reports.clone();
+                            entry_mut.runtime_summary = new_entry.runtime_summary.clone();
                             Some(Some(old_dcc))
                         } else {
                             None

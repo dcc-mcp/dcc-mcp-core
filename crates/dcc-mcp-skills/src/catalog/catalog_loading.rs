@@ -251,13 +251,37 @@ impl SkillCatalog {
             path_source,
         ));
 
+        // Phase 1: unload the previous generation and deliver its notifications
+        // while the old entry is still installed, so an after-unload hook that
+        // removes the entry invalidates the *old* definition rather than the
+        // replacement. Notifications run outside `load_state_lock` to avoid
+        // re-entrant deadlocks.
         let unload_outcome = {
             let _state_guard = self.load_state_lock.lock();
-            let unload_outcome = if self.loaded.contains(skill_name.as_str()) {
+            if self.loaded.contains(skill_name.as_str()) {
                 Some(self.unload_skill_locked(&skill_name)?)
             } else {
                 None
-            };
+            }
+        };
+        if let Some(outcome) = unload_outcome {
+            let _ = self.finish_unload_notifications(&skill_name, outcome);
+        }
+
+        // Phase 2: install the replacement. Check for an intervening
+        // replacement (e.g. a concurrent load or unload hook removing the old
+        // entry) before inserting so we do not clobber a newer generation.
+        {
+            let _state_guard = self.load_state_lock.lock();
+            if self.loaded.contains(skill_name.as_str()) {
+                // A concurrent load installed the skill again; do not
+                // clobber it with a stale replacement.
+                return Ok(self
+                    .entries
+                    .get(&skill_name)
+                    .map(|e| e.registered_tools.clone())
+                    .unwrap_or_default());
+            }
             self.skipped.remove(&skill_name);
             let old_dcc = self
                 .entries
@@ -267,10 +291,6 @@ impl SkillCatalog {
                 Some(old) => self.shard_move(&skill_name, &old, &dcc),
                 None => self.shard_insert(&skill_name, &dcc),
             }
-            unload_outcome
-        };
-        if let Some(outcome) = unload_outcome {
-            let _ = self.finish_unload_notifications(&skill_name, outcome);
         }
         self.refresh_dependency_states();
         self.bump_generation();
@@ -566,6 +586,7 @@ impl SkillCatalog {
             job_strategy: dcc_mcp_models::JobStrategy,
             check_existing: bool,
             use_timeout_executor: bool,
+            requires_in_process: bool,
         }
 
         let mut prepared_tools = Vec::new();
@@ -648,6 +669,7 @@ impl SkillCatalog {
                 job_strategy: tool_decl.job_strategy,
                 check_existing: true,
                 use_timeout_executor: true,
+                requires_in_process: tool_decl.requires_in_process,
             });
         }
 
@@ -698,6 +720,7 @@ impl SkillCatalog {
                     job_strategy: dcc_mcp_models::JobStrategy::Monolithic,
                     check_existing: false,
                     use_timeout_executor: false,
+                    requires_in_process: false,
                 });
             }
         }
@@ -734,6 +757,33 @@ impl SkillCatalog {
                 return Ok(LoadMetadataOutcome::Retry);
             }
             let prev_dcc = current_entry.metadata.dcc.clone();
+
+            // Recheck the in-process requirement for the tools actually about
+            // to be installed. The earlier preflight exemption (an existing
+            // action) can disappear while schemas were prepared; installing a
+            // subprocess handler for `requires_in_process` in that window
+            // would silently lose access to the live DCC session.
+            for tool in &prepared_tools {
+                // Inline/builtin tools without a script never use a subprocess
+                // handler, so they do not require an in-process executor.
+                if tool.script_path.is_none() {
+                    continue;
+                }
+                let preserved = tool.check_existing
+                    && self.registry.get_action(&tool.action_name, None).is_some();
+                if preserved {
+                    continue;
+                }
+                if script_executor.is_none()
+                    && (tool.thread_affinity.is_main() || tool.requires_in_process)
+                {
+                    return Err(format!(
+                        "Tool '{}' requires a persistent in-process executor, but none is set. \
+                         Ensure the DCC adapter calls set_in_process_executor() before loading this stateful skill.",
+                        tool.action_name
+                    ));
+                }
+            }
 
             let mut notices = Vec::new();
             if let Some(group) = target_group {
@@ -824,7 +874,13 @@ impl SkillCatalog {
             notices
         };
 
-        self.emit_group_hook_notices(group_notices);
+        // Deliver this load's own notification batch before the group-activation
+        // hooks, which may reentrantly unload the skill now that it is committed.
+        // The group state itself was already activated inside the lock above;
+        // only observer callback order changes here. This keeps the load's
+        // `after_load` / `skill.loaded` notifications ahead of any nested
+        // unload notification instead of letting the reentrant call overtake
+        // them.
         self.notify_after_load_hook(skill_name, metadata, &registered);
 
         let handler_mode = match (&self.dispatcher, &script_executor) {
@@ -849,6 +905,8 @@ impl SkillCatalog {
             registered.len(),
             handler_mode,
         );
+
+        self.emit_group_hook_notices(group_notices);
 
         Ok(LoadMetadataOutcome::Done(registered))
     }

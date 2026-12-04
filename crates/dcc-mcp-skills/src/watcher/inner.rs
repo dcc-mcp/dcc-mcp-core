@@ -221,12 +221,14 @@ impl WatcherInner {
                     per_root.insert(root, root_skills);
                 }
             }
-            let mut seen_names = HashSet::new();
+            // Skill identity is (name, dcc) in the catalog — deduplicating by
+            // name alone silently drops same-name skills from different DCCs.
+            let mut seen_names: HashSet<(String, String)> = HashSet::new();
             let mut flattened = Vec::new();
             for root in &current_roots {
                 if let Some(root_skills) = per_root.get(root) {
                     for meta in root_skills {
-                        if seen_names.insert(meta.name.clone()) {
+                        if seen_names.insert((meta.name.clone(), meta.dcc.clone())) {
                             flattened.push(meta.clone());
                         }
                     }

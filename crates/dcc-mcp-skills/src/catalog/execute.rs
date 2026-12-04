@@ -1262,7 +1262,10 @@ pub(crate) fn execute_script_with_options(
 
     // Spawn 3 detached OS threads to stream stdin and drain stdout/stderr
     // concurrently so large payloads never deadlock pipes and hung grandchildren
-    // cannot block timeout return.
+    // cannot block timeout return. Reader threads report completion through
+    // channels so the main loop can enforce the deadline while collecting
+    // output (a background descendant can hold a pipe open after the direct
+    // child exits, which would otherwise make `JoinHandle::join` hang).
     let stdin_handle = child.stdin.take();
     let stdout_handle = child.stdout.take();
     let stderr_handle = child.stderr.take();
@@ -1278,53 +1281,103 @@ pub(crate) fn execute_script_with_options(
             .ok()
     });
 
-    let stdout_thread = stdout_handle
-        .map(|mut stdout| {
-            std::thread::Builder::new()
-                .name("dcc-script-stdout".into())
-                .spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = stdout.read_to_end(&mut buf);
-                    buf
-                })
-                .map_err(|e| format!("Failed to spawn stdout reader for '{script_path}': {e}"))
-        })
-        .transpose()?;
+    let mut stdout_rx: Option<std::sync::mpsc::Receiver<Vec<u8>>> = None;
+    if let Some(mut stdout) = stdout_handle {
+        let (tx, rx) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("dcc-script-stdout".into())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stdout.read_to_end(&mut buf);
+                let _ = tx.send(buf);
+            }) {
+            Ok(_) => stdout_rx = Some(rx),
+            Err(e) => {
+                // The child is already running: terminate and reap it before
+                // returning, otherwise a sleeping script survives this call
+                // after its semaphore permit is released.
+                kill_process_tree(
+                    &mut child,
+                    #[cfg(windows)]
+                    job,
+                );
+                return Err(format!(
+                    "Failed to spawn stdout reader for '{script_path}': {e}"
+                ));
+            }
+        }
+    }
 
-    let stderr_thread = stderr_handle
-        .map(|mut stderr| {
-            std::thread::Builder::new()
-                .name("dcc-script-stderr".into())
-                .spawn(move || {
-                    let mut buf = Vec::new();
-                    let _ = stderr.read_to_end(&mut buf);
-                    buf
-                })
-                .map_err(|e| format!("Failed to spawn stderr reader for '{script_path}': {e}"))
-        })
-        .transpose()?;
+    let mut stderr_rx: Option<std::sync::mpsc::Receiver<Vec<u8>>> = None;
+    if let Some(mut stderr) = stderr_handle {
+        let (tx, rx) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("dcc-script-stderr".into())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stderr.read_to_end(&mut buf);
+                let _ = tx.send(buf);
+            }) {
+            Ok(_) => stderr_rx = Some(rx),
+            Err(e) => {
+                kill_process_tree(
+                    &mut child,
+                    #[cfg(windows)]
+                    job,
+                );
+                return Err(format!(
+                    "Failed to spawn stderr reader for '{script_path}': {e}"
+                ));
+            }
+        }
+    }
 
     let mut sleep_ms = 1u64;
+    let mut stdout_bytes = Vec::new();
+    let mut stderr_bytes = Vec::new();
+    let mut stdout_done = stdout_rx.is_none();
+    let mut stderr_done = stderr_rx.is_none();
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    kill_process_tree(
-                        &mut child,
-                        #[cfg(windows)]
-                        job,
-                    );
-                    return Err(format!(
-                        "Script '{script_path}' timed out after {:.1}s and was terminated",
-                        timeout.as_secs_f64()
-                    ));
+        // Keep the deadline active until both the child has exited and all
+        // output has been collected. A descendant that inherits the pipes can
+        // otherwise keep the readers (and this call's semaphore permit) alive
+        // indefinitely after the direct child exits.
+        if Instant::now() >= deadline {
+            kill_process_tree(
+                &mut child,
+                #[cfg(windows)]
+                job,
+            );
+            return Err(format!(
+                "Script '{script_path}' timed out after {:.1}s and was terminated",
+                timeout.as_secs_f64()
+            ));
+        }
+
+        if !stdout_done && let Some(rx) = stdout_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(buf) => {
+                    stdout_bytes = buf;
+                    stdout_done = true;
                 }
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(remaining.min(Duration::from_millis(sleep_ms)));
-                sleep_ms = (sleep_ms * 2).min(25);
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => stdout_done = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
+        }
+        if !stderr_done && let Some(rx) = stderr_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(buf) => {
+                    stderr_bytes = buf;
+                    stderr_done = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => stderr_done = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) if stdout_done && stderr_done => break status,
+            Ok(Some(_)) | Ok(None) => {}
             Err(e) => {
                 kill_process_tree(
                     &mut child,
@@ -1334,17 +1387,14 @@ pub(crate) fn execute_script_with_options(
                 return Err(format!("Script '{script_path}' execution failed: {e}"));
             }
         }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(sleep_ms)));
+        sleep_ms = (sleep_ms * 2).min(25);
     };
 
     #[cfg(windows)]
     drop(job);
-
-    let stdout_bytes = stdout_thread
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr_bytes = stderr_thread
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
 
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     let stderr = String::from_utf8_lossy(&stderr_bytes);

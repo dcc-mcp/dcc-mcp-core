@@ -261,3 +261,45 @@ fn test_execute_script_concurrency_semaphore_bounds_and_saturation() {
     }
     assert_eq!(active_workers.load(Ordering::Relaxed), 6);
 }
+
+/// Regression: the direct child exits immediately while a detached descendant
+/// inherits stdout/stderr. `try_wait()` returns `Some(status)` right away, but
+/// the reader threads block on EOF until the descendant exits. The deadline
+/// must still fire and return within the configured timeout.
+#[test]
+fn test_execute_script_timeout_covers_output_collection_after_child_exit() {
+    let _guard = EnvVarsGuard::set(&[("DCC_MCP_ALLOW_AMBIENT_PYTHON", Some("1"))]);
+    let sem = SubprocessSemaphore::new(4);
+    #[cfg(windows)]
+    let (_dir, script) = {
+        if !have_program("cmd") || !have_program("python") {
+            return;
+        }
+        write_script(
+            "orphan.bat",
+            "@echo off\r\nstart \"\" /b python -c \"import time; time.sleep(30)\"\r\n",
+        )
+    };
+    #[cfg(unix)]
+    let (_dir, script) = {
+        if !have_program("bash") {
+            return;
+        }
+        write_script("orphan.sh", "#!/usr/bin/env bash\nsleep 30 &\nexit 0\n")
+    };
+
+    let start = Instant::now();
+    let result = execute_script_with_options(
+        &script.to_string_lossy(),
+        serde_json::json!({}),
+        None,
+        Duration::from_millis(400),
+        &sem,
+    );
+    let elapsed = start.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "deadline must cover output collection; call hung for {elapsed:?}: {result:?}"
+    );
+}

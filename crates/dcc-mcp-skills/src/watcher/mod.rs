@@ -87,7 +87,16 @@ impl Drop for SkillWatcher {
         let os_watcher = self.watcher.lock().take();
         drop(os_watcher);
         if let Some(handle) = self.debounce_thread.take() {
-            let _ = handle.join();
+            // A reload callback running on the debounce thread may drop the
+            // last strong Arc<SkillWatcher>. Joining the current thread
+            // panics in Rust, so only join from a different thread.
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            } else {
+                // Shutdown was already requested above; let the handle drop
+                // detached so the debounce thread can finish the callback.
+                drop(handle);
+            }
         }
     }
 }

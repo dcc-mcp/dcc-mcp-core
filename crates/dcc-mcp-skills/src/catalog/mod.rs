@@ -211,6 +211,18 @@ impl Registry<SkillEntry> for SkillCatalog {
         let new_entry = Arc::new(entry);
         {
             let _state_guard = self.load_state_lock.lock();
+            // A direct registration replaces the whole entry. Refuse to do
+            // that for a loaded skill: it would leave `loaded` and the tool
+            // registry describing the old entry while `entries` describes the
+            // new one. Callers replacing a loaded skill must use the
+            // lifecycle-aware `load_skill_object` path instead.
+            if self.loaded.contains(&key) {
+                tracing::warn!(
+                    skill = %key,
+                    "SkillCatalog::register ignored: skill is loaded; use load_skill_object to replace it"
+                );
+                return;
+            }
             self.skipped.remove(&key);
             let old_dcc = self
                 .entries

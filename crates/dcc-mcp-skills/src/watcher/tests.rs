@@ -534,3 +534,40 @@ mod test_pr03_watcher_fixes {
         }
     }
 }
+
+mod test_dcc_identity {
+    use super::*;
+
+    fn write_skill_with_dcc(dir: &Path, name: &str, dcc: &str) {
+        let skill_dir = dir.join(name);
+        fs::create_dir_all(&skill_dir).unwrap();
+        let content = format!(
+            "---\nname: {name}\ndescription: test skill\nmetadata:\n  dcc-mcp:\n    dcc: {dcc}\n---\n# {name}\n\nTest skill.",
+        );
+        fs::write(skill_dir.join(SKILL_METADATA_FILE), &content).unwrap();
+    }
+
+    #[test]
+    fn same_name_skills_from_different_dccs_are_kept() {
+        let tmp = tempdir().unwrap();
+        let maya_root = tmp.path().join("maya");
+        let blender_root = tmp.path().join("blender");
+        fs::create_dir_all(&maya_root).unwrap();
+        fs::create_dir_all(&blender_root).unwrap();
+        write_skill_with_dcc(&maya_root, "export", "maya");
+        write_skill_with_dcc(&blender_root, "export", "blender");
+
+        let watcher = SkillWatcher::new(Duration::from_millis(10)).unwrap();
+        watcher.watch(&maya_root).unwrap();
+        watcher.watch(&blender_root).unwrap();
+
+        let skills = watcher.skills();
+        assert_eq!(
+            skills.len(),
+            2,
+            "same-name skills from different DCCs must both survive dedup: {skills:?}"
+        );
+        assert!(skills.iter().any(|s| s.dcc == "maya"));
+        assert!(skills.iter().any(|s| s.dcc == "blender"));
+    }
+}
