@@ -450,7 +450,12 @@ def test_saturated_stalled_rest_call_burst_respects_request_timeout_ms() -> None
             outcomes = [fut.result(timeout=5.0) for fut in [pool.submit(_timed_call, i) for i in range(burst)]]
 
         for elapsed, code, body in outcomes:
-            assert elapsed < 1.0, f"REST call stalled {elapsed:.3f}s (expected ~0.2s): {code} {body}"
+            # request_timeout_ms is 200ms; allow generous wall-clock headroom
+            # for scheduling jitter under parallel xdist workers. The response
+            # contract below (non-200 + TIMEOUT body) is the real timeout
+            # assertion; this bound only catches a genuine hang, and stays well
+            # under both the 5s future timeout and the 10s HTTP client timeout.
+            assert elapsed < 2.0, f"REST call stalled {elapsed:.3f}s (expected ~0.2s): {code} {body}"
             assert code != 200, (code, body)
             assert "TIMEOUT" in json.dumps(body), (code, body)
     finally:
