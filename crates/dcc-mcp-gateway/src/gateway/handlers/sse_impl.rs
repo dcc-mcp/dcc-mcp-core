@@ -42,6 +42,13 @@ impl futures::Stream for GuardedStream {
 
 /// `GET /mcp` — server-sent event stream for MCP push notifications.
 pub async fn handle_gateway_get(State(gs): State<GatewayState>, headers: HeaderMap) -> Response {
+    if super::modern_mcp::uses_modern_header(&headers) {
+        return (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(axum::http::header::ALLOW, "POST")],
+        )
+            .into_response();
+    }
     let accepts_sse = headers
         .get(axum::http::header::ACCEPT)
         .and_then(|v| v.to_str().ok())

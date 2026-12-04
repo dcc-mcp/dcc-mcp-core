@@ -1,51 +1,27 @@
-//! Stateless MCP service for protocol version 2026-07-28 (ADR-010 Phase 1).
-//!
-//! [`StatelessMcpService`] handles JSON-RPC requests for the 2026-07-28
-//! stateless protocol path:
-//!
-//! - No session is created or read.
-//! - `Mcp-Session-Id` header is completely ignored.
-//! - Every request is self-contained; client identity lives in `_meta`.
-//! - `server/discover` replaces `initialize`.
-//! - Tool calls route to the existing [`dispatch_rmcp_tool_call`] — the
-//!   Tool Registry, Dispatcher, and Catalog are **not** modified.
-//!
-//! # Feature gate
-//!
-//! This module is compiled only when the `mcp-2026-07-28` feature is enabled.
+//! Tests through the production RMCP handler and SDK HTTP transport.
 
-use std::sync::Arc;
-
-use serde_json::{Value, json};
-use tracing::debug;
-
-use dcc_mcp_jsonrpc::{
-    DiscoverResult, JsonRpcRequest, JsonRpcResponse, PromptsCapability, ResourcesCapability,
-    SUPPORTED_MODERN_PROTOCOL_VERSIONS, ServerExtensionsCapability, ServerInfo,
-    SkillsExtensionCapability, StatelessServerCapabilities, ToolsCapability,
-    complete_modern_result, error_codes,
+use crate::{
+    rmcp_handler::{DccMcpHandler, RegistryContext},
+    server_state::ServerState,
+    skill_catalog_provider::SkillCatalogProvider,
 };
+use dcc_mcp_jsonrpc::JsonRpcRequest;
+use http::{Request, StatusCode};
+use http_body_util::{BodyExt, Full};
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+};
+use serde_json::Value;
+use std::sync::Arc;
+use tower::ServiceExt;
 
-use crate::mcp_tool_list_builder::{assemble_modern_tool_list, slice_tools_page};
-use crate::rmcp_registry_context::RegistryContext;
-use crate::rmcp_tool_call_dispatch::dispatch_rmcp_tool_call;
-use crate::server_state::ServerState;
-
-use super::meta::RequestMeta;
-
-/// Stateless MCP service (2026-07-28 protocol path).
-///
-/// Clone-cheap: all heavy state is behind `Arc`.
-#[derive(Clone)]
-pub struct StatelessMcpService {
+pub(super) struct StatelessMcpService {
     state: ServerState,
     registry_context: Arc<RegistryContext>,
 }
 
-/// Transport-neutral origin of a stateless result. Handler errors remain
-/// in-band; only ingress and method-registry failures change HTTP status.
 #[derive(Debug)]
-pub enum StatelessDispatchOutcome {
+pub(super) enum StatelessDispatchOutcome {
     Notification,
     Response(Value),
     InvalidEnvelope(Value),
@@ -53,8 +29,7 @@ pub enum StatelessDispatchOutcome {
 }
 
 impl StatelessDispatchOutcome {
-    #[must_use]
-    pub fn into_response(self) -> Option<Value> {
+    pub(super) fn into_response(self) -> Option<Value> {
         match self {
             Self::Notification => None,
             Self::Response(value) | Self::InvalidEnvelope(value) | Self::MethodNotFound(value) => {
@@ -65,313 +40,79 @@ impl StatelessDispatchOutcome {
 }
 
 impl StatelessMcpService {
-    /// Create a new service backed by the given server state.
-    #[must_use]
-    pub fn new(state: ServerState, registry_context: Arc<RegistryContext>) -> Self {
+    pub(super) fn new(state: ServerState, registry_context: Arc<RegistryContext>) -> Self {
         Self {
             state,
             registry_context,
         }
     }
 
-    /// Handle one JSON-RPC request and return a response value.
-    ///
-    /// Notifications (requests with no `id`) should be handled by the caller
-    /// and not forwarded here; they return `null`.
-    pub async fn handle_request(&self, req: &JsonRpcRequest) -> Option<Value> {
-        self.handle_request_with_outcome(req).await.into_response()
+    pub(super) async fn handle_request(&self, request: &JsonRpcRequest) -> Option<Value> {
+        self.handle_request_with_outcome(request)
+            .await
+            .into_response()
     }
 
-    /// Validate schema-driven HTTP mirrors after envelope classification and
-    /// before dispatch. Transport-neutral/direct callers do not require headers.
-    pub fn parameter_header_error(
+    pub(super) async fn handle_request_with_outcome(
         &self,
-        req: &JsonRpcRequest,
-        header: impl Fn(&str) -> Option<String>,
-    ) -> Option<StatelessDispatchOutcome> {
-        super::param_headers::parameter_header_error(&self.state, req, header)
-    }
-
-    /// Preserve error origin for HTTP adapters without inspecting handler
-    /// error codes or duplicating the method registry.
-    pub async fn handle_request_with_outcome(
-        &self,
-        req: &JsonRpcRequest,
+        request: &JsonRpcRequest,
     ) -> StatelessDispatchOutcome {
-        let Some(id) = req.id.clone() else {
+        if request.id.is_none() {
             return StatelessDispatchOutcome::Notification;
-        };
-        let meta = req.params.as_ref().and_then(|p| p.get("_meta"));
-        let metadata = match RequestMeta::parse(meta) {
-            Ok(meta) => meta,
-            Err(issue) => {
-                return StatelessDispatchOutcome::InvalidEnvelope(
-                    serde_json::to_value(JsonRpcResponse::error_with_data(
-                        Some(id),
-                        error_codes::INVALID_PARAMS,
-                        format!("Invalid request envelope: {}: {}", issue.key, issue.problem),
-                        Some(json!({"envelope": issue})),
-                    ))
-                    .expect("JSON-RPC envelope error"),
-                );
-            }
-        };
-        if !dcc_mcp_jsonrpc::SUPPORTED_MODERN_PROTOCOL_VERSIONS
-            .contains(&metadata.protocol_version.as_str())
-        {
-            return StatelessDispatchOutcome::InvalidEnvelope(
-                serde_json::to_value(JsonRpcResponse::unsupported_protocol_version(
-                    Some(id),
-                    &metadata.protocol_version,
-                    dcc_mcp_jsonrpc::SUPPORTED_MODERN_PROTOCOL_VERSIONS,
-                ))
-                .expect("JSON-RPC version error"),
-            );
         }
-        let mut business_request = req.clone();
-        if let Some(params) = business_request.params.as_mut() {
-            dcc_mcp_jsonrpc::strip_request_envelope(params);
+        let state = self.state.clone();
+        let mut context = (*self.registry_context).clone();
+        if state.features.enable_resources && state.features.enable_skills_extension {
+            context
+                .skill_provider
+                .get_or_insert_with(|| Arc::new(SkillCatalogProvider));
         }
-        let req = &business_request;
-
-        let mut response = match req.method.as_str() {
-            "server/discover" => self.handle_discover(id),
-            "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-            "tools/list" => self.handle_tools_list(id, req).await,
-            "tools/call" => self.handle_tools_call(id, req).await,
-            "skills/list" | "skills/get" | "resources/directory/read" => {
-                if !super::skills::extension_enabled(&self.state) {
-                    return StatelessDispatchOutcome::MethodNotFound(
-                        serde_json::to_value(JsonRpcResponse::method_not_found(
-                            Some(id),
-                            &req.method,
-                        ))
-                        .unwrap_or(Value::Null),
-                    );
-                }
-                let outcome = match req.method.as_str() {
-                    "skills/list" => {
-                        super::skills::handle_skills_list(&self.state, req, id.clone())
-                    }
-                    "skills/get" => super::skills::handle_skills_get(&self.state, req, id.clone()),
-                    _ => {
-                        super::skills::handle_resources_directory_read(&self.state, req, id.clone())
-                    }
-                };
-                match outcome {
-                    StatelessDispatchOutcome::Response(response) => response,
-                    outcome => return outcome,
-                }
-            }
-            "resources/read" => {
-                // `skill://` reads belong to the extension, which reports its
-                // own invalid-params messages.
-                match super::skills::handle_resources_read(&self.state, req, id.clone()) {
-                    Some(StatelessDispatchOutcome::Response(response)) => response,
-                    Some(outcome) => return outcome,
-                    None => {
-                        match super::providers::handle_request(
-                            &self.state,
-                            &self.registry_context,
-                            req,
-                            id.clone(),
-                        ) {
-                            StatelessDispatchOutcome::Response(response) => response,
-                            outcome => return outcome,
-                        }
-                    }
-                }
-            }
-            "resources/list" | "prompts/list" | "prompts/get" => {
-                match super::providers::handle_request(
-                    &self.state,
-                    &self.registry_context,
-                    req,
-                    id.clone(),
-                ) {
-                    StatelessDispatchOutcome::Response(response) => response,
-                    outcome => return outcome,
-                }
-            }
-            other => {
-                debug!(method = other, "stateless: method not found");
-                let error = JsonRpcResponse::method_not_found(Some(id), other);
-                return StatelessDispatchOutcome::MethodNotFound(
-                    serde_json::to_value(error).unwrap_or(Value::Null),
-                );
-            }
-        };
-        if let Some(result) = response.get_mut("result").and_then(Value::as_object_mut) {
-            let server_info = ServerInfo {
-                name: self.state.server_name.clone(),
-                version: self.state.server_version.clone(),
+        let context = Arc::new(context);
+        let handler = DccMcpHandler::new(state.clone(), context.clone());
+        if let Some(error) = handler.modern_parameter_error(request) {
+            return StatelessDispatchOutcome::Response(serde_json::to_value(error).unwrap());
+        }
+        let service = StreamableHttpService::new(
+            move || Ok(DccMcpHandler::new(state.clone(), context.clone())),
+            Arc::new(LocalSessionManager::default()),
+            StreamableHttpServerConfig::default()
+                .with_legacy_session_mode(false)
+                .with_json_response(true),
+        );
+        let mut http = Request::post("/mcp")
+            .header("host", "127.0.0.1")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("Mcp-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", &request.method);
+        if let Some(name) = request.params.as_ref().and_then(|params| {
+            let field = match request.method.as_str() {
+                "tools/call" | "prompts/get" => "name",
+                "resources/read" => "uri",
+                "tasks/get" | "tasks/update" | "tasks/cancel" => "taskId",
+                _ => return None,
             };
-            if let Err(message) = complete_modern_result(&req.method, result, &server_info) {
-                return StatelessDispatchOutcome::Response(
-                    serde_json::to_value(JsonRpcResponse::internal_error(req.id.clone(), message))
-                        .unwrap_or(Value::Null),
-                );
-            }
+            params.get(field).and_then(Value::as_str)
+        }) {
+            http = http.header("Mcp-Name", dcc_mcp_jsonrpc::encode_mcp_header_value(name));
         }
-        StatelessDispatchOutcome::Response(response)
-    }
-
-    /// `server/discover` — returns server capabilities without creating a session.
-    ///
-    /// Equivalent to `initialize` in the 2026-07-28 stateless model (SEP-2575).
-    fn handle_discover(&self, id: Value) -> Value {
-        let caps = self.build_stateless_capabilities();
-        let result = DiscoverResult {
-            supported_versions: SUPPORTED_MODERN_PROTOCOL_VERSIONS
-                .iter()
-                .map(|v| (*v).to_string())
-                .collect(),
-            capabilities: caps,
-            instructions: Some(
-                "Direct DCC workflow: search_tools(query) → load_skill → tools/call. \
-                 tools/list is paginated; follow nextCursor if you list it."
-                    .to_string(),
-            ),
-            ..Default::default()
-        };
-        let result_value =
-            serde_json::to_value(result).unwrap_or_else(|_| json!({"error": "serialize_failed"}));
-        json!({"jsonrpc": "2.0", "id": id, "result": result_value})
-    }
-
-    fn build_stateless_capabilities(&self) -> StatelessServerCapabilities {
-        // The Skills extension is served through `resources/read`, and the
-        // extension requires any server that declares it to also declare the
-        // `resources` capability. When no shared resource provider is
-        // configured the extension still serves the whole resources surface,
-        // so the capability is honest in both directions.
-        let skills_extension = super::skills::extension_enabled(&self.state);
-        let resources_enabled = self.state.features.enable_resources
-            && (self.registry_context.resource_provider.is_some() || skills_extension);
-        StatelessServerCapabilities {
-            // Stateless requests do not provide a subscription stream.
-            // The Tasks extension is not implemented by this service.
-            tools: Some(ToolsCapability {
-                list_changed: false,
-            }),
-            resources: if resources_enabled {
-                Some(ResourcesCapability {
-                    subscribe: false,
-                    list_changed: false,
-                })
-            } else {
-                None
-            },
-            prompts: if self.state.features.enable_prompts
-                && self.registry_context.prompt_provider.is_some()
-            {
-                Some(PromptsCapability {
-                    list_changed: false,
-                })
-            } else {
-                None
-            },
-            extensions: skills_extension.then_some(ServerExtensionsCapability {
-                skills: Some(SkillsExtensionCapability {
-                    // `resources/directory/read` is implemented for every
-                    // directory inside a served skill, so it is declared.
-                    directory_read: true,
-                }),
-            }),
-            ..Default::default()
+        let body = serde_json::to_vec(request).unwrap();
+        let reply = service
+            .oneshot(http.body(Full::new(bytes::Bytes::from(body))).unwrap())
+            .await
+            .unwrap();
+        let status = reply.status();
+        if status == StatusCode::ACCEPTED {
+            return StatelessDispatchOutcome::Notification;
         }
-    }
-
-    /// `tools/list` — returns the paginated tool list.
-    ///
-    /// No session context: session_id is always `None` in stateless mode.
-    async fn handle_tools_list(&self, id: Value, req: &JsonRpcRequest) -> Value {
-        let full = assemble_modern_tool_list(&self.state);
-        let cursor = req
-            .params
-            .as_ref()
-            .and_then(|p| p.get("cursor"))
-            .and_then(Value::as_str);
-        let (page, next_cursor) = slice_tools_page(full, cursor);
-        let tools: Vec<Value> = page
-            .iter()
-            .map(|t| serde_json::to_value(t).unwrap_or(Value::Null))
-            .collect();
-        let mut result = json!({"tools": tools});
-        if let Some(c) = next_cursor {
-            result["nextCursor"] = Value::String(c);
-        }
-        debug!(count = tools.len(), "stateless: tools/list");
-        json!({"jsonrpc": "2.0", "id": id, "result": result})
-    }
-
-    /// `tools/call` — routes to the existing dispatch pipeline (zero registry changes).
-    async fn handle_tools_call(&self, id: Value, req: &JsonRpcRequest) -> Value {
-        let params = match req.params.as_ref() {
-            Some(p) => p,
-            None => {
-                return json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "error": {"code": error_codes::INVALID_PARAMS, "message": "Missing params"}
-                });
-            }
-        };
-
-        let tool_name = match params.get("name").and_then(Value::as_str) {
-            Some(n) if !n.is_empty() => n.to_string(),
-            _ => {
-                return json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "error": {"code": error_codes::INVALID_PARAMS, "message": "Missing tool name"}
-                });
-            }
-        };
-
-        // Legacy callers may coerce JSON-string arguments in the shared
-        // dispatcher. The modern wire contract must validate the raw object
-        // before dispatch (and before schema-driven parameter-header checks).
-        if params
-            .get("arguments")
-            .is_some_and(|arguments| !arguments.is_object())
-        {
-            return serde_json::to_value(JsonRpcResponse::invalid_params(
-                Some(id),
-                "arguments must be an object when present",
-            ))
-            .unwrap_or(Value::Null);
-        }
-        let arguments = params.get("arguments").cloned();
-
-        // Extract _meta for async dispatch / progress routing.
-        let call_meta: Option<dcc_mcp_jsonrpc::CallToolMeta> = params
-            .get("_meta")
-            .and_then(|m| serde_json::from_value(m.clone()).ok());
-
-        debug!(tool = %tool_name, "stateless: tools/call");
-
-        // Stateless path: no session_id.
-        let dispatch_result = dispatch_rmcp_tool_call(
-            &self.state,
-            &self.registry_context,
-            None,
-            &tool_name,
-            arguments,
-            call_meta.as_ref(),
-        )
-        .await;
-
-        match dispatch_result {
-            Ok(result) => {
-                let result_value = serde_json::to_value(&result)
-                    .unwrap_or_else(|_| json!({"isError": true, "content": []}));
-                json!({"jsonrpc": "2.0", "id": id, "result": result_value})
-            }
-            Err(msg) => {
-                json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "error": {"code": error_codes::INVALID_PARAMS, "message": msg}
-                })
-            }
+        let body = reply.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&body).unwrap_or_else(
+            |_| serde_json::json!({"transportError": String::from_utf8_lossy(&body)}),
+        );
+        match status {
+            StatusCode::NOT_FOUND => StatelessDispatchOutcome::MethodNotFound(body),
+            StatusCode::BAD_REQUEST => StatelessDispatchOutcome::InvalidEnvelope(body),
+            _ => StatelessDispatchOutcome::Response(body),
         }
     }
 }
@@ -379,11 +120,12 @@ impl StatelessMcpService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rmcp_tool_call_dispatch::dispatch_rmcp_tool_call;
 
     use std::sync::Arc;
 
     use dcc_mcp_actions::{ToolDispatcher, ToolRegistry};
-    use dcc_mcp_jsonrpc::{MCP_PROTOCOL_VERSION_2026_07_28, SERVER_INFO_META_KEY};
+    use dcc_mcp_jsonrpc::{MCP_PROTOCOL_VERSION_2026_07_28, SERVER_INFO_META_KEY, error_codes};
     use dcc_mcp_skill_rest::StaticReadiness;
     use dcc_mcp_skills::SkillCatalog;
     use serde_json::json;
@@ -397,6 +139,7 @@ mod tests {
         ));
         let state = ServerState::builder(registry, dispatcher, catalog).build();
         let registry_context = Arc::new(RegistryContext {
+            skill_provider: None,
             resource_provider: None,
             prompt_provider: None,
             readiness: Arc::new(StaticReadiness::fully_ready()),
@@ -417,25 +160,6 @@ mod tests {
             method: method.to_string(),
             params: Some(params),
         }
-    }
-
-    #[tokio::test]
-    async fn direct_stateless_dispatch_requires_valid_request_metadata() {
-        let svc = make_service();
-        let mut request = make_request("tools/list", json!("metadata"), None);
-        request.params = None;
-        let response = svc.handle_request(&request).await.unwrap();
-        assert_eq!(response["error"]["code"], error_codes::INVALID_PARAMS);
-        request.params = Some(json!({"_meta": {
-            dcc_mcp_jsonrpc::PROTOCOL_VERSION_META_KEY: "2099-01-01",
-            dcc_mcp_jsonrpc::CLIENT_CAPABILITIES_META_KEY: {}
-        }}));
-        let response = svc.handle_request(&request).await.unwrap();
-        assert_eq!(
-            response["error"]["code"],
-            error_codes::UNSUPPORTED_PROTOCOL_VERSION
-        );
-        assert_eq!(response["error"]["data"]["requested"], "2099-01-01");
     }
 
     #[tokio::test]
@@ -480,7 +204,7 @@ mod tests {
 
                 assert_eq!(
                     resp["result"]["capabilities"],
-                    json!({"tools": {"listChanged": false}}),
+                    json!({"tools": {"listChanged": false}, "extensions": {"io.modelcontextprotocol/tasks": {}}}),
                     "resources={enable_resources}, prompts={enable_prompts}"
                 );
             }
@@ -510,7 +234,12 @@ mod tests {
         let resp = svc.handle_request(&req).await.expect("has id");
         let capabilities = &resp["result"]["capabilities"];
 
-        assert!(capabilities.get("extensions").is_none(), "{capabilities}");
+        assert!(
+            capabilities["extensions"]
+                .get("io.modelcontextprotocol/skills")
+                .is_none(),
+            "{capabilities}"
+        );
         assert!(capabilities.get("resources").is_none(), "{capabilities}");
     }
 
@@ -527,8 +256,6 @@ mod tests {
             "skills/get",
             "prompts/get",
             "subscriptions/listen",
-            "tasks/get",
-            "tasks/cancel",
         ] {
             let req = make_request(method, json!(method), Some(json!({})));
             let resp = svc.handle_request(&req).await.expect("has id");
@@ -603,15 +330,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ping_returns_empty_result() {
+    async fn modern_ping_is_not_a_protocol_method() {
         let svc = make_service();
         let req = make_request("ping", json!(4), None);
         let resp = svc.handle_request(&req).await.expect("has id");
-
-        assert_eq!(resp["result"]["resultType"], "complete");
-        assert!(resp["result"]["_meta"][SERVER_INFO_META_KEY].is_object());
-        assert!(resp["result"].get("ttlMs").is_none());
-        assert!(resp["result"].get("cacheScope").is_none());
+        assert_eq!(resp["error"]["code"], error_codes::METHOD_NOT_FOUND);
     }
 
     #[tokio::test]

@@ -25,7 +25,6 @@ use crate::rmcp_registry_context::RegistryContext;
 use crate::rmcp_tool_call_async::{async_dispatch_config, dispatch_async_registry_tool};
 use crate::server_state::ServerState;
 
-use adapter_jobs::attach_direct_adapter_job_contract;
 use handlers::{
     handle_activate_tool_group, handle_deactivate_tool_group, handle_deregister_tool_dynamic,
     handle_describe_action, handle_get_skill_info, handle_jobs_cleanup, handle_jobs_get_status,
@@ -33,9 +32,11 @@ use handlers::{
     handle_list_roots, handle_list_skills, handle_load_skill, handle_register_tool_dynamic,
     handle_search_skills, handle_search_tools, handle_unload_skill, route_dynamic_execution,
 };
+#[cfg(feature = "mcp-2026-07-28")]
+pub(crate) use helpers::project_mcp_task_result;
 use helpers::{
-    attach_next_tools_meta, capability_gate_result, dispatch_err_result, dispatch_json_result,
-    handle_stub_tool, readiness_gate_result, resolve_action_name,
+    capability_gate_result, handle_stub_tool, project_registry_result, readiness_gate_result,
+    resolve_action_name,
 };
 use thread_route::execute_threaded_dispatch;
 
@@ -55,6 +56,38 @@ pub async fn dispatch_rmcp_tool_call(
     arguments: Option<Value>,
     call_meta: Option<&CallToolMeta>,
 ) -> Result<CallToolResult, String> {
+    match dispatch_tool_call(
+        state,
+        registry_ctx,
+        session_id,
+        tool_name,
+        arguments,
+        call_meta,
+        false,
+    )
+    .await?
+    {
+        ToolCallReply::Complete(result) => Ok(result),
+        #[cfg(feature = "mcp-2026-07-28")]
+        ToolCallReply::Task(_) => unreachable!("standard dispatch cannot create an MCP task"),
+    }
+}
+
+pub(crate) enum ToolCallReply {
+    Complete(CallToolResult),
+    #[cfg(feature = "mcp-2026-07-28")]
+    Task(Result<rmcp::model::CreateTaskResult, String>),
+}
+
+pub(crate) async fn dispatch_tool_call(
+    state: &ServerState,
+    registry_ctx: &RegistryContext,
+    session_id: Option<&str>,
+    tool_name: &str,
+    arguments: Option<Value>,
+    call_meta: Option<&CallToolMeta>,
+    tasks_negotiated: bool,
+) -> Result<ToolCallReply, String> {
     let arguments_value = coerce_tool_arguments_object(arguments)?;
 
     if tool_name == "call_action" && state.features.lazy_actions {
@@ -64,70 +97,49 @@ pub async fn dispatch_rmcp_tool_call(
             session_id,
             call_meta,
             arguments_value,
+            tasks_negotiated,
         )
         .await;
     }
 
-    match tool_name {
-        "list_roots" => Ok(handle_list_roots(state, session_id)),
-        "list_skills" => Ok(handle_list_skills(state, &arguments_value)),
-        "get_skill_info" => Ok(handle_get_skill_info(state, &arguments_value)),
-        "load_skill" => Ok(handle_load_skill(
-            state,
-            registry_ctx,
-            &arguments_value,
-            session_id,
-        )),
-        "unload_skill" => Ok(handle_unload_skill(
-            state,
-            registry_ctx,
-            &arguments_value,
-            session_id,
-        )),
-        "search_skills" => Ok(handle_search_skills(state, &arguments_value)),
-        "activate_tool_group" => Ok(handle_activate_tool_group(
-            state,
-            &arguments_value,
-            session_id,
-        )),
-        "deactivate_tool_group" => Ok(handle_deactivate_tool_group(
-            state,
-            &arguments_value,
-            session_id,
-        )),
-        "search_tools" => Ok(handle_search_tools(state, &arguments_value)),
-        "jobs_get_status" => Ok(handle_jobs_get_status(state, &arguments_value)),
-        "jobs_poll_contract" => Ok(handle_jobs_poll_contract(state, &arguments_value)),
-        "jobs_cleanup" => Ok(handle_jobs_cleanup(state, &arguments_value).await),
-        "register_tool" => Ok(handle_register_tool_dynamic(
-            state,
-            session_id,
-            &arguments_value,
-        )),
-        "deregister_tool" => Ok(handle_deregister_tool_dynamic(
-            state,
-            session_id,
-            &arguments_value,
-        )),
-        "list_dynamic_tools" => Ok(handle_list_dynamic_tools_dynamic(state, session_id)),
+    let result = match tool_name {
+        "list_roots" => handle_list_roots(state, session_id),
+        "list_skills" => handle_list_skills(state, &arguments_value),
+        "get_skill_info" => handle_get_skill_info(state, &arguments_value),
+        "load_skill" => handle_load_skill(state, registry_ctx, &arguments_value, session_id),
+        "unload_skill" => handle_unload_skill(state, registry_ctx, &arguments_value, session_id),
+        "search_skills" => handle_search_skills(state, &arguments_value),
+        "activate_tool_group" => handle_activate_tool_group(state, &arguments_value, session_id),
+        "deactivate_tool_group" => {
+            handle_deactivate_tool_group(state, &arguments_value, session_id)
+        }
+        "search_tools" => handle_search_tools(state, &arguments_value),
+        "jobs_get_status" => handle_jobs_get_status(state, &arguments_value),
+        "jobs_poll_contract" => handle_jobs_poll_contract(state, &arguments_value),
+        "jobs_cleanup" => handle_jobs_cleanup(state, &arguments_value).await,
+        "register_tool" => handle_register_tool_dynamic(state, session_id, &arguments_value),
+        "deregister_tool" => handle_deregister_tool_dynamic(state, session_id, &arguments_value),
+        "list_dynamic_tools" => handle_list_dynamic_tools_dynamic(state, session_id),
         "list_actions" if state.features.lazy_actions => {
-            Ok(handle_list_actions(state, &arguments_value))
+            handle_list_actions(state, &arguments_value)
         }
         "describe_action" if state.features.lazy_actions => {
-            Ok(handle_describe_action(state, &arguments_value, session_id))
+            handle_describe_action(state, &arguments_value, session_id)
         }
         name => {
-            dispatch_non_core_tool(
+            return dispatch_non_core_tool(
                 state,
                 registry_ctx,
                 session_id,
                 call_meta,
                 name,
                 arguments_value,
+                tasks_negotiated,
             )
-            .await
+            .await;
         }
-    }
+    };
+    Ok(ToolCallReply::Complete(result))
 }
 
 async fn dispatch_non_core_tool(
@@ -137,15 +149,16 @@ async fn dispatch_non_core_tool(
     call_meta: Option<&CallToolMeta>,
     tool_name: &str,
     arguments_value: Value,
-) -> Result<CallToolResult, String> {
+    tasks_negotiated: bool,
+) -> Result<ToolCallReply, String> {
     if let Some(r) = handle_stub_tool(state, tool_name) {
-        return Ok(r);
+        return Ok(ToolCallReply::Complete(r));
     }
     if tool_name.starts_with(DYNAMIC_TOOL_PREFIX)
         && let Some(r) =
             route_dynamic_execution(state, session_id, tool_name, arguments_value.clone())
     {
-        return Ok(r);
+        return Ok(ToolCallReply::Complete(r));
     }
     dispatch_registry_tool(
         state,
@@ -154,6 +167,7 @@ async fn dispatch_non_core_tool(
         call_meta,
         tool_name,
         arguments_value,
+        tasks_negotiated,
     )
     .await
 }
@@ -164,11 +178,16 @@ async fn handle_call_action_async(
     session_id: Option<&str>,
     call_meta: Option<&CallToolMeta>,
     arguments_value: Value,
-) -> Result<CallToolResult, String> {
+    tasks_negotiated: bool,
+) -> Result<ToolCallReply, String> {
     let args = &arguments_value;
     let id = match args.get("id").and_then(Value::as_str) {
         Some(s) if !s.is_empty() => s.to_string(),
-        _ => return Ok(CallToolResult::error("Missing required parameter: id")),
+        _ => {
+            return Ok(ToolCallReply::Complete(CallToolResult::error(
+                "Missing required parameter: id",
+            )));
+        }
     };
 
     if matches!(
@@ -181,18 +200,21 @@ async fn handle_call_action_async(
             format!("`call_action` refuses to dispatch meta-tool `{id}`."),
         )
         .with_hint("Call the meta-tool directly via tools/call instead.");
-        return Ok(CallToolResult::error(envelope.to_json().to_string()));
+        return Ok(ToolCallReply::Complete(CallToolResult::error(
+            envelope.to_json().to_string(),
+        )));
     }
 
     let inner_args = args.get("args").cloned();
 
-    Box::pin(dispatch_rmcp_tool_call(
+    Box::pin(dispatch_tool_call(
         state,
         registry_ctx,
         session_id,
         &id,
         inner_args,
         call_meta,
+        tasks_negotiated,
     ))
     .await
 }
@@ -204,7 +226,8 @@ async fn dispatch_registry_tool(
     call_meta: Option<&CallToolMeta>,
     tool_name: &str,
     call_params: Value,
-) -> Result<CallToolResult, String> {
+    #[cfg_attr(not(feature = "mcp-2026-07-28"), allow(unused_variables))] tasks_negotiated: bool,
+) -> Result<ToolCallReply, String> {
     let resolved_name = resolve_action_name(state, tool_name);
     let action_meta = match state.registry.get_action(&resolved_name, None) {
         Some(meta) => meta,
@@ -218,27 +241,47 @@ async fn dispatch_registry_tool(
                 "Use tools/list to see available tools, or load a skill first with load_skill."
                     .to_string(),
             );
-            return Ok(CallToolResult::error(envelope.to_json().to_string()));
+            return Ok(ToolCallReply::Complete(CallToolResult::error(
+                envelope.to_json().to_string(),
+            )));
         }
     };
 
     if let Some(r) = capability_gate_result(state, &resolved_name, &action_meta) {
-        return Ok(r);
+        return Ok(ToolCallReply::Complete(r));
     }
     if let Some(r) = readiness_gate_result(state, registry_ctx, tool_name) {
-        return Ok(r);
+        return Ok(ToolCallReply::Complete(r));
     }
 
-    if let Some(cfg) = async_dispatch_config(call_meta, &action_meta) {
-        return Ok(dispatch_async_registry_tool(
+    #[cfg(feature = "mcp-2026-07-28")]
+    if tasks_negotiated
+        && action_meta.execution.is_deferred()
+        && action_meta.job_strategy != dcc_mcp_models::JobStrategy::Isolated
+    {
+        let task = crate::rmcp_tool_call_async::dispatch_mcp_task(
             state,
-            session_id,
             resolved_name,
             call_params,
             call_meta.and_then(|meta| serde_json::to_value(meta).ok()),
-            cfg,
+            action_meta,
         )
-        .await);
+        .await;
+        return Ok(ToolCallReply::Task(task));
+    }
+
+    if let Some(cfg) = async_dispatch_config(call_meta, &action_meta) {
+        return Ok(ToolCallReply::Complete(
+            dispatch_async_registry_tool(
+                state,
+                session_id,
+                resolved_name,
+                call_params,
+                call_meta.and_then(|meta| serde_json::to_value(meta).ok()),
+                cfg,
+            )
+            .await,
+        ));
     }
 
     let dispatch_out = execute_threaded_dispatch(
@@ -251,20 +294,17 @@ async fn dispatch_registry_tool(
     )
     .await;
 
-    let mut result = match dispatch_out {
-        Ok(mut output) => {
-            attach_direct_adapter_job_contract(state, &action_meta, &mut output);
-            dispatch_json_result(output)
-        }
-        Err(e) => dispatch_err_result(&resolved_name, e),
-    };
-
-    attach_next_tools_meta(&mut result, &action_meta.next_tools);
-    Ok(result)
+    Ok(ToolCallReply::Complete(project_registry_result(
+        state,
+        &resolved_name,
+        &action_meta,
+        dispatch_out,
+    )))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::helpers::{dispatch_err_result, dispatch_json_result};
     use super::*;
 
     use std::sync::Arc;

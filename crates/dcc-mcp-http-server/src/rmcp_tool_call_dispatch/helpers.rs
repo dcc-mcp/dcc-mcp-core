@@ -19,9 +19,48 @@ use crate::rmcp_registry_context::RegistryContext;
 use crate::server_state::ServerState;
 use crate::session::SessionManager;
 
+use super::adapter_jobs::attach_direct_adapter_job_contract;
+
 const MAX_INLINE_IMAGE_BASE64_BYTES: usize = 32 * 1024 * 1024;
 const NATIVE_IMAGE_PLACEHOLDER: &str = "<omitted; see native MCP image content>";
 const INVALID_IMAGE_PLACEHOLDER: &str = "<omitted; invalid inline image data>";
+
+pub(super) fn project_registry_result(
+    state: &ServerState,
+    name: &str,
+    action: &dcc_mcp_actions::registry::ToolMeta,
+    output: Result<Value, String>,
+) -> CallToolResult {
+    let mut result = match output {
+        Ok(mut output) => {
+            attach_direct_adapter_job_contract(state, action, &mut output);
+            dispatch_json_result(output)
+        }
+        Err(error) => dispatch_err_result(name, error),
+    };
+    attach_next_tools_meta(&mut result, &action.next_tools);
+    result
+}
+
+#[cfg(feature = "mcp-2026-07-28")]
+pub(crate) fn project_mcp_task_result(
+    state: &ServerState,
+    name: &str,
+    action: &dcc_mcp_actions::registry::ToolMeta,
+    output: Result<Value, String>,
+) -> Result<Value, String> {
+    let result = project_registry_result(state, name, action, output);
+    let mut value = serde_json::to_value(result).map_err(|error| error.to_string())?;
+    let server_info = dcc_mcp_jsonrpc::ServerInfo {
+        name: state.server_name.clone(),
+        version: state.server_version.clone(),
+    };
+    let payload = value
+        .as_object_mut()
+        .ok_or("Unexpected tool result shape")?;
+    dcc_mcp_jsonrpc::complete_modern_result("tools/call", payload, &server_info)?;
+    Ok(value)
+}
 
 fn notify_tools_list_changed(sessions: &SessionManager, session_id: &str) {
     let event = NotificationBuilder::new("notifications/tools/list_changed")

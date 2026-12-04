@@ -35,12 +35,14 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde_json::Value;
 use tracing::{debug, warn};
 
+#[cfg(feature = "mcp-2026-07-28")]
+use crate::mcp_tool_list_builder::assemble_modern_tool_list;
 use crate::mcp_tool_list_builder::{assemble_full_tool_list, slice_tools_page};
 use crate::rmcp_adapter;
 use crate::rmcp_initialize::{build_initialize_result, build_initialize_result_from_value};
 use crate::rmcp_providers::ProviderError;
 pub use crate::rmcp_registry_context::RegistryContext;
-use crate::rmcp_tool_call_dispatch::{call_meta_from_rmcp, dispatch_rmcp_tool_call};
+use crate::rmcp_tool_call_dispatch::{ToolCallReply, call_meta_from_rmcp, dispatch_tool_call};
 use crate::server_state::ServerState;
 use crate::session::SessionLogLevel;
 use dcc_mcp_jsonrpc::RESOURCE_NOT_ENABLED_ERROR;
@@ -63,6 +65,81 @@ impl DccMcpHandler {
         Self {
             state,
             registry_context,
+        }
+    }
+
+    fn resources_provider(&self) -> Option<&dyn crate::rmcp_providers::ResourceProvider> {
+        self.registry_context
+            .resource_provider
+            .as_deref()
+            .filter(|_| self.state.features.enable_resources)
+    }
+
+    fn prompts_provider(&self) -> Option<&dyn crate::rmcp_providers::PromptProvider> {
+        self.registry_context
+            .prompt_provider
+            .as_deref()
+            .filter(|_| self.state.features.enable_prompts)
+    }
+
+    fn skills_provider(&self) -> Option<&dyn crate::rmcp_providers::SkillProvider> {
+        self.registry_context.skill_provider.as_deref().filter(|_| {
+            self.state.features.enable_skills_extension && self.state.features.enable_resources
+        })
+    }
+
+    /// Validate DCC parameters that SDK decoding can otherwise drop or treat
+    /// as an unknown method. Unavailable providers still use SDK dispatch.
+    #[cfg(feature = "mcp-2026-07-28")]
+    #[must_use]
+    pub fn modern_parameter_error(
+        &self,
+        request: &dcc_mcp_jsonrpc::JsonRpcRequest,
+    ) -> Option<dcc_mcp_jsonrpc::JsonRpcResponse> {
+        let id = request.id.as_ref()?;
+        if let Some(error) = dcc_mcp_jsonrpc::modern_tool_call_parameter_error(request) {
+            return Some(error);
+        }
+        let resources = self.resources_provider().is_some() || self.skills_provider().is_some();
+        let prompts = self.prompts_provider().is_some();
+        let skills = self.skills_provider().is_some();
+        let params = request.params.as_ref();
+        let field = |name| params.and_then(|params| params.get(name));
+        let empty = |name| {
+            field(name)
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+        };
+        let invalid = match request.method.as_str() {
+            "resources/read" if resources => empty("uri"),
+            "skills/get" if skills => empty("uri"),
+            "prompts/get" if prompts => {
+                empty("name")
+                    || field("arguments").is_some_and(|args| {
+                        args.as_object()
+                            .is_none_or(|args| args.values().any(|v| !v.is_string()))
+                    })
+            }
+            "resources/list" if resources => invalid_pagination_shape(params),
+            "prompts/list" if prompts => invalid_pagination_shape(params),
+            "skills/list" if skills => invalid_pagination_shape(params),
+            "resources/directory/read" if skills => {
+                empty("uri") || invalid_pagination_shape(params)
+            }
+            _ => false,
+        };
+        invalid.then(|| {
+            dcc_mcp_jsonrpc::JsonRpcResponse::invalid_params(
+                Some(id.clone()),
+                "Invalid or missing provider parameters",
+            )
+        })
+    }
+
+    fn server_info(&self, meta: &mut Option<MetaObject>, context: &RequestContext<RoleServer>) {
+        if is_modern(context) {
+            meta.get_or_insert_default().entry(dcc_mcp_jsonrpc::SERVER_INFO_META_KEY)
+                .or_insert_with(|| serde_json::json!({"name": self.state.server_name, "version": self.state.server_version}));
         }
     }
 
@@ -101,11 +178,38 @@ impl DccMcpHandler {
 #[allow(clippy::manual_async_fn)]
 impl ServerHandler for DccMcpHandler {
     fn get_info(&self) -> ServerConfig {
-        let mut info = ServerConfig::new(crate::rmcp_initialize::server_capabilities(
-            &self.state,
-            false,
-            self.registry_context.skill_provider.is_some(),
-        ));
+        let mut capabilities = rmcp::model::ServerCapabilities::builder()
+            .enable_tools()
+            .build();
+        capabilities
+            .tools
+            .as_mut()
+            .expect("tools enabled")
+            .list_changed = Some(false);
+        if self.resources_provider().is_some() || self.skills_provider().is_some() {
+            let mut capability = rmcp::model::ResourcesCapability::default();
+            capability.list_changed = Some(false);
+            capability.subscribe = Some(false);
+            capabilities.resources = Some(capability);
+        }
+        if self.prompts_provider().is_some() {
+            let mut capability = rmcp::model::PromptsCapability::default();
+            capability.list_changed = Some(false);
+            capabilities.prompts = Some(capability);
+        }
+        if self.skills_provider().is_some() {
+            capabilities.extensions.get_or_insert_default().insert(
+                rmcp::model::SKILLS_EXTENSION_ID.into(),
+                serde_json::from_value(serde_json::json!({"directoryRead":true}))
+                    .expect("extension settings"),
+            );
+        }
+        #[cfg(feature = "mcp-2026-07-28")]
+        capabilities
+            .extensions
+            .get_or_insert_default()
+            .insert(rmcp::model::TASKS_EXTENSION_ID.into(), Default::default());
+        let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new(
             self.state.server_name.clone(),
             self.state.server_version.clone(),
@@ -122,12 +226,27 @@ impl ServerHandler for DccMcpHandler {
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        Cow::Owned(vec![
+        Cow::Borrowed(&[
+            #[cfg(feature = "mcp-2026-07-28")]
             ProtocolVersion::V_2026_07_28,
             ProtocolVersion::V_2025_11_25,
             ProtocolVersion::V_2025_06_18,
             ProtocolVersion::V_2025_03_26,
         ])
+    }
+
+    fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<rmcp::model::DiscoverResult, McpError>> + Send + '_ {
+        std::future::ready(Ok(rmcp::model::DiscoverResult::from_server_info(
+            self.supported_protocol_versions()
+                .iter()
+                .filter(|version| !version.has_initialize())
+                .cloned()
+                .collect(),
+            self.get_info(),
+        )))
     }
 
     fn initialize(
@@ -141,12 +260,7 @@ impl ServerHandler for DccMcpHandler {
             }
             let sid = self.state.sessions.create();
             let _ = self.state.sessions.mark_initialized(&sid);
-            Ok(build_initialize_result(
-                &self.state,
-                &sid,
-                &request,
-                self.registry_context.skill_provider.is_some(),
-            ))
+            Ok(build_initialize_result(&self.state, &sid, &request, false))
         }
     }
 
@@ -156,27 +270,18 @@ impl ServerHandler for DccMcpHandler {
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CustomResult, McpError>> + Send + '_ {
         async move {
-            if request.method == "initialize" {
+            if request.method == "initialize" && !is_modern(&_context) {
                 let sid = self.state.sessions.create();
                 let _ = self.state.sessions.mark_initialized(&sid);
                 let result = build_initialize_result_from_value(
                     &self.state,
                     &sid,
                     request.params.as_ref(),
-                    self.registry_context.skill_provider.is_some(),
+                    false,
                 );
                 let value = serde_json::to_value(result)
                     .map_err(|e| McpError::internal_error(e.to_string(), None))?;
                 return Ok(CustomResult(value));
-            }
-            if request.method == "server/discover" {
-                return Ok(CustomResult(self.server_discover_result()));
-            }
-            if matches!(
-                request.method.as_str(),
-                "skills/list" | "skills/get" | "resources/directory/read"
-            ) {
-                return self.handle_skills_request(request).await;
             }
             Err(McpError::new(
                 ErrorCode::METHOD_NOT_FOUND,
@@ -191,12 +296,21 @@ impl ServerHandler for DccMcpHandler {
     fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
         async move {
-            let session_id: Option<&str> = None;
-            let include_output_schema = true;
-            let full = assemble_full_tool_list(&self.state, include_output_schema, session_id);
+            let full = if is_modern(&context) {
+                #[cfg(feature = "mcp-2026-07-28")]
+                {
+                    assemble_modern_tool_list(&self.state)
+                }
+                #[cfg(not(feature = "mcp-2026-07-28"))]
+                {
+                    unreachable!("unsupported protocol version")
+                }
+            } else {
+                assemble_full_tool_list(&self.state, true, None)
+            };
             let cursor = request.as_ref().and_then(|p| p.cursor.as_deref());
             let (page, next_cursor) = slice_tools_page(full, cursor);
             let tools: Vec<RmcpTool> = page.iter().map(rmcp_adapter::tool_to_rmcp).collect();
@@ -205,6 +319,7 @@ impl ServerHandler for DccMcpHandler {
 
             let mut result = ListToolsResult::with_all_items(tools);
             result.next_cursor = next_cursor;
+            self.server_info(&mut result.meta, &context);
             Ok(result)
         }
     }
@@ -212,7 +327,7 @@ impl ServerHandler for DccMcpHandler {
     fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CallToolResponse, McpError>> + Send + '_ {
         async move {
             let tool_name = request.name.as_ref();
@@ -225,28 +340,44 @@ impl ServerHandler for DccMcpHandler {
 
             // Back-compat shim: some JSON-RPC clients still send `_meta`
             // nested under `arguments` instead of top-level rmcp `meta`.
-            let legacy_meta = match arguments.as_mut() {
+            let modern = is_modern(&context);
+            let legacy_meta = match arguments.as_mut().filter(|_| !modern) {
                 Some(Value::Object(obj)) => obj
                     .remove("_meta")
                     .and_then(|v| serde_json::from_value(v).ok()),
                 _ => None,
             };
-            let call_meta =
-                Self::merge_call_meta(call_meta_from_rmcp(request.meta.as_ref()), legacy_meta);
-            let dispatch_result = dispatch_rmcp_tool_call(
+            let call_meta = Self::merge_call_meta(
+                call_meta_from_rmcp(request.meta.as_ref().or(Some(&context.meta))),
+                legacy_meta,
+            );
+            #[cfg(feature = "mcp-2026-07-28")]
+            let tasks = modern
+                && context
+                    .client_capabilities()
+                    .and_then(|caps| caps.extensions)
+                    .is_some_and(|extensions| {
+                        extensions.contains_key(rmcp::model::TASKS_EXTENSION_ID)
+                    });
+            #[cfg(not(feature = "mcp-2026-07-28"))]
+            let tasks = false;
+            let dispatch_result = dispatch_tool_call(
                 &self.state,
                 &self.registry_context,
                 None,
                 tool_name,
                 arguments,
                 call_meta.as_ref(),
+                tasks,
             )
             .await;
 
             #[cfg(feature = "prometheus")]
             if let Some(exporter) = self.state.prometheus.as_ref() {
                 let status = match &dispatch_result {
-                    Ok(result) if result.is_error => "error",
+                    Ok(ToolCallReply::Complete(result)) if result.is_error => "error",
+                    #[cfg(feature = "mcp-2026-07-28")]
+                    Ok(ToolCallReply::Task(Err(_))) => "error",
                     Ok(_) => "success",
                     Err(_) => "error",
                 };
@@ -254,11 +385,22 @@ impl ServerHandler for DccMcpHandler {
             }
 
             match dispatch_result {
-                Ok(result) => {
-                    if let Some(err) = rmcp_adapter::protocol_error_from_call_result(&result) {
+                Ok(ToolCallReply::Complete(result)) => {
+                    if !modern
+                        && let Some(err) = rmcp_adapter::protocol_error_from_call_result(&result)
+                    {
                         return Err(err);
                     }
-                    Ok(rmcp_adapter::call_result_to_rmcp(&result).into())
+                    let mut result = rmcp_adapter::call_result_to_rmcp(&result);
+                    self.server_info(&mut result.meta, &context);
+                    Ok(result.into())
+                }
+                #[cfg(feature = "mcp-2026-07-28")]
+                Ok(ToolCallReply::Task(result)) => {
+                    let mut result =
+                        result.map_err(|message| McpError::internal_error(message, None))?;
+                    self.server_info(&mut result.meta, &context);
+                    Ok(result.into())
                 }
                 Err(msg) => Err(McpError::invalid_params(msg, None)),
             }
@@ -270,10 +412,10 @@ impl ServerHandler for DccMcpHandler {
     fn list_skills(
         &self,
         request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<RmcpListSkillsResult, McpError>> + Send + '_ {
         async move {
-            let Some(provider) = self.registry_context.skill_provider.as_ref() else {
+            let Some(provider) = self.skills_provider() else {
                 return Err(McpError::method_not_found::<
                     rmcp::model::ListSkillsRequestMethod,
                 >());
@@ -294,39 +436,43 @@ impl ServerHandler for DccMcpHandler {
                 (end < result.skills.len()).then(|| dcc_mcp_jsonrpc::encode_cursor(end));
             result.skills = result.skills[offset..end].to_vec();
 
-            rmcp_adapter::list_skills_result_to_rmcp(&result)
-                .map_err(|error| McpError::internal_error(error, None))
+            let mut result = rmcp_adapter::list_skills_result_to_rmcp(&result)
+                .map_err(|error| McpError::internal_error(error, None))?;
+            self.server_info(&mut result.meta, &context);
+            Ok(result)
         }
     }
 
     fn get_skill(
         &self,
         request: GetSkillRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<rmcp::model::GetSkillResult, McpError>> + Send + '_ {
         async move {
-            let Some(provider) = self.registry_context.skill_provider.as_ref() else {
+            let Some(provider) = self.skills_provider() else {
                 return Err(McpError::method_not_found::<
                     rmcp::model::GetSkillRequestMethod,
                 >());
             };
-            provider
+            let mut result = provider
                 .get_skill(&request.uri, &self.state.catalog)
-                .map_err(|error| provider_error_to_mcp(&error))
+                .map_err(|error| provider_error_to_mcp(&error, is_modern(&context)))
                 .and_then(|result| {
                     rmcp_adapter::get_skill_result_to_rmcp(&result)
                         .map_err(|error| McpError::internal_error(error, None))
-                })
+                })?;
+            self.server_info(&mut result.meta, &context);
+            Ok(result)
         }
     }
 
     fn read_resource_directory(
         &self,
         request: ReadResourceDirectoryRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<RmcpReadResourceDirectoryResult, McpError>> + Send + '_ {
         async move {
-            let Some(provider) = self.registry_context.skill_provider.as_ref() else {
+            let Some(provider) = self.skills_provider() else {
                 return Err(McpError::method_not_found::<
                     ReadResourceDirectoryRequestMethod,
                 >());
@@ -334,7 +480,7 @@ impl ServerHandler for DccMcpHandler {
 
             let mut result = provider
                 .read_skill_directory(&request.uri, &self.state.catalog)
-                .map_err(|error| provider_error_to_mcp(&error))?;
+                .map_err(|error| provider_error_to_mcp(&error, is_modern(&context)))?;
             let offset = self.decode_request_cursor_from_option(request.cursor.as_deref())?;
             if offset > result.resources.len() {
                 return Err(McpError::invalid_params(
@@ -342,14 +488,14 @@ impl ServerHandler for DccMcpHandler {
                     None,
                 ));
             }
-            let end = (offset + 128).min(result.resources.len());
+            let end = (offset + 64).min(result.resources.len());
             result.next_cursor =
                 (end < result.resources.len()).then(|| dcc_mcp_jsonrpc::encode_cursor(end));
             result.resources = result.resources[offset..end].to_vec();
 
-            Ok(rmcp_adapter::read_resource_directory_result_to_rmcp(
-                &result,
-            ))
+            let mut result = rmcp_adapter::read_resource_directory_result_to_rmcp(&result);
+            self.server_info(&mut result.meta, &context);
+            Ok(result)
         }
     }
 
@@ -357,22 +503,20 @@ impl ServerHandler for DccMcpHandler {
 
     fn list_resources(
         &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<RmcpListResourcesResult, McpError>> + Send + '_ {
-        async {
-            if self.registry_context.resource_provider.is_none()
-                && self.registry_context.skill_provider.is_none()
-            {
+        async move {
+            if self.resources_provider().is_none() && self.skills_provider().is_none() {
                 return Err(McpError::method_not_found::<ListResourcesRequestMethod>());
             }
             let mut resources = self
-                .registry_context
-                .resource_provider
-                .as_ref()
+                .resources_provider()
                 .map(|provider| provider.list_resources(&self.state.catalog))
                 .unwrap_or_default();
-            if let Some(provider) = self.registry_context.skill_provider.as_ref() {
+            if is_modern(&context)
+                && let Some(provider) = self.skills_provider()
+            {
                 resources.extend(provider.list_skill_resources(&self.state.catalog));
             }
             resources.sort_by(|a, b| a.uri.cmp(&b.uri));
@@ -384,40 +528,47 @@ impl ServerHandler for DccMcpHandler {
 
             debug!(count = rmcp_resources.len(), "rmcp: listed resources");
 
-            Ok(RmcpListResourcesResult::with_all_items(rmcp_resources))
+            let (resources, cursor) = self.page(rmcp_resources, request, &context)?;
+            let mut result = RmcpListResourcesResult::with_all_items(resources);
+            result.next_cursor = cursor;
+            self.server_info(&mut result.meta, &context);
+            Ok(result)
         }
     }
 
     fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ReadResourceResponse, McpError>> + Send + '_ {
         async move {
-            let is_skill_uri = request.uri.starts_with("skill://");
-            if is_skill_uri {
-                let Some(provider) = self.registry_context.skill_provider.as_ref() else {
-                    return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
-                };
-                return provider
+            let result = if let Some(provider) = self.skills_provider()
+                && request.uri.starts_with("skill://")
+            {
+                provider
                     .read_skill_resource(&request.uri, &self.state.catalog)
-                    .map(|result| rmcp_adapter::read_result_to_rmcp(&result).into())
-                    .map_err(|error| provider_error_to_mcp(&error));
-            }
-            if self.registry_context.resource_provider.is_none() {
-                return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
-            }
-            let Some(provider) = self.registry_context.resource_provider.as_ref() else {
-                return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
-            };
-
-            match provider.read_resource(&request.uri, &self.state.catalog) {
-                Ok(result) => Ok(rmcp_adapter::read_result_to_rmcp(&result).into()),
-                Err(e) => {
-                    warn!(uri = %request.uri, error = %e, "rmcp: resource read failed");
-                    Err(provider_error_to_mcp(&e))
+                    .map_err(|error| match error {
+                        ProviderError::NotFound(_) => McpError::invalid_params(
+                            "Skill file not found; use resources/directory/read for directories",
+                            None,
+                        ),
+                        error => provider_error_to_mcp(&error, is_modern(&context)),
+                    })
+            } else if let Some(provider) = self.resources_provider() {
+                if is_modern(&context) && request.uri.trim().is_empty() {
+                    return Err(McpError::invalid_params("Resource URI is empty", None));
                 }
-            }
+                provider
+                    .read_resource(&request.uri, &self.state.catalog)
+                    .map_err(|error| provider_error_to_mcp(&error, is_modern(&context)))
+            } else if self.skills_provider().is_some() {
+                return Err(McpError::invalid_params("Resource not found", None));
+            } else {
+                return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
+            }?;
+            let mut result = rmcp_adapter::read_result_to_rmcp(&result);
+            self.server_info(&mut result.meta, &context);
+            Ok(result.into())
         }
     }
 
@@ -449,11 +600,16 @@ impl ServerHandler for DccMcpHandler {
 
     fn list_prompts(
         &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<RmcpListPromptsResult, McpError>> + Send + '_ {
-        async {
-            let Some(provider) = self.registry_context.prompt_provider.as_ref() else {
+        async move {
+            let Some(provider) = self.prompts_provider() else {
+                if is_modern(&context) {
+                    return Err(McpError::method_not_found::<
+                        rmcp::model::ListPromptsRequestMethod,
+                    >());
+                }
                 let mut result = RmcpListPromptsResult::with_all_items(vec![]);
                 result.meta = prompt_diagnostics_meta(Some(serde_json::json!({
                     "enabled": false,
@@ -463,7 +619,10 @@ impl ServerHandler for DccMcpHandler {
                 return Ok(result);
             };
 
-            let prompts = provider.list_prompts(&self.state.catalog);
+            let mut prompts = provider.list_prompts(&self.state.catalog);
+            if is_modern(&context) {
+                prompts.sort_by(|a, b| a.name.cmp(&b.name));
+            }
             let rmcp_prompts: Vec<_> = prompts.iter().map(rmcp_adapter::prompt_to_rmcp).collect();
             let meta = if rmcp_prompts.is_empty() {
                 prompt_diagnostics_meta(provider.prompt_diagnostics(&self.state.catalog))
@@ -473,8 +632,11 @@ impl ServerHandler for DccMcpHandler {
 
             debug!(count = rmcp_prompts.len(), "rmcp: listed prompts");
 
-            let mut result = RmcpListPromptsResult::with_all_items(rmcp_prompts);
+            let (prompts, cursor) = self.page(rmcp_prompts, request, &context)?;
+            let mut result = RmcpListPromptsResult::with_all_items(prompts);
+            result.next_cursor = cursor;
             result.meta = meta;
+            self.server_info(&mut result.meta, &context);
             Ok(result)
         }
     }
@@ -482,12 +644,28 @@ impl ServerHandler for DccMcpHandler {
     fn get_prompt(
         &self,
         request: GetPromptRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<GetPromptResponse, McpError>> + Send + '_ {
         async move {
-            let Some(provider) = self.registry_context.prompt_provider.as_ref() else {
-                return Err(McpError::invalid_params("Prompts not enabled", None));
+            let Some(provider) = self.prompts_provider() else {
+                return if is_modern(&context) {
+                    Err(McpError::method_not_found::<
+                        rmcp::model::GetPromptRequestMethod,
+                    >())
+                } else {
+                    Err(McpError::invalid_params("Prompts not enabled", None))
+                };
             };
+
+            if is_modern(&context)
+                && (request.name.trim().is_empty()
+                    || request
+                        .arguments
+                        .as_ref()
+                        .is_some_and(|args| args.values().any(|arg| !arg.is_string())))
+            {
+                return Err(McpError::invalid_params("Invalid prompt parameters", None));
+            }
 
             // Convert rmcp arguments (JsonObject) to HashMap<String, String>
             let args: HashMap<String, String> = request
@@ -504,13 +682,46 @@ impl ServerHandler for DccMcpHandler {
                 .collect();
 
             match provider.get_prompt(&request.name, &args, &self.state.catalog) {
-                Ok(result) => Ok(rmcp_adapter::get_prompt_result_to_rmcp(&result).into()),
+                Ok(result) => {
+                    let mut result = rmcp_adapter::get_prompt_result_to_rmcp(&result);
+                    self.server_info(&mut result.meta, &context);
+                    Ok(result.into())
+                }
                 Err(e) => {
                     warn!(name = %request.name, error = %e, "rmcp: get_prompt failed");
-                    Err(provider_error_to_mcp(&e))
+                    Err(provider_error_to_mcp(&e, is_modern(&context)))
                 }
             }
         }
+    }
+
+    #[cfg(feature = "mcp-2026-07-28")]
+    async fn get_task(
+        &self,
+        request: rmcp::model::GetTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetTaskResult, McpError> {
+        let mut result = crate::stateless::tasks::get(&self.state, request.task_id)?;
+        self.server_info(&mut result.meta, &context);
+        Ok(result)
+    }
+
+    #[cfg(feature = "mcp-2026-07-28")]
+    async fn cancel_task(
+        &self,
+        request: rmcp::model::CancelTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        crate::stateless::tasks::cancel(&self.state, &request.task_id)
+    }
+
+    #[cfg(feature = "mcp-2026-07-28")]
+    async fn update_task(
+        &self,
+        request: rmcp::model::UpdateTaskParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        crate::stateless::tasks::update(&self.state, &request.task_id)
     }
 
     // ── Logging ─────────────────────────────────────────────────────────────
@@ -531,133 +742,52 @@ impl ServerHandler for DccMcpHandler {
 }
 
 impl DccMcpHandler {
-    async fn handle_skills_request(
+    fn page<T>(
         &self,
-        request: CustomRequest,
-    ) -> Result<CustomResult, McpError> {
-        let Some(provider) = self.registry_context.skill_provider.as_ref() else {
-            return Err(McpError::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                "Skills extension is not enabled",
+        mut items: Vec<T>,
+        request: Option<PaginatedRequestParams>,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(Vec<T>, Option<String>), McpError> {
+        if !is_modern(context) {
+            return Ok((items, None));
+        }
+        let offset = self.decode_request_cursor_from_option(
+            request.as_ref().and_then(|params| params.cursor.as_deref()),
+        )?;
+        if offset > items.len() {
+            return Err(McpError::invalid_params(
+                "cursor is past the end of the listing",
                 None,
             ));
-        };
-        let method = request.method;
-        let params = request.params.unwrap_or_else(|| serde_json::json!({}));
-        let mut result = match method.as_str() {
-            "skills/list" => {
-                let mut result = provider.list_skills(&self.state.catalog);
-                let offset = self.decode_request_cursor(&params)?;
-                if offset > result.skills.len() {
-                    return Err(McpError::invalid_params(
-                        "cursor is past the end of the skill listing",
-                        None,
-                    ));
-                }
-                let end = (offset + 32).min(result.skills.len());
-                result.next_cursor =
-                    (end < result.skills.len()).then(|| dcc_mcp_jsonrpc::encode_cursor(end));
-                result.skills = result.skills[offset..end].to_vec();
-                serde_json::to_value(result)
-            }
-            "skills/get" => {
-                let params: dcc_mcp_jsonrpc::GetSkillParams = serde_json::from_value(params)
-                    .map_err(|_| McpError::invalid_params("Invalid skills/get params", None))?;
-                serde_json::to_value(
-                    provider
-                        .get_skill(&params.uri, &self.state.catalog)
-                        .map_err(|error| provider_error_to_mcp(&error))?,
-                )
-            }
-            "resources/directory/read" => {
-                let params: dcc_mcp_jsonrpc::ReadResourceDirectoryParams =
-                    serde_json::from_value(params).map_err(|_| {
-                        McpError::invalid_params("Invalid resources/directory/read params", None)
-                    })?;
-                let offset = self.decode_request_cursor_from_option(params.cursor.as_deref())?;
-                let mut result = provider
-                    .read_skill_directory(&params.uri, &self.state.catalog)
-                    .map_err(|error| provider_error_to_mcp(&error))?;
-                if offset > result.resources.len() {
-                    return Err(McpError::invalid_params(
-                        "cursor is past the end of the directory listing",
-                        None,
-                    ));
-                }
-                let end = (offset + 128).min(result.resources.len());
-                result.next_cursor =
-                    (end < result.resources.len()).then(|| dcc_mcp_jsonrpc::encode_cursor(end));
-                result.resources = result.resources[offset..end].to_vec();
-                serde_json::to_value(result)
-            }
-            _ => unreachable!("skill request was checked before dispatch"),
         }
-        .map_err(|error| McpError::internal_error(error.to_string(), None))?;
-        if matches!(method.as_str(), "skills/list" | "skills/get")
-            && let Some(result) = result.as_object_mut()
-        {
-            result.insert(
-                "resultType".to_string(),
-                Value::String("complete".to_string()),
-            );
-            result.insert("ttlMs".to_string(), Value::from(0));
-            result.insert(
-                "cacheScope".to_string(),
-                Value::String("private".to_string()),
-            );
-        }
-        Ok(CustomResult(result))
-    }
-
-    fn server_discover_result(&self) -> Value {
-        let skills_enabled = self.registry_context.skill_provider.is_some();
-        let mut capabilities = serde_json::json!({
-            "tools": {"listChanged": true}
-        });
-        if self.state.features.enable_resources || skills_enabled {
-            capabilities["resources"] = serde_json::json!({
-                "subscribe": self.state.features.enable_resources,
-                "listChanged": self.state.features.enable_resources
-            });
-        }
-        if self.state.features.enable_prompts {
-            capabilities["prompts"] = serde_json::json!({"listChanged": false});
-        }
-        if skills_enabled {
-            capabilities["extensions"] = serde_json::json!({
-                "io.modelcontextprotocol/skills": {"directoryRead": true}
-            });
-        }
-        serde_json::json!({
-            "supportedVersions": dcc_mcp_jsonrpc::SUPPORTED_PROTOCOL_VERSIONS,
-            "capabilities": capabilities,
-            "instructions": "Use skills/list and skills/get for workflow instructions, then resources/read for supporting files.",
-            "resultType": "complete",
-            "ttlMs": 0,
-            "cacheScope": "private"
-        })
-    }
-
-    fn decode_request_cursor(&self, params: &Value) -> Result<usize, McpError> {
-        let Some(cursor) = params.get("cursor") else {
-            return Ok(0);
-        };
-        let Some(cursor) = cursor.as_str() else {
-            return Err(McpError::invalid_params("cursor must be a string", None));
-        };
-        self.decode_request_cursor_from_option(Some(cursor))
+        let end = (offset + 64).min(items.len());
+        let cursor = (end < items.len()).then(|| dcc_mcp_jsonrpc::encode_cursor(end));
+        items.truncate(end);
+        items.drain(..offset);
+        Ok((items, cursor))
     }
 
     fn decode_request_cursor_from_option(&self, cursor: Option<&str>) -> Result<usize, McpError> {
         let Some(cursor) = cursor else {
             return Ok(0);
         };
+        if cursor.len() > 40 || !cursor.is_ascii() {
+            return Err(McpError::invalid_params("cursor is not valid", None));
+        }
         dcc_mcp_jsonrpc::decode_cursor(cursor)
             .ok_or_else(|| McpError::invalid_params("cursor is not valid", None))
     }
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+fn is_modern(context: &RequestContext<RoleServer>) -> bool {
+    cfg!(feature = "mcp-2026-07-28")
+        && context
+            .meta
+            .protocol_version()
+            .is_some_and(|version| !version.has_initialize())
+}
 
 /// Map rmcp [`LoggingLevel`] to our [`SessionLogLevel`].
 fn logging_level_to_session(level: LoggingLevel) -> SessionLogLevel {
@@ -672,8 +802,34 @@ fn logging_level_to_session(level: LoggingLevel) -> SessionLogLevel {
     }
 }
 
+#[cfg(feature = "mcp-2026-07-28")]
+fn invalid_pagination_shape(params: Option<&Value>) -> bool {
+    params.is_some_and(|params| {
+        !params.is_object()
+            || params
+                .get("cursor")
+                .is_some_and(|cursor| !cursor.is_string())
+    })
+}
+
 /// Convert a [`ProviderError`] to an rmcp [`McpError`].
-fn provider_error_to_mcp(e: &ProviderError) -> McpError {
+fn provider_error_to_mcp(e: &ProviderError, modern: bool) -> McpError {
+    if modern {
+        return match e {
+            ProviderError::NotFound(_) => {
+                McpError::invalid_params("Resource, skill or prompt not found", None)
+            }
+            ProviderError::NotEnabled(_) => {
+                McpError::invalid_params("Requested provider resource is not enabled", None)
+            }
+            ProviderError::MissingArg(_) => {
+                McpError::invalid_params("Invalid or missing provider parameters", None)
+            }
+            ProviderError::Internal(_) => {
+                McpError::internal_error("Provider operation failed", None)
+            }
+        };
+    }
     match e {
         ProviderError::NotFound(msg) => McpError::invalid_params(msg.clone(), None),
         ProviderError::NotEnabled(msg) => McpError::new(

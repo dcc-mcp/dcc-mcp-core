@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use crate::discover::{DiscoverResult, ServerExtensionsCapability, TasksCapability};
+pub use crate::discover::{DiscoverResult, ServerExtensionsCapability};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,12 +134,9 @@ pub struct ServerInfo {
 
 // ── MCP 2026-07-28: server/discover (ADR-010 Phase 1) ───────────────────────
 
-// `TasksCapability` is re-exported from `discover` to keep one canonical definition.
-
 /// `ServerCapabilities` for MCP 2026-07-28 stateless sessions.
 ///
 /// Differs from the session-based [`ServerCapabilities`] in that:
-/// - `tasks` is a first-class field (not experimental)
 /// - `elicitation` is absent (handled via `InputRequiredResult` multi-turn)
 /// - `logging` is omitted (deprecated in 2026-07-28)
 /// - `extensions` carries MCP extensions such as
@@ -152,9 +149,6 @@ pub struct StatelessServerCapabilities {
     pub resources: Option<ResourcesCapability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompts: Option<PromptsCapability>,
-    /// Tasks are a first-class capability in 2026-07-28 (SEP-2663).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tasks: Option<TasksCapability>,
     /// Declared MCP extensions, keyed by extension identifier.
     ///
     /// Declaring an extension is a promise to implement every method it
