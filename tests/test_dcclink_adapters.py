@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import pathlib
+import socket
+import struct
 import tempfile
 import threading
 import time
@@ -224,6 +226,32 @@ class TestIpcChannelAdapter:
         assert not errors, f"unexpected concurrent IPC errors: {errors}"
         assert server_received == [1000 + i for i in range(count)]
         assert client_received == list(range(count))
+
+    @pytest.mark.skipif(os.name != "posix", reason="Unix filesystem socket endpoint")
+    def test_legacy_wire_format_and_filesystem_endpoint(self) -> None:
+        """A released peer using /tmp/{name}.sock and a 4-byte LE outer
+        length prefix must interoperate with the upgraded adapter.
+        """
+        name = f"test-ipc-legacy-{os.getpid()}-{id(object())}"
+        server = IpcChannelAdapter.create(name)
+        got: list[DccLinkFrame | None] = []
+
+        def raw_peer() -> None:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.connect(f"/tmp/{name}.sock")
+            frame = DccLinkFrame(msg_type=1, seq=77, body=b"legacy-peer")
+            inner = frame.encode()
+            sock.sendall(struct.pack("<I", len(inner)) + inner)
+            sock.close()
+
+        t = threading.Thread(target=raw_peer, daemon=True)
+        t.start()
+        server.wait_for_client()
+        t.join(timeout=5)
+        got.append(server.recv_frame())
+        assert got[0] is not None
+        assert got[0].seq == 77
+        assert got[0].body == b"legacy-peer"
 
 
 # ── GracefulIpcChannelAdapter ─────────────────────────────────────────────────

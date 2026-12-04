@@ -27,6 +27,16 @@ struct ChildJob {
     _handle: OwnedHandle,
 }
 
+/// A spawned child and the resources that own its lifetime, stored as one
+/// record so insertion/removal by name is atomic. In particular the Windows
+/// kill-on-close job must never be removed independently of its child: a
+/// concurrent `kill` could otherwise drop a replacement process's job.
+struct TrackedChild {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<ChildJob>,
+}
+
 #[cfg(windows)]
 fn assign_kill_on_close_job(child: &Child) -> std::io::Result<ChildJob> {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -70,11 +80,9 @@ fn assign_kill_on_close_job(child: &Child) -> std::io::Result<ChildJob> {
 /// All operations are async; wrap in `tokio::task::spawn_blocking` if you
 /// need synchronous access from a non-async context (e.g. Maya's main thread).
 pub struct DccLauncher {
-    /// Live child processes indexed by the config `name` field.
-    children: Arc<Mutex<HashMap<String, Child>>>,
-    /// Windows job handles that terminate their entire child tree when dropped.
-    #[cfg(windows)]
-    jobs: Arc<Mutex<HashMap<String, ChildJob>>>,
+    /// Live children and their lifetime resources, indexed by config `name`.
+    /// Child + Windows job are stored together so named operations are atomic.
+    children: Arc<Mutex<HashMap<String, TrackedChild>>>,
     /// Restart counters per config name.
     restart_counts: Arc<Mutex<HashMap<String, u32>>>,
 }
@@ -84,8 +92,6 @@ impl DccLauncher {
     pub fn new() -> Self {
         Self {
             children: Arc::new(Mutex::new(HashMap::new())),
-            #[cfg(windows)]
-            jobs: Arc::new(Mutex::new(HashMap::new())),
             restart_counts: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -152,7 +158,7 @@ impl DccLauncher {
 
         #[cfg(windows)]
         let job = match assign_kill_on_close_job(&child) {
-            Ok(job) => job,
+            Ok(job) => Some(job),
             Err(error) => {
                 let mut child = child;
                 let _ = child.start_kill();
@@ -164,12 +170,21 @@ impl DccLauncher {
 
         debug!(pid, name = %config.name, "DCC process spawned");
 
+        // Insert the child and its ownership job in one atomic operation. GIL
+        // release in the Python bindings means concurrent same-name operations
+        // are possible; splitting these maps could let a late `kill` drop a
+        // replacement process's job.
         {
             let mut children = self.children.lock();
-            children.insert(config.name.clone(), child);
+            children.insert(
+                config.name.clone(),
+                TrackedChild {
+                    child,
+                    #[cfg(windows)]
+                    job,
+                },
+            );
         }
-        #[cfg(windows)]
-        self.jobs.lock().insert(config.name.clone(), job);
 
         Ok(ProcessInfo::new(
             pid,
@@ -183,9 +198,9 @@ impl DccLauncher {
     /// Waits up to `timeout_ms` for the process to exit, then returns.
     /// If the process has already exited this is a no-op.
     pub async fn terminate(&self, name: &str, timeout_ms: u64) -> Result<(), ProcessError> {
-        // Remove the child from the map before any await so the MutexGuard is
-        // dropped before we yield.
-        let mut child = {
+        // Remove the tracked child (and its job) in one atomic operation before
+        // any await, so a concurrent same-name launch cannot be mismatched.
+        let tracked = {
             let mut children = self.children.lock();
             match children.remove(name) {
                 Some(c) => c,
@@ -196,8 +211,7 @@ impl DccLauncher {
             }
             // MutexGuard dropped here
         };
-        #[cfg(windows)]
-        let job = self.jobs.lock().remove(name);
+        let mut child = tracked.child;
 
         // Try graceful kill first
         let pid = child.id().unwrap_or(0);
@@ -226,17 +240,19 @@ impl DccLauncher {
             }
         }
 
+        // Keep the job alive until the child has exited; dropping it earlier
+        // would kill the process tree before the graceful wait completes.
         #[cfg(windows)]
-        drop(job);
+        drop(tracked.job);
 
         Ok(())
     }
 
     /// Forcefully kill the named process (SIGKILL / TerminateProcess).
     pub async fn kill(&self, name: &str) -> Result<(), ProcessError> {
-        // Remove the child from the map before any await so the MutexGuard is
-        // dropped before we yield.
-        let mut child = {
+        // Remove the tracked child (and its job) in one atomic operation before
+        // any await, so a concurrent same-name launch cannot be mismatched.
+        let tracked = {
             let mut children = self.children.lock();
             match children.remove(name) {
                 Some(c) => c,
@@ -247,8 +263,7 @@ impl DccLauncher {
             }
             // MutexGuard dropped here
         };
-        #[cfg(windows)]
-        let job = self.jobs.lock().remove(name);
+        let mut child = tracked.child;
 
         let pid = child.id().unwrap_or(0);
         child
@@ -261,14 +276,14 @@ impl DccLauncher {
 
         info!(name, "process killed");
         #[cfg(windows)]
-        drop(job);
+        drop(tracked.job);
         Ok(())
     }
 
     /// Returns the PID of the named running child, or `None` if not tracked.
     #[must_use]
     pub fn pid_of(&self, name: &str) -> Option<u32> {
-        self.children.lock().get(name).and_then(|c| c.id())
+        self.children.lock().get(name).and_then(|t| t.child.id())
     }
 
     /// Returns the number of currently tracked live children.
