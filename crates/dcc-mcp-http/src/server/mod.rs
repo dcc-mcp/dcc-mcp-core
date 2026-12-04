@@ -199,6 +199,8 @@ pub struct McpServerHandle {
     /// fallback UUID is generated, so a present value always identifies the
     /// same row exposed through gateway instance discovery.
     pub instance_id: Option<Uuid>,
+    /// Shared generation counter used to invalidate REST [`CatalogSource`](dcc_mcp_skill_rest::CatalogSource) snapshots.
+    catalog_generation: Arc<std::sync::atomic::AtomicU64>,
     // Keep the GatewayHandle alive so background tasks keep running.
     #[cfg(feature = "auto-gateway")]
     _gateway: Option<dcc_mcp_gateway::GatewayHandle>,
@@ -303,6 +305,12 @@ impl McpServerHandle {
         }
         let _ = self.shutdown_tx.send(true);
     }
+
+    /// Force the server's REST catalog snapshot cache to rebuild on the next request.
+    pub fn invalidate_catalog_cache(&self) {
+        self.catalog_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 struct BgStartupGuard {
@@ -394,6 +402,8 @@ pub struct McpHttpServer {
     /// falls back to [`AppState::default_readiness`] (fully-ready) so
     /// existing embedders keep working unchanged.
     readiness: Option<Arc<dyn ReadinessProbe>>,
+    /// Shared generation counter used to invalidate REST [`CatalogSource`](dcc_mcp_skill_rest::CatalogSource) snapshots.
+    catalog_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl McpHttpServer {
@@ -426,6 +436,7 @@ impl McpHttpServer {
             prompts,
             live_meta,
             readiness: None,
+            catalog_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -457,6 +468,7 @@ impl McpHttpServer {
             prompts,
             live_meta,
             readiness: None,
+            catalog_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -631,6 +643,27 @@ impl McpHttpServer {
         self
     }
 
+    /// Share an external catalog generation counter with REST [`CatalogSource`](dcc_mcp_skill_rest::CatalogSource).
+    pub fn with_catalog_generation(
+        mut self,
+        catalog_generation: Arc<std::sync::atomic::AtomicU64>,
+    ) -> Self {
+        self.catalog_generation = catalog_generation;
+        self
+    }
+
+    /// Access the shared catalog generation counter.
+    #[must_use]
+    pub fn catalog_generation(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.catalog_generation)
+    }
+
+    /// Force the server's REST catalog snapshot cache to rebuild on the next request.
+    pub fn invalidate_catalog_cache(&self) {
+        self.catalog_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
     /// Start the HTTP server in a background Tokio task.
     ///
     /// Returns a [`McpServerHandle`] for controlling the server lifecycle.
@@ -765,7 +798,10 @@ impl McpHttpServer {
             .unwrap_or_else(AppState::default_readiness);
 
         let catalog_source =
-            std::sync::Arc::new(dcc_mcp_skill_rest::CatalogSource::new(catalog.clone()));
+            std::sync::Arc::new(dcc_mcp_skill_rest::CatalogSource::with_generation(
+                catalog.clone(),
+                self.catalog_generation.clone(),
+            ));
         let base_invoker: std::sync::Arc<dyn dcc_mcp_skill_rest::ToolInvoker> = match self
             .executor
             .clone()
@@ -833,6 +869,7 @@ impl McpHttpServer {
                 .with_declared_capabilities(self.config.instance.declared_capabilities.clone())
                 .with_jobs(jobs.clone())
                 .with_job_notifier(job_notifier)
+                .with_catalog_generation(self.catalog_generation.clone())
                 .with_tool_cache_enabled(self.config.session.enable_tool_cache)
                 .with_request_timeout_ms(self.config.server.request_timeout_ms);
         #[cfg(feature = "prometheus")]
@@ -991,6 +1028,7 @@ impl McpHttpServer {
             bind_addr: actual_bind,
             is_gateway,
             instance_id,
+            catalog_generation: self.catalog_generation,
             #[cfg(feature = "auto-gateway")]
             _gateway: gateway_handle,
             cleanup: Some(cleanup),

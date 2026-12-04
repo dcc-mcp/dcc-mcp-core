@@ -1051,9 +1051,12 @@ async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
     let n = catalog.discover(extra_dirs.as_deref(), app_hint);
     tracing::info!("Discovered {} skill(s) in catalog", n);
 
+    let catalog_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+
     #[cfg(feature = "gateway-auto")]
     let catalog_discover_hook: Arc<dyn Fn() + Send + Sync> = {
         let catalog = catalog.clone();
+        let catalog_generation = catalog_generation.clone();
         let base_dirs = skill_paths_for_catalog_reload.clone();
         let admin_db_path = admin_db.clone();
         let app_owned = args.app.clone();
@@ -1080,10 +1083,13 @@ async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
                 Some(app_owned.as_str())
             };
             match catalog.rediscover(Some(&extra), hint) {
-                Ok(discovered) => tracing::info!(
-                    discovered,
-                    "catalog.rediscover after admin skill-path change (hook)"
-                ),
+                Ok(discovered) => {
+                    catalog_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    tracing::info!(
+                        discovered,
+                        "catalog.rediscover after admin skill-path change (hook)"
+                    );
+                }
                 Err(err) => tracing::warn!(
                     error = %err,
                     "catalog.rediscover failed after admin skill-path change; \
@@ -1104,7 +1110,8 @@ async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("Invalid --host '{}': {e}", args.host))?;
 
     let mcp_server = McpHttpServer::with_catalog(action_registry.clone(), catalog.clone(), config)
-        .with_dispatcher(dispatcher.clone());
+        .with_dispatcher(dispatcher.clone())
+        .with_catalog_generation(catalog_generation);
 
     let handle = mcp_server.start().await?;
 

@@ -166,3 +166,87 @@ fn test_validation_error_display() {
     };
     assert_eq!(e.to_string(), "params.radius: must be >= 0");
 }
+
+// ── recursion depth guard & zero-clone validate_schema ───────────────────
+
+fn nested_object_schema_and_value(levels: usize) -> (serde_json::Value, serde_json::Value) {
+    let mut schema = json!({ "type": "number", "minimum": 0.0 });
+    let mut value = json!(1.0);
+    for _ in 0..levels {
+        schema = json!({
+            "type": "object",
+            "properties": { "nested": schema }
+        });
+        value = json!({ "nested": value });
+    }
+    (schema, value)
+}
+
+fn nested_array_schema_and_value(levels: usize) -> (serde_json::Value, serde_json::Value) {
+    let mut schema = json!({ "type": "number" });
+    let mut value = json!(42.0);
+    for _ in 0..levels {
+        schema = json!({
+            "type": "array",
+            "items": schema
+        });
+        value = json!([value]);
+    }
+    (schema, value)
+}
+
+#[test]
+fn test_validate_schema_parity_with_validator_new() {
+    let meta = ToolMeta {
+        name: "create_sphere".into(),
+        dcc: "maya".into(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["radius"],
+            "properties": { "radius": { "type": "number", "minimum": 0.0 } }
+        }),
+        ..Default::default()
+    };
+    let validator = ToolValidator::new(&meta);
+    let good = json!({ "radius": 2.5 });
+    let bad = json!({ "radius": -1.0 });
+
+    assert!(ToolValidator::validate_schema(&meta.input_schema, &good).is_valid());
+    assert_eq!(
+        ToolValidator::validate_schema(&meta.input_schema, &bad).errors,
+        validator.validate_input(&bad).errors
+    );
+}
+
+#[test]
+fn test_validator_allows_63_deep_objects_and_arrays() {
+    let (obj_schema, obj_val) = nested_object_schema_and_value(MAX_VALIDATION_DEPTH - 1);
+    assert!(ToolValidator::validate_schema(&obj_schema, &obj_val).is_valid());
+
+    let (arr_schema, arr_val) = nested_array_schema_and_value(MAX_VALIDATION_DEPTH - 1);
+    assert!(ToolValidator::validate_schema(&arr_schema, &arr_val).is_valid());
+}
+
+#[test]
+fn test_validator_rejects_over_max_depth_objects() {
+    let (schema, val) = nested_object_schema_and_value(MAX_VALIDATION_DEPTH + 1);
+    let res = ToolValidator::validate_schema(&schema, &val);
+    assert!(!res.is_valid());
+    assert!(
+        res.errors
+            .iter()
+            .any(|e| e.message.contains("depth exceeded maximum"))
+    );
+}
+
+#[test]
+fn test_validator_rejects_over_max_depth_arrays() {
+    let (schema, val) = nested_array_schema_and_value(MAX_VALIDATION_DEPTH + 1);
+    let res = ToolValidator::validate_schema(&schema, &val);
+    assert!(!res.is_valid());
+    assert!(
+        res.errors
+            .iter()
+            .any(|e| e.message.contains("depth exceeded maximum"))
+    );
+}

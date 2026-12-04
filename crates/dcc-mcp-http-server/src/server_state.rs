@@ -44,10 +44,12 @@
 //!    across the bump, because `invalidate_all_tool_list_snapshots`
 //!    re-enters `sessions`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use dcc_mcp_actions::{ToolDispatcher, ToolRegistry};
 use dcc_mcp_http_types::config::FeatureFlags;
@@ -91,6 +93,27 @@ pub(crate) struct CachedToolList {
     pub tools: Arc<[dcc_mcp_jsonrpc::McpTool]>,
 }
 
+/// Cached O(1) resolution index for bare and `<skill>__<bare>` tool names.
+#[derive(Debug)]
+pub(crate) struct BareNameIndex {
+    pub(crate) initialized: bool,
+    pub(crate) generation: u64,
+    pub(crate) by_skill_bare: HashMap<(String, String), String>,
+    pub(crate) by_bare: HashMap<String, String>,
+}
+
+impl BareNameIndex {
+    #[must_use]
+    pub(crate) fn uninitialized() -> Self {
+        Self {
+            initialized: false,
+            generation: u64::MAX,
+            by_skill_bare: HashMap::new(),
+            by_bare: HashMap::new(),
+        }
+    }
+}
+
 /// Runtime state shared by HTTP handlers but independent of axum routing.
 #[derive(Clone)]
 pub struct ServerState {
@@ -128,6 +151,10 @@ pub struct ServerState {
     pub job_notifier: JobNotifier,
     /// Registry generation used for per-session tool-list cache invalidation.
     pub registry_generation: Arc<AtomicU64>,
+    /// Shared generation counter used to invalidate REST [`CatalogSource`](dcc_mcp_skill_rest::CatalogSource) caches.
+    pub catalog_generation: Arc<AtomicU64>,
+    /// Generation-keyed lock-free index for O(1) bare and `<skill>__<bare>` name resolution.
+    pub(crate) bare_name_index: Arc<ArcSwap<BareNameIndex>>,
     /// Whether per-session tool-list cache is enabled.
     pub enable_tool_cache: bool,
     /// Per-call execution timeout in milliseconds (`0` disables timeout).
@@ -169,6 +196,8 @@ impl ServerState {
                 poll_registry: Arc::new(JobPollRegistry::new()),
                 job_notifier: JobNotifier::new(sessions, true),
                 registry_generation: Arc::new(AtomicU64::new(0)),
+                catalog_generation: Arc::new(AtomicU64::new(0)),
+                bare_name_index: Arc::new(ArcSwap::from_pointee(BareNameIndex::uninitialized())),
                 enable_tool_cache: true,
                 request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
                 tool_list_cache: Arc::new(parking_lot::RwLock::new(None)),
@@ -186,9 +215,15 @@ impl ServerState {
             .retain(|_, recorded_at| recorded_at.elapsed() < CANCELLED_REQUEST_TTL);
     }
 
+    /// Bump the shared REST catalog generation counter.
+    pub fn bump_catalog_generation(&self) {
+        self.catalog_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// Bump the registry generation counter and invalidate per-session caches.
     pub fn bump_registry_generation(&self) {
         let prev = self.registry_generation.fetch_add(1, Ordering::Relaxed);
+        self.bump_catalog_generation();
         tracing::debug!(prev_generation = prev, "registry generation bumped");
         *self.tool_list_cache.write() = None;
         #[cfg(feature = "mcp-2026-07-28")]
@@ -330,6 +365,13 @@ impl ServerStateBuilder {
     #[must_use]
     pub fn with_features(mut self, features: FeatureFlags) -> Self {
         self.state.features = features;
+        self
+    }
+
+    /// Share an external catalog generation counter with REST [`CatalogSource`](dcc_mcp_skill_rest::CatalogSource).
+    #[must_use]
+    pub fn with_catalog_generation(mut self, catalog_generation: Arc<AtomicU64>) -> Self {
+        self.state.catalog_generation = catalog_generation;
         self
     }
 

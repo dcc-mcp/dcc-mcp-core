@@ -56,7 +56,7 @@ impl ThreadRoutedInvoker {
         let action_meta = self
             .dispatcher
             .registry()
-            .get_action(action_name, None)
+            .get_action_arc(action_name, None)
             .ok_or_else(|| {
                 ServiceError::new(
                     ServiceErrorKind::UnknownSlug,

@@ -66,13 +66,16 @@
 
 mod audit;
 mod auth;
+mod catalog_source;
 mod errors;
+mod invoker;
 pub mod openapi;
 mod readiness;
 mod router;
 mod search_index;
 mod service;
 mod thread_affinity_diagnostics;
+mod types;
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod testing;

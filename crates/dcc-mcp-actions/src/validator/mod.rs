@@ -115,26 +115,43 @@ impl ToolValidator {
         Self { schema }
     }
 
+    /// Validate `params` against an arbitrary JSON Schema without cloning it.
+    #[must_use]
+    pub fn validate_schema(schema: &Value, params: &Value) -> ValidationResult {
+        let mut errors = Vec::new();
+        validate_value_inner("params", params, schema, &mut errors, 0);
+        ValidationResult { errors }
+    }
+
     /// Validate `params` against the action's `input_schema`.
     ///
     /// Returns a [`ValidationResult`] that may contain zero or more errors.
     /// An empty error list means the input is valid.
     #[must_use]
     pub fn validate_input(&self, params: &Value) -> ValidationResult {
-        let mut errors = Vec::new();
-        validate_value("params", params, &self.schema, &mut errors);
-        ValidationResult { errors }
+        Self::validate_schema(&self.schema, params)
     }
 }
 
 // ── Core recursive validator ──────────────────────────────────────────────────
 
-pub(crate) fn validate_value(
+pub(crate) const MAX_VALIDATION_DEPTH: usize = 64;
+
+fn validate_value_inner(
     path: &str,
     value: &Value,
     schema: &Value,
     errors: &mut Vec<ValidationError>,
+    depth: usize,
 ) {
+    if depth >= MAX_VALIDATION_DEPTH {
+        errors.push(ValidationError {
+            path: path.to_string(),
+            message: format!("schema validation depth exceeded maximum of {MAX_VALIDATION_DEPTH}"),
+        });
+        return;
+    }
+
     // If schema is not an object (e.g. `true` / `false`), skip deep validation.
     let schema_obj = match schema.as_object() {
         Some(o) => o,
@@ -243,7 +260,13 @@ pub(crate) fn validate_value(
         // items schema
         if let Some(items_schema) = schema_obj.get("items") {
             for (i, item) in arr.iter().enumerate() {
-                validate_value(&format!("{path}[{i}]"), item, items_schema, errors);
+                validate_value_inner(
+                    &format!("{path}[{i}]"),
+                    item,
+                    items_schema,
+                    errors,
+                    depth + 1,
+                );
             }
         }
     }
@@ -268,7 +291,13 @@ pub(crate) fn validate_value(
         if let Some(Value::Object(props)) = schema_obj.get("properties") {
             for (key, val) in obj {
                 if let Some(prop_schema) = props.get(key) {
-                    validate_value(&format!("{path}.{key}"), val, prop_schema, errors);
+                    validate_value_inner(
+                        &format!("{path}.{key}"),
+                        val,
+                        prop_schema,
+                        errors,
+                        depth + 1,
+                    );
                 }
             }
         }

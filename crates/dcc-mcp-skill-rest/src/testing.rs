@@ -5,6 +5,7 @@
 //! tests use the canonical `dcc_mcp_test_utils::skill_rest` re-export.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum_test::TestServer;
@@ -24,6 +25,7 @@ use crate::service::{
 #[derive(Default)]
 pub struct InMemorySkillCatalog {
     actions: Mutex<Vec<CatalogAction>>,
+    version: AtomicU64,
 }
 
 impl InMemorySkillCatalog {
@@ -31,11 +33,13 @@ impl InMemorySkillCatalog {
     pub fn new(actions: impl IntoIterator<Item = CatalogAction>) -> Self {
         Self {
             actions: Mutex::new(actions.into_iter().collect()),
+            version: AtomicU64::new(0),
         }
     }
 
     pub fn push(&self, action: CatalogAction) {
         self.actions.lock().push(action);
+        self.version.fetch_add(1, Ordering::AcqRel);
     }
 
     #[must_use]
@@ -47,6 +51,10 @@ impl InMemorySkillCatalog {
 impl SkillCatalogSource for InMemorySkillCatalog {
     fn list_actions(&self) -> Vec<CatalogAction> {
         self.actions()
+    }
+
+    fn catalog_version(&self) -> Option<u64> {
+        Some(self.version.load(Ordering::Acquire))
     }
 
     fn is_loaded(&self, skill_name: &str) -> bool {
@@ -72,6 +80,7 @@ impl SkillCatalogSource for InMemorySkillCatalog {
                 format!("skill not found: {skill_name}"),
             ))
         } else {
+            self.version.fetch_add(1, Ordering::AcqRel);
             Ok(loaded)
         }
     }
@@ -92,6 +101,7 @@ impl SkillCatalogSource for InMemorySkillCatalog {
                 format!("skill not found: {skill_name}"),
             ))
         } else {
+            self.version.fetch_add(1, Ordering::AcqRel);
             Ok(removed)
         }
     }
@@ -240,6 +250,7 @@ pub fn catalog_action(
         runtime: None,
         next_tools: Default::default(),
         call_examples: None,
+        precomputed: Default::default(),
     }
 }
 

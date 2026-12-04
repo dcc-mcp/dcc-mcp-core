@@ -1106,3 +1106,93 @@ fn prometheus_exporter_reports_exact_registry_len() {
         "expected dcc_mcp_registered_tools 2, got:\n{rendered}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rediscover_plus_invalidate_catalog_cache_updates_rest_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let skill_dir = dir.path().join("maya-geo");
+    std::fs::create_dir_all(skill_dir.join("scripts")).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        r#"---
+name: maya-geo
+description: Maya geometry tools
+allowed-tools: python
+metadata:
+  dcc-mcp:
+    dcc: maya
+    version: "1.0.0"
+    tools: tools.yaml
+---
+# maya-geo
+"#,
+    )
+    .unwrap();
+    let tools_yaml = skill_dir.join("tools.yaml");
+    std::fs::write(
+        &tools_yaml,
+        r#"tools:
+  - name: create_sphere
+    description: BEFORE_REDISCOVER_DESC
+    source_file: scripts/create_sphere.py
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        skill_dir.join("scripts").join("create_sphere.py"),
+        "def main():\n    return {}\n",
+    )
+    .unwrap();
+
+    let registry = Arc::new(ToolRegistry::new());
+    let catalog = Arc::new(SkillCatalog::new(Arc::clone(&registry)));
+    let scan_path = skill_dir.to_string_lossy().into_owned();
+    assert!(catalog.discover(Some(std::slice::from_ref(&scan_path)), None) >= 1);
+    assert!(catalog.get_skill("maya-geo").is_some());
+
+    let mut config = McpHttpConfig::default();
+    config.server.port = 0;
+    config.gateway.gateway_port = 0;
+    let handle = McpHttpServer::with_catalog(registry, Arc::clone(&catalog), config)
+        .start()
+        .await
+        .unwrap();
+
+    let client = reqwest::Client::new();
+    let search_url = format!("http://127.0.0.1:{}/v1/search", handle.port);
+    let initial: serde_json::Value = client
+        .post(&search_url)
+        .json(&serde_json::json!({"query": "create_sphere", "loaded_only": false}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(initial["hits"][0]["summary"], "BEFORE_REDISCOVER_DESC");
+
+    std::fs::write(
+        &tools_yaml,
+        r#"tools:
+  - name: create_sphere
+    description: AFTER_REDISCOVER_DESC
+    source_file: scripts/create_sphere.py
+"#,
+    )
+    .unwrap();
+    assert!(catalog.rediscover(Some(&[scan_path]), None).unwrap() >= 1);
+    handle.invalidate_catalog_cache();
+
+    let updated: serde_json::Value = client
+        .post(&search_url)
+        .json(&serde_json::json!({"query": "create_sphere", "loaded_only": false}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated["hits"][0]["summary"], "AFTER_REDISCOVER_DESC");
+
+    handle.shutdown().await;
+}

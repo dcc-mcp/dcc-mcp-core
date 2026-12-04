@@ -45,6 +45,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 futures-util = { workspace = true }
 dashmap = { workspace = true }
 parking_lot = { workspace = true }
+arc-swap = { workspace = true }
 uuid = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

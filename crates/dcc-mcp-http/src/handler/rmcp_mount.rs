@@ -73,7 +73,7 @@ pub fn attach_rmcp_endpoint(
             }
         });
         info!("rmcp MCP endpoint mounted at /mcp (legacy + 2026 stateless dispatcher)");
-        return router.nest_service("/mcp", dispatcher);
+        router.nest_service("/mcp", dispatcher)
     }
 
     #[cfg(not(feature = "mcp-2026-07-28"))]
@@ -126,6 +126,7 @@ pub(crate) fn build_registry_context(app_state: &AppState) -> Arc<RegistryContex
     let enable_prompt_broadcast = app_state.server.features.enable_prompts;
 
     let on_skill_catalog_mutated: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        server_hook.bump_catalog_generation();
         prompts.invalidate();
         if !enable_prompt_broadcast {
             return;
@@ -250,10 +251,11 @@ async fn dispatch_request(
     if is_jsonrpc_response(&parsed) {
         return Ok(accepted_empty_response());
     }
-    if matches!(version.as_deref(), None | Some("2025-11-25")) && method.is_none() {
-        if let Some(response) = legacy_skill_response(&parsed, &server_state) {
-            return Ok(response);
-        }
+    if matches!(version.as_deref(), None | Some("2025-11-25"))
+        && method.is_none()
+        && let Some(response) = legacy_skill_response(&parsed, &server_state)
+    {
+        return Ok(response);
     }
     let req =
         match classify_protocol_request("POST", hints, &parsed, SUPPORTED_MODERN_PROTOCOL_VERSIONS)
