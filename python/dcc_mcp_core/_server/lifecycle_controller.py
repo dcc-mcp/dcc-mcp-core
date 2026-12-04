@@ -199,46 +199,54 @@ class LifecycleController:
             _set_stop_in_progress(owner, True)
             owner.__dict__["_start_generation"] = int(owner.__dict__.get("_start_generation", 0)) + 1
             _set_stopping(owner, True)
-            bridge = getattr(owner, "_execution_bridge", None)
-            close_admission = getattr(bridge, "close_script_admission", None)
-            if callable(close_admission):
-                close_admission()
-            # Advance the Rust split-phase lifecycle at the same admission
-            # boundary.  This invalidates already-taken continuations before
-            # transport teardown or quit hooks can race with durable commits.
-            handle = getattr(owner, "_handle", None)
-            signal_shutdown = getattr(handle, "signal_shutdown", None)
-            if callable(signal_shutdown):
-                signal_shutdown()
-            runtime = self._runtime_ctrl()
-            watchdog_stop = getattr(runtime, "_guardian_watchdog_stop", None)
-            if watchdog_stop is not None:
-                watchdog_stop.set()
-            election = getattr(owner, "_gateway_election", None)
-            election_stop = getattr(election, "_stop_event", None)
-            if election_stop is not None:
-                election_stop.set()
 
-        # Release lock before joining guardian/election threads and shutting down
-        # the server handle so concurrent election promotions cannot deadlock.
+        # The whole teardown runs under this outer try/finally so the
+        # stop-in-progress guard is released even if admission shutdown,
+        # signal_shutdown, an election/guardian join, or a quit hook raises.
+        # Otherwise start() would be blocked forever after a failed stop.
         try:
-            runtime.stop_gateway_guardian()
-            runtime.stop_gateway_election()
-            if owner._hot_reloader is not None:
-                with contextlib.suppress(Exception):
-                    owner._hot_reloader.disable()
-            runtime.shutdown_server_handle()
-        finally:
+            with lock:
+                bridge = getattr(owner, "_execution_bridge", None)
+                close_admission = getattr(bridge, "close_script_admission", None)
+                if callable(close_admission):
+                    close_admission()
+                # Advance the Rust split-phase lifecycle at the same admission
+                # boundary.  This invalidates already-taken continuations before
+                # transport teardown or quit hooks can race with durable commits.
+                handle = getattr(owner, "_handle", None)
+                signal_shutdown = getattr(handle, "signal_shutdown", None)
+                if callable(signal_shutdown):
+                    signal_shutdown()
+                runtime = self._runtime_ctrl()
+                watchdog_stop = getattr(runtime, "_guardian_watchdog_stop", None)
+                if watchdog_stop is not None:
+                    watchdog_stop.set()
+                election = getattr(owner, "_gateway_election", None)
+                election_stop = getattr(election, "_stop_event", None)
+                if election_stop is not None:
+                    election_stop.set()
+
+            # Release lock before joining guardian/election threads and shutting
+            # down the server handle so concurrent election promotions cannot
+            # deadlock.
             try:
-                self._run_quit_hooks()
+                runtime.stop_gateway_guardian()
+                runtime.stop_gateway_election()
+                if owner._hot_reloader is not None:
+                    with contextlib.suppress(Exception):
+                        owner._hot_reloader.disable()
+                runtime.shutdown_server_handle()
             finally:
-                host_error_capture = getattr(owner, "_host_error_capture", None)
-                if host_error_capture is not None:
+                self._run_quit_hooks()
+        finally:
+            host_error_capture = getattr(owner, "_host_error_capture", None)
+            if host_error_capture is not None:
+                with contextlib.suppress(Exception):
                     host_error_capture.close()
-                # Teardown is complete. Only now may a subsequent start()
-                # proceed; clearing this last keeps the fail-closed _stopping
-                # flag intact for the whole quit-hook window.
-                _set_stop_in_progress(owner, False)
+            # Teardown is complete (or failed). Either way the guard must be
+            # released so a subsequent start() can run; _stopping + the bumped
+            # generation keep the fail-closed semantics during teardown.
+            _set_stop_in_progress(owner, False)
 
     # -- gateway runtime metadata ---------------------------------------------
 

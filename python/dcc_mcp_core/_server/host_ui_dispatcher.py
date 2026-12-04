@@ -76,21 +76,28 @@ class _BoundedDaemonWorkerPool:
         self._prefix = thread_name_prefix
         self._tasks: queue.Queue = queue.Queue()
         self._threads: List[threading.Thread] = []
+        self._next_worker_id = 0
         self._shutdown = False
         self._lock = threading.Lock()
 
     def submit(self, fn: Callable[[], None]) -> None:
-        """Queue ``fn`` to run on a daemon worker; spawn up to the bound."""
+        """Queue ``fn`` to run on a daemon worker; spawn up to the bound.
+
+        Dead workers are pruned and replaced so a crashed worker cannot
+        permanently shrink the pool and starve later submissions.
+        """
         with self._lock:
             if self._shutdown:
                 return
             self._tasks.put(fn)
+            self._threads = [t for t in self._threads if t.is_alive()]
             if len(self._threads) < self._max_workers:
                 worker = threading.Thread(
                     target=self._worker,
-                    name=f"{self._prefix}_{len(self._threads)}",
+                    name=f"{self._prefix}_{self._next_worker_id}",
                     daemon=True,
                 )
+                self._next_worker_id += 1
                 self._threads.append(worker)
                 worker.start()
 
@@ -101,7 +108,11 @@ class _BoundedDaemonWorkerPool:
                 return
             try:
                 fn()
-            except Exception:  # pragma: no cover - defensive; task errors surface via on_complete
+            except BaseException:
+                # A task raising SystemExit / KeyboardInterrupt must not kill
+                # a bounded worker and starve every later affinity=any job.
+                # Task-level failures are normally converted to an outcome by
+                # run_on_any_thread; this is the last line of defence.
                 logger.exception("affinity=any background task raised")
 
     def shutdown(self, wait: bool = False) -> None:
@@ -110,9 +121,9 @@ class _BoundedDaemonWorkerPool:
             if self._shutdown:
                 return
             self._shutdown = True
-            threads = list(self._threads)
+            threads = [t for t in self._threads if t.is_alive()]
             for _ in threads:
-                self._tasks.put(None)  # one sentinel per worker
+                self._tasks.put(None)  # one sentinel per live worker
         if wait:
             for worker in threads:
                 worker.join()

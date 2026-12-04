@@ -291,3 +291,34 @@ def test_stop_guardian_watchdog_keeps_thread_ref_if_still_alive() -> None:
 
     runtime._stop_guardian_watchdog()
     assert runtime._guardian_watchdog_thread is None
+
+
+def test_stop_releases_guard_when_admission_close_raises() -> None:
+    """An exception during stop() teardown must not leave the
+    stop-in-progress guard stuck True, which would block all future starts.
+    """
+    owner = _make_fake_owner("maya", gateway_port=0)
+    owner._server = SimpleNamespace(start=lambda: MagicMock())
+    calls = {"n": 0}
+
+    def _flaky_close():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+
+    owner._execution_bridge = SimpleNamespace(close_script_admission=_flaky_close)
+    ctrl = LifecycleController(owner)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        ctrl.stop()
+
+    # Guard released even though stop() raised mid-teardown.
+    from dcc_mcp_core._server.runtime import _is_stop_in_progress
+
+    assert _is_stop_in_progress(owner) is False
+    assert _is_stopping(owner) is True  # fail-closed until an explicit start
+
+    # A subsequent start is no longer blocked by the stale guard.
+    handle = ctrl.start(install_atexit_hook=False)
+    assert handle is not None
+    ctrl.stop()

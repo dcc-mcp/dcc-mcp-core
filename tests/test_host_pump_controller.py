@@ -714,3 +714,59 @@ def test_qt_timer_adapter_live_pyside6_cross_thread_wakeup() -> None:
         stopper.join(timeout=2.0)
         app.processEvents()
         assert adapter._retiring == set()
+
+
+def test_qt_timer_adapter_offthread_start_not_called_when_invoke_method_refused() -> None:
+    """When invokeMethod refuses a queued start from a worker thread, the
+    adapter must not call timer.start() directly on that thread (cross-thread
+    QTimer use). The tick is dropped instead.
+    """
+    owner_thread_id = threading.get_ident()
+    start_calls: list[int] = []
+
+    class _QThread:
+        @staticmethod
+        def currentThread() -> int:
+            return threading.get_ident()
+
+    class _QTimer:
+        def __init__(self) -> None:
+            self.timeout = type("Sig", (), {"connect": lambda *_a: None})()
+
+        def thread(self) -> int:
+            return owner_thread_id
+
+        def setSingleShot(self, _v: bool) -> None:
+            pass
+
+        def start(self, _ms: int) -> None:
+            start_calls.append(threading.get_ident())
+
+        def stop(self) -> None:
+            pass
+
+    class _QMetaObject:
+        @staticmethod
+        def invokeMethod(obj: Any, name: str, conn: Any, *args: Any) -> bool:
+            return False  # queued call refused
+
+    class _QtCore:
+        QThread = _QThread
+        QTimer = _QTimer
+        QMetaObject = _QMetaObject
+
+        @staticmethod
+        def Q_ARG(tp: type, val: Any) -> tuple[type, Any]:
+            return (tp, val)
+
+        class Qt:
+            QueuedConnection = "Qt.QueuedConnection"
+
+    adapter = QtHostTimerAdapter(qt_core=_QtCore())
+    adapter.install(lambda: None)
+
+    t = threading.Thread(target=adapter.schedule_soon)
+    t.start()
+    t.join(timeout=2.0)
+
+    assert start_calls == [], "cross-thread timer.start must not be called"

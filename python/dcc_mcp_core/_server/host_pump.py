@@ -471,7 +471,13 @@ class QtHostTimerAdapter:
         queued_conn = _resolve_queued_connection(qt_core)
         if _invoke_meta_method(qt_core, timer, "start", queued_conn, ms):
             return
-        timer.start(ms)
+        # No safe way to reach the owner thread: a direct timer.start() here
+        # would be cross-thread QTimer use (undefined behaviour in Qt). Drop
+        # the tick rather than risk it; the next external schedule_soon() will
+        # retry, and the owner-thread path above remains the normal case.
+        logger.warning(
+            "QtHostTimerAdapter: cannot marshal QTimer.start to owner thread; dropping off-thread tick request"
+        )
 
 
 def _resolve_queued_connection(qt_core: Any) -> Any:
