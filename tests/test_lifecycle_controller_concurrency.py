@@ -400,7 +400,10 @@ def test_obsolete_start_does_not_shutdown_newer_handle() -> None:
             return True
         return original_sup(owner_arg, generation)
 
-    ctrl._start_superseded = staticmethod(_interleaved_sup)
+    # Assign a plain function on the instance: instance attributes are not
+    # descriptors, so the two-argument signature is preserved on every Python
+    # version (staticmethod objects are not callable on Python 3.8/3.9).
+    ctrl._start_superseded = _interleaved_sup
     result = ctrl.start(install_atexit_hook=False)
 
     # A saw itself superseded -> returned None. Critically, the newer
