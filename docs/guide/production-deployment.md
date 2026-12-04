@@ -309,7 +309,7 @@ directory, exposed through a filesystem with working `fsync`:
 Do **not** use S3 object stores without a POSIX layer — the registry relies
 on atomic rename and directory listing.
 
-### Election & Duplicate-Tool Suppression
+### Election & Gateway Tool Discovery
 
 All replicas run the same election code described in
 [`gateway-election.md`](gateway-election.md):
@@ -319,13 +319,13 @@ All replicas run the same election code described in
 2. In the LB topology each replica is on a distinct IP, so they all bind
    successfully and each pretends to be "the gateway for this pod". The
    LB hides this from clients.
-3. Every replica reads the same shared `FileRegistry`, so every replica
-   sees **the same set of DCC instances and the same set of tools**.
-4. Tools are namespaced `{instance_short_id}__{tool}` — the short id is
-   derived deterministically from the instance registration, so two
-   replicas publishing the same DCC instance produce **identical** tool
-   names. MCP clients deduplicate by name; there are no duplicates in
-   `tools/list`.
+3. Every replica reads the same shared `FileRegistry` and can discover the
+   registered DCC instances and their backend capabilities.
+4. The gateway's `/mcp` `tools/list` advertises four workflow tools:
+   `search`, `describe`, `load_skill`, and `call`. Individual backend tools
+   are discovered through `search`, not published individually in that list.
+   Follow the returned `next_step` and use the discovered `tool_slug` to
+   target the backend through MCP `call` or REST `POST /v1/call`.
 5. `tools/list_changed` notifications fire on whichever replica the SSE
    stream is pinned to, driven by registry file-watch events.
 

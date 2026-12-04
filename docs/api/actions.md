@@ -392,7 +392,7 @@ print(latest)  # "2.0.0"
 # Resolve best match for a constraint — returns metadata dict or None
 result = registry.resolve("create_sphere", "maya", "^1.0.0")
 if result:
-    print(result["version"])   # "2.0.0"
+    print(result["version"])   # "1.0.0"
     print(result["category"])  # "geometry"
 
 # Resolve all versions matching a constraint
@@ -413,7 +413,7 @@ print(registry.total_entries())  # 3
 
 # Remove versions by constraint
 removed = registry.remove("create_sphere", "maya", "^1.0.0")
-print(removed)  # 2 (removed 1.0.0 and 2.0.0)
+print(removed)  # 1 (removed 1.0.0)
 ```
 
 ### Methods

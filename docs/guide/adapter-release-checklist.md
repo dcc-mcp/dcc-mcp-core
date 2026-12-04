@@ -15,11 +15,11 @@ boxes and are not part of the set that must be ticked.
       `dcc-mcp-core` is `0.x`: a minor bump may break an adapter, so `<1.0.0`
       is **not** an upper bound — it admits every breaking release.
       The floor must be a release that actually ships
-      `adapter-install-sop-v2.schema.json` — the first core release cut after
-      `0.20.33` — because Section 1 requires validating against that artifact.
-      A lower floor lets the adapter install a core that cannot satisfy the
-      checklist. That release is not tagged yet, so until it is, pin the v2
-      digest `daa5840e…` instead of a version.
+      `adapter-install-sop-v2.schema.json` because Section 1 requires validating
+      against that artifact. The published `0.20.34` universal wheel contains
+      v2 with digest `daa5840e…`. Verify the selected distribution for each
+      supported platform and interpreter before choosing a version floor; a
+      version or digest alone does not establish every wheel's contents.
 - [ ] `dcc-mcp-server` binary dependency (if used) also follows the same range.
 - [ ] The package environment request for this adapter (the resolver request that
       assembles the DCC runtime) declares the **same** range. A request such as
@@ -64,13 +64,14 @@ The release MUST conform to
 - [ ] CI proves plan -> execute -> verify -> status -> uninstall, dry-run
       no-mutation, receipt round-trip, idempotency, and rollback fault
       injection. Any unavailable live-host smoke is stated as a release gap.
-- [ ] Catalog `instructions_url` points to:
-      `https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-<dcc>/main/install.md`.
+- [ ] Catalog `instructions_url` identifies `install.md` at the resolved release
+      commit, or a reviewed existing fallback pinned by the publisher when the
+      canonical file is absent.
 - *(Recommended)* Root `install.md` declares its Install SOP version with the
   header marker `<!-- install-sop-version: 1 -->`, matching the SOP version
   the release actually implements. Omitting the declaration is still valid:
-  the catalog publisher then leaves `install.sop_version` unset for that
-  adapter. This item becomes mandatory once a consumer **requires**
+  the publisher leaves `install.sop_version` unset when the catalog does not
+  already supply it. This item becomes mandatory once a consumer **requires**
   `install.sop_version` to be present; a consumer that only reads the field
   when it happens to be set does not promote this item. It also becomes
   mandatory when a v2 of the Install SOP **runbook contract** asks adapters to

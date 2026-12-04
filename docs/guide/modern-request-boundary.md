@@ -74,7 +74,8 @@ known difference is explicitly pinned: it accepts a modern body missing
 and Core returns HTTP 400 / -32020. The oracle asserts this release difference;
 it does not skip the case or claim the published release matches newer source.
 
-Schema-driven `Mcp-Param-*` mirroring/validation remains a separate #2436
-batch. Subscriptions, multi-round-trip execution, and full transport/authorization
+Schema-driven `Mcp-Param-*` mirroring/validation is implemented separately;
+see [ADR-035](../adr/035-schema-driven-parameter-headers.md) for its scope.
+Subscriptions, multi-round-trip execution, and full transport/authorization
 conformance are not established by these bounded tests. No new Skill authoring
 contract is introduced; no adapter-wide or agent-plugins update is required.

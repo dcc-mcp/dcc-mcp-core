@@ -156,8 +156,8 @@ params = {
 // REST: attach context to meta.agent_context
 POST /v1/call
 {
-  "tool": "maya__poly_sphere",
-  "args": {"radius": 2.0},
+  "tool_slug": "<tool_slug from /v1/search>",
+  "arguments": {"radius": 2.0},
   "meta": {
     "agent_context": {
       "agent_id": "my-agent",

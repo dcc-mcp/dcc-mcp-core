@@ -38,6 +38,7 @@ Get-Content -Raw .\install-cli.ps1
 
 Keep an official build current through the release manifest:
 
+```bash
 # Normal self-update: check, download, verify, and stage for the next launch.
 dccmcp update
 

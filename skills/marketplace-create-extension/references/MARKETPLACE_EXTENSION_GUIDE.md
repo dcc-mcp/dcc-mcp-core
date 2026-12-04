@@ -77,8 +77,9 @@ dccmcp marketplace publish ./my-extension \
   --sha256 sha256:<digest>
 ```
 
-This upserts a `CatalogEntry` into the target `marketplace.json`. The entry
-format:
+This upserts a `CatalogEntry` into the target `marketplace.json`. The following
+illustrates a Git entry rather than the ZIP source used above. Replace the
+example ref with the full 40-character commit object ID of the intended source:
 
 ```json
 {
@@ -97,7 +98,7 @@ format:
   "install": {
     "type": "git",
     "url": "https://github.com/user/my-extension",
-    "ref": "main"
+    "ref": "0123456789abcdef0123456789abcdef01234567"
   }
 }
 ```
