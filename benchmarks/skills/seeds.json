@@ -2192,7 +2192,7 @@
         },
         {
           "name": "export_usd",
-          "description": "Export the current Maya scene to a USD file",
+          "description": "Example skill tool — writes a fixed USDA sample to the requested path; it does not export the current Maya scene or selection. The --validate option only records a note and does not invoke usd-tools/usdchecker.",
           "input_schema": {
             "type": "object",
             "required": [
@@ -4632,7 +4632,7 @@
     },
     {
       "name": "usd-tools",
-      "description": "Infrastructure skill — low-level OpenUSD scene inspection and validation: read layer stacks, traverse prims, validate USD schemas. Use when working directly with raw USD files (usda, usdc, usdz) or verifying USD compliance. Not for Maya-specific USD export — use maya-pipeline__export_usd for that. Not for full DCC pipeline workflows — use a domain pipeline skill instead.",
+      "description": "Infrastructure skill — low-level OpenUSD scene inspection and validation: read layer stacks, traverse prims, validate USD schemas. Use when working directly with raw USD files (usda, usdc, usdz) or verifying USD compliance. Not for Maya pipeline authoring — the maya-pipeline example is a layout reference and its simulated USD export does not produce a real scene. Not for full DCC pipeline workflows — use a domain pipeline skill instead.",
       "license": "Apache-2.0",
       "compatibility": "Requires usdcat and usdchecker from the OpenUSD distribution",
       "allowed-tools": [

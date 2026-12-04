@@ -610,8 +610,8 @@ Not for <counter-example> — use <other-skill> for that.
 description: >-
   Infrastructure skill — low-level OpenUSD scene inspection and validation:
   read layer stacks, traverse prims, validate schemas. Use when working
-  directly with raw USD files. Not for Maya-specific USD export — use
-  maya-pipeline__export_usd for that.
+  directly with raw USD files. Not for Maya pipeline authoring — the
+  maya-pipeline example is a layout reference with a simulated USD export.
 
 # Domain skill
 description: >-
