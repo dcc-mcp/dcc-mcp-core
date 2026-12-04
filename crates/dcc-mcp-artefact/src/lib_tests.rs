@@ -1480,3 +1480,129 @@ fn fs_store_list_ignores_orphaned_sidecar_when_body_missing() {
     assert!(store_b.head(&fr_x.uri).unwrap().is_none());
     assert!(store_b.get(&fr_x.uri).unwrap().is_none());
 }
+
+#[test]
+fn fs_store_list_uses_published_snapshot_without_exclusive_writes() {
+    // Regression: list() must not hold the store's exclusive write lock while
+    // scanning sidecars. A competing writer that proceeds while the scan is in
+    // flight must still be visible when list() publishes its snapshot.
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let store = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let first = store
+        .put_with_options(
+            ArtefactBody::Inline(b"snapshot-first".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("snapshot-first".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // A peer writes a second artefact that the store's index has never seen.
+    let peer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+    let second = peer
+        .put_with_options(
+            ArtefactBody::Inline(b"snapshot-second".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("snapshot-second".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let listed: Vec<String> = store
+        .list(ArtefactFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|fr| fr.uri)
+        .collect();
+    assert!(listed.contains(&first.uri));
+    assert!(
+        listed.contains(&second.uri),
+        "peer artefact must be visible via list() snapshot"
+    );
+    store.shutdown();
+    peer.shutdown();
+}
+
+#[test]
+fn fs_store_concurrent_delete_and_read_are_consistent() {
+    // Regression: a read that verifies a sidecar while a concurrent delete
+    // removes it must not resurrect the deleted entry in the index.
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let store = std::sync::Arc::new(
+        FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap(),
+    );
+    let fr = store
+        .put_with_options(
+            ArtefactBody::Inline(b"delete-read-race".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("delete-read-race".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let store_del = std::sync::Arc::clone(&store);
+    let uri_del = fr.uri.clone();
+    let b_del = std::sync::Arc::clone(&barrier);
+    let deleter = std::thread::spawn(move || {
+        b_del.wait();
+        store_del.delete(&uri_del).unwrap();
+    });
+
+    barrier.wait();
+    let _ = store.head(&fr.uri).unwrap();
+    let _ = store.get(&fr.uri).unwrap();
+    deleter.join().unwrap();
+
+    assert!(
+        store.head(&fr.uri).unwrap().is_none(),
+        "deleted artefact must not be resurrected by a concurrent read"
+    );
+    store.shutdown();
+}
+
+#[test]
+fn fs_store_cross_store_body_publication_survives_gc() {
+    // Regression: a peer reusing an existing body file while another store's
+    // GC is deciding whether to delete it must leave the published artefact
+    // readable. The body is content-addressed and a sidecar makes it live.
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let writer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let reader = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+    let payload = b"shared-body-publication".to_vec();
+    let first = writer.put(ArtefactBody::Inline(payload.clone())).unwrap();
+
+    // Reader observes the body via its own sidecar publication.
+    let second = reader
+        .put_with_options(
+            ArtefactBody::Inline(payload),
+            ArtefactPutOptions {
+                session_id: Some("second-publication".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(first.uri, second.uri);
+
+    reader.run_gc_step_for_test();
+    assert_eq!(
+        reader
+            .get(&second.uri)
+            .unwrap()
+            .unwrap()
+            .into_bytes()
+            .unwrap(),
+        b"shared-body-publication"
+    );
+    writer.shutdown();
+    reader.shutdown();
+}

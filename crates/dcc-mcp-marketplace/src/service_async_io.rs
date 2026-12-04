@@ -336,19 +336,24 @@ pub(crate) async fn download_and_extract_zip(
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(&url));
     run_blocking(move || {
-        let mut file = fs::File::open(&path)
+        // Snapshot the archive into a private file so verification and extraction
+        // see identical bytes even if the source is replaced concurrently (TOCTOU).
+        let mut snapshot = tempfile::NamedTempFile::new()
+            .map_err(|err| MarketplaceError::ConfigIo("temp archive".into(), err))?;
+        let mut source = fs::File::open(&path)
             .map_err(|err| MarketplaceError::Read(path.display().to_string(), err))?;
-        let len = file
-            .metadata()
-            .map_err(|err| MarketplaceError::Read(path.display().to_string(), err))?
-            .len();
-        if len > max_archive_bytes as u64 {
+        let copied = std::io::copy(&mut source, snapshot.as_file_mut())
+            .map_err(|err| MarketplaceError::Read(path.display().to_string(), err))?;
+        if copied > max_archive_bytes as u64 {
             return Err(MarketplaceError::Archive(
                 url,
-                format!("archive size {len} bytes exceeds max_archive_bytes={max_archive_bytes}"),
+                format!(
+                    "archive size {copied} bytes exceeds max_archive_bytes={max_archive_bytes}"
+                ),
             ));
         }
-        verify_reader_sha256(&mut file, &expected_sha256, &url)?;
+        let file = snapshot.as_file_mut();
+        verify_reader_sha256(file, &expected_sha256, &url)?;
         file.seek(SeekFrom::Start(0))
             .map_err(|err| MarketplaceError::Read(url.clone(), err))?;
         extract_zip_reader(BufReader::new(file), &dest_buf, DEFAULT_MAX_EXTRACTED_BYTES)?;

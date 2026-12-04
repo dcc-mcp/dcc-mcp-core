@@ -434,6 +434,35 @@ impl FilesystemArtefactStore {
         Some(disk_ref)
     }
 
+    /// Read a sidecar and refresh the cached entry under a single write lock.
+    /// Re-checks that the entry is still indexed before writing back, so a
+    /// concurrent `delete()` cannot be undone by a stale observation. Returns
+    /// `None` when the sidecar vanished, is malformed, or the entry was removed.
+    fn verify_and_refresh_entry(
+        &self,
+        hex: &str,
+        key: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Option<FileRef> {
+        let mut index = self.inner.index.write();
+        // Confirm the entry is still present before trusting a disk read.
+        let still_indexed = index
+            .by_hex
+            .get(hex)
+            .is_some_and(|entries| entries.iter().any(|e| e.sidecar_key.as_deref() == key));
+        if !still_indexed {
+            return None;
+        }
+        let path = sidecar_path_for_key(&self.inner.root, hex, key);
+        let bytes = fs::read(&path).ok()?;
+        let disk_ref: FileRef = serde_json::from_slice(&bytes).ok()?;
+        if disk_ref.is_expired_at(now) || !body_path(&self.inner.root, hex).exists() {
+            return None;
+        }
+        self.sync_entry_locked(&mut index, hex, key, &disk_ref);
+        Some(disk_ref)
+    }
+
     /// Write a disk-verified `FileRef` back into the index so expiry/retention
     /// heaps and size counters use current TTL/size/created_at. The caller must
     /// hold the index write lock.
@@ -499,13 +528,8 @@ impl ArtefactStore for FilesystemArtefactStore {
 
         let is_present = match lookup {
             HeadLookup::Live(_, key) => {
-                match self.verified_live_ref(hex, key.as_deref(), now) {
-                    Some(fr) => {
-                        // Write disk truth back so GC/retention see current TTL.
-                        let mut index = self.inner.index.write();
-                        self.sync_entry_locked(&mut index, hex, key.as_deref(), &fr);
-                        true
-                    }
+                match self.verify_and_refresh_entry(hex, key.as_deref(), now) {
+                    Some(_) => true,
                     // Same fallback as head(): a different sidecar for this hex
                     // may still be live even if the cached head is stale.
                     None => self.reload_hex_and_lookup_live(hex, now)?.is_some(),
@@ -551,14 +575,12 @@ impl ArtefactStore for FilesystemArtefactStore {
         };
 
         match lookup {
-            HeadLookup::Live(_, key) => match self.verified_live_ref(hex, key.as_deref(), now) {
-                Some(fr) => {
-                    let mut index = self.inner.index.write();
-                    self.sync_entry_locked(&mut index, hex, key.as_deref(), &fr);
-                    Ok(Some(fr))
+            HeadLookup::Live(_, key) => {
+                match self.verify_and_refresh_entry(hex, key.as_deref(), now) {
+                    Some(fr) => Ok(Some(fr)),
+                    None => self.reload_hex_and_lookup_live(hex, now),
                 }
-                None => self.reload_hex_and_lookup_live(hex, now),
-            },
+            }
             HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now),
             HeadLookup::Missing => {
                 if !body_path(&self.inner.root, hex).exists() {
@@ -575,19 +597,15 @@ impl ArtefactStore for FilesystemArtefactStore {
         };
         let mut index = self.inner.index.write();
         let was_in_sync = dir_mtime(&self.inner.root) == index.last_dir_mtime;
-        let keys = index.remove_all_for_hex(hex);
+        index.remove_all_for_hex(hex);
+        // Enumerate every sidecar on disk, not just cached keys: a peer store may
+        // have published a sibling sidecar that this store never indexed. Remove
+        // all of them plus the body, as the base implementation did.
+        for (path, _) in scan_sidecar_paths_for_hex(&self.inner.root, hex)? {
+            let _ = fs::remove_file(path);
+        }
         let body = body_path(&self.inner.root, hex);
         let _ = fs::remove_file(&body);
-        if keys.is_empty() {
-            for (path, _) in scan_sidecar_paths_for_hex(&self.inner.root, hex)? {
-                let _ = fs::remove_file(path);
-            }
-        } else {
-            for key in keys {
-                let _ =
-                    fs::remove_file(sidecar_path_for_key(&self.inner.root, hex, key.as_deref()));
-            }
-        }
         if was_in_sync {
             index.last_dir_mtime = dir_mtime(&self.inner.root);
         }
@@ -596,54 +614,33 @@ impl ArtefactStore for FilesystemArtefactStore {
 
     fn list(&self, filter: ArtefactFilter) -> ArtefactResult<Vec<FileRef>> {
         let now = Utc::now();
-        // Always reload from disk: a peer may have written a brand-new hex and
-        // the local mtime was absorbed by our own write, leaving that hex absent
-        // from the cached index. After the reload, per-entry sidecar reads below
-        // catch in-place TTL/size rewrites too.
-        {
-            let mut index = self.inner.index.write();
-            index.load_from_dir(&self.inner.root)?;
-            self.inner.cleanup_expired_locked(&mut index, now)?;
+        // Scan disk into an isolated snapshot WITHOUT holding the write lock.
+        // The snapshot already carries the freshest on-disk sidecar bytes, so
+        // list() needs no per-entry re-read. It is published only when the
+        // directory mtime still matches the scan, discarding stale snapshots
+        // if a local or peer write landed concurrently.
+        let snapshot = {
+            let index = self.inner.index.read();
+            index.scan_snapshot_from_dir(&self.inner.root)?
+        };
+
+        let mut results = Vec::new();
+        for entries in snapshot.by_hex.values() {
+            for entry in entries {
+                if entry.file_ref.is_expired_at(now) {
+                    continue;
+                }
+                if apply_filter(&entry.file_ref, &filter) {
+                    results.push(entry.file_ref.clone());
+                }
+            }
         }
 
-        let mut missing_hexes = Vec::new();
-        let mut results = Vec::new();
-        // Re-read every cached entry's sidecar: TTL/size changes made in place
-        // by a peer (no mtime bump) must be reflected in the resource list and
-        // written back so GC/retention operate on disk truth.
-        let mut disk_frs: Vec<(String, Option<String>, FileRef)> = Vec::new();
         {
-            let index = self.inner.index.read();
-            for (hex, entries) in &index.by_hex {
-                let mut body_checked = None;
-                for entry in entries {
-                    let Some(fr) = self.verified_live_ref(hex, entry.sidecar_key.as_deref(), now)
-                    else {
-                        continue;
-                    };
-                    if !apply_filter(&fr, &filter) {
-                        continue;
-                    }
-                    let body_ok = *body_checked
-                        .get_or_insert_with(|| body_path(&self.inner.root, hex).exists());
-                    if !body_ok {
-                        missing_hexes.push(hex.clone());
-                        break;
-                    }
-                    disk_frs.push((hex.clone(), entry.sidecar_key.clone(), fr.clone()));
-                    results.push(fr);
-                }
-            }
-        }
-        if !disk_frs.is_empty() || !missing_hexes.is_empty() {
             let mut index = self.inner.index.write();
-            for (hex, key, fr) in disk_frs {
-                self.sync_entry_locked(&mut index, &hex, key.as_deref(), &fr);
-            }
-            for hex in missing_hexes {
-                if !body_path(&self.inner.root, &hex).exists() {
-                    index.remove_all_for_hex(&hex);
-                }
+            if dir_mtime(&self.inner.root) == snapshot.last_dir_mtime {
+                index.adopt_snapshot(snapshot);
+                self.inner.cleanup_expired_locked(&mut index, now)?;
             }
         }
         Ok(results)

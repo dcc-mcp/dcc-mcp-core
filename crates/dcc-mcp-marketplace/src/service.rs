@@ -379,35 +379,10 @@ impl MarketplaceService {
             .as_ref()
             .map(|package| package.components.clone())
             .unwrap_or_default();
-        let final_path = {
-            let staging_c = staging.clone();
-            let dest_c = dest.clone();
-            let dcc_root_c = dcc_root.clone();
-            let package_name_c = package_name.clone();
-            let dcc_c = dcc.clone();
-            let skill_roots = install.skill_roots.clone();
-            let components_c = components.clone();
-            run_blocking(move || {
-                let _commit_guard = INSTALL_DEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let res = handler_for(package_format)?.install(InstallRequest {
-                    staging: &staging_c,
-                    destination: &dest_c,
-                    target_root: &dcc_root_c,
-                    package_name: &package_name_c,
-                    target_id: &dcc_c,
-                    skill_roots: skill_roots.as_deref(),
-                    components: &components_c,
-                    force,
-                });
-                if res.is_err() {
-                    let _ = remove_path(&staging_c);
-                }
-                res
-            })
-            .await?
-        };
-        let resolved_commit =
-            resolved_git_commit_async(&install, &final_path, self.git_timeout).await;
+        // Resolve the commit before the atomic promote + ledger section: a
+        // competing install must never see a promoted destination without the
+        // matching ledger entry, and no `await` belongs inside that section.
+        let resolved_commit = resolved_git_commit_async(&install, &staging, self.git_timeout).await;
 
         let package = InstalledMarketplacePackage {
             name: package_name.clone(),
@@ -416,10 +391,10 @@ impl MarketplaceService {
                 kind: CatalogTargetKind::Dcc,
                 id: dcc.clone(),
             },
-            components,
+            components: components.clone(),
             package_format: hit.entry.package.as_ref().map(|package| package.format),
             version: hit.entry.version.clone(),
-            path: final_path.display().to_string(),
+            path: dest.display().to_string(),
             source_name: hit.source.name.clone(),
             source_url: hit.source.url.clone(),
             install_type: install.install_type.clone(),
@@ -429,12 +404,35 @@ impl MarketplaceService {
             installed_at_ms: now_ms(),
         };
         let svc = self.clone();
+        let staging_c = staging.clone();
+        let dcc_root_c = dcc_root.clone();
+        let skill_roots = install.skill_roots.clone();
         let pkg_name_c = package_name.clone();
         let dcc_c = dcc.clone();
-        let superseded = run_blocking(move || {
+        // One blocking section owns both locks in a fixed order and performs
+        // the promote and the ledger write without yielding in between.
+        let (final_path, superseded) = run_blocking(move || {
+            let _dest_guard = INSTALL_DEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _state_guard = INSTALLED_STATE_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let promote = handler_for(package_format)?.install(InstallRequest {
+                staging: &staging_c,
+                destination: &dest,
+                target_root: &dcc_root_c,
+                package_name: &pkg_name_c,
+                target_id: &dcc_c,
+                skill_roots: skill_roots.as_deref(),
+                components: &components,
+                force,
+            });
+            if promote.is_err() {
+                let _ = remove_path(&staging_c);
+            }
+            let final_path = promote?;
             let superseded = svc.superseded_host_installs(&pkg_name_c, &dcc_c);
-            svc.upsert_installed(package)?;
-            Ok(superseded)
+            svc.upsert_installed_unlocked(package)?;
+            Ok((final_path, superseded))
         })
         .await?;
 
@@ -589,40 +587,14 @@ impl MarketplaceService {
 
         let package_format = package.format;
         let components = package.components.clone();
-        let final_path = {
-            let staging_c = staging.clone();
-            let destination_c = target_root.join(&package_name);
-            let target_root_c = target_root.clone();
-            let package_name_c = package_name.clone();
-            let target_id_c = target.id.clone();
-            let skill_roots = install.skill_roots.clone();
-            let components_c = components.clone();
-            run_blocking(move || {
-                let _commit_guard = INSTALL_DEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let handler = handler_for(package_format)?;
-                let res = handler.install(InstallRequest {
-                    staging: &staging_c,
-                    destination: &destination_c,
-                    target_root: &target_root_c,
-                    package_name: &package_name_c,
-                    target_id: &target_id_c,
-                    skill_roots: skill_roots.as_deref(),
-                    components: &components_c,
-                    force,
-                });
-                let _ = remove_path(&staging_c);
-                res
-            })
-            .await?
-        };
         let installed = InstalledMarketplacePackage {
             name: package_name.clone(),
             dcc: String::new(),
             target: target.clone(),
-            components,
+            components: components.clone(),
             package_format: Some(package_format),
             version: hit.entry.version.clone(),
-            path: final_path.display().to_string(),
+            path: target_root.join(&package_name).display().to_string(),
             source_name: hit.source.name.clone(),
             source_url: hit.source.url.clone(),
             install_type: install.install_type.clone(),
@@ -632,7 +604,33 @@ impl MarketplaceService {
             installed_at_ms: now_ms(),
         };
         let svc = self.clone();
-        run_blocking(move || svc.upsert_installed(installed)).await?;
+        let staging_c = staging.clone();
+        let destination_c = target_root.join(&package_name);
+        let target_root_c = target_root.clone();
+        let package_name_c = package_name.clone();
+        let target_id_c = target.id.clone();
+        let skill_roots = install.skill_roots.clone();
+        let (final_path, _) = run_blocking(move || {
+            let _dest_guard = INSTALL_DEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _state_guard = INSTALLED_STATE_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let promote = handler_for(package_format)?.install(InstallRequest {
+                staging: &staging_c,
+                destination: &destination_c,
+                target_root: &target_root_c,
+                package_name: &package_name_c,
+                target_id: &target_id_c,
+                skill_roots: skill_roots.as_deref(),
+                components: &components,
+                force,
+            });
+            let _ = remove_path(&staging_c);
+            let final_path = promote?;
+            svc.upsert_installed_unlocked(installed)?;
+            Ok((final_path, ()))
+        })
+        .await?;
         Ok(MarketplaceInstallResult {
             installed: true,
             name: package_name,
@@ -1325,6 +1323,18 @@ impl MarketplaceService {
         let _guard = INSTALLED_STATE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        self.upsert_installed_unlocked(package)
+    }
+
+    /// Ledger write for callers that already hold `INSTALLED_STATE_LOCK`.
+    ///
+    /// Install paths take this lock together with `INSTALL_DEST_LOCK` for the
+    /// whole promote-then-record sequence so a competing install can never
+    /// observe a promoted destination without its ledger entry (or vice versa).
+    fn upsert_installed_unlocked(
+        &self,
+        package: InstalledMarketplacePackage,
+    ) -> Result<(), MarketplaceError> {
         let mut state = self.load_installed_state()?;
         state.packages.retain(|existing| {
             !(existing.name == package.name && existing.target == package.target)

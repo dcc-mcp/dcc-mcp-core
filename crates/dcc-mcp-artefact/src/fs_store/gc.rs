@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::StoreInner;
+use super::index::dir_mtime;
 
 pub(crate) const DEFAULT_GC_INTERVAL: Duration = Duration::from_secs(5);
 const MIN_GC_INTERVAL: Duration = Duration::from_millis(1);
@@ -156,30 +157,56 @@ fn gc_thread_loop(weak: Weak<StoreInner>, stop: Arc<(Mutex<bool>, Condvar)>, int
     }
 }
 
+fn has_gc_work(
+    inner: &StoreInner,
+    index: &super::index::StoreIndex,
+    now: chrono::DateTime<Utc>,
+) -> bool {
+    dir_mtime(&inner.root) != index.last_dir_mtime
+        || index
+            .expiry_heap
+            .peek()
+            .is_some_and(|Reverse(top)| top.expires_at <= now)
+        || inner
+            .limits
+            .max_entries
+            .is_some_and(|max_entries| index.total_entries > max_entries)
+        || inner
+            .limits
+            .max_total_bytes
+            .is_some_and(|max_total_bytes| index.total_unique_bytes > max_total_bytes)
+}
+
 pub(crate) fn gc_step(inner: &StoreInner) {
     let now = Utc::now();
-    // Always reload the index from disk before deciding whether work is needed:
-    // a peer may have shortened a TTL in place (no directory-mtime change), so
-    // the cached expiry_heap can say "not expired" while the sidecar on disk is
-    // already expired. Reloading first makes GC/retention use disk truth.
-    let mut index = inner.index.write();
-    index.load_from_dir(&inner.root).ok();
-    let has_expired = index
-        .expiry_heap
-        .peek()
-        .is_some_and(|Reverse(top)| top.expires_at <= now);
-    let over_entries = inner
-        .limits
-        .max_entries
-        .is_some_and(|max_entries| index.total_entries > max_entries);
-    let over_bytes = inner
-        .limits
-        .max_total_bytes
-        .is_some_and(|max_total_bytes| index.total_unique_bytes > max_total_bytes);
-    if !has_expired && !over_entries && !over_bytes {
+    // Only scan disk when there is evidence of work: a directory mtime change,
+    // an expiry heap entry due now, or a limit breach. The scan builds a fresh
+    // snapshot WITHOUT holding the write lock; it is adopted only if the
+    // directory has not changed again while the scan was in flight.
+    let needs_work = {
+        let index = inner.index.read();
+        has_gc_work(inner, &index, now)
+    };
+    if !needs_work {
         return;
     }
 
+    let snapshot = {
+        let index = inner.index.read();
+        match index.scan_snapshot_from_dir(&inner.root) {
+            Ok(snapshot) => snapshot,
+            Err(_) => return, // failed scan: keep the previous index, abort tick
+        }
+    };
+
+    let mut index = inner.index.write();
+    // Re-check under the write lock; another GC tick may have handled it.
+    if !has_gc_work(inner, &index, now) {
+        return;
+    }
+    if dir_mtime(&inner.root) == snapshot.last_dir_mtime {
+        index.adopt_snapshot(snapshot);
+    }
     let _ = inner.cleanup_expired_locked(&mut index, now);
     let _ = inner.enforce_retention_locked(&mut index, now);
 }

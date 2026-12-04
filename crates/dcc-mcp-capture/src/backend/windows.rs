@@ -22,13 +22,64 @@ const E_ACCESSDENIED_HRESULT: i32 = 0x8007_0005_u32 as i32;
 const DXGI_ERROR_ACCESS_LOST_HRESULT: i32 = 0x887A_0026_u32 as i32;
 #[cfg(any(target_os = "windows", test))]
 const DXGI_ERROR_WAIT_TIMEOUT_HRESULT: i32 = 0x887A_0027_u32 as i32;
+/// `DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET` — the cached D3D11
+/// device and every resource created from it are no longer usable.
+#[cfg(any(target_os = "windows", test))]
+const DXGI_ERROR_DEVICE_REMOVED_HRESULT: i32 = 0x887A_0005_u32 as i32;
+#[cfg(any(target_os = "windows", test))]
+const DXGI_ERROR_DEVICE_RESET_HRESULT: i32 = 0x887A_0007_u32 as i32;
+#[cfg(any(target_os = "windows", test))]
+const D3DERR_DEVICELOST_HRESULT: i32 = 0x8876_0002_u32 as i32;
+#[cfg(any(target_os = "windows", test))]
+const D3DERR_DEVICENOTRESET_HRESULT: i32 = 0x8876_0003_u32 as i32;
 
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug)]
 enum AcquireOutcomeError {
     WaitTimeout,
     AccessLost,
+    /// The cached D3D11 device is gone; the caller must invalidate the session.
+    DeviceLost(CaptureError),
     Fatal(CaptureError),
+}
+
+/// Whether an HRESULT means the cached D3D11 device (and therefore the whole
+/// cached session, including staging) must be discarded before the next capture.
+#[cfg(any(target_os = "windows", test))]
+fn device_invalidating_error(code: i32) -> bool {
+    matches!(
+        code,
+        DXGI_ERROR_DEVICE_REMOVED_HRESULT
+            | DXGI_ERROR_DEVICE_RESET_HRESULT
+            // D3DERR_DEVICELOST / D3DERR_DEVICENOTRESET use the same facility.
+            | D3DERR_DEVICELOST_HRESULT
+            | D3DERR_DEVICENOTRESET_HRESULT
+    )
+}
+
+/// Internal capture outcome: whether a failure invalidates the cached session.
+#[cfg(any(target_os = "windows", test))]
+struct AttemptError {
+    error: CaptureError,
+    invalidate_session: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl From<CaptureError> for AttemptError {
+    fn from(error: CaptureError) -> Self {
+        Self {
+            error,
+            invalidate_session: false,
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn invalidate_session(error: CaptureError) -> AttemptError {
+    AttemptError {
+        error,
+        invalidate_session: true,
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -49,6 +100,12 @@ fn map_acquire_frame_error(code: i32, native_error: String) -> AcquireOutcomeErr
         AcquireOutcomeError::WaitTimeout
     } else if code == DXGI_ERROR_ACCESS_LOST_HRESULT {
         AcquireOutcomeError::AccessLost
+    } else if device_invalidating_error(code) {
+        // Mark the error so the caller can drop the cached device/context and
+        // rebuild the whole session on the next capture.
+        AcquireOutcomeError::DeviceLost(CaptureError::Platform(format!(
+            "AcquireNextFrame (device lost): {native_error}"
+        )))
     } else {
         AcquireOutcomeError::Fatal(CaptureError::Platform(format!(
             "AcquireNextFrame: {native_error}"
@@ -492,101 +549,127 @@ fn capture_dxgi(backend: &DxgiBackend, config: &CaptureConfig) -> CaptureResult<
         if guard.is_none() {
             *guard = Some(init_dxgi_session(monitor_idx)?);
         }
-        let session = guard.as_mut().expect("session initialized");
-        let mut captured = None;
 
-        for attempt in 0..2 {
-            // Acquire a fresh duplication per attempt: Windows allows only one
-            // active duplication per output per process, and after
-            // DXGI_ERROR_ACCESS_LOST the old interface must be released and a
-            // new one created. `dup_guard` drops it on every path below.
-            let duplication = acquire_duplication(&session.device, monitor_idx)?;
-            let dup_guard = DuplicationGuard(duplication);
+        let mut attempt_capture = || -> Result<(Vec<u8>, u32, u32), AttemptError> {
+            let session = guard.as_mut().expect("session initialized");
+            let mut captured = None;
 
-            // `ModeDesc` is the actual duplication surface size (unrotated,
-            // independent of desktop DPI coordinates). Rebuild staging when it
-            // differs from the cached dimensions.
-            let surface_desc = unsafe { dup_guard.0.GetDesc() };
-            let (surface_w, surface_h) =
-                (surface_desc.ModeDesc.Width, surface_desc.ModeDesc.Height);
-            if staging_needs_rebuild(
-                session.staging_tex.is_some(),
-                (session.width, session.height),
-                (surface_w, surface_h),
-            ) {
-                session.staging_tex = Some(create_staging_texture(
-                    &session.device,
-                    surface_w,
-                    surface_h,
-                )?);
-                session.width = surface_w;
-                session.height = surface_h;
-                session.has_frame = false;
-            }
+            for attempt in 0..2 {
+                // Acquire a fresh duplication per attempt: Windows allows only one
+                // active duplication per output per process, and after
+                // DXGI_ERROR_ACCESS_LOST the old interface must be released and a
+                // new one created. `dup_guard` drops it on every path below.
+                let duplication = acquire_duplication(&session.device, monitor_idx)
+                    .map_err(invalidate_session)?;
+                let dup_guard = DuplicationGuard(duplication);
 
-            let timeout_ms = if session.has_frame {
-                0
-            } else {
-                config.timeout_ms as u32
-            };
-            let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
-            let mut desktop_resource = None;
-
-            let acquire_res = unsafe {
-                dup_guard
-                    .0
-                    .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_resource)
-            };
-
-            match acquire_res {
-                Ok(()) => {
-                    let frame_guard = FrameGuard(&dup_guard.0);
-                    let desktop_resource = desktop_resource.ok_or_else(|| {
-                        CaptureError::Platform(
-                            "AcquireNextFrame returned null resource".to_string(),
-                        )
-                    })?;
-                    let desktop_tex: ID3D11Texture2D = desktop_resource.cast().map_err(|e| {
-                        CaptureError::Platform(format!("cast desktop resource: {e}"))
-                    })?;
-                    let staging_tex = session.staging_tex.as_ref().expect("staging initialized");
-                    unsafe {
-                        session.context.CopyResource(staging_tex, &desktop_tex);
-                    }
-                    drop(frame_guard);
-                    session.has_frame = true;
-                    let pixels = read_staging_pixels(session)?;
-                    captured = Some((pixels, session.width, session.height));
-                    break;
+                // `ModeDesc` is the actual duplication surface size (unrotated,
+                // independent of desktop DPI coordinates). Rebuild staging when it
+                // differs from the cached dimensions.
+                let surface_desc = unsafe { dup_guard.0.GetDesc() };
+                let (surface_w, surface_h) =
+                    (surface_desc.ModeDesc.Width, surface_desc.ModeDesc.Height);
+                if staging_needs_rebuild(
+                    session.staging_tex.is_some(),
+                    (session.width, session.height),
+                    (surface_w, surface_h),
+                ) {
+                    session.staging_tex = Some(
+                        create_staging_texture(&session.device, surface_w, surface_h)
+                            .map_err(invalidate_session)?,
+                    );
+                    session.width = surface_w;
+                    session.height = surface_h;
+                    session.has_frame = false;
                 }
-                Err(e) => match map_acquire_frame_error(e.code().0, e.to_string()) {
-                    AcquireOutcomeError::WaitTimeout => {
-                        if session.has_frame {
-                            let pixels = read_staging_pixels(session)?;
-                            captured = Some((pixels, session.width, session.height));
-                            break;
-                        }
-                        return Err(CaptureError::Timeout(config.timeout_ms));
-                    }
-                    AcquireOutcomeError::AccessLost => {
-                        // Interface is dropped at loop iteration end; the next
-                        // iteration acquires a fresh one for the new desktop.
-                        session.has_frame = false;
-                        if attempt == 0 {
-                            continue;
-                        }
-                        return Err(CaptureError::Platform(format!(
-                            "AcquireNextFrame (access lost after retry): {e}"
-                        )));
-                    }
-                    AcquireOutcomeError::Fatal(err) => return Err(err),
-                },
-            }
-        }
 
-        captured.ok_or_else(|| {
-            CaptureError::Platform("DXGI capture did not yield a frame".to_string())
-        })?
+                let timeout_ms = if session.has_frame {
+                    0
+                } else {
+                    config.timeout_ms as u32
+                };
+                let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut desktop_resource = None;
+
+                let acquire_res = unsafe {
+                    dup_guard
+                        .0
+                        .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_resource)
+                };
+
+                match acquire_res {
+                    Ok(()) => {
+                        let frame_guard = FrameGuard(&dup_guard.0);
+                        let desktop_resource = desktop_resource.ok_or_else(|| {
+                            invalidate_session(CaptureError::Platform(
+                                "AcquireNextFrame returned null resource".to_string(),
+                            ))
+                        })?;
+                        let desktop_tex: ID3D11Texture2D =
+                            desktop_resource.cast().map_err(|e| {
+                                invalidate_session(CaptureError::Platform(format!(
+                                    "cast desktop resource: {e}"
+                                )))
+                            })?;
+                        let staging_tex =
+                            session.staging_tex.as_ref().expect("staging initialized");
+                        unsafe {
+                            session.context.CopyResource(staging_tex, &desktop_tex);
+                        }
+                        drop(frame_guard);
+                        session.has_frame = true;
+                        let pixels = read_staging_pixels(session).map_err(invalidate_session)?;
+                        captured = Some((pixels, session.width, session.height));
+                        break;
+                    }
+                    Err(e) => match map_acquire_frame_error(e.code().0, e.to_string()) {
+                        AcquireOutcomeError::WaitTimeout => {
+                            if session.has_frame {
+                                let pixels =
+                                    read_staging_pixels(session).map_err(invalidate_session)?;
+                                captured = Some((pixels, session.width, session.height));
+                                break;
+                            }
+                            return Err(CaptureError::Timeout(config.timeout_ms).into());
+                        }
+                        AcquireOutcomeError::AccessLost => {
+                            // Interface is dropped at loop iteration end; the next
+                            // iteration acquires a fresh one for the new desktop.
+                            session.has_frame = false;
+                            if attempt == 0 {
+                                continue;
+                            }
+                            return Err(invalidate_session(CaptureError::Platform(format!(
+                                "AcquireNextFrame (access lost after retry): {e}"
+                            ))));
+                        }
+                        AcquireOutcomeError::DeviceLost(err) => {
+                            return Err(invalidate_session(err));
+                        }
+                        AcquireOutcomeError::Fatal(err) => return Err(err.into()),
+                    },
+                }
+            }
+
+            captured.ok_or_else(|| {
+                CaptureError::Platform("DXGI capture did not yield a frame".to_string()).into()
+            })
+        };
+
+        // A device/duplication failure invalidates every cached GPU resource;
+        // keep the session only when a frame was actually captured. Failures
+        // while creating the session itself leave `guard` empty already.
+        match attempt_capture() {
+            Ok(frame) => frame,
+            Err(AttemptError {
+                error,
+                invalidate_session: true,
+            }) => {
+                *guard = None;
+                return Err(error);
+            }
+            Err(AttemptError { error, .. }) => return Err(error),
+        }
     };
 
     let timestamp_ms = SystemTime::now()
@@ -825,6 +908,29 @@ mod tests {
             map_acquire_frame_error(0x8000_4005_u32 as i32, "e_fail".into()),
             AcquireOutcomeError::Fatal(CaptureError::Platform(_))
         ));
+        assert!(matches!(
+            map_acquire_frame_error(DXGI_ERROR_DEVICE_REMOVED_HRESULT, "removed".into()),
+            AcquireOutcomeError::DeviceLost(CaptureError::Platform(_))
+        ));
+        assert!(matches!(
+            map_acquire_frame_error(DXGI_ERROR_DEVICE_RESET_HRESULT, "reset".into()),
+            AcquireOutcomeError::DeviceLost(CaptureError::Platform(_))
+        ));
+        assert!(device_invalidating_error(D3DERR_DEVICELOST_HRESULT));
+        assert!(device_invalidating_error(D3DERR_DEVICENOTRESET_HRESULT));
+        assert!(!device_invalidating_error(DXGI_ERROR_ACCESS_LOST_HRESULT));
+    }
+
+    #[test]
+    fn device_loss_marks_session_for_invalidation() {
+        // The error wrapper records the invalidation decision explicitly so
+        // the caller can drop every cached GPU resource on device loss while
+        // keeping the session after a recoverable timeout.
+        let fatal = AttemptError::from(CaptureError::Timeout(10));
+        assert!(!fatal.invalidate_session);
+        let lost = invalidate_session(CaptureError::Platform("device lost".into()));
+        assert!(lost.invalidate_session);
+        assert!(matches!(lost.error, CaptureError::Platform(_)));
     }
 
     #[test]

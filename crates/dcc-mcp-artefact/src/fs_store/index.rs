@@ -100,10 +100,22 @@ impl StoreIndex {
         });
         self.total_entries = self.total_entries.saturating_add(1);
 
-        if !self.body_sizes.contains_key(&hex) {
-            let sz = file_ref.size_bytes.unwrap_or(0);
-            self.body_sizes.insert(hex.clone(), sz);
-            self.total_unique_bytes = self.total_unique_bytes.saturating_add(sz);
+        // Keep the byte accounting in sync with the current size: a peer may
+        // rewrite a sidecar with a different size_bytes, which must be reflected
+        // in `total_unique_bytes` for retention decisions.
+        let sz = file_ref.size_bytes.unwrap_or(0);
+        let previous = self.body_sizes.insert(hex.clone(), sz);
+        match previous {
+            Some(old) if old != sz => {
+                self.total_unique_bytes = self
+                    .total_unique_bytes
+                    .saturating_sub(old)
+                    .saturating_add(sz);
+            }
+            None => {
+                self.total_unique_bytes = self.total_unique_bytes.saturating_add(sz);
+            }
+            _ => {}
         }
 
         if let Some(expires_at) = file_ref.expires_at {
@@ -162,25 +174,22 @@ impl StoreIndex {
         entries.into_iter().map(|e| e.sidecar_key).collect()
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.by_hex.clear();
-        self.body_sizes.clear();
-        self.total_unique_bytes = 0;
-        self.total_entries = 0;
-        self.expiry_heap.clear();
-        self.retention_heap.clear();
-    }
-
-    pub(crate) fn load_from_dir(&mut self, root: &Path) -> ArtefactResult<()> {
-        self.clear();
+    pub(crate) fn scan_snapshot_from_dir(&self, root: &Path) -> ArtefactResult<StoreIndex> {
+        // Build a fresh index without touching `self`: callers can do the disk
+        // scan without holding the store's write lock and swap the result only
+        // on success, so a failed scan keeps the previous index intact.
+        let mut next = StoreIndex {
+            next_seq: self.next_seq,
+            ..Default::default()
+        };
         // Capture dir mtime BEFORE scanning so any peer write that lands while
         // `read_dir` is in flight invalidates `last_dir_mtime` on the next check.
         let snapshot_mtime = dir_mtime(root);
         let entries = match fs::read_dir(root) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.last_dir_mtime = None;
-                return Ok(());
+                next.last_dir_mtime = None;
+                return Ok(next);
             }
             Err(e) => return Err(e.into()),
         };
@@ -204,17 +213,34 @@ impl StoreIndex {
             let Ok(file_ref) = serde_json::from_slice::<FileRef>(&bytes) else {
                 continue;
             };
-            let hex = file_ref
-                .sha256_hex()
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| hex_from_name.to_owned());
-            if !body_path(root, &hex).exists() {
+            // A sidecar is authoritative for the hex named in its filename;
+            // do not use an untrusted embedded digest to override it.
+            if !body_path(root, hex_from_name).exists() {
                 continue;
             }
-            self.insert_entry(hex, sidecar_key.map(ToOwned::to_owned), file_ref);
+            next.insert_entry(
+                hex_from_name.to_owned(),
+                sidecar_key.map(ToOwned::to_owned),
+                file_ref,
+            );
         }
 
-        self.last_dir_mtime = snapshot_mtime;
+        next.last_dir_mtime = snapshot_mtime;
+        Ok(next)
+    }
+
+    /// Adopt a published snapshot while preserving sequence numbers allocated
+    /// by concurrent local writes that happened during the scan.
+    pub(crate) fn adopt_snapshot(&mut self, mut next: StoreIndex) {
+        next.next_seq = self.next_seq.max(next.next_seq);
+        *self = next;
+    }
+
+    /// Load the index from disk in place. Kept for startup; runtime refresh
+    /// uses [`Self::scan_snapshot_from_dir`] outside the store's write lock.
+    pub(crate) fn load_from_dir(&mut self, root: &Path) -> ArtefactResult<()> {
+        let next = self.scan_snapshot_from_dir(root)?;
+        *self = next;
         Ok(())
     }
 
