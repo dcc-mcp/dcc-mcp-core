@@ -62,6 +62,8 @@ pub struct PyMcpHttpServer {
     /// the same registry that backs `/mcp` both before and after
     /// `start()`.
     pub(crate) prompts: dcc_mcp_http::prompts::PromptRegistry,
+    /// Shared generation counter used to invalidate REST [`CatalogSource`](dcc_mcp_skill_rest::CatalogSource) caches.
+    pub(crate) catalog_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[pymethods]
@@ -116,6 +118,7 @@ impl PyMcpHttpServer {
             attached_dispatcher: parking_lot::Mutex::new(None),
             readiness_probe: parking_lot::Mutex::new(None),
             split_phase_store: parking_lot::Mutex::new(None),
+            catalog_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         })
     }
 
@@ -187,7 +190,8 @@ impl PyMcpHttpServer {
         .with_dispatcher(self.dispatcher.clone())
         .with_live_meta(self.live_meta.clone())
         .with_resources(self.resources.clone())
-        .with_prompts(self.prompts.clone());
+        .with_prompts(self.prompts.clone())
+        .with_catalog_generation(self.catalog_generation.clone());
         if let Some(store) = self.resources.artefact_store() {
             dcc_mcp_artefact::python::set_default_store(store);
         }
@@ -762,6 +766,8 @@ impl PyMcpHttpServer {
             }
         };
         let report = self.catalog.replay_loaded(&parsed_state, parsed_policy);
+        self.catalog_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         serde_json::to_string(&report).map_err(|e| {
             pyo3::exceptions::PyRuntimeError::new_err(format!("serialise report: {e}"))
         })
@@ -845,7 +851,10 @@ impl PyMcpHttpServer {
     /// Returns the number of newly discovered skills.
     #[pyo3(signature = (extra_paths=None, dcc_name=None))]
     fn discover(&self, extra_paths: Option<Vec<String>>, dcc_name: Option<&str>) -> usize {
-        self.catalog.discover(extra_paths.as_deref(), dcc_name)
+        let count = self.catalog.discover(extra_paths.as_deref(), dcc_name);
+        self.catalog_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        count
     }
 
     /// Re-scan search paths and replace changed or removed skill definitions.
@@ -862,9 +871,16 @@ impl PyMcpHttpServer {
         extra_paths: Option<Vec<String>>,
         dcc_name: Option<&str>,
     ) -> Option<usize> {
-        self.catalog
+        let res = self
+            .catalog
             .rediscover(extra_paths.as_deref(), dcc_name)
-            .ok()
+            .ok();
+        if res.is_some() {
+            self.catalog_generation
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.prompts.invalidate();
+        }
+        res
     }
 
     /// Load a skill by name — registers its tools in the ToolRegistry.
@@ -872,9 +888,13 @@ impl PyMcpHttpServer {
     /// Returns the list of registered action names.
     /// Raises ``ValueError`` if the skill is not found.
     fn load_skill(&self, skill_name: &str) -> PyResult<Vec<String>> {
-        self.catalog
+        let res = self
+            .catalog
             .load_skill(skill_name)
-            .map_err(pyo3::exceptions::PyValueError::new_err)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        self.catalog_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(res)
     }
 
     /// Return a detached, mutable skill metadata object.
@@ -890,9 +910,13 @@ impl PyMcpHttpServer {
     /// Adapters can use this to adjust tool declarations at runtime without
     /// rewriting ``SKILL.md`` / ``tools.yaml`` files.
     fn load_skill_object(&self, metadata: dcc_mcp_models::SkillMetadata) -> PyResult<Vec<String>> {
-        self.catalog
+        let res = self
+            .catalog
             .load_skill_object(metadata)
-            .map_err(pyo3::exceptions::PyValueError::new_err)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        self.catalog_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(res)
     }
 
     /// Unload a skill — removes its tools from the ToolRegistry.
@@ -900,9 +924,13 @@ impl PyMcpHttpServer {
     /// Returns the number of actions removed.
     /// Raises ``ValueError`` if the skill is not loaded.
     fn unload_skill(&self, skill_name: &str) -> PyResult<usize> {
-        self.catalog
+        let res = self
+            .catalog
             .unload_skill(skill_name)
-            .map_err(pyo3::exceptions::PyValueError::new_err)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        self.catalog_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(res)
     }
 
     /// List all skills with their load status.

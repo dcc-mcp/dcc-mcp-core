@@ -31,7 +31,7 @@ use pyo3_stub_gen_derive::{gen_stub_pyclass, gen_stub_pymethods};
 
 use crate::dispatcher::{DispatchError, ToolDispatcher, dispatch_error_kind, tool_event_payload};
 use crate::events::EventBus;
-use crate::registry::{ToolMeta, ToolRegistry};
+use crate::registry::ToolRegistry;
 use crate::validator::ToolValidator;
 
 // ── PyToolValidator ─────────────────────────────────────────────────────────
@@ -89,14 +89,14 @@ impl PyToolValidator {
         action_name: &str,
         dcc_name: Option<&str>,
     ) -> PyResult<Self> {
-        let meta: Option<ToolMeta> = registry.get_action(action_name, dcc_name);
+        let meta = registry.get_action_arc(action_name, dcc_name);
         let meta = meta.ok_or_else(|| {
             pyo3::exceptions::PyKeyError::new_err(format!(
                 "action '{action_name}' not found in registry"
             ))
         })?;
         Ok(Self {
-            inner: ToolValidator::new(&meta),
+            inner: ToolValidator::new(meta.as_ref()),
         })
     }
 
@@ -167,9 +167,14 @@ impl PyToolDispatcher {
         error_message: String,
         started: Instant,
     ) {
-        self.emit_tool_event(
-            "tool.failed",
+        let event_bus = self.inner.event_bus();
+        if !event_bus.has_subscribers("tool.failed") {
+            return;
+        }
+        let meta = self.inner.registry().get_action_arc(action_name, None);
+        let (source, attributes) = tool_event_payload(
             action_name,
+            meta.as_deref(),
             started,
             json!({
                 "result_success": false,
@@ -177,6 +182,7 @@ impl PyToolDispatcher {
                 "error_message": error_message,
             }),
         );
+        let _ = event_bus.emit("tool.failed", source, Value::Object(Map::new()), attributes);
     }
 
     fn emit_tool_event(
@@ -191,9 +197,9 @@ impl PyToolDispatcher {
             return;
         }
 
-        let meta = self.inner.registry().get_action(action_name, None);
+        let meta = self.inner.registry().get_action_arc(action_name, None);
         let (source, attributes) =
-            tool_event_payload(action_name, meta.as_ref(), started, attributes);
+            tool_event_payload(action_name, meta.as_deref(), started, attributes);
 
         let _ = event_bus.emit(event_name, source, Value::Object(Map::new()), attributes);
     }
@@ -203,15 +209,37 @@ impl PyToolDispatcher {
         event_name: &str,
         action_name: &str,
         started: Instant,
-        attributes: Value,
+        validation_skipped: bool,
     ) -> Result<(), crate::events::EventVeto> {
         let event_bus = self.inner.event_bus();
-        let meta = self.inner.registry().get_action(action_name, None);
-        let (source, attributes) =
-            tool_event_payload(action_name, meta.as_ref(), started, attributes);
-        let event =
-            event_bus.before_event(event_name, source, Value::Object(Map::new()), attributes)?;
-        event_bus.publish_event(&event);
+        let need_before = event_bus.has_before_subscribers(event_name);
+        let need_after = event_bus.has_subscribers(event_name);
+        if !need_before && !need_after {
+            return Ok(());
+        }
+        let meta = self.inner.registry().get_action_arc(action_name, None);
+        let (source, attributes) = tool_event_payload(
+            action_name,
+            meta.as_deref(),
+            started,
+            json!({
+                "validation_skipped": validation_skipped,
+            }),
+        );
+        if need_before {
+            let event = event_bus.before_event(
+                event_name,
+                source,
+                Value::Object(Map::new()),
+                attributes,
+            )?;
+            // A before hook may have registered the first ordinary subscriber
+            // while running; publish unconditionally so it sees this event.
+            // The bus checks current subscribers and no-ops when nobody listens.
+            event_bus.publish_event(&event);
+        } else if need_after {
+            let _ = event_bus.emit(event_name, source, Value::Object(Map::new()), attributes);
+        }
         Ok(())
     }
 }
@@ -391,10 +419,10 @@ impl PyToolDispatcher {
         };
 
         // 2b. Inject _meta into params AFTER validation (safe for additionalProperties: false).
-        if let Some(m) = meta {
-            if let Value::Object(ref mut map) = params {
-                map.insert("_meta".to_string(), m);
-            }
+        if let Some(m) = meta
+            && let Value::Object(ref mut map) = params
+        {
+            map.insert("_meta".to_string(), m);
         }
 
         // 3. Call the Python handler
@@ -402,9 +430,7 @@ impl PyToolDispatcher {
             "tool.dispatched",
             action_name,
             started,
-            json!({
-                "validation_skipped": validation_skipped,
-            }),
+            validation_skipped,
         ) {
             let message = format!(
                 "EVENT_VETOED: action '{action_name}' was vetoed ({}): {}",
@@ -430,16 +456,18 @@ impl PyToolDispatcher {
             pyo3::exceptions::PyRuntimeError::new_err(format!("handler error: {e}"))
         })?;
 
-        let result_success = py_result_success(&raw, py);
-        self.emit_tool_event(
-            "tool.completed",
-            action_name,
-            started,
-            json!({
-                "validation_skipped": validation_skipped,
-                "result_success": result_success,
-            }),
-        );
+        if self.inner.event_bus().has_subscribers("tool.completed") {
+            let result_success = py_result_success(&raw, py);
+            self.emit_tool_event(
+                "tool.completed",
+                action_name,
+                started,
+                json!({
+                    "validation_skipped": validation_skipped,
+                    "result_success": result_success,
+                }),
+            );
+        }
 
         // 4. Build result dict
         let d = PyDict::new(py);
@@ -590,7 +618,7 @@ mod tests {
         let d = ToolDispatcher::new(reg);
         d.register_handler("test_action", |_| Ok(json!({"ok": true})));
         assert!(d.has_handler("test_action"));
-        let result = d.dispatch("test_action", json!({})).unwrap();
+        let result = d.dispatch("test_action", json!({}), None).unwrap();
         assert_eq!(result.action, "test_action");
         assert_eq!(result.output["ok"], json!(true));
     }
@@ -599,7 +627,7 @@ mod tests {
     fn test_dispatcher_handler_not_found() {
         let reg = ToolRegistry::new();
         let d = ToolDispatcher::new(reg);
-        let err = d.dispatch("missing", json!({})).unwrap_err();
+        let err = d.dispatch("missing", json!({}), None).unwrap_err();
         assert!(matches!(err, DispatchError::HandlerNotFound(_)));
     }
 
@@ -608,7 +636,7 @@ mod tests {
         let reg = make_registry_with_schema(json!({ "type": "object", "required": ["x"] }));
         let d = ToolDispatcher::new(reg);
         d.register_handler("test_action", |_| Ok(json!(null)));
-        let err = d.dispatch("test_action", json!({})).unwrap_err();
+        let err = d.dispatch("test_action", json!({}), None).unwrap_err();
         assert!(matches!(err, DispatchError::ValidationFailed(_)));
     }
 
@@ -637,7 +665,7 @@ mod tests {
         let reg = ToolRegistry::new();
         let d = ToolDispatcher::new(reg);
         d.register_handler("failing", |_| Err("oops".into()));
-        let err = d.dispatch("failing", json!({})).unwrap_err();
+        let err = d.dispatch("failing", json!({}), None).unwrap_err();
         assert!(matches!(err, DispatchError::HandlerError(_)));
     }
 }

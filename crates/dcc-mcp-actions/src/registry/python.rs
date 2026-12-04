@@ -310,17 +310,17 @@ impl ToolRegistry {
         py: Python,
         dcc_name: Option<&str>,
     ) -> PyResult<Vec<Py<PyAny>>> {
-        self.list_actions_enabled(dcc_name)
+        self.list_actions_enabled_arc(dcc_name)
             .iter()
-            .map(|meta| action_meta_to_py(py, meta))
+            .map(|meta| action_meta_to_py(py, meta.as_ref()))
             .collect()
     }
 
     #[pyo3(name = "list_actions_in_group")]
     fn py_list_actions_in_group(&self, py: Python, group: &str) -> PyResult<Vec<Py<PyAny>>> {
-        self.list_actions_in_group(group)
+        self.list_actions_in_group_arc(group)
             .iter()
-            .map(|meta| action_meta_to_py(py, meta))
+            .map(|meta| action_meta_to_py(py, meta.as_ref()))
             .collect()
     }
 
@@ -337,8 +337,8 @@ impl ToolRegistry {
         name: &str,
         dcc_name: Option<&str>,
     ) -> PyResult<Option<Py<PyAny>>> {
-        self.get_action(name, dcc_name)
-            .map(|meta| action_meta_to_py(py, &meta))
+        self.get_action_arc(name, dcc_name)
+            .map(|meta| action_meta_to_py(py, meta.as_ref()))
             .transpose()
     }
 
@@ -350,9 +350,9 @@ impl ToolRegistry {
     #[pyo3(name = "list_actions")]
     #[pyo3(signature = (dcc_name=None))]
     fn py_list_actions(&self, py: Python, dcc_name: Option<&str>) -> PyResult<Vec<Py<PyAny>>> {
-        self.list_actions(dcc_name)
+        self.list_actions_arc(dcc_name)
             .iter()
-            .map(|meta| action_meta_to_py(py, meta))
+            .map(|meta| action_meta_to_py(py, meta.as_ref()))
             .collect()
     }
 
@@ -371,9 +371,9 @@ impl ToolRegistry {
         dcc_name: Option<&str>,
     ) -> PyResult<Vec<Py<PyAny>>> {
         let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
-        self.search_actions(category, &tag_refs, dcc_name)
+        self.search_actions_arc(category, &tag_refs, dcc_name)
             .iter()
-            .map(|meta| action_meta_to_py(py, meta))
+            .map(|meta| action_meta_to_py(py, meta.as_ref()))
             .collect()
     }
 
@@ -411,7 +411,7 @@ impl ToolRegistry {
     }
 
     fn __contains__(&self, name: &str) -> bool {
-        self.actions.contains_key(name)
+        self.contains_action(name)
     }
 
     fn __repr__(&self) -> String {

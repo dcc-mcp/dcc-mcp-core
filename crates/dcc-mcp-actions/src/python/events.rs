@@ -6,24 +6,44 @@ use pyo3::types::PyDict;
 use pyo3_stub_gen_derive::gen_stub_pymethods;
 use serde_json::{Map, Value};
 
+use std::sync::atomic::Ordering;
+
 use crate::events::{
     EventBus, EventEnvelope, EventVeto, SubscriberId, VETOABLE_EVENTS, is_vetoable_event,
-    subscription_matches,
+    is_wildcard_pattern, subscription_matches,
 };
 
 impl EventBus {
-    fn matching_callbacks(&self, py: Python<'_>, event_name: &str) -> Vec<Py<PyAny>> {
+    fn has_py_subscribers(&self, event_name: &str) -> bool {
+        if self.subscriber_count.load(Ordering::Acquire) == 0 {
+            return false;
+        }
         self.subscribers
-            .iter()
-            .filter(|entry| subscription_matches(entry.key().as_str(), event_name))
-            .flat_map(|entry| {
-                entry
-                    .value()
-                    .iter()
-                    .map(|(_, cb)| cb.clone_ref(py))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+            .get(event_name)
+            .is_some_and(|entry| !entry.value().is_empty())
+            || (!self.wildcard_subscribers.is_empty()
+                && self.wildcard_subscribers.iter().any(|entry| {
+                    !entry.value().is_empty()
+                        && subscription_matches(entry.key().as_str(), event_name)
+                }))
+    }
+
+    fn matching_callbacks(&self, py: Python<'_>, event_name: &str) -> Vec<Py<PyAny>> {
+        if self.subscriber_count.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Some(entry) = self.subscribers.get(event_name) {
+            out.extend(entry.value().iter().map(|(_, cb)| cb.clone_ref(py)));
+        }
+        if !self.wildcard_subscribers.is_empty() {
+            for entry in self.wildcard_subscribers.iter() {
+                if subscription_matches(entry.key().as_str(), event_name) {
+                    out.extend(entry.value().iter().map(|(_, cb)| cb.clone_ref(py)));
+                }
+            }
+        }
+        out
     }
 
     fn matching_before_callbacks(&self, py: Python<'_>, event_name: &str) -> Vec<Py<PyAny>> {
@@ -97,38 +117,40 @@ impl EventBus {
 
     /// Publish a structured event envelope to Python and Rust-native subscribers.
     pub fn publish_event(&self, event: &EventEnvelope) {
-        // Deliver to Python subscribers.
-        match Python::try_attach(|py| {
-            let callbacks = self.matching_callbacks(py, &event.name);
-            if callbacks.is_empty() {
-                return;
-            }
-            let event_value = event.to_value();
-            let py_event = match dcc_mcp_pybridge::py_json::json_value_to_pyobject(py, &event_value)
-            {
-                Ok(value) => value,
-                Err(err) => {
-                    tracing::error!(
-                        "Error converting event {} to Python object: {}",
-                        event.name,
-                        err
-                    );
+        // Fast path: skip Python::try_attach completely when no Python subscriber matches.
+        if self.has_py_subscribers(&event.name) {
+            match Python::try_attach(|py| {
+                let callbacks = self.matching_callbacks(py, &event.name);
+                if callbacks.is_empty() {
                     return;
                 }
-            };
-            for callback in &callbacks {
-                if let Err(err) = callback.call1(py, (py_event.clone_ref(py),)) {
-                    tracing::error!("Error in event subscriber for {}: {}", event.name, err);
+                let event_value = event.to_value();
+                let py_event =
+                    match dcc_mcp_pybridge::py_json::json_value_to_pyobject(py, &event_value) {
+                        Ok(value) => value,
+                        Err(err) => {
+                            tracing::error!(
+                                "Error converting event {} to Python object: {}",
+                                event.name,
+                                err
+                            );
+                            return;
+                        }
+                    };
+                for callback in &callbacks {
+                    if let Err(err) = callback.call1(py, (py_event.clone_ref(py),)) {
+                        tracing::error!("Error in event subscriber for {}: {}", event.name, err);
+                    }
                 }
-            }
-        }) {
-            Some(()) => {}
-            None => {
-                tracing::warn!(
-                    "EventBus could not deliver '{}' because Python is not attached",
-                    event.name
-                );
-                // Still deliver to native subscribers even if Python is absent.
+            }) {
+                Some(()) => {}
+                None => {
+                    tracing::warn!(
+                        "EventBus could not deliver '{}' because Python is not attached",
+                        event.name
+                    );
+                    // Still deliver to native subscribers even if Python is absent.
+                }
             }
         }
 
@@ -149,10 +171,13 @@ impl EventBus {
     /// Subscribe to an event. Returns subscriber ID for unsubscription.
     fn subscribe(&self, event_name: String, callback: Py<PyAny>) -> SubscriberId {
         let id = self.next_subscriber_id();
-        self.subscribers
-            .entry(event_name)
-            .or_default()
-            .push((id, callback));
+        let map = if is_wildcard_pattern(&event_name) {
+            &self.wildcard_subscribers
+        } else {
+            &self.subscribers
+        };
+        map.entry(event_name).or_default().push((id, callback));
+        self.subscriber_count.fetch_add(1, Ordering::AcqRel);
         id
     }
 
@@ -172,6 +197,7 @@ impl EventBus {
             .entry(event_name)
             .or_default()
             .push((id, callback));
+        self.before_subscriber_count.fetch_add(1, Ordering::AcqRel);
         Ok(id)
     }
 

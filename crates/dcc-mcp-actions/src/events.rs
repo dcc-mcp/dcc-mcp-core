@@ -10,7 +10,7 @@ use pyo3_stub_gen_derive::gen_stub_pyclass;
 
 use dashmap::DashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,24 @@ pub(crate) type BeforeSubscriberMap = Arc<DashMap<String, Vec<(SubscriberId, Py<
 #[cfg(not(feature = "python-bindings"))]
 type BeforeSubscriberMap = Arc<DashMap<String, Vec<(SubscriberId, NativeBeforeCallback)>>>;
 
+/// Move every entry with `subscriber_id` out of `subs`, leaving the others.
+///
+/// Returning the removed values lets callers update counters and release map
+/// guards before any callback destructor runs (a destructor may panic).
+fn take_matching<T>(subs: &mut Vec<(SubscriberId, T)>, subscriber_id: SubscriberId) -> Vec<T> {
+    let mut kept = Vec::with_capacity(subs.len());
+    let mut removed = Vec::new();
+    for (id, callback) in std::mem::take(subs) {
+        if id == subscriber_id {
+            removed.push(callback);
+        } else {
+            kept.push((id, callback));
+        }
+    }
+    *subs = kept;
+    removed
+}
+
 /// Thread-safe event bus.
 #[cfg_attr(feature = "stub-gen", gen_stub_pyclass)]
 #[cfg_attr(
@@ -60,14 +78,20 @@ type BeforeSubscriberMap = Arc<DashMap<String, Vec<(SubscriberId, NativeBeforeCa
 pub struct EventBus {
     pub(crate) next_id: Arc<AtomicU64>,
     pub(crate) next_event_id: Arc<AtomicU64>,
+    /// Exact-name subscribers (Python callbacks in `python-bindings` mode, native otherwise).
     pub(crate) subscribers: SubscriberMap,
+    /// Wildcard (`*` / `prefix.*`) subscribers.
+    pub(crate) wildcard_subscribers: SubscriberMap,
     pub(crate) before_subscribers: BeforeSubscriberMap,
-    /// Rust-native subscribers (separate from Python callbacks so that
-    /// pure-Rust crates like the gateway can subscribe regardless of the
-    /// `python-bindings` feature).
+    /// Rust-native exact-name subscribers (used alongside Python callbacks when `python-bindings` is on).
     native_subscribers: Arc<DashMap<String, Vec<(SubscriberId, NativeEventCallback)>>>,
+    /// Rust-native wildcard subscribers.
+    native_wildcard_subscribers: Arc<DashMap<String, Vec<(SubscriberId, NativeEventCallback)>>>,
     #[allow(dead_code)]
     native_before_subscribers: Arc<DashMap<String, Vec<(SubscriberId, NativeBeforeCallback)>>>,
+    pub(crate) subscriber_count: Arc<AtomicUsize>,
+    pub(crate) native_subscriber_count: Arc<AtomicUsize>,
+    pub(crate) before_subscriber_count: Arc<AtomicUsize>,
 }
 
 /// Structured event envelope shared by in-process subscribers and future webhooks.
@@ -150,6 +174,7 @@ impl std::fmt::Debug for EventBus {
                 &self
                     .subscribers
                     .iter()
+                    .chain(self.wildcard_subscribers.iter())
                     .map(|r| r.key().clone())
                     .collect::<Vec<_>>(),
             )
@@ -166,6 +191,7 @@ impl std::fmt::Debug for EventBus {
                 &self
                     .native_subscribers
                     .iter()
+                    .chain(self.native_wildcard_subscribers.iter())
                     .map(|r| r.key().clone())
                     .collect::<Vec<_>>(),
             )
@@ -186,44 +212,64 @@ impl EventBus {
             next_id: Arc::new(AtomicU64::new(0)),
             next_event_id: Arc::new(AtomicU64::new(0)),
             subscribers: Arc::new(DashMap::new()),
+            wildcard_subscribers: Arc::new(DashMap::new()),
             before_subscribers: Arc::new(DashMap::new()),
             native_subscribers: Arc::new(DashMap::new()),
+            native_wildcard_subscribers: Arc::new(DashMap::new()),
             native_before_subscribers: Arc::new(DashMap::new()),
+            subscriber_count: Arc::new(AtomicUsize::new(0)),
+            native_subscriber_count: Arc::new(AtomicUsize::new(0)),
+            before_subscriber_count: Arc::new(AtomicUsize::new(0)),
         }
     }
 
     /// Get the count of all subscriptions.
     #[must_use]
     pub fn subscription_count(&self) -> usize {
-        self.subscribers
-            .iter()
-            .map(|r| r.value().len())
-            .sum::<usize>()
-            + self
-                .before_subscribers
-                .iter()
-                .map(|r| r.value().len())
-                .sum::<usize>()
-            + self
-                .native_subscribers
-                .iter()
-                .map(|r| r.value().len())
-                .sum::<usize>()
+        self.subscriber_count.load(Ordering::Acquire)
+            + self.before_subscriber_count.load(Ordering::Acquire)
+            + self.native_subscriber_count.load(Ordering::Acquire)
     }
 
     /// Check if any subscribers exist for the given event.
     #[must_use]
     pub fn has_subscribers(&self, event_name: &str) -> bool {
-        self.subscribers.iter().any(|entry| {
-            !entry.value().is_empty() && subscription_matches(entry.key().as_str(), event_name)
-        }) || self.native_subscribers.iter().any(|entry| {
-            !entry.value().is_empty() && subscription_matches(entry.key().as_str(), event_name)
-        })
+        let sub_count = self.subscriber_count.load(Ordering::Acquire);
+        let native_count = self.native_subscriber_count.load(Ordering::Acquire);
+        if sub_count == 0 && native_count == 0 {
+            return false;
+        }
+        if sub_count > 0
+            && (self
+                .subscribers
+                .get(event_name)
+                .is_some_and(|entry| !entry.value().is_empty())
+                || (!self.wildcard_subscribers.is_empty()
+                    && self.wildcard_subscribers.iter().any(|entry| {
+                        !entry.value().is_empty()
+                            && subscription_matches(entry.key().as_str(), event_name)
+                    })))
+        {
+            return true;
+        }
+        native_count > 0
+            && (self
+                .native_subscribers
+                .get(event_name)
+                .is_some_and(|entry| !entry.value().is_empty())
+                || (!self.native_wildcard_subscribers.is_empty()
+                    && self.native_wildcard_subscribers.iter().any(|entry| {
+                        !entry.value().is_empty()
+                            && subscription_matches(entry.key().as_str(), event_name)
+                    })))
     }
 
     /// Check if any veto hooks exist for the given event.
     #[must_use]
     pub fn has_before_subscribers(&self, event_name: &str) -> bool {
+        if self.before_subscriber_count.load(Ordering::Acquire) == 0 {
+            return false;
+        }
         self.before_subscribers
             .get(event_name)
             .is_some_and(|entry| !entry.value().is_empty())
@@ -242,12 +288,29 @@ impl EventBus {
 
     /// Remove a subscriber by ID from a specific event (shared logic).
     pub(crate) fn remove_subscriber(&self, event_name: &str, subscriber_id: SubscriberId) -> bool {
-        if let Some(mut subs) = self.subscribers.get_mut(event_name) {
-            let before = subs.len();
-            subs.retain(|(id, _)| *id != subscriber_id);
-            return subs.len() < before;
+        let map = if is_wildcard_pattern(event_name) {
+            &self.wildcard_subscribers
+        } else {
+            &self.subscribers
+        };
+        // Move matching callbacks out instead of dropping them inside
+        // `retain`: a panicking destructor there would unwind before the
+        // count decrement and leave `subscription_count()` stale.
+        let removed = if let Some(mut subs) = map.get_mut(event_name) {
+            take_matching(&mut subs, subscriber_id)
+        } else {
+            Vec::new()
+        };
+        let count = removed.len();
+        if count > 0 {
+            map.remove_if(event_name, |_, v| v.is_empty());
+            self.subscriber_count.fetch_sub(count, Ordering::AcqRel);
+            true
+        } else {
+            false
         }
-        false
+        // `removed` (and any callback destructors) drop here, after the
+        // guard was released and the counter updated.
     }
 
     /// Remove a before hook by ID from a specific event.
@@ -256,12 +319,21 @@ impl EventBus {
         event_name: &str,
         subscriber_id: SubscriberId,
     ) -> bool {
-        if let Some(mut subs) = self.before_subscribers.get_mut(event_name) {
-            let before = subs.len();
-            subs.retain(|(id, _)| *id != subscriber_id);
-            return subs.len() < before;
+        let removed = if let Some(mut subs) = self.before_subscribers.get_mut(event_name) {
+            take_matching(&mut subs, subscriber_id)
+        } else {
+            Vec::new()
+        };
+        let count = removed.len();
+        if count > 0 {
+            self.before_subscribers
+                .remove_if(event_name, |_, v| v.is_empty());
+            self.before_subscriber_count
+                .fetch_sub(count, Ordering::AcqRel);
+            true
+        } else {
+            false
         }
-        false
     }
 
     /// Subscribe a Rust closure to structured event envelopes.
@@ -276,19 +348,30 @@ impl EventBus {
         F: Fn(&EventEnvelope) + Send + Sync + 'static,
     {
         let id = self.next_subscriber_id();
+        let is_wildcard = is_wildcard_pattern(&event_name);
         #[cfg(feature = "python-bindings")]
         {
-            self.native_subscribers
-                .entry(event_name)
+            let map = if is_wildcard {
+                &self.native_wildcard_subscribers
+            } else {
+                &self.native_subscribers
+            };
+            map.entry(event_name)
                 .or_default()
                 .push((id, Arc::new(callback)));
+            self.native_subscriber_count.fetch_add(1, Ordering::AcqRel);
         }
         #[cfg(not(feature = "python-bindings"))]
         {
-            self.subscribers
-                .entry(event_name)
+            let map = if is_wildcard {
+                &self.wildcard_subscribers
+            } else {
+                &self.subscribers
+            };
+            map.entry(event_name)
                 .or_default()
                 .push((id, Arc::new(callback)));
+            self.subscriber_count.fetch_add(1, Ordering::AcqRel);
         }
         id
     }
@@ -301,12 +384,25 @@ impl EventBus {
     pub fn unsubscribe_event(&self, event_name: &str, subscriber_id: SubscriberId) -> bool {
         #[cfg(feature = "python-bindings")]
         {
-            if let Some(mut subs) = self.native_subscribers.get_mut(event_name) {
-                let before = subs.len();
-                subs.retain(|(id, _)| *id != subscriber_id);
-                return subs.len() < before;
+            let map = if is_wildcard_pattern(event_name) {
+                &self.native_wildcard_subscribers
+            } else {
+                &self.native_subscribers
+            };
+            let removed = if let Some(mut subs) = map.get_mut(event_name) {
+                take_matching(&mut subs, subscriber_id)
+            } else {
+                Vec::new()
+            };
+            let count = removed.len();
+            if count > 0 {
+                map.remove_if(event_name, |_, v| v.is_empty());
+                self.native_subscriber_count
+                    .fetch_sub(count, Ordering::AcqRel);
+                true
+            } else {
+                false
             }
-            false
         }
         #[cfg(not(feature = "python-bindings"))]
         {
@@ -347,21 +443,31 @@ impl EventBus {
 
     pub(crate) fn publish_to_native_subscribers(&self, event: &EventEnvelope) {
         #[cfg(feature = "python-bindings")]
-        let map = &self.native_subscribers;
+        if self.native_subscriber_count.load(Ordering::Acquire) == 0 {
+            return;
+        }
         #[cfg(not(feature = "python-bindings"))]
-        let map = &self.subscribers;
+        if self.subscriber_count.load(Ordering::Acquire) == 0 {
+            return;
+        }
 
-        let callbacks: Vec<_> = map
-            .iter()
-            .filter(|entry| subscription_matches(entry.key().as_str(), &event.name))
-            .flat_map(|entry| {
-                entry
-                    .value()
-                    .iter()
-                    .map(|(_, cb)| Clone::clone(cb))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        #[cfg(feature = "python-bindings")]
+        let (exact_map, wildcard_map) =
+            (&self.native_subscribers, &self.native_wildcard_subscribers);
+        #[cfg(not(feature = "python-bindings"))]
+        let (exact_map, wildcard_map) = (&self.subscribers, &self.wildcard_subscribers);
+
+        let mut callbacks: Vec<NativeEventCallback> = Vec::new();
+        if let Some(entry) = exact_map.get(&event.name) {
+            callbacks.extend(entry.value().iter().map(|(_, cb)| Arc::clone(cb)));
+        }
+        if !wildcard_map.is_empty() {
+            for entry in wildcard_map.iter() {
+                if subscription_matches(entry.key().as_str(), &event.name) {
+                    callbacks.extend(entry.value().iter().map(|(_, cb)| Arc::clone(cb)));
+                }
+            }
+        }
         for callback in &callbacks {
             if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 callback(event);
@@ -407,6 +513,11 @@ fn ensure_vetoable_event(event_name: &str) -> Result<(), EventVeto> {
             format!("event '{event_name}' does not support before hooks"),
         ))
     }
+}
+
+#[must_use]
+pub(crate) fn is_wildcard_pattern(pattern: &str) -> bool {
+    pattern == "*" || pattern.ends_with(".*")
 }
 
 #[must_use]
@@ -467,6 +578,7 @@ impl EventBus {
             .entry(event_name)
             .or_default()
             .push((id, Arc::new(callback)));
+        self.before_subscriber_count.fetch_add(1, Ordering::AcqRel);
         Ok(id)
     }
 
@@ -910,5 +1022,33 @@ mod tests {
         // Publish once → each should fire
         bus.publish("concurrent");
         assert_eq!(total.load(Ordering::Relaxed), 8);
+    }
+
+    #[test]
+    fn test_event_bus_prunes_empty_exact_wildcard_and_before_entries() {
+        let bus = EventBus::new();
+        let exact_id = bus.subscribe("tool.completed".to_string(), || {});
+        let wild_id = bus.subscribe("tool.*".to_string(), || {});
+        let before_id = bus
+            .before("tool.dispatched".to_string(), |_| None)
+            .expect("before hook");
+
+        assert!(bus.has_subscribers("tool.completed"));
+        assert!(bus.has_subscribers("tool.failed"));
+        assert!(bus.has_before_subscribers("tool.dispatched"));
+        assert_eq!(bus.subscription_count(), 3);
+
+        assert!(bus.unsubscribe_event("tool.completed", exact_id));
+        assert!(bus.subscribers.is_empty());
+        assert!(bus.has_subscribers("tool.completed")); // still matched by wildcard
+
+        assert!(bus.unsubscribe_event("tool.*", wild_id));
+        assert!(bus.wildcard_subscribers.is_empty());
+        assert!(!bus.has_subscribers("tool.completed"));
+
+        assert!(bus.unsubscribe_before("tool.dispatched", before_id));
+        assert!(bus.before_subscribers.is_empty());
+        assert!(!bus.has_before_subscribers("tool.dispatched"));
+        assert_eq!(bus.subscription_count(), 0);
     }
 }

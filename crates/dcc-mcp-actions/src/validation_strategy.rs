@@ -66,8 +66,7 @@ impl<'a> SchemaValidator<'a> {
 
 impl ValidationStrategy for SchemaValidator<'_> {
     fn validate(&self, params: &Value) -> Result<ValidationOutcome, String> {
-        let validator = ToolValidator::new(self.meta);
-        let result = validator.validate_input(params);
+        let result = ToolValidator::validate_schema(&self.meta.input_schema, params);
         if result.is_valid() {
             Ok(ValidationOutcome::RAN)
         } else {

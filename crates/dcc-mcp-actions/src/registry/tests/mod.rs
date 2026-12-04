@@ -1,7 +1,9 @@
 use super::*;
 
+mod arc_generation;
 mod batch_unregister;
 mod concurrency;
+mod concurrency_regressions;
 pub(super) mod fixtures;
 mod happy_path;
 mod search;
