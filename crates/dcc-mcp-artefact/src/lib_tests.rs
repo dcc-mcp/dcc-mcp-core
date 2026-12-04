@@ -379,6 +379,106 @@ fn fs_store_list_reflects_peer_size_rewrite_without_per_entry_disk_reads() {
 }
 
 #[test]
+fn fs_store_inplace_sidecar_rewrite_is_observed_without_mtime_change() {
+    // Regression: an in-place sidecar rewrite does not bump the directory
+    // mtime, so mtime-only sync cannot detect it. get/head must verify the
+    // single requested entry's sidecar directly (O(1), no global write lock).
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let writer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let reader = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let original = writer
+        .put_with_options(
+            ArtefactBody::Inline(b"inplace-rewrite-payload".to_vec()),
+            ArtefactPutOptions {
+                ttl_secs: Some(3600),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(reader.head(&original.uri).unwrap().is_some());
+
+    let hex = original.sha256_hex().unwrap();
+    let prefix = format!("{hex}.");
+    let sidecar = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| {
+            p.extension().and_then(|s| s.to_str()) == Some("json")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix) || n == format!("{hex}.json"))
+        })
+        .expect("sidecar must exist");
+
+    let mut rewritten: FileRef = original.clone();
+    rewritten.expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
+    // Deliberately use fs::write (in-place), not atomic temp+rename: directory
+    // mtime must stay unchanged for this regression to be meaningful.
+    fs::write(&sidecar, serde_json::to_vec(&rewritten).unwrap()).unwrap();
+
+    assert!(
+        reader.head(&original.uri).unwrap().is_none(),
+        "head() must observe an in-place sidecar TTL rewrite"
+    );
+    assert!(
+        reader.get(&original.uri).unwrap().is_none(),
+        "get() must observe an in-place sidecar TTL rewrite"
+    );
+    writer.shutdown();
+    reader.shutdown();
+}
+
+#[test]
+fn fs_store_concurrent_peer_writes_are_visible() {
+    // Regression: two stores write into the same root concurrently. A reader
+    // that observed the first write must still see later peer writes; local
+    // writes must not absorb directory mtime and suppress peer visibility.
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let reader = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let peer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let first = peer
+        .put_with_options(
+            ArtefactBody::Inline(b"concurrent-first".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("maya-concurrent".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(reader.head(&first.uri).unwrap().is_some());
+
+    // Peer writes a second artefact while the reader holds a warm index.
+    let second = peer
+        .put_with_options(
+            ArtefactBody::Inline(b"concurrent-second".to_vec()),
+            ArtefactPutOptions {
+                session_id: Some("blender-concurrent".to_string()),
+                ..ArtefactPutOptions::default()
+            },
+        )
+        .unwrap();
+
+    let listed: Vec<String> = reader
+        .list(ArtefactFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|fr| fr.uri)
+        .collect();
+    assert!(
+        listed.contains(&first.uri) && listed.contains(&second.uri),
+        "reader must see both concurrent peer writes: {listed:?}"
+    );
+    reader.shutdown();
+    peer.shutdown();
+}
+
+#[test]
 fn put_with_options_persists_metadata_and_correlation() {
     let store = InMemoryArtefactStore::new();
     let fr = store

@@ -72,6 +72,10 @@ fn should_invalidate_session(
 /// Whether the staging texture must be (re)created before `CopyResource`.
 /// `CopyResource` requires identical source/destination dimensions, so a
 /// surface resize (mode change, rotation, DPI change) must rebuild staging.
+// Only called by the Windows `capture_dxgi` path (or by tests); the module is
+// compiled on every platform, so suppress dead_code on non-Windows non-test
+// builds to keep `-D warnings` (Linux clippy) green.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 fn staging_needs_rebuild(
     staging_initialized: bool,
     cached_dims: (u32, u32),

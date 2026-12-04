@@ -82,14 +82,15 @@ impl StoreInner {
         index: &mut StoreIndex,
         now: DateTime<Utc>,
     ) -> ArtefactResult<()> {
+        // A peer may have shortened a TTL whose cached expiry is still in the
+        // future. Rescan on a directory-mtime change FIRST, then decide whether
+        // anything has expired from the refreshed heap — otherwise a freshly
+        // loaded expired entry would survive this cleanup call.
+        self.sync_from_disk_if_needed(index)?;
         let has_expired = index
             .expiry_heap
             .peek()
             .is_some_and(|Reverse(top)| top.expires_at <= now);
-        // A peer may have shortened a TTL whose cached expiry is still in the
-        // future. Always rescan on a directory-mtime change before deciding
-        // whether anything has actually expired.
-        self.sync_from_disk_if_needed(index)?;
         if !has_expired {
             return Ok(());
         }
@@ -368,9 +369,9 @@ impl FilesystemArtefactStore {
         let now = Utc::now();
 
         let mut index = self.inner.index.write();
-        // Refresh from disk first: a peer store's sidecar write (temp+rename)
-        // bumps the directory mtime, so a cheap stat detects it and rebuilds the
-        // index with the peer's current TTL before any dedup decision.
+        // Refresh from disk on mtime change, and clean expired entries, before
+        // any dedup decision. A peer's in-place sidecar rewrite is handled by
+        // `verified_live_ref` below (independent of directory mtime).
         self.inner.sync_from_disk_if_needed(&mut index)?;
         self.inner.cleanup_expired_locked(&mut index, now)?;
 
@@ -379,17 +380,14 @@ impl FilesystemArtefactStore {
             // A peer store deleted `<hex>.bin`; evict all stale cached sidecars for `hex`.
             index.remove_all_for_hex(&hex);
         } else if let Some(entries) = index.by_hex.get(&hex)
-            && let Some(existing) = entries
-                .iter()
-                .find(|e| e.sidecar_key == sidecar_key)
-                .map(|e| e.file_ref.clone())
+            && entries.iter().any(|e| e.sidecar_key == sidecar_key)
         {
-            let sidecar_exists =
-                sidecar_path_for_key(&self.inner.root, &hex, sidecar_key.as_deref()).exists();
-            if body_exists && sidecar_exists {
-                // `existing` came from the freshly reloaded index, so its TTL
-                // reflects the peer's latest sidecar write.
-                return Ok(existing);
+            // Verify the cached entry against its on-disk sidecar so a peer's
+            // in-place TTL/size rewrite is not masked by the in-memory index.
+            if let Some(live) = self.verified_live_ref(&hex, sidecar_key.as_deref(), now) {
+                // Keep the index in sync with the disk truth for GC/retention.
+                index.insert_entry(hex.clone(), sidecar_key.clone(), live.clone());
+                return Ok(live);
             }
             index.remove_entry(&hex, sidecar_key.as_deref(), None);
         }
@@ -415,6 +413,26 @@ impl FilesystemArtefactStore {
     fn is_live_on_disk(&self, hex: &str, key: Option<&str>) -> bool {
         body_path(&self.inner.root, hex).exists()
             && sidecar_path_for_key(&self.inner.root, hex, key).exists()
+    }
+
+    /// Verify a single cached live entry against its on-disk sidecar. This is
+    /// O(1) and independent of directory mtime, so in-place sidecar rewrites
+    /// (which do not bump mtime) are still observed. Returns `None` when the
+    /// sidecar is missing, malformed, or the body is gone — the caller then
+    /// falls back to a targeted reload.
+    fn verified_live_ref(
+        &self,
+        hex: &str,
+        key: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Option<FileRef> {
+        let path = sidecar_path_for_key(&self.inner.root, hex, key);
+        let bytes = fs::read(&path).ok()?;
+        let disk_ref: FileRef = serde_json::from_slice(&bytes).ok()?;
+        if disk_ref.is_expired_at(now) || !body_path(&self.inner.root, hex).exists() {
+            return None;
+        }
+        Some(disk_ref)
     }
 
     fn reload_hex_and_lookup_live(
@@ -454,13 +472,6 @@ impl ArtefactStore for FilesystemArtefactStore {
             return Err(ArtefactError::InvalidUri(uri.to_string()));
         };
         let now = Utc::now();
-        // One cheap stat detects a peer's sidecar write and reloads the index,
-        // so all lookups below read the peer's current TTL.
-        {
-            let mut index = self.inner.index.write();
-            self.inner.sync_from_disk_if_needed(&mut index)?;
-            self.inner.cleanup_expired_locked(&mut index, now)?;
-        }
 
         let lookup = {
             let index = self.inner.index.read();
@@ -468,7 +479,7 @@ impl ArtefactStore for FilesystemArtefactStore {
         };
 
         let is_present = match lookup {
-            HeadLookup::Live(_, _) => true,
+            HeadLookup::Live(_, key) => self.verified_live_ref(hex, key.as_deref(), now).is_some(),
             HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now)?.is_some(),
             HeadLookup::Missing => {
                 if body_path(&self.inner.root, hex).exists() {
@@ -502,11 +513,6 @@ impl ArtefactStore for FilesystemArtefactStore {
             return Err(ArtefactError::InvalidUri(uri.to_string()));
         };
         let now = Utc::now();
-        {
-            let mut index = self.inner.index.write();
-            self.inner.sync_from_disk_if_needed(&mut index)?;
-            self.inner.cleanup_expired_locked(&mut index, now)?;
-        }
 
         let lookup = {
             let index = self.inner.index.read();
@@ -514,7 +520,10 @@ impl ArtefactStore for FilesystemArtefactStore {
         };
 
         match lookup {
-            HeadLookup::Live(fr, _) => Ok(Some(*fr)),
+            HeadLookup::Live(_, key) => match self.verified_live_ref(hex, key.as_deref(), now) {
+                Some(fr) => Ok(Some(fr)),
+                None => self.reload_hex_and_lookup_live(hex, now),
+            },
             HeadLookup::AllExpired => self.reload_hex_and_lookup_live(hex, now),
             HeadLookup::Missing => {
                 if !body_path(&self.inner.root, hex).exists() {
