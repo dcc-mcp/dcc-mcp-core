@@ -325,6 +325,35 @@ async fn execute_typed_with_timeout_bounds_enqueue_wait_on_saturated_queue() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timed_out_queued_task_is_skipped_when_pump_finally_drains() {
+    // A timeout must stop execution, not just stop waiting: if the caller
+    // timed out while the job waited in the queue, the main-thread pump must
+    // skip the closure so no late DCC side effect occurs.
+    let mut exec = DeferredExecutor::new(8);
+    let handle = exec.handle();
+    let invoked = Arc::new(AtomicBool::new(false));
+    let flag = invoked.clone();
+
+    let err = handle
+        .execute_typed_with_timeout(Some(Duration::from_millis(20)), move || {
+            flag.store(true, Ordering::Release);
+            42_usize
+        })
+        .await
+        .expect_err("stalled pump must time out");
+    assert_eq!(err, ExecutorError::Timeout { timeout_ms: 20 });
+
+    // Let the deadline lapse, then drive the pump — the stale task must be
+    // skipped rather than producing a side effect nobody observes.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    exec.poll_pending();
+    assert!(
+        !invoked.load(Ordering::Acquire),
+        "timed-out queued task must not execute when the pump drains it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn execute_typed_with_timeout_zero_returns_timeout_immediately() {
     let _exec = DeferredExecutor::new(2);
     let handle = _exec.handle();

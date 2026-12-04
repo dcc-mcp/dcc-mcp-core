@@ -202,12 +202,28 @@ pub struct McpServerHandle {
     // Keep the GatewayHandle alive so background tasks keep running.
     #[cfg(feature = "auto-gateway")]
     _gateway: Option<dcc_mcp_gateway::GatewayHandle>,
-    /// Shared cancellation token for server-scoped background tasks (`R2-Rob-33`).
-    bg_cancel: tokio_util::sync::CancellationToken,
-    /// JoinHandles for server-scoped background loops (`R2-Rob-33`).
-    bg_tasks: Vec<JoinHandle<()>>,
-    /// Resource registry handle so shutdown can stop the audit watcher (`R2-Rob-33`).
-    resources: crate::resources::ResourceRegistry,
+    /// Owns cancellation/abort of server-scoped background loops. Wrapped in
+    /// a private guard with its own `Drop` so `McpServerHandle` itself has no
+    /// `Drop` impl — adding one would make moving its public fields an E0509
+    /// source break for downstream embedders.
+    cleanup: Option<BgCleanup>,
+}
+
+/// Private cleanup guard for server-scoped background loops (`R2-Rob-33`).
+/// Keeping the `Drop` here (rather than on the public handle) preserves the
+/// ability to move public handle fields out in downstream code.
+struct BgCleanup {
+    cancel: tokio_util::sync::CancellationToken,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for BgCleanup {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        for task in self.tasks.drain(..) {
+            task.abort();
+        }
+    }
 }
 
 const PERSISTENCE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(250);
@@ -216,17 +232,20 @@ const BG_TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 impl McpServerHandle {
     /// Gracefully shut down the server and wait for it to stop.
     pub async fn shutdown(mut self) {
-        // Stop background maintenance loops and audit watcher first so they
-        // release strong references and stop polling during teardown.
-        self.bg_cancel.cancel();
-        self.resources.stop_audit_watcher();
-        for task in self.bg_tasks.drain(..) {
-            let abort = task.abort_handle();
-            if tokio::time::timeout(BG_TASK_SHUTDOWN_TIMEOUT, task)
-                .await
-                .is_err()
-            {
-                abort.abort();
+        // Stop background maintenance loops first so they release strong
+        // references and stop polling during teardown. The audit watcher is
+        // owned by the shared `ResourceRegistry`, so it survives server
+        // restarts and is stopped when the registry's last clone drops.
+        if let Some(mut cleanup) = self.cleanup.take() {
+            cleanup.cancel.cancel();
+            for task in cleanup.tasks.drain(..) {
+                let abort = task.abort_handle();
+                if tokio::time::timeout(BG_TASK_SHUTDOWN_TIMEOUT, task)
+                    .await
+                    .is_err()
+                {
+                    abort.abort();
+                }
             }
         }
 
@@ -279,33 +298,26 @@ impl McpServerHandle {
 
     /// Signal shutdown without waiting.
     pub fn signal_shutdown(&self) {
-        self.bg_cancel.cancel();
-        self.resources.stop_audit_watcher();
-        let _ = self.shutdown_tx.send(true);
-    }
-}
-
-impl Drop for McpServerHandle {
-    fn drop(&mut self) {
-        self.bg_cancel.cancel();
-        self.resources.stop_audit_watcher();
-        for task in self.bg_tasks.drain(..) {
-            task.abort();
+        if let Some(cleanup) = self.cleanup.as_ref() {
+            cleanup.cancel.cancel();
         }
+        let _ = self.shutdown_tx.send(true);
     }
 }
 
 struct BgStartupGuard {
     cancel: tokio_util::sync::CancellationToken,
     tasks: Vec<JoinHandle<()>>,
-    resources: crate::resources::ResourceRegistry,
     armed: bool,
 }
 
 impl BgStartupGuard {
-    fn disarm(mut self) -> (tokio_util::sync::CancellationToken, Vec<JoinHandle<()>>) {
+    fn disarm(mut self) -> BgCleanup {
         self.armed = false;
-        (self.cancel.clone(), std::mem::take(&mut self.tasks))
+        BgCleanup {
+            cancel: self.cancel.clone(),
+            tasks: std::mem::take(&mut self.tasks),
+        }
     }
 }
 
@@ -313,7 +325,6 @@ impl Drop for BgStartupGuard {
     fn drop(&mut self) {
         if self.armed {
             self.cancel.cancel();
-            self.resources.stop_audit_watcher();
             for task in self.tasks.drain(..) {
                 task.abort();
             }
@@ -635,7 +646,6 @@ impl McpHttpServer {
         let mut bg_guard = BgStartupGuard {
             cancel: tokio_util::sync::CancellationToken::new(),
             tasks: Vec::new(),
-            resources: resources.clone(),
             armed: true,
         };
 
@@ -821,7 +831,6 @@ impl McpHttpServer {
         #[cfg(feature = "prometheus")]
         let server_state = server_state.with_prometheus(prometheus.clone());
 
-        let resources_for_handle = resources.clone();
         let state = AppState {
             server: server_state.build(),
             bridge_registry: crate::BridgeRegistry::new(),
@@ -964,7 +973,7 @@ impl McpHttpServer {
         )
         .await?;
 
-        let (bg_cancel, bg_tasks) = bg_guard.disarm();
+        let cleanup = bg_guard.disarm();
 
         Ok(McpServerHandle {
             shutdown_tx,
@@ -977,9 +986,7 @@ impl McpHttpServer {
             instance_id,
             #[cfg(feature = "auto-gateway")]
             _gateway: gateway_handle,
-            bg_cancel,
-            bg_tasks,
-            resources: resources_for_handle,
+            cleanup: Some(cleanup),
         })
     }
 }

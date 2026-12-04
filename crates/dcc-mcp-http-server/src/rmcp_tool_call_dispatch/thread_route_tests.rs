@@ -72,6 +72,34 @@ fn resolve_dispatch_timeout_prefers_positive_hint_then_request_timeout() {
     assert_eq!(resolve_dispatch_timeout(None, 0), None);
 }
 
+#[test]
+fn resolve_dispatch_timeout_clamps_hint_and_respects_disabled_budget() {
+    use super::MAX_DISPATCH_TIMEOUT_HINT_SECS;
+
+    // A request_timeout_ms of 0 disables timeouts entirely — a skill hint
+    // must not be able to re-enable one.
+    assert_eq!(resolve_dispatch_timeout(Some(5), 0), None);
+    assert_eq!(resolve_dispatch_timeout(Some(u32::MAX), 0), None);
+
+    // A hint may extend the server budget but is capped at one hour.
+    assert_eq!(
+        resolve_dispatch_timeout(Some(3_600), 200),
+        Some(Duration::from_secs(3_600))
+    );
+    assert_eq!(
+        resolve_dispatch_timeout(Some(u32::MAX), 200),
+        Some(Duration::from_secs(u64::from(
+            MAX_DISPATCH_TIMEOUT_HINT_SECS
+        )))
+    );
+
+    // A hint shorter than the server budget is honoured as-is.
+    assert_eq!(
+        resolve_dispatch_timeout(Some(1), 30_000),
+        Some(Duration::from_secs(1))
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn run_on_worker_respects_timeout_hint_secs_and_request_timeout() {
     let registry = ToolRegistry::new();
@@ -254,6 +282,27 @@ fn dispatch_err_result_formats_timeout_envelope() {
     let structured = result
         .structured_content
         .expect("structured TIMEOUT envelope");
+    assert_eq!(
+        structured["code"],
+        dcc_mcp_protocols::error_envelope::codes::TIMEOUT
+    );
+    assert!(structured["message"].as_str().unwrap().contains("500ms"));
+}
+
+#[test]
+fn dispatch_err_result_formats_stringified_handler_timeout_envelope() {
+    // The synchronous thread-routed path stringifies `DispatchError`, whose
+    // `HandlerError` Display prefixes "handler error: ". The structured
+    // envelope must still carry code=TIMEOUT on that real wire path.
+    let err = DispatchError::HandlerError(format_timeout_error(
+        "maya__slow_op",
+        Some(Duration::from_millis(500)),
+    ));
+    let result = dispatch_err_result("maya__slow_op", err.to_string());
+    assert!(result.is_error);
+    let structured = result
+        .structured_content
+        .expect("structured TIMEOUT envelope from stringified DispatchError");
     assert_eq!(
         structured["code"],
         dcc_mcp_protocols::error_envelope::codes::TIMEOUT

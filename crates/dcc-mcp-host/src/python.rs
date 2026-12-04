@@ -251,10 +251,18 @@ impl PyQueueDispatcher {
 #[pymethods]
 impl PyQueueDispatcher {
     /// Construct a fresh dispatcher with an empty queue.
+    ///
+    /// `capacity=0` opts into an unbounded queue (the pre-bound default);
+    /// any positive value bounds the pending queue. When omitted, the
+    /// default bound (`DEFAULT_QUEUE_CAPACITY`) applies.
     #[new]
-    fn new() -> Self {
+    #[pyo3(signature = (capacity=None))]
+    fn new(capacity: Option<usize>) -> Self {
         Self {
-            inner: Arc::new(QueueDispatcher::new()),
+            inner: Arc::new(match capacity {
+                Some(cap) => QueueDispatcher::with_capacity(cap),
+                None => QueueDispatcher::new(),
+            }),
         }
     }
 
@@ -327,10 +335,17 @@ impl PyBlockingDispatcher {
 #[pymethods]
 impl PyBlockingDispatcher {
     /// Construct a fresh headless dispatcher.
+    ///
+    /// `capacity=0` opts into an unbounded queue; any positive value bounds
+    /// the pending queue. When omitted, the default bound applies.
     #[new]
-    fn new() -> Self {
+    #[pyo3(signature = (capacity=None))]
+    fn new(capacity: Option<usize>) -> Self {
         Self {
-            inner: Arc::new(BlockingDispatcher::new()),
+            inner: Arc::new(match capacity {
+                Some(cap) => BlockingDispatcher::with_capacity(cap),
+                None => BlockingDispatcher::new(),
+            }),
         }
     }
 

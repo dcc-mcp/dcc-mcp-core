@@ -80,9 +80,11 @@ pub enum DispatchError {
     Shutdown,
     /// The dispatcher's queue was full and did not drain within the
     /// configured send timeout. Callers should retry after
-    /// `retry_after_secs`. This variant only fires when a
-    /// capacity-bounded dispatcher is explicitly configured via
-    /// [`QueueDispatcher::with_capacity`] or [`BlockingDispatcher::with_capacity`].
+    /// `retry_after_secs`. This fires whenever the configured capacity is
+    /// reached — including the [`DEFAULT_QUEUE_CAPACITY`] bound used by
+    /// [`QueueDispatcher::new`] / [`BlockingDispatcher::new`]. An unbounded
+    /// queue is available via [`QueueDispatcher::with_capacity(0)`] or
+    /// [`BlockingDispatcher::with_capacity(0)`].
     ///
     /// Introduced in #715 to give orchestrators a stable, unambiguous
     /// signal that the backend is alive but saturated (as opposed to

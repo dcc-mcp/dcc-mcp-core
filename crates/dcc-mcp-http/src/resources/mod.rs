@@ -299,7 +299,15 @@ impl ResourceRegistry {
         // `wire_audit_log` returns — otherwise a `record()` call that
         // fires immediately after wiring can race the spawned task and
         // be dropped on the floor.
-        self.stop_audit_watcher();
+        //
+        // Stop / subscribe / spawn / store all happen under one lock so two
+        // concurrent re-wires cannot leave an untracked watcher firing
+        // duplicate notifications.
+        let mut guard = self.inner.audit_task.lock();
+        if let Some((cancel, abort)) = guard.take() {
+            cancel.cancel();
+            abort.abort();
+        }
         let mut rx = log.watch();
         let cancel = tokio_util::sync::CancellationToken::new();
         let cancel_bg = cancel.clone();
@@ -327,7 +335,7 @@ impl ResourceRegistry {
                 }
             }
         });
-        *self.inner.audit_task.lock() = Some((cancel, handle.abort_handle()));
+        *guard = Some((cancel, handle.abort_handle()));
     }
 
     /// Enumerate all resources advertised in `resources/list`.

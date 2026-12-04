@@ -34,7 +34,7 @@ const SESSION_LOG_BUFFER_CAP: usize = 200;
 /// This avoids redundant per-request registry scans, bare-name resolution,
 /// and `McpTool` construction in a typical agent loop where the tool set
 /// does not change between sequential calls.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ToolListSnapshot {
     /// The cached tool definitions (immutable slice shared across pages/sessions).
     pub tools: Arc<[McpTool]>,

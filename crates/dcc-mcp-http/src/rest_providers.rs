@@ -119,10 +119,27 @@ impl JobController for JobManagerAdapter {
                                 job_id = %target_id,
                                 "job event broadcast lagged; re-checking job state"
                             );
-                            if let Some(handle) = manager.get(&target_id) {
-                                let job = handle.read();
-                                if job.status.is_terminal() {
-                                    let event = Self::rest_event(&job);
+                            match manager.get(&target_id) {
+                                Some(handle) => {
+                                    let job = handle.read();
+                                    if job.status.is_terminal() {
+                                        let event = Self::rest_event(&job);
+                                        return Some((Ok(event), (receiver, true)));
+                                    }
+                                }
+                                None => {
+                                    // The job was cleaned up during the lag gap —
+                                    // no further events for it will ever arrive.
+                                    // Emit an Error event and end the stream so a
+                                    // slow subscriber cannot hang forever. The
+                                    // stream contract models failures as values
+                                    // (`JobEvent::Error`), not stream errors.
+                                    let event = JobEvent::Error {
+                                        error: ServiceError::new(
+                                            ServiceErrorKind::NotFound,
+                                            format!("job {target_id} disappeared while streaming"),
+                                        ),
+                                    };
                                     return Some((Ok(event), (receiver, true)));
                                 }
                             }

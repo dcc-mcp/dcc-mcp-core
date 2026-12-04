@@ -36,6 +36,7 @@ use thiserror::Error;
 /// into their own boundary error taxonomy instead of making the executor
 /// depend on one transport's error type.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum ExecutorError {
     /// The executor channel or a task's result channel was closed.
     #[error("executor channel closed")]
@@ -256,15 +257,22 @@ impl DccExecutorHandle {
         }
 
         let (result_tx, result_rx) = oneshot::channel::<T>();
-        let task = DccTask {
-            func: Box::new(move || {
-                let _ = result_tx.send(func());
-            }),
-        };
-
         if let Some(limit) = timeout {
             let deadline = tokio::time::Instant::now() + limit;
             let timeout_ms = limit.as_millis().min(u128::from(u64::MAX)) as u64;
+            // Capture the same deadline in the queued task: if the caller
+            // timed out while this job was still waiting for the main-thread
+            // pump, the pump skips it instead of producing DCC side effects
+            // nobody will observe. This closes the "timeout only stops
+            // waiting, not execution" gap for the non-cancellable path.
+            let task = DccTask {
+                func: Box::new(move || {
+                    if tokio::time::Instant::now() >= deadline {
+                        return;
+                    }
+                    let _ = result_tx.send(func());
+                }),
+            };
             match tokio::time::timeout_at(deadline, self.enqueue(task)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => return Err(err),
@@ -279,6 +287,11 @@ impl DccExecutorHandle {
                 Err(_) => Err(ExecutorError::Timeout { timeout_ms }),
             }
         } else {
+            let task = DccTask {
+                func: Box::new(move || {
+                    let _ = result_tx.send(func());
+                }),
+            };
             self.enqueue(task).await?;
             result_rx.await.map_err(|_| ExecutorError::Closed)
         }

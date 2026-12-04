@@ -1024,6 +1024,64 @@ async fn server_shutdown_cancels_all_background_tasks_without_leaks() {
     drop(resources);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_registry_audit_watcher_survives_server_shutdown() {
+    // The audit watcher belongs to the shared ResourceRegistry, not to a
+    // server handle. A server shutdown (or restart) must not stop it —
+    // otherwise a second start() would never notify `audit://recent` again.
+    let registry = Arc::new(ToolRegistry::new());
+    let resources = crate::resources::ResourceRegistry::new(true, false);
+    let audit_log = Arc::new(dcc_mcp_sandbox::AuditLog::new());
+    resources.wire_audit_log(audit_log.clone());
+
+    let mut config = McpHttpConfig::default();
+    config.server.port = 0;
+    config.features.enable_resources = true;
+
+    let handle = McpHttpServer::new(registry.clone(), config.clone())
+        .with_resources(resources.clone())
+        .start()
+        .await
+        .expect("server starts");
+    handle.shutdown().await;
+
+    // The watcher must still be alive on the shared registry after shutdown.
+    let mut rx = resources.watch_updates();
+    audit_log.record(dcc_mcp_sandbox::AuditEntry::new(
+        None,
+        "test",
+        "{}",
+        std::time::Duration::from_millis(1),
+        dcc_mcp_sandbox::AuditOutcome::Success,
+    ));
+    let uri = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .expect("audit watcher survived shutdown")
+        .expect("recv ok");
+    assert_eq!(uri, "audit://recent");
+
+    // A second start() reusing the same registry must also see notifications.
+    let handle2 = McpHttpServer::new(registry, config)
+        .with_resources(resources.clone())
+        .start()
+        .await
+        .expect("server restarts");
+    let mut rx2 = resources.watch_updates();
+    audit_log.record(dcc_mcp_sandbox::AuditEntry::new(
+        None,
+        "test",
+        "{}",
+        std::time::Duration::from_millis(1),
+        dcc_mcp_sandbox::AuditOutcome::Success,
+    ));
+    let uri2 = tokio::time::timeout(std::time::Duration::from_secs(2), rx2.recv())
+        .await
+        .expect("audit watcher fires after restart")
+        .expect("recv ok");
+    assert_eq!(uri2, "audit://recent");
+    handle2.shutdown().await;
+}
+
 #[cfg(feature = "prometheus")]
 #[test]
 fn prometheus_exporter_reports_exact_registry_len() {
