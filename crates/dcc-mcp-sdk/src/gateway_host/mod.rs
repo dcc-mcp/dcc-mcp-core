@@ -87,6 +87,8 @@ pub struct InProcessGatewayHandle {
     port: u16,
     abort: Option<AbortHandle>,
     challenger_abort: Option<AbortHandle>,
+    listener_aborts: Vec<AbortHandle>,
+    gateway_supervisor: Option<tokio::task::JoinHandle<()>>,
     sentinel_key: Option<ServiceKey>,
     registry: Arc<FileRegistry>,
 }
@@ -104,25 +106,38 @@ impl InProcessGatewayHandle {
 
     /// Stop the in-process gateway listener and remove its sentinel entry.
     pub async fn shutdown(mut self) {
+        for abort in std::mem::take(&mut self.listener_aborts) {
+            abort.abort();
+        }
         if let Some(abort) = self.abort.take() {
             abort.abort();
         }
         if let Some(abort) = self.challenger_abort.take() {
             abort.abort();
         }
+        if let Some(supervisor) = self.gateway_supervisor.take() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), supervisor).await;
+        }
         if let Some(key) = self.sentinel_key.take() {
-            let _ = self.registry.deregister(&key);
+            let _ = self.registry.deregister_async(key).await;
         }
     }
 }
 
 impl Drop for InProcessGatewayHandle {
     fn drop(&mut self) {
-        if let Some(abort) = &self.abort {
+        for abort in std::mem::take(&mut self.listener_aborts) {
             abort.abort();
         }
-        if let Some(abort) = &self.challenger_abort {
+        if let Some(abort) = self.abort.take() {
             abort.abort();
+        }
+        if let Some(abort) = self.challenger_abort.take() {
+            abort.abort();
+        }
+        drop(self.gateway_supervisor.take());
+        if let Some(key) = self.sentinel_key.take() {
+            let _ = self.registry.deregister(&key);
         }
     }
 }
@@ -184,29 +199,134 @@ pub async fn ensure_inproc_gateway_or_attach(
         .map_err(|e| anyhow::anyhow!("running in-process gateway election: {e}"))?;
 
     if outcome.is_gateway {
+        let parts = outcome.into_parts();
         let actual_port = config.port;
         let base_url = format!("http://{connect_host}:{actual_port}");
         Ok(GatewaySession::HostedInProcess(InProcessGatewayHandle {
             base_url,
             port: actual_port,
-            abort: outcome.gateway_abort,
-            challenger_abort: outcome.challenger_abort,
-            sentinel_key: outcome.sentinel_key,
+            abort: parts.gateway_abort,
+            challenger_abort: parts.challenger_abort,
+            listener_aborts: parts.listener_aborts,
+            gateway_supervisor: parts.gateway_supervisor,
+            sentinel_key: parts.sentinel_key,
             registry: runner.registry,
         }))
     } else {
-        if let Some(abort) = outcome.gateway_abort {
-            abort.abort();
-        }
-        if let Some(abort) = outcome.challenger_abort {
-            abort.abort();
-        }
-        if let Some(key) = outcome.sentinel_key {
-            let _ = runner.registry.deregister(&key);
-        }
+        drop(outcome);
         Ok(GatewaySession::AttachedExisting {
             base_url: config.base_url(),
             port: config.port,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcc_mcp_transport::discovery::types::GATEWAY_SENTINEL_DCC_TYPE;
+    use std::time::Duration;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_in_process_gateway_handle_without_shutdown_deregisters_sentinel_and_frees_port()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let session = ensure_inproc_gateway_or_attach(InProcessGatewayConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            registry_dir: Some(dir.path().to_path_buf()),
+            admin_enabled: false,
+            ..Default::default()
+        })
+        .await
+        .expect("in-process gateway should bind ephemeral port");
+        assert!(session.is_hosted_in_process());
+
+        let sentinels_before = Arc::new(FileRegistry::open_async(dir.path()).await.unwrap())
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert_eq!(sentinels_before.len(), 1);
+
+        // Drop without calling `.shutdown().await` to verify Drop cleans up sentinel & port.
+        drop(session);
+
+        let sentinels_after = Arc::new(FileRegistry::open_async(dir.path()).await.unwrap())
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert!(
+            sentinels_after.is_empty(),
+            "dropping InProcessGatewayHandle must deregister __gateway__ sentinel: {sentinels_after:?}"
+        );
+
+        let rebound = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    return listener;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            rebound.is_ok(),
+            "port {port} must be released after dropping InProcessGatewayHandle"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_ensure_inproc_gateway_while_services_lock_held_does_not_leak_sentinel() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.path().join("services.lock"))
+            .unwrap();
+        lock_file.lock().unwrap();
+
+        let cfg = InProcessGatewayConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            registry_dir: Some(dir.path().to_path_buf()),
+            admin_enabled: false,
+            ..Default::default()
+        };
+        let task = tokio::spawn(async move {
+            let _ = ensure_inproc_gateway_or_attach(cfg).await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        task.abort();
+        let _ = task.await;
+
+        lock_file.unlock().unwrap();
+        drop(lock_file);
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let sentinels = Arc::new(FileRegistry::open_async(dir.path()).await.unwrap())
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert!(
+            sentinels.is_empty(),
+            "cancelling ensure_inproc_gateway_or_attach leaked sentinel: {sentinels:?}"
+        );
+        let rebound = std::net::TcpListener::bind(("127.0.0.1", port));
+        assert!(
+            rebound.is_ok(),
+            "port {port} must be free after cancelling ensure_inproc_gateway_or_attach"
+        );
     }
 }

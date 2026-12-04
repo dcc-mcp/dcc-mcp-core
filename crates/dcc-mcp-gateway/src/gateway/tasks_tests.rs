@@ -340,6 +340,7 @@ async fn dropping_a_promoted_gateway_releases_the_gateway_port() {
         listener_aborts: tasks.listener_aborts,
         registry,
         sentinel_key: Some(sentinel_key),
+        registration_token: None,
     };
     drop(tasks.supervisor);
     drop(guard);

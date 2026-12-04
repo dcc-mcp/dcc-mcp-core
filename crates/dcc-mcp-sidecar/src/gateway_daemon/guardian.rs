@@ -57,7 +57,7 @@ impl GatewayGuardianSettings {
 }
 
 /// Live snapshot of the gateway guardian's internal state.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayGuardianStatus {
     pub consecutive_failures: u32,
     pub restart_attempts: u64,

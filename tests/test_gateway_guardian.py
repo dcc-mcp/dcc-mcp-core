@@ -648,7 +648,9 @@ def test_ensure_gateway_daemon_spawns_and_becomes_healthy(tmp_path, monkeypatch)
     assert seen["env"]["DCC_MCP_GATEWAY_PORT"] == "9876"
     assert seen["env"]["DCC_MCP_REGISTRY_DIR"] == str(tmp_path)
     assert seen["env"]["DCC_MCP_DCC_TYPE"] == "photoshop"
-    assert not (tmp_path / "gateway-launch.lock").exists()
+    # The launch lock is persistent by design; release drops the advisory lock
+    # but deliberately leaves the file in place.
+    assert (tmp_path / "gateway-launch.lock").exists()
 
 
 def test_ensure_gateway_daemon_ignores_probes_from_foreign_threads(tmp_path, monkeypatch):
@@ -714,8 +716,35 @@ def test_ensure_gateway_daemon_spawn_failure_returns_embedded_fallback_reason(mo
     assert "command" in result
 
 
+@contextlib.contextmanager
+def _held_launch_lock(path: Path):
+    """Hold the OS advisory lock on ``path`` for the duration of the context.
+
+    The launch lock is a persistent file protected by a kernel advisory lock
+    (flock on POSIX, msvcrt locking on Windows); a plain file with no lock is
+    *free* and acquirable. Tests that simulate a competing launcher must hold
+    a real OS lock.
+    """
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR)
+    try:
+        if gg.fcntl is not None:
+            gg.fcntl.flock(fd, gg.fcntl.LOCK_EX | gg.fcntl.LOCK_NB)
+        elif gg.msvcrt is not None:
+            if os.fstat(fd).st_size < 1:
+                os.ftruncate(fd, 1)
+            os.lseek(fd, 0, os.SEEK_SET)
+            gg.msvcrt.locking(fd, gg.msvcrt.LK_NBLCK, 1)
+        yield fd
+    finally:
+        if gg.fcntl is not None:
+            gg.fcntl.flock(fd, gg.fcntl.LOCK_UN)
+        elif gg.msvcrt is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            gg.msvcrt.locking(fd, gg.msvcrt.LK_UNLCK, 1)
+        os.close(fd)
+
+
 def test_ensure_gateway_daemon_waits_when_launch_lock_exists(tmp_path, monkeypatch):
-    (tmp_path / "gateway-launch.lock").write_text("busy", encoding="utf-8")
     monkeypatch.setattr(gg, "urlopen", lambda *_a, **_k: (_ for _ in ()).throw(OSError("down")))
     monkeypatch.setattr(
         gg,
@@ -723,13 +752,14 @@ def test_ensure_gateway_daemon_waits_when_launch_lock_exists(tmp_path, monkeypat
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not spawn")),
     )
 
-    result = gg.ensure_gateway_daemon(
-        gateway_host="127.0.0.1",
-        gateway_port=9765,
-        registry_dir=str(tmp_path),
-        dcc_type="maya",
-        timeout_secs=0.01,
-    )
+    with _held_launch_lock(tmp_path / "gateway-launch.lock"):
+        result = gg.ensure_gateway_daemon(
+            gateway_host="127.0.0.1",
+            gateway_port=9765,
+            registry_dir=str(tmp_path),
+            dcc_type="maya",
+            timeout_secs=0.01,
+        )
 
     assert result["ok"] is False
     assert result["reason"] == "launch_in_progress_timeout"
@@ -740,8 +770,6 @@ def test_ensure_gateway_daemon_lock_loser_succeeds_when_gateway_becomes_healthy(
     monkeypatch,
 ):
     """Lock loser waits and succeeds if the winner brings the gateway healthy."""
-    (tmp_path / "gateway-launch.lock").write_text("busy", encoding="utf-8")
-
     # First probe fails, second and later succeed (winner finishes launch).
     _install_scoped_readiness_probe(monkeypatch, host="127.0.0.1", port=9765, healthy_after=2)
     monkeypatch.setattr(
@@ -750,13 +778,14 @@ def test_ensure_gateway_daemon_lock_loser_succeeds_when_gateway_becomes_healthy(
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not spawn")),
     )
 
-    result = gg.ensure_gateway_daemon(
-        gateway_host="127.0.0.1",
-        gateway_port=9765,
-        registry_dir=str(tmp_path),
-        dcc_type="maya",
-        timeout_secs=5.0,  # enough for the 100ms sleep between probes
-    )
+    with _held_launch_lock(tmp_path / "gateway-launch.lock"):
+        result = gg.ensure_gateway_daemon(
+            gateway_host="127.0.0.1",
+            gateway_port=9765,
+            registry_dir=str(tmp_path),
+            dcc_type="maya",
+            timeout_secs=5.0,  # enough for the 100ms sleep between probes
+        )
 
     assert result["ok"] is True
     assert result["reason"] == "launch_in_progress"
@@ -764,7 +793,6 @@ def test_ensure_gateway_daemon_lock_loser_succeeds_when_gateway_becomes_healthy(
 
 def test_ensure_gateway_daemon_respects_ensure_timeout_env_var(tmp_path, monkeypatch):
     """DCC_MCP_GATEWAY_ENSURE_TIMEOUT_SECS overrides the default timeout."""
-    (tmp_path / "gateway-launch.lock").write_text("busy", encoding="utf-8")
     monkeypatch.setattr(gg, "urlopen", lambda *_a, **_k: (_ for _ in ()).throw(OSError("down")))
     monkeypatch.setattr(
         gg,
@@ -773,22 +801,24 @@ def test_ensure_gateway_daemon_respects_ensure_timeout_env_var(tmp_path, monkeyp
     )
     monkeypatch.setenv("DCC_MCP_GATEWAY_ENSURE_TIMEOUT_SECS", "0.01")
 
-    result = gg.ensure_gateway_daemon(
-        gateway_host="127.0.0.1",
-        gateway_port=9765,
-        registry_dir=str(tmp_path),
-        dcc_type="houdini",
-    )
+    with _held_launch_lock(tmp_path / "gateway-launch.lock"):
+        result = gg.ensure_gateway_daemon(
+            gateway_host="127.0.0.1",
+            gateway_port=9765,
+            registry_dir=str(tmp_path),
+            dcc_type="houdini",
+        )
 
     assert result["ok"] is False
     assert result["reason"] == "launch_in_progress_timeout"
 
 
-def test_ensure_gateway_daemon_recovers_stale_launch_lock(tmp_path, monkeypatch):
+def test_ensure_gateway_daemon_reclaims_abandoned_launch_lock_file(tmp_path, monkeypatch):
+    """An abandoned lock file with no OS advisory lock is immediately reclaimable."""
     lock_path = tmp_path / "gateway-launch.lock"
-    lock_path.write_text("stale", encoding="utf-8")
-    stale_time = time.time() - 120
-    os.utime(lock_path, (stale_time, stale_time))
+    # Simulates a crashed launcher whose process died: the kernel released the
+    # advisory lock but the persistent file remains on disk.
+    lock_path.write_text("pid=999999 ts=0\n", encoding="utf-8")
 
     _install_scoped_readiness_probe(monkeypatch, host="127.0.0.1", port=9765, healthy_after=3)
 
@@ -818,114 +848,101 @@ def test_ensure_gateway_daemon_recovers_stale_launch_lock(tmp_path, monkeypatch)
     assert result["reason"] == "spawned"
     assert seen["cmd"][:2] == ["dcc-mcp-server", "gateway"]
     assert seen["env"]["DCC_MCP_DCC_TYPE"] == "houdini"
-    assert not lock_path.exists()
+    # The lock file is persistent by design; no stale-unlink/TOCTOU window.
+    assert lock_path.exists()
 
 
 # ---------------------------------------------------------------------------
-# _LaunchLock TOCTOU race tests (PIP-1417)
+# _LaunchLock OS-advisory-lock tests
 # ---------------------------------------------------------------------------
 
 
-def test_launch_lock_toctou_fresh_lock_appears_during_stale_reclaim(tmp_path, monkeypatch):
-    """Double-check catches a fresh lock that appears before unlink.
+def test_launch_lock_contention_blocked_by_peer_advisory_lock(tmp_path):
+    """A peer holding the OS advisory lock blocks acquisition (no stale unlink)."""
+    lock_path = tmp_path / "gateway-launch.lock"
+    with _held_launch_lock(lock_path):
+        lock = gg._LaunchLock(lock_path)
+        assert lock.acquire() is False
+        assert lock_path.exists()
+    # Once released, the same persistent file is immediately acquirable.
+    lock = gg._LaunchLock(lock_path)
+    assert lock.acquire() is True
+    lock.release()
 
-    Simulates: Process A sees stale lock → Process B creates fresh lock
-    between A's first and second stat → A's double-check detects the fresh
-    lock and bails out (does NOT remove it).
+
+def test_launch_lock_persists_across_release_and_reacquire(tmp_path):
+    """The lock file is never unlinked; release only drops the advisory lock."""
+    lock_path = tmp_path / "gateway-launch.lock"
+    lock = gg._LaunchLock(lock_path)
+    assert lock.acquire() is True
+    assert lock_path.exists()
+    # A second acquirer cannot take it while the first holds it.
+    assert gg._LaunchLock(lock_path).acquire() is False
+    lock.release()
+    assert lock_path.exists()
+    # After release another acquirer succeeds.
+    second = gg._LaunchLock(lock_path)
+    assert second.acquire() is True
+    second.release()
+
+
+def test_launch_lock_abandoned_file_is_reclaimable(tmp_path):
+    """A crashed launcher leaves the file but the kernel released its lock."""
+    lock_path = tmp_path / "gateway-launch.lock"
+    lock_path.write_text("pid=999999 ts=0\n", encoding="utf-8")
+    lock = gg._LaunchLock(lock_path)
+    assert lock.acquire() is True
+    lock.release()
+
+
+def test_launch_lock_acquire_single_attempt_no_loop(tmp_path):
+    """acquire() makes exactly one non-blocking attempt — no retry loop."""
+    lock_path = tmp_path / "gateway-launch.lock"
+    with _held_launch_lock(lock_path):
+        lock = gg._LaunchLock(lock_path)
+        assert lock.acquire() is False
+    assert lock_path.exists()
+
+
+def test_launch_lock_rust_holder_blocks_python_acquire(tmp_path):
+    """Cross-language interop: a Rust-style OS advisory lock blocks Python.
+
+    Rust std uses ``flock`` on Unix and ``LockFileEx`` on Windows. The test
+    holds the matching OS primitive directly and verifies ``_LaunchLock``
+    cannot acquire while it is held, then can once released.
     """
     lock_path = tmp_path / "gateway-launch.lock"
-
-    # Place a stale lock.
-    lock_path.write_text("stale", encoding="utf-8")
-    stale_time = time.time() - 120
-    os.utime(lock_path, (stale_time, stale_time))
-
-    monkeypatch.setenv("DCC_MCP_GATEWAY_LAUNCH_LOCK_STALE_SECS", "1")
-
-    # Override _remove_stale_launch_lock so that between the two stat calls
-    # a "peer" refreshes the lock.
-    original_remove = gg._remove_stale_launch_lock
-
-    call_counter = 0
-
-    def _remove_wrapper(path, stale_after):
-        nonlocal call_counter
-        call_counter += 1
-        if call_counter == 1:
-            # After the first stat (stale confirmed), simulate a peer
-            # recreating a fresh lock before our unlink.
-            path.write_text("fresh-from-peer", encoding="utf-8")
-            now = time.time()
-            os.utime(path, (now, now))
-        return original_remove(path, stale_after)
-
-    monkeypatch.setattr(gg, "_remove_stale_launch_lock", _remove_wrapper)
-
-    lock = gg._LaunchLock(lock_path)
-    acquired = lock.acquire()
-
-    # The double-check should refuse to remove the freshly recreated lock.
-    assert acquired is False
-    assert lock_path.exists()
-    # Content should be the peer's fresh lock.
-    assert lock_path.read_text() == "fresh-from-peer"
-
-
-def test_launch_lock_toctou_lock_appears_between_unlink_and_retry(tmp_path, monkeypatch):
-    """Retry-create fails gracefully when a peer creates a lock between unlink and retry.
-
-    Simulates: Process A removes stale lock → Process B creates a fresh lock
-    → A retries os.O_CREAT | os.O_EXCL → FileExistsError → acquire returns False.
-    """
-    lock_path = tmp_path / "gateway-launch.lock"
-
-    # Place a stale lock.
-    lock_path.write_text("stale", encoding="utf-8")
-    stale_time = time.time() - 120
-    os.utime(lock_path, (stale_time, stale_time))
-
-    monkeypatch.setenv("DCC_MCP_GATEWAY_LAUNCH_LOCK_STALE_SECS", "1")
-
-    # Override _remove_stale_launch_lock to simulate TOCTOU: after unlink
-    # succeeds, a peer immediately creates a fresh lock before we retry.
-    original_remove = gg._remove_stale_launch_lock
-
-    def _remove_wrapper(path, stale_after):
-        result = original_remove(path, stale_after)
-        if result:
-            # Peer creates a fresh lock right after our unlink.
-            path.write_text("peer-won-race", encoding="utf-8")
-        return result
-
-    monkeypatch.setattr(gg, "_remove_stale_launch_lock", _remove_wrapper)
-
-    lock = gg._LaunchLock(lock_path)
-    acquired = lock.acquire()
-
-    # Our retry should hit FileExistsError and return False.
-    assert acquired is False
-    assert lock_path.exists()
-    assert lock_path.read_text() == "peer-won-race"
-
-
-def test_launch_lock_acquire_single_attempt_no_loop(tmp_path, monkeypatch):
-    """acquire() makes exactly one stale-reclaim attempt — no implicit retry loop.
-
-    Verifies the flat control-flow structure aligned with Rust's
-    ``acquire_launch_lock_with_stale``.
-    """
-    lock_path = tmp_path / "gateway-launch.lock"
-
-    # Fresh lock held by another process.
-    lock_path.write_text("busy", encoding="utf-8")
-
-    monkeypatch.setenv("DCC_MCP_GATEWAY_LAUNCH_LOCK_STALE_SECS", "3600")
-
-    lock = gg._LaunchLock(lock_path)
-    acquired = lock.acquire()
-
-    assert acquired is False
-    assert lock_path.exists()
+    if gg.fcntl is not None:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+        try:
+            gg.fcntl.flock(fd, gg.fcntl.LOCK_EX | gg.fcntl.LOCK_NB)
+            assert gg._LaunchLock(lock_path).acquire() is False
+            gg.fcntl.flock(fd, gg.fcntl.LOCK_UN)
+            acquirer = gg._LaunchLock(lock_path)
+            assert acquirer.acquire() is True
+            acquirer.release()
+        finally:
+            gg.fcntl.flock(fd, gg.fcntl.LOCK_UN)
+            os.close(fd)
+    elif gg.msvcrt is not None:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
+        os.ftruncate(fd, max(os.fstat(fd).st_size, 1))
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            gg.msvcrt.locking(fd, gg.msvcrt.LK_NBLCK, 1)
+            assert gg._LaunchLock(lock_path).acquire() is False
+            os.lseek(fd, 0, os.SEEK_SET)
+            gg.msvcrt.locking(fd, gg.msvcrt.LK_UNLCK, 1)
+            acquirer = gg._LaunchLock(lock_path)
+            assert acquirer.acquire() is True
+            acquirer.release()
+        finally:
+            with contextlib.suppress(OSError):
+                os.lseek(fd, 0, os.SEEK_SET)
+                gg.msvcrt.locking(fd, gg.msvcrt.LK_UNLCK, 1)
+            os.close(fd)
+    else:  # pragma: no cover
+        pytest.skip("no supported OS advisory lock primitive")
 
 
 def test_gateway_daemon_guardian_is_re_exported_from_the_patrol_module(monkeypatch):

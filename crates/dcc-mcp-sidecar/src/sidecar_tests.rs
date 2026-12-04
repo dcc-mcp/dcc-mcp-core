@@ -479,6 +479,195 @@ fn publish_guardian_status_is_noop_when_row_gone() {
     publish_guardian_status(&registry, &key, &status).expect("noop");
 }
 
+#[cfg(feature = "gateway-daemon")]
+#[test]
+fn publish_guardian_status_skips_unchanged_and_updates_in_place_without_disappearing() {
+    use crate::gateway_daemon::GatewayGuardianStatus;
+    use crate::sidecar::registry::{
+        GATEWAY_GUARDIAN_ACTIVE_KEY, GATEWAY_GUARDIAN_FAILURES_KEY, GATEWAY_GUARDIAN_RESTARTS_KEY,
+        publish_guardian_status,
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(dir.path()).expect("registry"));
+    let mut entry = ServiceEntry::new("blender", "127.0.0.1", 18825).with_pid(std::process::id());
+    entry.instance_id = uuid::Uuid::new_v4();
+    entry.metadata.insert(
+        "mcp_url".to_string(),
+        "http://127.0.0.1:18825/mcp".to_string(),
+    );
+    let key = entry.key();
+    registry.register(entry).expect("register");
+    let sentinel_path = registry.sentinel_path_for(&key);
+    assert!(sentinel_path.exists());
+
+    let status = GatewayGuardianStatus {
+        consecutive_failures: 1,
+        restart_attempts: 0,
+        guardian_running: true,
+        failure_threshold: 2,
+    };
+    publish_guardian_status(&registry, &key, &status).expect("first publish");
+
+    // Second publish with identical status must skip writing services.json.
+    let services_path = dir.path().join("services.json");
+    let services_before = std::fs::read(&services_path).expect("read services.json");
+    publish_guardian_status(&registry, &key, &status).expect("unchanged publish");
+    let services_after = std::fs::read(&services_path).expect("read services.json after skip");
+    assert_eq!(
+        services_before, services_after,
+        "unchanged status must not rewrite services.json"
+    );
+
+    // Changing status updates metadata in-place without dropping sentinel or existing metadata.
+    let status2 = GatewayGuardianStatus {
+        consecutive_failures: 2,
+        restart_attempts: 1,
+        guardian_running: true,
+        failure_threshold: 2,
+    };
+    assert!(registry.owns_sentinel(&key));
+    publish_guardian_status(&registry, &key, &status2).expect("changed publish");
+    assert!(registry.owns_sentinel(&key));
+    assert!(sentinel_path.exists());
+
+    let updated = registry.get(&key).expect("row must never disappear");
+    assert_eq!(
+        updated.metadata.get("mcp_url").map(String::as_str),
+        Some("http://127.0.0.1:18825/mcp")
+    );
+    assert_eq!(
+        updated
+            .metadata
+            .get(GATEWAY_GUARDIAN_FAILURES_KEY)
+            .map(String::as_str),
+        Some("2")
+    );
+    assert_eq!(
+        updated
+            .metadata
+            .get(GATEWAY_GUARDIAN_RESTARTS_KEY)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        updated
+            .metadata
+            .get(GATEWAY_GUARDIAN_ACTIVE_KEY)
+            .map(String::as_str),
+        Some("true")
+    );
+}
+
+#[cfg(feature = "gateway-daemon")]
+#[tokio::test(flavor = "current_thread")]
+async fn spawn_guardian_status_publisher_skips_unchanged_ticks_off_runtime() {
+    use crate::gateway_daemon::{GatewayGuardianSettings, spawn_gateway_guardian};
+    use crate::sidecar::registry::GATEWAY_GUARDIAN_ACTIVE_KEY;
+
+    let dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(
+        FileRegistry::open_async(dir.path())
+            .await
+            .expect("registry"),
+    );
+    let entry = ServiceEntry::new("unreal", "127.0.0.1", 18826).with_pid(std::process::id());
+    let key = entry.key();
+    registry.register_async(entry).await.expect("register");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let health_app = axum::Router::new().route(
+        "/health",
+        axum::routing::get(|| async { axum::http::StatusCode::OK }),
+    );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, health_app).await.unwrap();
+    });
+
+    let opts = crate::gateway_daemon::EnsureGatewayOptions {
+        host: "127.0.0.1".to_string(),
+        port,
+        name: Some("guardian-pub-test".to_string()),
+        registry_dir: dir.path().to_path_buf(),
+        remote_host: "127.0.0.1".to_string(),
+        remote_port: 0,
+        crate_version: None,
+        adapter_version: None,
+        adapter_dcc: None,
+        gateway_idle_timeout_secs: 30,
+    };
+    let guardian = spawn_gateway_guardian(opts, GatewayGuardianSettings::from_env());
+    let publisher = spawn_guardian_status_publisher(
+        guardian.clone(),
+        registry.clone(),
+        key.clone(),
+        Duration::from_millis(15),
+    );
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let updated = registry.get_async(key.clone()).await.unwrap().unwrap();
+    assert_eq!(
+        updated
+            .metadata
+            .get(GATEWAY_GUARDIAN_ACTIVE_KEY)
+            .map(String::as_str),
+        Some("true")
+    );
+
+    let services_path = dir.path().join("services.json");
+    let snap_bytes = std::fs::read(&services_path).unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        std::fs::read(&services_path).unwrap(),
+        snap_bytes,
+        "steady-state guardian ticks must not rewrite services.json"
+    );
+
+    publisher.abort();
+    guardian.abort();
+    server.abort();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn sidecar_heartbeat_keeps_runtime_responsive() {
+    let registry_dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(
+        FileRegistry::open_async(registry_dir.path())
+            .await
+            .expect("registry"),
+    );
+    let entry = ServiceEntry::new("maya", "127.0.0.1", 55202).with_pid(std::process::id());
+    let key = entry.key();
+    registry.register_async(entry).await.expect("register");
+
+    let hb_handle =
+        spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
+    let before = registry
+        .get_async(key.clone())
+        .await
+        .unwrap()
+        .unwrap()
+        .last_heartbeat;
+
+    // Sibling async timer must progress smoothly on a single-thread runtime.
+    let mut ticks = 0u32;
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        ticks += 1;
+    }
+    assert_eq!(ticks, 4);
+    hb_handle.abort();
+
+    let after = registry
+        .get_async(key)
+        .await
+        .unwrap()
+        .unwrap()
+        .last_heartbeat;
+    assert!(after > before);
+}
+
 #[tokio::test]
 async fn sidecar_heartbeat_keeps_registry_row_fresh() {
     let registry_dir = TempDir::new().expect("tempdir");
@@ -1422,4 +1611,212 @@ fn role_metadata_key_is_stable() {
     // (admin UI / observability dashboards) cannot break silently.
     assert_eq!(ROLE_METADATA_KEY, "dcc_mcp_role");
     assert_eq!(ROLE_PER_DCC_SIDECAR, "per-dcc-sidecar");
+}
+
+#[cfg(feature = "gateway-daemon")]
+#[test]
+fn republish_mcp_listener_and_dispatch_ready_preserve_guardian_metadata_and_sentinel() {
+    use crate::gateway_daemon::GatewayGuardianStatus;
+    use crate::sidecar::registry::{
+        GATEWAY_GUARDIAN_ACTIVE_KEY, GATEWAY_GUARDIAN_FAILURES_KEY, GATEWAY_GUARDIAN_RESTARTS_KEY,
+        build_service_entry, mark_sidecar_dispatch_ready, publish_guardian_status,
+        republish_mcp_listener_values,
+    };
+
+    let dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(dir.path()).expect("registry"));
+    let args = guardian_test_args();
+    let entry = build_service_entry(&args, dir.path());
+    let key = entry.key();
+    registry.register(entry).expect("register boot row");
+    assert!(registry.owns_sentinel(&key));
+
+    let initial_status = GatewayGuardianStatus {
+        consecutive_failures: 2,
+        restart_attempts: 1,
+        guardian_running: true,
+        failure_threshold: 3,
+    };
+    publish_guardian_status(&registry, &key, &initial_status).expect("publish guardian status");
+
+    let addr: std::net::SocketAddr = "127.0.0.1:18890".parse().unwrap();
+    let url = "http://127.0.0.1:18890/mcp".to_string();
+    republish_mcp_listener_values(&registry, &key, addr, url.clone(), false)
+        .expect("republish diagnostic listener");
+
+    assert!(
+        registry.owns_sentinel(&key),
+        "republish_mcp_listener_values must preserve sentinel ownership"
+    );
+    let row = registry.get(&key).expect("row still present");
+    assert_eq!(row.status, ServiceStatus::Booting);
+    assert_eq!(row.port, 18890);
+    assert_eq!(
+        row.metadata.get("mcp_url").map(String::as_str),
+        Some(url.as_str())
+    );
+    assert_eq!(
+        row.metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_UNAVAILABLE)
+    );
+    assert_eq!(
+        row.metadata
+            .get(GATEWAY_GUARDIAN_FAILURES_KEY)
+            .map(String::as_str),
+        Some("2")
+    );
+    assert_eq!(
+        row.metadata
+            .get(GATEWAY_GUARDIAN_RESTARTS_KEY)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        row.metadata
+            .get(GATEWAY_GUARDIAN_ACTIVE_KEY)
+            .map(String::as_str),
+        Some("true")
+    );
+
+    let updated_status = GatewayGuardianStatus {
+        consecutive_failures: 0,
+        restart_attempts: 2,
+        guardian_running: true,
+        failure_threshold: 3,
+    };
+    publish_guardian_status(&registry, &key, &updated_status).expect("update guardian status");
+    mark_sidecar_dispatch_ready(&registry, &key).expect("mark dispatch ready");
+
+    assert!(
+        registry.owns_sentinel(&key),
+        "mark_sidecar_dispatch_ready must preserve sentinel ownership"
+    );
+    let ready = registry.get(&key).expect("ready row still present");
+    assert_eq!(ready.status, ServiceStatus::Available);
+    assert_eq!(
+        ready
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
+    assert_eq!(
+        ready
+            .metadata
+            .get(GATEWAY_GUARDIAN_FAILURES_KEY)
+            .map(String::as_str),
+        Some("0")
+    );
+    assert_eq!(
+        ready
+            .metadata
+            .get(GATEWAY_GUARDIAN_RESTARTS_KEY)
+            .map(String::as_str),
+        Some("2")
+    );
+    assert_eq!(
+        ready
+            .metadata
+            .get(GATEWAY_GUARDIAN_ACTIVE_KEY)
+            .map(String::as_str),
+        Some("true")
+    );
+
+    // Concurrent race between guardian publisher, listener republish / dispatch ready, and reader.
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let reg_pub = Arc::clone(&registry);
+    let key_pub = key.clone();
+    let b_pub = Arc::clone(&barrier);
+    let t_pub = std::thread::spawn(move || {
+        b_pub.wait();
+        for i in 0..30u32 {
+            let st = GatewayGuardianStatus {
+                consecutive_failures: i % 3,
+                restart_attempts: u64::from(i / 3),
+                guardian_running: true,
+                failure_threshold: 3,
+            };
+            publish_guardian_status(&reg_pub, &key_pub, &st).expect("concurrent guardian publish");
+        }
+    });
+
+    let reg_ready = Arc::clone(&registry);
+    let key_ready = key.clone();
+    let b_ready = Arc::clone(&barrier);
+    let t_ready = std::thread::spawn(move || {
+        b_ready.wait();
+        for i in 0..30u16 {
+            if i % 2 == 0 {
+                let a: std::net::SocketAddr = format!("127.0.0.1:{}", 18900 + i).parse().unwrap();
+                republish_mcp_listener_values(
+                    &reg_ready,
+                    &key_ready,
+                    a,
+                    format!("http://127.0.0.1:{}/mcp", 18900 + i),
+                    false,
+                )
+                .expect("concurrent republish");
+            } else {
+                mark_sidecar_dispatch_ready(&reg_ready, &key_ready).expect("concurrent ready");
+            }
+        }
+    });
+
+    let reg_read = Arc::clone(&registry);
+    let key_read = key.clone();
+    let b_read = Arc::clone(&barrier);
+    let done_read = Arc::clone(&done);
+    let t_read = std::thread::spawn(move || {
+        b_read.wait();
+        while !done_read.load(std::sync::atomic::Ordering::Relaxed) {
+            assert!(
+                reg_read.get(&key_read).is_some(),
+                "sidecar row must never vanish during concurrent in-place updates"
+            );
+            assert!(
+                reg_read.owns_sentinel(&key_read),
+                "sentinel must stay owned during concurrent in-place updates"
+            );
+        }
+    });
+
+    t_pub.join().unwrap();
+    t_ready.join().unwrap();
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    t_read.join().unwrap();
+
+    let final_status = GatewayGuardianStatus {
+        consecutive_failures: 1,
+        restart_attempts: 9,
+        guardian_running: false,
+        failure_threshold: 3,
+    };
+    publish_guardian_status(&registry, &key, &final_status).expect("final guardian publish");
+    mark_sidecar_dispatch_ready(&registry, &key).expect("final dispatch ready");
+    let final_row = registry.get(&key).expect("final row");
+    assert_eq!(
+        final_row
+            .metadata
+            .get(GATEWAY_GUARDIAN_FAILURES_KEY)
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        final_row
+            .metadata
+            .get(GATEWAY_GUARDIAN_RESTARTS_KEY)
+            .map(String::as_str),
+        Some("9")
+    );
+    assert_eq!(
+        final_row
+            .metadata
+            .get(GATEWAY_GUARDIAN_ACTIVE_KEY)
+            .map(String::as_str),
+        Some("false")
+    );
 }

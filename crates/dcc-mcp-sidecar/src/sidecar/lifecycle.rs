@@ -7,9 +7,9 @@ use tokio::sync::watch;
 
 use crate::is_process_alive;
 
-use super::registry::mark_sidecar_dispatch_ready;
+use super::registry::mark_sidecar_dispatch_ready_async;
 #[cfg(feature = "gateway-daemon")]
-use super::registry::publish_guardian_status;
+use super::registry::publish_guardian_status_async;
 use super::{ExitReason, SidecarArgs};
 
 /// Connect the freshly-instantiated [`dcc_mcp_host_rpc::HostRpcClient`] to the DCC.
@@ -54,7 +54,7 @@ pub(crate) fn spawn_sidecar_heartbeat(
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
-            match registry.heartbeat(&key) {
+            match registry.heartbeat_async(key.clone()).await {
                 Ok(true) => {}
                 Ok(false) => {
                     tracing::warn!(
@@ -87,16 +87,24 @@ pub(crate) fn spawn_guardian_status_publisher(
     interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut last_published: Option<crate::gateway_daemon::GatewayGuardianStatus> = None;
         loop {
             tokio::time::sleep(interval).await;
             let status = handle.status();
-            if let Err(err) = publish_guardian_status(&registry, &key, &status) {
-                tracing::warn!(
-                    dcc = %key.dcc_type,
-                    instance_id = %key.instance_id,
-                    error = %err,
-                    "sidecar guardian status publisher failed to update registry"
-                );
+            if last_published == Some(status) {
+                continue;
+            }
+            match publish_guardian_status_async(&registry, &key, status).await {
+                Ok(true) => last_published = Some(status),
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        dcc = %key.dcc_type,
+                        instance_id = %key.instance_id,
+                        error = %err,
+                        "sidecar guardian status publisher failed to update registry"
+                    );
+                }
             }
         }
     })
@@ -142,7 +150,7 @@ pub(crate) fn spawn_host_rpc_reconnector(
                         return;
                     }
                     state.replace_host_rpc(connected).await;
-                    if let Err(err) = mark_sidecar_dispatch_ready(&registry, &key) {
+                    if let Err(err) = mark_sidecar_dispatch_ready_async(&registry, &key).await {
                         tracing::warn!(
                             dcc = %key.dcc_type,
                             instance_id = %key.instance_id,

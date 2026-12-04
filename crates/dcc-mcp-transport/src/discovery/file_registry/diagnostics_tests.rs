@@ -53,7 +53,7 @@ fn write_diagnostics_track_concurrent_heartbeat_writes() {
 }
 
 #[test]
-fn lock_timeout_is_recorded_only_for_heartbeat_writers() {
+fn lock_timeout_is_recorded_for_write_transactions_while_heartbeat_is_lock_free() {
     let dir = tempfile::tempdir().unwrap();
     diagnostics::reset_counts(dir.path());
     let registry = FileRegistry::new_with_lock_policy(
@@ -71,25 +71,30 @@ fn lock_timeout_is_recorded_only_for_heartbeat_writers() {
         .unwrap();
     assert!(matches!(FileExt::try_lock(&holder), Ok(())));
 
-    let timeout_error = registry.heartbeat(&maya.key()).unwrap_err().to_string();
-    assert!(timeout_error.contains("registry lock file"));
-    let snapshot = diagnostics::snapshot(dir.path());
-    assert_eq!(snapshot.heartbeat_lock_timeouts, 1);
-    assert_eq!(snapshot.other_write_lock_timeouts, 0);
-    assert!(snapshot.registry_lock_wait_ms.is_some());
+    // Heartbeat must succeed without acquiring services.lock.
+    assert!(registry.heartbeat(&maya.key()).unwrap());
+    let after_hb = diagnostics::snapshot(dir.path());
+    assert_eq!(after_hb.heartbeat_lock_timeouts, 0);
+    assert!(after_hb.last_heartbeat_write_ms.is_some());
 
+    // Write transactions still time out on services.lock and record diagnostics.
     let maya_key = maya.key();
-    let _ = registry.update_status(&maya_key, ServiceStatus::Busy);
+    let timeout_error = registry
+        .update_status(&maya_key, ServiceStatus::Busy)
+        .unwrap_err()
+        .to_string();
+    assert!(timeout_error.contains("registry lock file"));
     let after_other = diagnostics::snapshot(dir.path());
-    assert_eq!(after_other.heartbeat_lock_timeouts, 1);
+    assert_eq!(after_other.heartbeat_lock_timeouts, 0);
     assert_eq!(after_other.other_write_lock_timeouts, 1);
+    assert!(after_other.registry_lock_wait_ms.is_some());
 
     drop(holder);
-    registry.heartbeat(&maya.key()).unwrap();
-    let recovered = diagnostics::snapshot(dir.path());
-    assert_eq!(recovered.heartbeat_lock_timeouts, 1);
-    assert_eq!(recovered.other_write_lock_timeouts, 1);
-    assert!(recovered.last_heartbeat_write_ms.is_some());
+    assert!(
+        registry
+            .update_status(&maya_key, ServiceStatus::Available)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -202,7 +207,9 @@ fn in_process_mutex_waits_do_not_inflate_file_lock_timeouts() {
     let maya = ServiceEntry::new("maya", "127.0.0.1", 19130);
     registry.register(maya.clone()).unwrap();
     let _guard = registry.write_lock.lock().unwrap();
-    let error = registry.heartbeat(&maya.key()).unwrap_err();
+    let error = registry
+        .update_status(&maya.key(), ServiceStatus::Busy)
+        .unwrap_err();
     assert!(error.to_string().contains("in-process registry mutex"));
     drop(_guard);
 

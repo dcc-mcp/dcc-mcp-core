@@ -154,8 +154,7 @@ mod version;
 
 pub(crate) use bind::try_bind_port_opt;
 pub use config::{AdminPersistConfig, GatewayConfig, RelaySourceConfig};
-pub use handle::ElectionOutcome;
-pub use handle::GatewayHandle;
+pub use handle::{ElectionOutcome, ElectionOutcomeParts, GatewayHandle};
 pub use runner::GatewayRunner;
 pub use sentinel::{has_newer_sentinel, is_own_instance};
 pub(crate) use tasks::start_gateway_tasks;

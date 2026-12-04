@@ -32,6 +32,14 @@ pub struct SidecarGatewayControl {
     gateway_handle: GatewayHandle,
     probe_abort: Option<AbortHandle>,
     failover: Arc<RwLock<FailoverHandles>>,
+    /// Synchronous cleanup state for a *consumed* promotion outcome. When the
+    /// failover probe promotes this sidecar, `ElectionOutcome::into_parts`
+    /// hands the handles to `FailoverHandles`; unlike an unconsumed outcome,
+    /// no `Drop` then owns them. This guard captures a cloned copy of every
+    /// handle plus the sentinel key so dropping the control (including on
+    /// cancellation or panic before `shutdown`) still aborts the promoted
+    /// listener/supervisor/probe and deregisters the `__gateway__` sentinel.
+    promotion_guard: Arc<std::sync::Mutex<Option<PromotionCleanup>>>,
 }
 
 struct FailoverHandles {
@@ -39,15 +47,101 @@ struct FailoverHandles {
     gateway_abort: Option<AbortHandle>,
     challenger_abort: Option<AbortHandle>,
     gateway_supervisor: Option<tokio::task::JoinHandle<()>>,
+    listener_aborts: Vec<AbortHandle>,
     gateway_thread: Option<std::thread::JoinHandle<()>>,
     sentinel_key: Option<ServiceKey>,
 }
 
+/// Synchronous, idempotent cleanup snapshot of a promoted election. `Drop`
+/// runs outside a Tokio runtime, so this uses only `AbortHandle`/`JoinHandle`
+/// abort and the synchronous `FileRegistry::deregister` API.
+struct PromotionCleanup {
+    registry: Arc<FileRegistry>,
+    listener_aborts: Vec<AbortHandle>,
+    gateway_abort: Option<AbortHandle>,
+    challenger_abort: Option<AbortHandle>,
+    supervisor: Option<AbortHandle>,
+    sentinel_key: Option<ServiceKey>,
+}
+
+/// RAII rollback guard for an `ElectionOutcome` that has not yet been
+/// transferred into `FailoverHandles` and `promotion_guard`.
+///
+/// `ElectionOutcome` is a plain data holder without `Drop`, so cancelling or
+/// panicking while awaiting `failover.write().await` would otherwise drop the
+/// promoted listeners, supervisor, challenger loop, and `__gateway__` sentinel
+/// without cleanup.
+struct ElectionOutcomeGuard {
+    registry: Arc<FileRegistry>,
+    outcome: Option<ElectionOutcome>,
+}
+
+impl ElectionOutcomeGuard {
+    fn new(registry: Arc<FileRegistry>, outcome: ElectionOutcome) -> Self {
+        Self {
+            registry,
+            outcome: Some(outcome),
+        }
+    }
+
+    fn take(&mut self) -> Option<ElectionOutcome> {
+        self.outcome.take()
+    }
+}
+
+impl Drop for ElectionOutcomeGuard {
+    fn drop(&mut self) {
+        if let Some(outcome) = self.outcome.take() {
+            let parts = outcome.into_parts();
+            let mut cleanup = PromotionCleanup {
+                registry: self.registry.clone(),
+                listener_aborts: parts.listener_aborts,
+                gateway_abort: parts.gateway_abort,
+                challenger_abort: parts.challenger_abort,
+                supervisor: parts.gateway_supervisor.as_ref().map(|h| h.abort_handle()),
+                sentinel_key: parts.sentinel_key,
+            };
+            cleanup.cleanup();
+            drop(parts.gateway_thread);
+        }
+    }
+}
+
+impl PromotionCleanup {
+    fn cleanup(&mut self) {
+        for abort in self.listener_aborts.drain(..) {
+            abort.abort();
+        }
+        if let Some(abort) = self.gateway_abort.take() {
+            abort.abort();
+        }
+        if let Some(abort) = self.challenger_abort.take() {
+            abort.abort();
+        }
+        if let Some(handle) = self.supervisor.take() {
+            handle.abort();
+        }
+        if let Some(key) = self.sentinel_key.take() {
+            let _ = self.registry.deregister(&key);
+        }
+    }
+}
+
 impl SidecarGatewayControl {
     /// Stop gateway HTTP, challenger loop, and probe task (best-effort).
-    pub async fn shutdown(self) {
-        if let Some(abort) = self.probe_abort {
+    pub async fn shutdown(mut self) {
+        if let Some(abort) = self.probe_abort.take() {
             abort.abort();
+        }
+        // Disarm the synchronous guard first; the async path below performs
+        // the same cleanup with a graceful async deregistration.
+        if let Some(mut guard) = self
+            .promotion_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            guard.cleanup();
         }
         let mut failover = self.failover.write().await;
         let sentinel_key = failover.sentinel_key.take();
@@ -60,7 +154,23 @@ impl SidecarGatewayControl {
                 .deregister_async(sentinel_key)
                 .await;
         }
-        drop(self.gateway_handle);
+        // `GatewayHandle` is dropped when `self` goes out of scope here.
+    }
+}
+
+impl Drop for SidecarGatewayControl {
+    fn drop(&mut self) {
+        if let Some(abort) = self.probe_abort.take() {
+            abort.abort();
+        }
+        if let Some(mut guard) = self
+            .promotion_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            guard.cleanup();
+        }
     }
 }
 
@@ -87,10 +197,13 @@ pub async fn start_sidecar_gateway(
         gateway_abort: None,
         challenger_abort: None,
         gateway_supervisor: None,
+        listener_aborts: Vec::new(),
         gateway_thread: None,
         sentinel_key: None,
     }));
 
+    let promotion_guard: Arc<std::sync::Mutex<Option<PromotionCleanup>>> =
+        Arc::new(std::sync::Mutex::new(None));
     let probe_abort = if gateway_handle.is_gateway {
         tracing::info!(
             port = args.gateway_port,
@@ -106,6 +219,7 @@ pub async fn start_sidecar_gateway(
             Arc::new(runner),
             registry,
             failover.clone(),
+            promotion_guard.clone(),
             args.host.clone(),
             args.gateway_port,
         ))
@@ -115,6 +229,7 @@ pub async fn start_sidecar_gateway(
         gateway_handle,
         probe_abort,
         failover,
+        promotion_guard,
     }))
 }
 
@@ -152,6 +267,7 @@ fn spawn_failover_probe(
     runner: Arc<GatewayRunner>,
     registry: Arc<FileRegistry>,
     failover: Arc<RwLock<FailoverHandles>>,
+    promotion_guard: Arc<std::sync::Mutex<Option<PromotionCleanup>>>,
     host: String,
     port: u16,
 ) -> AbortHandle {
@@ -176,13 +292,22 @@ fn spawn_failover_probe(
                 .max(1),
         ),
     };
-    spawn_failover_probe_with_settings(runner, registry, failover, host, port, settings)
+    spawn_failover_probe_with_settings(
+        runner,
+        registry,
+        failover,
+        promotion_guard,
+        host,
+        port,
+        settings,
+    )
 }
 
 fn spawn_failover_probe_with_settings(
     runner: Arc<GatewayRunner>,
     registry: Arc<FileRegistry>,
     failover: Arc<RwLock<FailoverHandles>>,
+    promotion_guard: Arc<std::sync::Mutex<Option<PromotionCleanup>>>,
     host: String,
     port: u16,
     settings: ProbeSettings,
@@ -226,10 +351,33 @@ fn spawn_failover_probe_with_settings(
 
             match runner.run_election().await {
                 Ok(outcome) => {
+                    let mut outcome_guard = ElectionOutcomeGuard::new(registry.clone(), outcome);
                     let mut state = failover.write().await;
-                    apply_election_outcome(&mut state, outcome);
-                    if state.is_gateway {
-                        tracing::info!(port, "sidecar promoted to gateway after probe failover");
+                    if let Some(outcome) = outcome_guard.take() {
+                        apply_election_outcome(&mut state, outcome);
+                        if state.is_gateway {
+                            // Arm the synchronous cleanup guard so dropping the
+                            // control (e.g. cancelled/panicked before shutdown)
+                            // still aborts the promoted listener/supervisor and
+                            // deregisters the sentinel.
+                            let cleanup = PromotionCleanup {
+                                registry: registry.clone(),
+                                listener_aborts: state.listener_aborts.clone(),
+                                gateway_abort: state.gateway_abort.clone(),
+                                challenger_abort: state.challenger_abort.clone(),
+                                supervisor: state
+                                    .gateway_supervisor
+                                    .as_ref()
+                                    .map(|h| h.abort_handle()),
+                                sentinel_key: state.sentinel_key.clone(),
+                            };
+                            *promotion_guard.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(cleanup);
+                            tracing::info!(
+                                port,
+                                "sidecar promoted to gateway after probe failover"
+                            );
+                        }
                     }
                 }
                 Err(err) => {
@@ -238,23 +386,27 @@ fn spawn_failover_probe_with_settings(
             }
 
             // Avoid hammering the registry while a challenger loop is already polling.
-            let _ = registry.prune_dead_entries();
+            let _ = registry.prune_dead_entries_async().await;
         }
     });
     handle.abort_handle()
 }
 
-async fn probe_gateway_health(host: &str, port: u16, timeout: Duration) -> bool {
-    let client = match reqwest::Client::builder()
-        .connect_timeout(timeout)
-        .timeout(timeout)
+static PROBE_CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
         .build()
-    {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+async fn probe_gateway_health(host: &str, port: u16, timeout: Duration) -> bool {
     let readiness_url = format!("http://{host}:{port}/v1/readyz");
-    match client.get(&readiness_url).send().await {
+    match PROBE_CLIENT
+        .get(&readiness_url)
+        .timeout(timeout)
+        .send()
+        .await
+    {
         Ok(resp) if resp.status() == reqwest::StatusCode::OK => resp
             .bytes()
             .await
@@ -263,8 +415,9 @@ async fn probe_gateway_health(host: &str, port: u16, timeout: Duration) -> bool 
             // Legacy gateways predating /v1/readyz are accepted only when
             // their explicit /health probe returns HTTP 200.
             let health_url = format!("http://{host}:{port}/health");
-            client
+            PROBE_CLIENT
                 .get(health_url)
+                .timeout(timeout)
                 .send()
                 .await
                 .is_ok_and(|response| response.status() == reqwest::StatusCode::OK)
@@ -278,6 +431,37 @@ fn readyz_body_is_healthy(body: &[u8]) -> bool {
         .ok()
         .and_then(|payload| payload.get("ok").and_then(serde_json::Value::as_bool))
         == Some(true)
+}
+
+fn apply_election_outcome(state: &mut FailoverHandles, outcome: ElectionOutcome) {
+    abort_failover_handles(state);
+    let parts = outcome.into_parts();
+    state.is_gateway = parts.is_gateway;
+    state.gateway_abort = parts.gateway_abort;
+    state.challenger_abort = parts.challenger_abort;
+    state.gateway_supervisor = parts.gateway_supervisor;
+    state.listener_aborts = parts.listener_aborts;
+    state.gateway_thread = parts.gateway_thread;
+    state.sentinel_key = parts.sentinel_key;
+}
+
+fn abort_failover_handles(state: &mut FailoverHandles) {
+    for abort in std::mem::take(&mut state.listener_aborts) {
+        abort.abort();
+    }
+    if let Some(abort) = state.gateway_abort.take() {
+        abort.abort();
+    }
+    if let Some(abort) = state.challenger_abort.take() {
+        abort.abort();
+    }
+    if let Some(handle) = state.gateway_supervisor.take() {
+        handle.abort();
+    }
+    if let Some(handle) = state.gateway_thread.take() {
+        drop(handle);
+    }
+    state.sentinel_key = None;
 }
 
 #[cfg(test)]
@@ -519,6 +703,7 @@ mod tests {
             gateway_abort: None,
             challenger_abort: None,
             gateway_supervisor: None,
+            listener_aborts: Vec::new(),
             gateway_thread: None,
             sentinel_key: None,
         }));
@@ -527,6 +712,7 @@ mod tests {
             runner,
             registry.clone(),
             failover.clone(),
+            Arc::new(std::sync::Mutex::new(None)),
             "127.0.0.1".to_string(),
             port,
             ProbeSettings {
@@ -593,30 +779,177 @@ mod tests {
             registry.deregister_async(key).await.unwrap();
         }
     }
-}
 
-fn apply_election_outcome(state: &mut FailoverHandles, outcome: ElectionOutcome) {
-    abort_failover_handles(state);
-    state.is_gateway = outcome.is_gateway;
-    state.gateway_abort = outcome.gateway_abort;
-    state.challenger_abort = outcome.challenger_abort;
-    state.gateway_supervisor = outcome.gateway_supervisor;
-    state.gateway_thread = outcome.gateway_thread;
-    state.sentinel_key = outcome.sentinel_key;
-}
+    #[tokio::test]
+    async fn cancelling_failover_probe_while_failover_lock_held_cleans_up_election_outcome() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(FileRegistry::new(dir.path()).unwrap());
 
-fn abort_failover_handles(state: &mut FailoverHandles) {
-    if let Some(abort) = state.gateway_abort.take() {
-        abort.abort();
+        // Bind a temporary fixture that fails /v1/readyz once (triggering failover
+        // election) and notifies us so we can acquire failover.write() AFTER
+        // the probe has already passed `failover.read().await`.
+        let stale_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = stale_listener.local_addr().unwrap().port();
+        let readyz_hit = Arc::new(tokio::sync::Notify::new());
+        let hit_for_handler = readyz_hit.clone();
+        let stale_app = Router::new()
+            .route(
+                "/v1/readyz",
+                get(move || {
+                    let notify = hit_for_handler.clone();
+                    async move {
+                        notify.notify_one();
+                        (StatusCode::OK, r#"{"ok":false}"#)
+                    }
+                }),
+            )
+            .route("/health", get(|| async { StatusCode::OK }));
+        let (stale_stop, stale_server) = spawn_gateway_fixture(stale_listener, stale_app, true);
+
+        let runner = Arc::new(
+            GatewayRunner::new(GatewayConfig {
+                host: "127.0.0.1".to_string(),
+                gateway_port: port,
+                registry_dir: Some(dir.path().to_path_buf()),
+                server_name: "sidecar-abort-cleanup-test".to_string(),
+                server_version: "2.0.0".to_string(),
+                adapter_dcc: Some("houdini".to_string()),
+                heartbeat_secs: 0,
+                ..GatewayConfig::default()
+            })
+            .unwrap(),
+        );
+        let failover = Arc::new(RwLock::new(FailoverHandles {
+            is_gateway: false,
+            gateway_abort: None,
+            challenger_abort: None,
+            gateway_supervisor: None,
+            listener_aborts: Vec::new(),
+            gateway_thread: None,
+            sentinel_key: None,
+        }));
+
+        let probe_abort = spawn_failover_probe_with_settings(
+            runner,
+            registry.clone(),
+            failover.clone(),
+            Arc::new(std::sync::Mutex::new(None)),
+            "127.0.0.1".to_string(),
+            port,
+            ProbeSettings {
+                interval: Duration::from_millis(10),
+                failures: 1,
+                timeout: Duration::from_millis(100),
+            },
+        );
+
+        // Wait until the probe has passed failover.read() and hit /v1/readyz,
+        // then hold failover.write() and shut down the stale fixture so
+        // run_election() wins and parks awaiting failover.write() with ElectionOutcome.
+        tokio::time::timeout(Duration::from_secs(2), readyz_hit.notified())
+            .await
+            .expect("probe must hit /v1/readyz");
+        let held_write = failover.write().await;
+        stale_stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), stale_server)
+            .await
+            .expect("stale fixture must drain")
+            .unwrap();
+
+        // Wait until the election promotes, writes its __gateway__ sentinel,
+        // AND the new gateway's /v1/readyz responds 200 OK so `run_election()`
+        // has finished self-probing, disarmed `PromotedGatewayGuard`, and
+        // parked awaiting `failover.write()`.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let has_sentinel = !registry
+                    .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+                    .await
+                    .unwrap()
+                    .is_empty();
+                if has_sentinel
+                    && probe_gateway_health("127.0.0.1", port, Duration::from_millis(100)).await
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("probe must run election while failover lock is held");
+        // Yield briefly so the probe future advances past `run_election().await`
+        // and parks on `failover.write().await`.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Abort the probe task while it still owns ElectionOutcome awaiting failover.write().
+        probe_abort.abort();
+        drop(held_write);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let sentinels = registry
+            .list_instances_async(GATEWAY_SENTINEL_DCC_TYPE.to_string())
+            .await
+            .unwrap();
+        assert!(
+            sentinels.is_empty(),
+            "aborting failover probe must deregister ElectionOutcome sentinel"
+        );
+        let rebound = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    return listener;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("gateway port must be freed after failover probe abort");
+        drop(rebound);
     }
-    if let Some(abort) = state.challenger_abort.take() {
-        abort.abort();
+
+    #[tokio::test]
+    async fn promotion_cleanup_aborts_handles_and_deregisters_sentinel_synchronously() {
+        // Regression: after a successful sidecar promotion the consumed
+        // ElectionOutcome no longer has a Drop guard, so cleanup must be
+        // owned explicitly. `PromotionCleanup::cleanup` is callable from
+        // `SidecarGatewayControl::drop` (no `.await`).
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(FileRegistry::new(dir.path()).unwrap());
+
+        let mut sentinel = ServiceEntry::new(GATEWAY_SENTINEL_DCC_TYPE, "127.0.0.1", 19881);
+        sentinel.version = Some("9.9.9".to_string());
+        let sentinel_key = sentinel.key();
+        registry.register(sentinel).unwrap();
+        assert!(registry.get(&sentinel_key).is_some());
+
+        // A live task whose abort handle should be triggered by cleanup.
+        let task = tokio::spawn(async {
+            std::future::pending::<()>().await;
+        });
+        let task_abort = task.abort_handle();
+
+        let mut cleanup = PromotionCleanup {
+            registry: registry.clone(),
+            listener_aborts: Vec::new(),
+            gateway_abort: Some(task_abort),
+            challenger_abort: None,
+            supervisor: None,
+            sentinel_key: Some(sentinel_key.clone()),
+        };
+        cleanup.cleanup();
+        // AbortHandle::abort is asynchronous; poll until the task is finished.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("cleanup must abort the promoted task");
+        assert!(
+            registry.get(&sentinel_key).is_none(),
+            "cleanup must deregister the promoted __gateway__ sentinel synchronously"
+        );
+        // Idempotent: a second cleanup is a no-op.
+        cleanup.cleanup();
     }
-    if let Some(handle) = state.gateway_supervisor.take() {
-        handle.abort();
-    }
-    if let Some(handle) = state.gateway_thread.take() {
-        drop(handle);
-    }
-    state.sentinel_key = None;
 }

@@ -1,6 +1,7 @@
 //! Concurrent readers must see complete registry snapshots during publication.
 
 use super::*;
+use std::collections::HashSet;
 use std::sync::{Arc, Barrier};
 
 fn registry_with_entries(entries: &[ServiceEntry]) -> (tempfile::TempDir, Arc<FileRegistry>) {

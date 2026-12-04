@@ -1,10 +1,12 @@
 use super::*;
 
+mod early_tasks;
 mod health;
 #[cfg(feature = "prometheus")]
 mod metrics;
 mod probe;
 
+use early_tasks::EarlyTaskCollector;
 use probe::probe_and_mark_unreachable_instances;
 pub(crate) use probe::self_probe_listener;
 
@@ -450,6 +452,11 @@ pub(crate) async fn start_gateway_tasks(
     semantic_search_enabled: bool,
     startup_ready: Option<watch::Receiver<bool>>,
 ) -> Result<GatewayTasks, Box<dyn std::error::Error + Send + Sync>> {
+    // Abort every task spawned before the first await if this function is
+    // cancelled before the combined supervisor owns them (see
+    // `EarlyTaskCollector` above).
+    let mut early_tasks = EarlyTaskCollector::default();
+
     // ── Yield channel ─────────────────────────────────────────────────────
     let (yield_tx, yield_rx) = watch::channel(false);
     let yield_tx = Arc::new(yield_tx);
@@ -528,7 +535,7 @@ pub(crate) async fn start_gateway_tasks(
     #[cfg(feature = "prometheus")]
     let cleanup_metrics = gateway_metrics.clone();
     let cleanup_own_version = server_version.clone();
-    let cleanup_handle = tokio::spawn(async move {
+    let cleanup_handle = early_tasks.track(tokio::spawn(async move {
         if let Some(mut ready) = startup_ready
             && !wait_for_startup_ready(&mut ready).await
         {
@@ -633,7 +640,7 @@ pub(crate) async fn start_gateway_tasks(
                 break;
             }
         }
-    });
+    }));
 
     let instance_diagnostics =
         Arc::new(crate::gateway::instance_diagnostics::InstanceDiagnosticsStore::new());
@@ -656,7 +663,7 @@ pub(crate) async fn start_gateway_tasks(
     let cap_watch = capability_index.clone();
     let watch_own_host = own_host.clone();
     let watch_own_port = own_port;
-    let watcher_handle = tokio::spawn(async move {
+    let watcher_handle = early_tasks.track(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         // Fingerprint = sorted "dcc_type:instance_id" strings of live instances.
         let mut last_fingerprint = String::new();
@@ -752,7 +759,7 @@ pub(crate) async fn start_gateway_tasks(
             last_instances = current_instances;
             initialized = true;
         }
-    });
+    }));
 
     // ── Aggregated prompts/list_changed watcher (every 3 s) ────────────
     // Mirror of the tools watcher — polls every live backend's
@@ -769,7 +776,7 @@ pub(crate) async fn start_gateway_tasks(
     let resilience_prompts = resilience.clone();
     let prompts_own_host = own_host.clone();
     let prompts_own_port = own_port;
-    let prompts_watcher_handle = tokio::spawn(async move {
+    let prompts_watcher_handle = early_tasks.track(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_fingerprint = String::new();
@@ -808,7 +815,7 @@ pub(crate) async fn start_gateway_tasks(
                 last_fingerprint = fingerprint;
             }
         }
-    });
+    }));
 
     // ── Aggregated resources/list_changed watcher (every 3 s) ─────────────
     // Polls every live backend's `resources/list`, computes a set-fingerprint
@@ -830,7 +837,7 @@ pub(crate) async fn start_gateway_tasks(
     let resilience_resources = resilience.clone();
     let resources_own_host = own_host.clone();
     let resources_own_port = own_port;
-    let resources_watcher_handle = tokio::spawn(async move {
+    let resources_watcher_handle = early_tasks.track(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(3));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_fingerprint = String::new();
@@ -869,7 +876,7 @@ pub(crate) async fn start_gateway_tasks(
                 last_fingerprint = fingerprint;
             }
         }
-    });
+    }));
 
     // ── Backend SSE subscriber manager (#320) ─────────────────────────────
     // Multiplexes per-backend SSE notifications back to originating client
@@ -943,7 +950,7 @@ pub(crate) async fn start_gateway_tasks(
     let sub_http_registry = http_instance_registry.clone();
     let sub_mdns_registry = mdns_instance_registry.clone();
     let sub_relay_registry = relay_instance_registry.clone();
-    let backend_sub_handle = tokio::spawn(async move {
+    let backend_sub_handle = early_tasks.track(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(2));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -991,7 +998,7 @@ pub(crate) async fn start_gateway_tasks(
             // indefinitely for ports that no longer exist. Issue #402.
             sub_for_task.prune_unlisted(&urls);
         }
-    });
+    }));
 
     // ── Gateway HTTP server ────────────────────────────────────────────────
     // When `admin` feature is disabled the AuditMiddleware block is compiled
@@ -1392,6 +1399,35 @@ pub(crate) async fn start_gateway_tasks(
         }
     });
 
+    // Guard the spawned supervisor and listeners while `self_probe_listener`
+    // awaits below. If the caller drops `start_gateway_tasks` mid-probe (e.g.
+    // an aborted failover task) or if `self_probe_listener` fails, dropping
+    // this guard aborts the listeners and supervisor so the gateway port is
+    // never leaked.
+    struct TasksStartupGuard {
+        abort: Option<AbortHandle>,
+        listener_aborts: Vec<AbortHandle>,
+    }
+    impl Drop for TasksStartupGuard {
+        fn drop(&mut self) {
+            for abort in std::mem::take(&mut self.listener_aborts) {
+                abort.abort();
+            }
+            if let Some(abort) = self.abort.take() {
+                abort.abort();
+            }
+        }
+    }
+    let mut startup_tasks_guard = TasksStartupGuard {
+        abort: Some(combined.abort_handle()),
+        listener_aborts: listener_aborts.clone(),
+    };
+    // The combined supervisor now owns all spawned tasks through its
+    // `GatewayTaskGroup`, and `TasksStartupGuard` owns the supervisor's abort
+    // handle. The early collector is no longer needed; disarm it so a normal
+    // return does not abort the tasks it just handed off.
+    early_tasks.disarm();
+
     // ── Post-spawn self-probe (issue #303) ────────────────────────────────
     //
     // `bind()` succeeding does not guarantee the accept-loop is actually
@@ -1428,6 +1464,9 @@ pub(crate) async fn start_gateway_tasks(
             "Gateway remote listener self-probe failed — local gateway remains active"
         );
     }
+
+    startup_tasks_guard.abort = None;
+    startup_tasks_guard.listener_aborts.clear();
 
     Ok(GatewayTasks {
         abort: combined.abort_handle(),

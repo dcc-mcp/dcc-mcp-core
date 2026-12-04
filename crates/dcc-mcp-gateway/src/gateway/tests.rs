@@ -482,7 +482,7 @@ async fn test_gateway_winner_serves_optional_remote_listener() {
         .expect("remote gateway listener should accept connections");
     assert!(resp.status().is_success());
 
-    if let Some(abort) = outcome.gateway_abort {
+    if let Some(abort) = &outcome.gateway_abort {
         abort.abort();
     }
 }
@@ -565,7 +565,7 @@ async fn test_gateway_winner_stamps_human_readable_name_on_sentinel() {
         Some("30")
     );
 
-    if let Some(abort) = outcome.gateway_abort {
+    if let Some(abort) = &outcome.gateway_abort {
         abort.abort();
     }
 }
@@ -807,10 +807,10 @@ async fn test_newer_gateway_does_not_preempt_healthy_local_and_remote_listeners(
     wait_gateway_initialize_version(gw_port, "0.1.0", Duration::from_secs(10)).await;
     wait_gateway_initialize_version(remote_port, "0.1.0", Duration::from_secs(10)).await;
 
-    if let Some(abort) = new.challenger_abort {
+    if let Some(abort) = &new.challenger_abort {
         abort.abort();
     }
-    if let Some(abort) = old.gateway_abort {
+    if let Some(abort) = &old.gateway_abort {
         abort.abort();
     }
 }
@@ -1319,10 +1319,10 @@ async fn test_run_election_prunes_dead_gateway_sentinel_before_resident_lookup()
     }
 
     // Clean up the abort handles so the test exits cleanly.
-    if let Some(abort) = outcome.gateway_abort {
+    if let Some(abort) = &outcome.gateway_abort {
         abort.abort();
     }
-    if let Some(abort) = outcome.challenger_abort {
+    if let Some(abort) = &outcome.challenger_abort {
         abort.abort();
     }
 }
@@ -1433,7 +1433,7 @@ async fn test_run_election_win_clears_stale_live_owner_sentinels() {
         "ghost sentinel v2.0 should have been swept"
     );
 
-    if let Some(abort) = outcome.gateway_abort {
+    if let Some(abort) = &outcome.gateway_abort {
         abort.abort();
     }
 }
@@ -1472,7 +1472,7 @@ async fn test_run_election_spawns_challenger_when_bind_fails_with_no_resident() 
     );
 
     // Cleanup so the challenger task does not outlive the test.
-    if let Some(abort) = outcome.challenger_abort {
+    if let Some(abort) = &outcome.challenger_abort {
         abort.abort();
     }
     drop(occupier);

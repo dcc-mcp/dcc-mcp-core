@@ -157,13 +157,28 @@ def _request_gateway_yield(
         return False
 
 
+try:  # POSIX advisory locking (Rust std::File::try_lock uses flock on Unix)
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None  # type: ignore[assignment]
+try:  # Windows byte-range locking (Rust std uses LockFileEx on Windows)
+    import msvcrt
+except ImportError:  # pragma: no cover - non-Windows platforms
+    msvcrt = None  # type: ignore[assignment]
+
+
 class _LaunchLock:
     """Cross-process launch lock for the standalone gateway.
 
-    The ``acquire`` method consolidates stale check + delete + retry-create
-    into a single flat attempt (aligned with the Rust sidecar
-    ``acquire_launch_lock_with_stale``), minimising the TOCTOU windows that
-    exist between check-and-delete and delete-and-retry-create.
+    The lock is a persistent file guarded by an OS advisory lock, matching
+    the Rust sidecar's ``acquire_launch_lock`` (``File::try_lock``). The file
+    is never unlinked: on Unix unlink does not release another process's
+    advisory lock, and on Windows it causes delete-pending. The kernel
+    releases the advisory lock on process crash, which is the crash-recovery
+    mechanism; no mtime-based stale-unlink (and its TOCTOU race) is needed.
+
+    ``acquire()`` is non-blocking and returns ``False`` when another process
+    holds the lock. On unsupported platforms it fails closed.
     """
 
     def __init__(self, path: Path) -> None:
@@ -172,67 +187,83 @@ class _LaunchLock:
 
     def acquire(self) -> bool:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        stale_after = _launch_lock_stale_secs()
+        # O_RDWR matches the Rust handle (read + write), so OS lock semantics
+        # are identical across both implementations.
+        fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR)
         try:
-            self._fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            if not _remove_stale_launch_lock(self.path, stale_after):
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            elif msvcrt is not None:
+                # msvcrt locks a byte range; ensure at least one byte exists
+                # and lock from offset 0 (overlaps Rust's whole-file range).
+                if os.fstat(fd).st_size < 1:
+                    os.ftruncate(fd, 1)
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:  # pragma: no cover - no supported platform lacks both
+                os.close(fd)
                 return False
-            # Immediately retry after stale lock removal to minimise the
-            # delete-and-retry-create TOCTOU window.
-            try:
-                self._fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                return False
-        # Write metadata into the lock file.
+        except OSError:
+            os.close(fd)
+            return False
+        self._fd = fd
+        # Best-effort metadata, same shape as the Rust writer.
         with contextlib.suppress(OSError):
-            os.write(self._fd, f"pid={os.getpid()} ts={int(time.time())}\n".encode("ascii"))
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, f"pid={os.getpid()} ts={int(time.time())}\n".encode("ascii"))
         return True
 
     def release(self) -> None:
-        if self._fd is not None:
-            os.close(self._fd)
-            self._fd = None
-        with contextlib.suppress(FileNotFoundError):
-            self.path.unlink()
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:  # pragma: no cover - close releases the lock anyway
+            pass
+        finally:
+            os.close(fd)
+        # Deliberately no unlink: the persistent file is the lock protocol.
 
 
 def _launch_lock_stale_secs() -> float:
+    # Retained for compatibility; the OS advisory lock makes stale reclaim by
+    # mtime unnecessary (the kernel releases the lock on crash).
     return env_float(ENV_GATEWAY_LAUNCH_LOCK_STALE_SECS, _LAUNCH_LOCK_STALE_SECS_DEFAULT, minimum=0.1)
 
 
 def _remove_stale_launch_lock(path: Path, stale_after_secs: float) -> bool:
+    """Probe-only compatibility shim mirroring Rust ``launch_lock_is_stale``.
+
+    Never stats for age and never unlinks; returns ``True`` when the file is
+    absent or currently unlocked (i.e. acquirable), ``False`` when locked.
+    """
+    del stale_after_secs  # no longer used for reclaim decisions
     try:
-        stat = path.stat()
-    except FileNotFoundError:
+        fd = os.open(str(path), os.O_CREAT | os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            if os.fstat(fd).st_size < 1:
+                os.ftruncate(fd, 1)
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         return True
     except OSError:
         return False
-
-    age_secs = time.time() - stat.st_mtime
-    if age_secs < stale_after_secs:
-        return False
-
-    # Re-check immediately before unlinking so a newly recreated fresh lock is
-    # less likely to be removed after another process wins the launch race.
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-
-    age_secs = time.time() - stat.st_mtime
-    if age_secs < stale_after_secs:
-        return False
-
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return True
+    finally:
+        os.close(fd)
 
 
 def _wait_gateway_ready(host: str, port: int, *, timeout_secs: float, probe_timeout: float = 0.5) -> bool:

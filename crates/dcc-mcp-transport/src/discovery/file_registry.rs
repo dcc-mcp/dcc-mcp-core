@@ -3,11 +3,11 @@
 //! Stores service entries as JSON in a registry directory.
 //! Uses `(dcc_type, instance_id)` as key to support multiple instances per DCC type.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use dashmap::DashMap;
@@ -16,17 +16,17 @@ use parking_lot::RwLock;
 use tracing;
 
 use super::entry_patch;
-use super::liveness::{is_pid_alive, legacy_sidecar_host_pid};
-use super::registry_format::{RegistryParseError, parse_registry_entries};
 use super::types::{
     GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry, ServiceKey, ServiceSnapshot, ServiceStatus,
 };
 use crate::error::{TransportError, TransportResult};
 
 mod diagnostics;
+mod heartbeat;
+mod io;
 mod membership;
+mod prune;
 mod snapshot;
-use membership::membership_delta;
 
 /// File name for the registry JSON.
 const REGISTRY_FILE: &str = "services.json";
@@ -74,6 +74,144 @@ fn maps_equal(left: &EntryMap, right: &EntryMap) -> bool {
             .all(|(key, entry)| right.get(key) == Some(entry))
 }
 
+fn entries_equal_excluding_heartbeat(left: &ServiceEntry, right: &ServiceEntry) -> bool {
+    let ServiceEntry {
+        schema_version: l_schema_version,
+        dcc_type: l_dcc_type,
+        instance_id: l_instance_id,
+        host: l_host,
+        port: l_port,
+        transport_address: l_transport_address,
+        version: l_version,
+        adapter_version: l_adapter_version,
+        adapter_dcc: l_adapter_dcc,
+        scene: l_scene,
+        documents: l_documents,
+        pid: l_pid,
+        host_pid: l_host_pid,
+        sentinel_path: l_sentinel_path,
+        launch_id: l_launch_id,
+        parent_pid: l_parent_pid,
+        role: l_role,
+        started_at: l_started_at,
+        display_name: l_display_name,
+        metadata: l_metadata,
+        extras: l_extras,
+        registered_at: l_registered_at,
+        last_heartbeat: _,
+        status: l_status,
+        capacity: l_capacity,
+        lease_owner: l_lease_owner,
+        current_job_id: l_current_job_id,
+        lease_expires_at: l_lease_expires_at,
+    } = left;
+    let ServiceEntry {
+        schema_version: r_schema_version,
+        dcc_type: r_dcc_type,
+        instance_id: r_instance_id,
+        host: r_host,
+        port: r_port,
+        transport_address: r_transport_address,
+        version: r_version,
+        adapter_version: r_adapter_version,
+        adapter_dcc: r_adapter_dcc,
+        scene: r_scene,
+        documents: r_documents,
+        pid: r_pid,
+        host_pid: r_host_pid,
+        sentinel_path: r_sentinel_path,
+        launch_id: r_launch_id,
+        parent_pid: r_parent_pid,
+        role: r_role,
+        started_at: r_started_at,
+        display_name: r_display_name,
+        metadata: r_metadata,
+        extras: r_extras,
+        registered_at: r_registered_at,
+        last_heartbeat: _,
+        status: r_status,
+        capacity: r_capacity,
+        lease_owner: r_lease_owner,
+        current_job_id: r_current_job_id,
+        lease_expires_at: r_lease_expires_at,
+    } = right;
+
+    l_schema_version == r_schema_version
+        && l_dcc_type == r_dcc_type
+        && l_instance_id == r_instance_id
+        && l_host == r_host
+        && l_port == r_port
+        && l_transport_address == r_transport_address
+        && l_version == r_version
+        && l_adapter_version == r_adapter_version
+        && l_adapter_dcc == r_adapter_dcc
+        && l_scene == r_scene
+        && l_documents == r_documents
+        && l_pid == r_pid
+        && l_host_pid == r_host_pid
+        && l_sentinel_path == r_sentinel_path
+        && l_launch_id == r_launch_id
+        && l_parent_pid == r_parent_pid
+        && l_role == r_role
+        && l_started_at == r_started_at
+        && l_display_name == r_display_name
+        && l_metadata == r_metadata
+        && l_extras == r_extras
+        && l_registered_at == r_registered_at
+        && l_status == r_status
+        && l_capacity == r_capacity
+        && l_lease_owner == r_lease_owner
+        && l_current_job_id == r_current_job_id
+        && l_lease_expires_at == r_lease_expires_at
+}
+
+const REG_PENDING: u8 = 0;
+const REG_CANCELLED: u8 = 1;
+const REG_REGISTERED: u8 = 2;
+
+/// Cancellation token synchronizing [`FileRegistry::register_cancellable_async`]
+/// with drop-guard cleanup across `spawn_blocking` scheduling and
+/// `services.lock` contention (`R2-P1-13`).
+#[derive(Debug)]
+pub struct RegistrationCancelToken {
+    state: AtomicU8,
+}
+
+impl RegistrationCancelToken {
+    /// Create a new token in the `PENDING` state.
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: AtomicU8::new(REG_PENDING),
+        })
+    }
+
+    /// Return `true` if [`Self::cancel`] has already been called.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.state.load(Ordering::Acquire) == REG_CANCELLED
+    }
+
+    /// Cancel an in-flight registration or mark a committed one for deregister.
+    ///
+    /// Returns `true` iff the registration had already committed (`REGISTERED`),
+    /// meaning the caller must deregister the committed key.
+    pub fn cancel(&self) -> bool {
+        self.state.swap(REG_CANCELLED, Ordering::AcqRel) == REG_REGISTERED
+    }
+
+    fn claim_registered(&self) -> Result<(), u8> {
+        self.state
+            .compare_exchange(
+                REG_PENDING,
+                REG_REGISTERED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map(|_| ())
+    }
+}
+
 fn ensure_registry_dir(path: &Path) -> TransportResult<()> {
     fs::create_dir_all(path).map_err(|e| {
         TransportError::RegistryFile(format!(
@@ -88,35 +226,38 @@ fn ensure_registry_dir(path: &Path) -> TransportResult<()> {
 type BeforeFlushHook = Box<dyn FnOnce() + Send + 'static>;
 
 #[cfg(test)]
-static BEFORE_TRANSACTION_FLUSH_HOOK: Mutex<Option<(PathBuf, BeforeFlushHook)>> = Mutex::new(None);
+static BEFORE_TRANSACTION_FLUSH_HOOKS: Mutex<Option<HashMap<PathBuf, BeforeFlushHook>>> =
+    Mutex::new(None);
 
 #[cfg(test)]
 type BeforeTempSyncHook = Box<dyn FnOnce(&Path) -> std::io::Result<()> + Send + 'static>;
 
 #[cfg(test)]
-static BEFORE_TEMP_SYNC_HOOK: Mutex<Option<(PathBuf, BeforeTempSyncHook)>> = Mutex::new(None);
+static BEFORE_TEMP_SYNC_HOOKS: Mutex<Option<HashMap<PathBuf, BeforeTempSyncHook>>> =
+    Mutex::new(None);
 
 #[cfg(test)]
 fn set_before_transaction_flush_hook(registry_dir: &Path, hook: impl FnOnce() + Send + 'static) {
-    let mut slot = BEFORE_TRANSACTION_FLUSH_HOOK
+    let mut slot = BEFORE_TRANSACTION_FLUSH_HOOKS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    *slot = Some((registry_dir.to_path_buf(), Box::new(hook)));
+    slot.get_or_insert_with(HashMap::new)
+        .insert(registry_dir.to_path_buf(), Box::new(hook));
 }
 
 #[cfg(test)]
-fn run_before_transaction_flush_hook(registry_dir: &Path) {
+fn run_before_transaction_flush_hook(registry_dir: &Path) -> bool {
     let hook = {
-        let mut slot = BEFORE_TRANSACTION_FLUSH_HOOK
+        let mut slot = BEFORE_TRANSACTION_FLUSH_HOOKS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let should_run = slot
-            .as_ref()
-            .is_some_and(|(dir, _)| dir.as_path() == registry_dir);
-        if should_run { slot.take() } else { None }
+        slot.as_mut().and_then(|map| map.remove(registry_dir))
     };
-    if let Some((_, hook)) = hook {
+    if let Some(hook) = hook {
         hook();
+        true
+    } else {
+        false
     }
 }
 
@@ -125,24 +266,22 @@ fn set_before_temp_sync_hook(
     registry_dir: &Path,
     hook: impl FnOnce(&Path) -> std::io::Result<()> + Send + 'static,
 ) {
-    let mut slot = BEFORE_TEMP_SYNC_HOOK
+    let mut slot = BEFORE_TEMP_SYNC_HOOKS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    *slot = Some((registry_dir.to_path_buf(), Box::new(hook)));
+    slot.get_or_insert_with(HashMap::new)
+        .insert(registry_dir.to_path_buf(), Box::new(hook));
 }
 
 #[cfg(test)]
 fn run_before_temp_sync_hook(registry_dir: &Path, temp_path: &Path) -> std::io::Result<()> {
     let hook = {
-        let mut slot = BEFORE_TEMP_SYNC_HOOK
+        let mut slot = BEFORE_TEMP_SYNC_HOOKS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let should_run = slot
-            .as_ref()
-            .is_some_and(|(dir, _)| dir.as_path() == registry_dir);
-        if should_run { slot.take() } else { None }
+        slot.as_mut().and_then(|map| map.remove(registry_dir))
     };
-    if let Some((_, hook)) = hook {
+    if let Some(hook) = hook {
         hook(temp_path)?;
     }
     Ok(())
@@ -153,32 +292,32 @@ fn run_before_temp_sync_hook(registry_dir: &Path, temp_path: &Path) -> std::io::
 /// Key improvement over the Python implementation: uses `(dcc_type, instance_id)` as key
 /// instead of `dcc_type` alone, enabling multiple instances of the same DCC type.
 ///
-/// **Hot-reload feature**: Detects external writes to services.json via mtime tracking.
-/// When another process writes to the registry file, this process automatically reloads
-/// the new entries without requiring a restart. This enables the gateway to discover
-/// instances registered by other processes (e.g., Maya plugin using McpHttpConfig.gateway_port).
+/// **Hot-reload feature**: Detects external writes to `services.json` via mtime+len tracking.
+/// Heartbeats are stored in per-instance `.hb` files so 5-second ticks never rewrite
+/// `services.json` or invalidate readers' mtime caches.
 pub struct FileRegistry {
     /// In-memory cache of services. Whole-map publication keeps concurrent
     /// readers from observing an empty or partially rebuilt registry snapshot.
-    /// File I/O and construction of replacement maps happen outside this lock.
     services: RwLock<EntryMap>,
+    /// Cached immutable snapshot vector for O(1) `Arc` cloning on read paths.
+    snapshot: RwLock<Arc<Vec<ServiceEntry>>>,
     /// Directory where registry file is stored.
     registry_dir: PathBuf,
     /// Sentinel lock files owned by entries registered in this process.
     sentinel_handles: DashMap<ServiceKey, File>,
-    /// Last-seen modification time of services.json.
-    /// Used to detect external writes (hot-reload).
+    /// Cached open `.hb` file handles keyed by service identity.
+    hb_handles: DashMap<ServiceKey, Mutex<heartbeat::CachedHbHandle>>,
+    /// Monotonic generation counter assigned to opened `.hb` handles.
+    next_hb_gen: AtomicU64,
+    /// Last-seen modification time of `services.json`.
     last_mtime: Mutex<Option<SystemTime>>,
+    /// Last-seen `(mtime, len)` of `services.json` to skip redundant reloads/reconciles.
+    last_file_meta: Mutex<Option<(SystemTime, u64)>>,
+    /// Single-flight guard serialising hot-reloads from disk.
+    reload_lock: Mutex<()>,
     /// Serialises concurrent in-process write transactions so they share a single
     /// stable temp filename (`.tmp.<pid>.services.json`) instead of
-    /// generating a fresh `(pid, tid, seq)` path per write.
-    ///
-    /// A per-write unique filename is AV/EDR-pathological on Windows:
-    /// every new filename triggers a full minifilter altitude walk
-    /// (content scan + cloud reputation lookup on enterprise hosts),
-    /// causing multi-second stalls on the calling thread (issue #853).
-    /// uniqueness in the temp path. Cross-process writers are serialized by
-    /// `services.lock`.
+    /// generating a fresh `(pid, tid, seq)` path per write (issue #853).
     write_lock: Mutex<()>,
     /// Number of durable write transactions committed by this handle.
     #[cfg(test)]
@@ -203,13 +342,6 @@ impl FileRegistry {
     }
 
     /// Read live rows without mutating the registry.
-    ///
-    /// This path is for read-only clients such as the CLI inventory. It holds
-    /// a shared lock on `services.lock` when the lock file is available, reads
-    /// the atomic JSON snapshot, and checks the existing owner/host liveness
-    /// leases. Dead rows are omitted and counted, but no row, sentinel, or
-    /// registry file is removed or rewritten. Runtime writers retain
-    /// [`Self::read_alive`] when they need eviction and repair.
     pub fn read_alive_read_only(
         registry_dir: &Path,
     ) -> TransportResult<(Vec<ServiceEntry>, usize)> {
@@ -230,14 +362,17 @@ impl FileRegistry {
     pub fn registry_dir(&self) -> &Path {
         &self.registry_dir
     }
+
     /// Return a snapshot of write-transaction diagnostics.
     #[must_use]
     pub fn write_diagnostics(&self) -> diagnostics::WriteDiagnosticsSnapshot {
         diagnostics::snapshot(&self.registry_dir)
     }
+
     pub fn owns_sentinel(&self, key: &ServiceKey) -> bool {
         self.sentinel_handles.contains_key(key)
     }
+
     fn new_with_lock_policy(
         registry_dir: impl Into<PathBuf>,
         write_lock_timeout: Duration,
@@ -249,9 +384,14 @@ impl FileRegistry {
         let write_diagnostics = diagnostics::WriterDiagnostics::new(&registry_dir);
         let registry = Self {
             services: RwLock::new(EntryMap::new()),
+            snapshot: RwLock::new(Arc::new(Vec::new())),
             registry_dir,
             sentinel_handles: DashMap::new(),
+            hb_handles: DashMap::new(),
+            next_hb_gen: AtomicU64::new(1),
             last_mtime: Mutex::new(None),
+            last_file_meta: Mutex::new(None),
+            reload_lock: Mutex::new(()),
             write_lock: Mutex::new(()),
             #[cfg(test)]
             committed_write_transactions: std::sync::atomic::AtomicUsize::new(0),
@@ -260,7 +400,6 @@ impl FileRegistry {
             write_diagnostics: Mutex::new(write_diagnostics),
         };
 
-        // Load existing entries
         registry.load_from_file()?;
         registry.update_mtime()?;
 
@@ -270,91 +409,6 @@ impl FileRegistry {
     /// Reload from disk when `services.json` changed in another process.
     pub fn refresh_from_disk(&self) -> TransportResult<()> {
         self.force_reload_from_file().map(|_| ())
-    }
-
-    /// Reload from file if another process has written to it since our last read (hot-reload).
-    ///
-    /// This is O(1) on the happy path: single `stat` syscall + mutex check.
-    /// Only does actual file I/O when another process has modified services.json.
-    fn reload_if_stale(&self) -> TransportResult<()> {
-        let path = self.registry_file_path();
-
-        // Quick stat to get current mtime
-        let meta = match fs::metadata(&path) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                let had_cached_file = {
-                    let mut cached = self.last_mtime.lock().unwrap_or_else(|e| e.into_inner());
-                    let had_cached_file = cached.is_some();
-                    *cached = None;
-                    had_cached_file
-                };
-                if had_cached_file || !self.services.read().is_empty() {
-                    tracing::warn!(
-                        path = %path.display(),
-                        "FileRegistry registry file missing during hot-reload; clearing in-memory snapshot"
-                    );
-                    self.replace_services(&[]);
-                }
-                return Ok(());
-            }
-            Err(_) => return Ok(()),
-        };
-        let Ok(current_mtime) = meta.modified() else {
-            // Can't get mtime, skip reload
-            return Ok(());
-        };
-
-        // Compare with cached mtime. Recover from a poisoned lock: the
-        // protected value is just an Option<SystemTime>, so a previous
-        // panicking holder cannot leave it in an inconsistent state.
-        let mut cached = self.last_mtime.lock().unwrap_or_else(|e| e.into_inner());
-        if *cached == Some(current_mtime) {
-            // File hasn't changed — fast path, no I/O
-            return Ok(());
-        }
-
-        // File was modified by another process — drop lock and reload
-        *cached = Some(current_mtime);
-        drop(cached);
-
-        // Load the new entries
-        if let Err(e) = self.load_from_file() {
-            tracing::warn!("FileRegistry hot-reload failed: {}", e);
-        } else {
-            // Downgraded to TRACE: hot-reload fires every heartbeat_secs (default 5 s)
-            // because each DCC instance updates services.json on every heartbeat.
-            // DEBUG level produces excessive log noise in production.
-            tracing::trace!("FileRegistry hot-reloaded from disk");
-        }
-        Ok(())
-    }
-
-    /// Update the cached mtime to the current file modification time.
-    fn update_mtime(&self) -> TransportResult<()> {
-        let path = self.registry_file_path();
-        if !path.exists() {
-            let mut cached = self.last_mtime.lock().unwrap_or_else(|e| e.into_inner());
-            *cached = None;
-            return Ok(());
-        }
-
-        let Ok(meta) = fs::metadata(&path) else {
-            return Ok(());
-        };
-        let Ok(mtime) = meta.modified() else {
-            return Ok(());
-        };
-
-        let mut cached = self.last_mtime.lock().unwrap_or_else(|e| e.into_inner());
-        *cached = Some(mtime);
-        Ok(())
-    }
-
-    fn force_reload_from_file(&self) -> TransportResult<Vec<ServiceEntry>> {
-        self.load_from_file()?;
-        self.update_mtime()?;
-        Ok(self.list_all_in_memory())
     }
 
     fn locks_dir(&self) -> PathBuf {
@@ -404,7 +458,12 @@ impl FileRegistry {
         });
 
         let result = (|| {
-            let baseline = self.force_reload_from_file()?;
+            let baseline_meta = self.read_current_file_meta();
+            let raw_baseline = self.read_entries_from_file()?;
+            // This call is inside `with_write_transaction`, which already
+            // holds `write_lock`; use the inner variant to avoid a deadlock
+            // on the non-reentrant mutex.
+            let baseline = self.force_reload_from_file_inner()?;
             let baseline_owned_sentinels = self.owned_sentinel_keys();
             let (value, changed) = match op() {
                 Ok(result) => result,
@@ -415,8 +474,15 @@ impl FileRegistry {
             };
             if changed {
                 #[cfg(test)]
-                run_before_transaction_flush_hook(&self.registry_dir);
-                if let Err(err) = self.flush_to_file_after_transaction(&baseline) {
+                let force_reconcile = run_before_transaction_flush_hook(&self.registry_dir);
+                #[cfg(not(test))]
+                let force_reconcile = false;
+                if let Err(err) = self.flush_to_file_after_transaction(
+                    &raw_baseline,
+                    &baseline,
+                    baseline_meta,
+                    force_reconcile,
+                ) {
                     self.rollback_failed_transaction(&baseline, &baseline_owned_sentinels);
                     return Err(err);
                 }
@@ -561,105 +627,64 @@ impl FileRegistry {
             .join(format!("{}-{}.lock", key.dcc_type, key.instance_id))
     }
 
-    fn owned_sentinel_keys(&self) -> HashSet<ServiceKey> {
-        self.sentinel_handles
-            .iter()
-            .map(|entry| entry.key().clone())
-            .collect()
-    }
-
-    fn create_sentinel(&self, key: &ServiceKey) -> TransportResult<(PathBuf, File)> {
-        let locks_dir = self.locks_dir();
-        fs::create_dir_all(&locks_dir).map_err(|e| {
-            TransportError::RegistryFile(format!(
-                "failed to create sentinel dir {}: {}",
-                locks_dir.display(),
-                e
-            ))
-        })?;
-        let path = self.sentinel_path_for(key);
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(|e| {
-                TransportError::RegistryFile(format!(
-                    "failed to open sentinel {}: {}",
-                    path.display(),
-                    e
-                ))
-            })?;
-        FileExt::lock(&file).map_err(|e| {
-            TransportError::RegistryFile(format!(
-                "failed to lock sentinel {}: {}",
-                path.display(),
-                e
-            ))
-        })?;
-        Ok((path, file))
-    }
-
-    fn sentinel_is_dead(&self, key: &ServiceKey, path: &Path) -> bool {
-        if self.sentinel_handles.contains_key(key) {
-            return false;
-        }
-        let file = match OpenOptions::new().read(true).write(true).open(path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == ErrorKind::NotFound => return true,
-            Err(err) => {
-                tracing::warn!(sentinel = %path.display(), error = %err, "failed to open sentinel; keeping entry");
-                return false;
-            }
-        };
-        match FileExt::try_lock(&file) {
-            Ok(()) => {
+    fn apply_register_in_tx(&self, mut entry: ServiceEntry) -> TransportResult<()> {
+        let key = entry.key();
+        tracing::info!(
+            dcc_type = %entry.dcc_type,
+            instance_id = %entry.instance_id,
+            host = %entry.host,
+            port = entry.port,
+            "registering service"
+        );
+        // Drop cached .hb handle and unlink any prior .hb file so the
+        // newly registered `entry.last_heartbeat` is authoritative.
+        self.remove_heartbeat_file(&key);
+        let sentinel_path = self.sentinel_path_for(&key);
+        if self.sentinel_handles.contains_key(&key) && sentinel_path.exists() {
+            // Re-registering a row owned by this process must reuse the
+            // existing sentinel handle (R2-P0-4).
+            entry.sentinel_path = Some(sentinel_path);
+        } else {
+            if let Some((_, file)) = self.sentinel_handles.remove(&key) {
                 let _ = file.unlock();
-                true
             }
-            Err(TryLockError::WouldBlock) => false,
-            Err(TryLockError::Error(err)) => {
-                tracing::warn!(sentinel = %path.display(), error = %err, "failed to probe sentinel; keeping entry");
-                false
-            }
+            let (sentinel_path, sentinel_file) = self.create_sentinel(&key)?;
+            entry.sentinel_path = Some(sentinel_path);
+            self.sentinel_handles.insert(key.clone(), sentinel_file);
         }
+        self.services.write().insert(key, entry);
+        Ok(())
     }
 
     /// Register a service.
-    pub fn register(&self, mut entry: ServiceEntry) -> TransportResult<()> {
+    pub fn register(&self, entry: ServiceEntry) -> TransportResult<()> {
         entry.validate_schema_version()?;
         self.with_write_transaction(false, || {
-            let key = entry.key();
-            tracing::info!(
-                dcc_type = %entry.dcc_type,
-                instance_id = %entry.instance_id,
-                host = %entry.host,
-                port = entry.port,
-                "registering service"
-            );
-            let sentinel_path = self.sentinel_path_for(&key);
-            if self.sentinel_handles.contains_key(&key) && sentinel_path.exists() {
-                // Re-registering a row owned by this process must reuse the
-                // existing sentinel handle. On Windows, opening the same file
-                // again and taking an exclusive lock is not re-entrant and
-                // would deadlock while this transaction still owns the global
-                // registry lock.
-                entry.sentinel_path = Some(sentinel_path);
-            } else {
-                // An external cleanup can unlink the sentinel while this
-                // process still owns the open handle. Reusing that orphaned
-                // handle would make every reader prune the recovered row
-                // again. Drop it and recreate the named, locked sentinel.
-                if let Some((_, file)) = self.sentinel_handles.remove(&key) {
-                    let _ = file.unlock();
-                }
-                let (sentinel_path, sentinel_file) = self.create_sentinel(&key)?;
-                entry.sentinel_path = Some(sentinel_path);
-                self.sentinel_handles.insert(key.clone(), sentinel_file);
-            }
-            self.services.write().insert(key, entry);
+            self.apply_register_in_tx(entry)?;
             Ok(((), true))
+        })
+    }
+
+    /// Register a service only if `token` remains `PENDING` once the write
+    /// transaction lock is acquired (`R2-P1-13`).
+    ///
+    /// Returns `Ok(true)` if the service was registered, or `Ok(false)` if
+    /// `token` was cancelled before or while waiting for the registry lock.
+    pub fn register_if_pending(
+        &self,
+        entry: ServiceEntry,
+        token: &RegistrationCancelToken,
+    ) -> TransportResult<bool> {
+        if token.is_cancelled() {
+            return Ok(false);
+        }
+        entry.validate_schema_version()?;
+        self.with_write_transaction(false, || {
+            if token.claim_registered().is_err() {
+                return Ok((false, false));
+            }
+            self.apply_register_in_tx(entry)?;
+            Ok((true, true))
         })
     }
 
@@ -694,6 +719,7 @@ impl FileRegistry {
         if let Some((_, file)) = self.sentinel_handles.remove(key) {
             let _ = file.unlock();
         }
+        self.remove_heartbeat_file(key);
         if let Some(entry) = &removed
             && let Some(path) = &entry.sentinel_path
         {
@@ -709,17 +735,28 @@ impl FileRegistry {
         removed
     }
 
-    /// Get a service entry by key.
+    /// Get a service entry by key (overlaid with any fresher `.hb` timestamp).
     pub fn get(&self, key: &ServiceKey) -> Option<ServiceEntry> {
-        self.services.read().get(key).cloned()
+        let mut entry = self.services.read().get(key).cloned()?;
+        heartbeat::overlay_single_entry_from_hb(&self.registry_dir, &mut entry);
+        Some(entry)
+    }
+
+    /// Return a cheap `Arc` snapshot of all registered services after checking
+    /// for external `services.json` or `.hb` updates.
+    pub fn snapshot(&self) -> Arc<Vec<ServiceEntry>> {
+        let _ = self.reload_if_stale();
+        self.refresh_in_memory_heartbeats();
+        Arc::clone(&*self.snapshot.read())
     }
 
     /// List all instances for a given DCC type.
     pub fn list_instances(&self, dcc_type: &str) -> Vec<ServiceEntry> {
         let _ = self.reload_if_stale();
-        self.services
+        self.refresh_in_memory_heartbeats();
+        self.snapshot
             .read()
-            .values()
+            .iter()
             .filter(|entry| entry.dcc_type == dcc_type)
             .cloned()
             .collect()
@@ -728,33 +765,27 @@ impl FileRegistry {
     /// List all registered services.
     pub fn list_all(&self) -> Vec<ServiceEntry> {
         let _ = self.reload_if_stale();
-        self.list_all_in_memory()
+        self.refresh_in_memory_heartbeats();
+        self.snapshot.read().as_ref().clone()
     }
 
     fn list_all_in_memory(&self) -> Vec<ServiceEntry> {
         self.services.read().values().cloned().collect()
     }
 
-    /// Update heartbeat for a service.
-    pub fn heartbeat(&self, key: &ServiceKey) -> TransportResult<bool> {
-        let started = Instant::now();
-        let result = self.with_write_transaction(true, || {
-            let found = if let Some(entry) = self.services.write().get_mut(key) {
-                entry.touch();
-                true
-            } else {
-                false
-            };
-            Ok((found, found))
-        });
-        self.record_write_event(diagnostics::WriterUpdate {
-            is_heartbeat: true,
-            is_registry_lock: false,
-            lock_timeout: false,
-            lock_wait_ms: None,
-            heartbeat_write_ms: Some(elapsed_ms(started.elapsed())),
-        });
-        result
+    fn publish_snapshot_from_map(&self, map: &EntryMap) {
+        let entries: Vec<ServiceEntry> = map.values().cloned().collect();
+        let previous = std::mem::replace(&mut *self.snapshot.write(), Arc::new(entries));
+        drop(previous);
+    }
+
+    fn replace_services(&self, entries: &[ServiceEntry]) {
+        let replacement = entries_to_map(entries.iter().cloned());
+        let snap = Arc::new(entries.to_vec());
+        let previous = std::mem::replace(&mut *self.services.write(), replacement);
+        let previous_snap = std::mem::replace(&mut *self.snapshot.write(), snap);
+        drop(previous);
+        drop(previous_snap);
     }
 
     /// Update status for a service.
@@ -790,9 +821,6 @@ impl FileRegistry {
     }
 
     /// Acquire an optional pool lease for an idle instance.
-    ///
-    /// When `instance_id` is supplied it may be the full UUID or a unique prefix.
-    /// Expired leases are cleared opportunistically before selection.
     pub fn acquire_lease(
         &self,
         dcc_type: &str,
@@ -834,7 +862,6 @@ impl FileRegistry {
     }
 
     /// Release a pool lease only when `owner` matches the current holder.
-    /// Missing owner metadata never clears an active lease.
     pub fn release_lease(
         &self,
         key: &ServiceKey,
@@ -859,9 +886,6 @@ impl FileRegistry {
     }
 
     /// Apply live service metadata and refresh its heartbeat in one write transaction.
-    ///
-    /// The merge rules themselves live in [`super::entry_patch::apply_snapshot`];
-    /// this method only owns the write transaction around them.
     pub fn update_snapshot(
         &self,
         key: &ServiceKey,
@@ -877,12 +901,26 @@ impl FileRegistry {
         })
     }
 
-    /// Set the registered service owner's OS process ID.
+    /// Mutate a registered service entry in place within a single write transaction.
     ///
-    /// Normally called once at registration time; exposed separately so that
-    /// service launchers can set it after the initial [`register`] call if the
-    /// owner PID was not known at startup. External DCC hosts use `host_pid`
-    /// on the entry instead.
+    /// Reloads from disk inside `services.lock` before invoking `patch`, preserves the
+    /// existing sentinel lock and `.hb` file, and returns `Ok(false)` if `key` is absent.
+    pub fn patch_entry(
+        &self,
+        key: &ServiceKey,
+        patch: impl FnOnce(&mut ServiceEntry) -> bool,
+    ) -> TransportResult<bool> {
+        self.with_write_transaction(false, || {
+            let mut services = self.services.write();
+            let Some(entry) = services.get_mut(key) else {
+                return Ok((false, false));
+            };
+            let changed = patch(entry);
+            Ok((true, changed))
+        })
+    }
+
+    /// Set the registered service owner's OS process ID.
     pub fn set_pid(&self, key: &ServiceKey, pid: u32) -> TransportResult<bool> {
         self.with_write_transaction(false, || {
             let found = if let Some(entry) = self.services.write().get_mut(key) {
@@ -898,25 +936,38 @@ impl FileRegistry {
 
     /// Remove stale services (no heartbeat within timeout).
     ///
-    /// The gateway sentinel entry ([`GATEWAY_SENTINEL_DCC_TYPE`]) is
-    /// **never** evicted here — its staleness is meaningful only if the
-    /// gateway process itself is dead, which [`Self::prune_dead_pids`] handles
-    /// via PID liveness probe. See issue #230.
+    /// The gateway sentinel entry ([`GATEWAY_SENTINEL_DCC_TYPE`]) is never
+    /// evicted here (issue #230).
     pub fn cleanup_stale(&self, timeout: Duration) -> TransportResult<usize> {
         self.with_write_transaction(false, || {
-            let stale_keys: Vec<ServiceKey> = self
-                .services
-                .read()
-                .values()
-                .filter(|entry| {
-                    entry.dcc_type != GATEWAY_SENTINEL_DCC_TYPE && entry.is_stale(timeout)
-                })
-                .map(ServiceEntry::key)
-                .collect();
+            let stale_keys: Vec<ServiceKey> = {
+                let services = self.services.read();
+                services
+                    .values()
+                    .filter(|entry| {
+                        if entry.dcc_type == GATEWAY_SENTINEL_DCC_TYPE {
+                            return false;
+                        }
+                        let mut candidate = (*entry).clone();
+                        heartbeat::overlay_single_entry_from_hb(&self.registry_dir, &mut candidate);
+                        candidate.is_stale(timeout)
+                    })
+                    .map(ServiceEntry::key)
+                    .collect()
+            };
 
             let count = stale_keys.len();
             for key in &stale_keys {
-                self.services.write().remove(key);
+                let removed = self.services.write().remove(key);
+                if let Some((_, file)) = self.sentinel_handles.remove(key) {
+                    let _ = file.unlock();
+                }
+                self.remove_heartbeat_file(key);
+                if let Some(entry) = removed
+                    && let Some(path) = entry.sentinel_path
+                {
+                    let _ = fs::remove_file(path);
+                }
                 tracing::info!(
                     dcc_type = %key.dcc_type,
                     instance_id = %key.instance_id,
@@ -928,111 +979,6 @@ impl FileRegistry {
         })
     }
 
-    /// Remove entries whose service owner or explicitly-bound DCC host is no
-    /// longer running.
-    ///
-    /// Sentinel locks are checked before owner-PID liveness: if another process
-    /// can acquire the sentinel lock, the service owner is gone even if the PID
-    /// has already been reused. Rows from older versions without a sentinel fall
-    /// back to the PID probe. When `host_pid` is present it is an independent
-    /// required lifetime: an alive sidecar must not keep a dead DCC host visible.
-    /// Pre-`host_pid` sidecar rows are recognised from their role and
-    /// `sidecar_pid` metadata so rolling upgrades reap the same ghosts.
-    /// Standalone services omit `host_pid`. Includes the gateway sentinel.
-    ///
-    /// Issue #719 follow-up: reload the on-disk registry before pruning
-    /// so rows written by a separate (now-crashed) process become
-    /// visible to this handle's in-memory cache. Without the reload a
-    /// gateway reader would never see ghost rows left behind by a DCC
-    /// that crashed after registering itself in a different
-    /// `FileRegistry` instance.
-    pub fn prune_dead_entries(&self) -> TransportResult<usize> {
-        self.with_write_transaction(false, || {
-            // Do not hold the cache lock across filesystem or process probes.
-            let dead_keys: Vec<ServiceKey> = self
-                .list_all_in_memory()
-                .into_iter()
-                .filter(|entry| {
-                    let owner_dead = if let Some(path) = entry.sentinel_path.as_deref() {
-                        self.sentinel_is_dead(&entry.key(), path)
-                    } else {
-                        entry.pid.is_some_and(|p| !is_pid_alive(p))
-                    };
-                    let bound_host_pid = entry.host_pid.or_else(|| legacy_sidecar_host_pid(entry));
-                    let host_dead = bound_host_pid.is_some_and(|p| !is_pid_alive(p));
-                    owner_dead || host_dead
-                })
-                .map(|entry| entry.key())
-                .collect();
-
-            let count = dead_keys.len();
-            for key in &dead_keys {
-                let removed = self.services.write().remove(key);
-                self.sentinel_handles.remove(key);
-                if let Some(entry) = removed
-                    && let Some(path) = entry.sentinel_path
-                {
-                    let _ = fs::remove_file(path);
-                }
-                tracing::info!(
-                    dcc_type = %key.dcc_type,
-                    instance_id = %key.instance_id,
-                    "removed ghost entry (service owner or bound DCC host is dead)"
-                );
-            }
-
-            Ok((count, count > 0))
-        })
-    }
-
-    /// Backward-compatible name for [`Self::prune_dead_entries`].
-    pub fn prune_dead_pids(&self) -> TransportResult<usize> {
-        self.prune_dead_entries()
-    }
-
-    /// Read all live entries, evicting any whose owner or bound host is dead.
-    ///
-    /// Combines the reload-if-stale + [`Self::prune_dead_pids`] + [`Self::list_all`]
-    /// dance into a single call so external readers (gateway aggregator,
-    /// gateway election (#523), `dcc-mcp-cli`, third-party tools) get
-    /// auto-eviction at read time without re-implementing the pattern.
-    ///
-    /// Returns `(live_entries, evicted_count)`. `evicted_count` is `0` on the
-    /// happy path, so callers can fall back to a simple `read_alive()?.0` if
-    /// they only care about the rows. The atomic temp+rename rewrite of
-    /// `services.json` happens automatically inside `prune_dead_pids` whenever
-    /// at least one entry is evicted.
-    ///
-    /// Closes dcc-mcp/dcc-mcp-maya#126.
-    pub fn read_alive(&self) -> TransportResult<(Vec<ServiceEntry>, usize)> {
-        let evicted = self.prune_dead_entries()?;
-        Ok((self.list_all(), evicted))
-    }
-
-    /// [`Self::read_alive`] + a `tracing::warn!` whenever the eviction count
-    /// crosses `warn_threshold`.
-    ///
-    /// Intended for the gateway's startup audit and any background reaper
-    /// task that wants visibility on chronic ghost-row accumulation. The
-    /// default threshold for callers that don't care about precision is
-    /// `10` — small enough to surface real problems, large enough to absorb
-    /// a single noisy crash on startup without spamming the log.
-    pub fn read_alive_with_log(
-        &self,
-        warn_threshold: usize,
-    ) -> TransportResult<(Vec<ServiceEntry>, usize)> {
-        let (entries, evicted) = self.read_alive()?;
-        if evicted >= warn_threshold {
-            tracing::warn!(
-                evicted,
-                warn_threshold,
-                kept = entries.len(),
-                "FileRegistry::read_alive evicted ghost entries above warn threshold"
-            );
-        }
-        Ok((entries, evicted))
-    }
-
     /// Get the number of registered services.
     pub fn len(&self) -> usize {
         self.services.read().len()
@@ -1041,436 +987,6 @@ impl FileRegistry {
     /// Check if the registry is empty.
     pub fn is_empty(&self) -> bool {
         self.services.read().is_empty()
-    }
-
-    // ── File I/O ──
-
-    fn registry_file_path(&self) -> PathBuf {
-        self.registry_dir.join(REGISTRY_FILE)
-    }
-
-    /// Flush the in-memory services to the JSON file atomically.
-    ///
-    /// Uses a temp-file + rename pattern so readers never see a partially-
-    /// written file. Callers must already be inside [`Self::with_write_transaction`],
-    /// which serializes cross-process read-modify-write cycles.
-    fn flush_to_file_after_transaction(&self, baseline: &[ServiceEntry]) -> TransportResult<()> {
-        // Mutation paths reload before applying their in-memory change. Do
-        // not hot-reload again here: doing so can overwrite the just-mutated
-        // row with the stale on-disk snapshot (#1088).
-        let local_entries: Vec<ServiceEntry> = self.list_all_in_memory();
-        let entries = self.reconcile_unlocked_writer_changes(baseline, local_entries)?;
-        let content = serde_json::to_string_pretty(&entries).map_err(|e| {
-            TransportError::Serialization(format!("failed to serialize registry: {}", e))
-        })?;
-
-        let path = self.registry_file_path();
-        self.write_atomic(&path, content)?;
-        self.replace_services(&entries);
-
-        // Update cached mtime after write
-        let _ = self.update_mtime();
-        self.warn_if_post_write_clobbered(&entries);
-
-        Ok(())
-    }
-
-    fn rollback_failed_transaction(
-        &self,
-        baseline_entries: &[ServiceEntry],
-        baseline_owned_sentinels: &HashSet<ServiceKey>,
-    ) {
-        let rollback_entries = match self.read_entries_from_file() {
-            Ok(entries) => entries,
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    path = %self.registry_file_path().display(),
-                    "FileRegistry could not reload durable snapshot after failed write; restoring pre-transaction snapshot"
-                );
-                baseline_entries.to_vec()
-            }
-        };
-
-        self.replace_services(&rollback_entries);
-        self.reconcile_sentinels_after_rollback(&rollback_entries, baseline_owned_sentinels);
-        let _ = self.update_mtime();
-    }
-
-    fn reconcile_sentinels_after_rollback(
-        &self,
-        rollback_entries: &[ServiceEntry],
-        baseline_owned_sentinels: &HashSet<ServiceKey>,
-    ) {
-        let rollback_keys: HashSet<ServiceKey> =
-            rollback_entries.iter().map(ServiceEntry::key).collect();
-        let desired_owned: HashSet<ServiceKey> = baseline_owned_sentinels
-            .intersection(&rollback_keys)
-            .cloned()
-            .collect();
-
-        let current_owned = self.owned_sentinel_keys();
-        for key in current_owned.difference(&desired_owned) {
-            if let Some((_, file)) = self.sentinel_handles.remove(key) {
-                let _ = file.unlock();
-            }
-            let _ = fs::remove_file(self.sentinel_path_for(key));
-        }
-
-        for key in desired_owned {
-            if self.sentinel_handles.contains_key(&key) {
-                continue;
-            }
-            match self.create_sentinel(&key) {
-                Ok((path, file)) => {
-                    if let Some(entry) = self.services.write().get_mut(&key) {
-                        entry.sentinel_path = Some(path);
-                    }
-                    self.sentinel_handles.insert(key, file);
-                }
-                Err(err) => tracing::warn!(
-                    error = %err,
-                    dcc_type = %key.dcc_type,
-                    instance_id = %key.instance_id,
-                    "FileRegistry could not restore owned sentinel after failed write"
-                ),
-            }
-        }
-    }
-
-    fn reconcile_unlocked_writer_changes(
-        &self,
-        baseline: &[ServiceEntry],
-        local_entries: Vec<ServiceEntry>,
-    ) -> TransportResult<Vec<ServiceEntry>> {
-        let disk_entries = self.read_entries_from_file()?;
-        let baseline_map = entries_to_map(baseline.iter().cloned());
-        let disk_map = entries_to_map(disk_entries);
-        if maps_equal(&baseline_map, &disk_map) {
-            return Ok(local_entries);
-        }
-
-        tracing::warn!(
-            path = %self.registry_file_path().display(),
-            baseline_count = baseline_map.len(),
-            disk_count = disk_map.len(),
-            local_count = local_entries.len(),
-            "legacy unlocked writer detected while FileRegistry held services.lock; merging registry snapshots"
-        );
-
-        let local_map = entries_to_map(local_entries);
-        let mut merged = baseline_map.clone();
-        for (key, disk_entry) in disk_map {
-            merged.insert(key, disk_entry);
-        }
-
-        for (key, local_entry) in &local_map {
-            if baseline_map.get(key) != Some(local_entry) {
-                merged.insert(key.clone(), local_entry.clone());
-            }
-        }
-
-        for key in baseline_map.keys() {
-            if !local_map.contains_key(key) {
-                merged.remove(key);
-            }
-        }
-
-        Ok(merged.into_values().collect())
-    }
-
-    fn warn_if_post_write_clobbered(&self, intended_entries: &[ServiceEntry]) {
-        match self.read_entries_from_file() {
-            Ok(entries) => {
-                if maps_equal(
-                    &entries_to_map(entries.iter().cloned()),
-                    &entries_to_map(intended_entries.iter().cloned()),
-                ) {
-                    return;
-                }
-                tracing::warn!(
-                    path = %self.registry_file_path().display(),
-                    intended_count = intended_entries.len(),
-                    disk_count = entries.len(),
-                    "legacy unlocked writer detected after FileRegistry write; services.json no longer matches committed snapshot"
-                );
-            }
-            Err(err) => tracing::warn!(
-                error = %err,
-                path = %self.registry_file_path().display(),
-                "FileRegistry could not verify services.json after write"
-            ),
-        }
-    }
-
-    fn replace_services(&self, entries: &[ServiceEntry]) {
-        let replacement = entries_to_map(entries.iter().cloned());
-        // Publish the complete snapshot in one short critical section. Drop
-        // the previous entries after releasing the lock, not on a reader's path.
-        let previous = std::mem::replace(&mut *self.services.write(), replacement);
-        drop(previous);
-    }
-
-    /// Atomically write `content` to `path` using a temp file + rename.
-    ///
-    /// ## Design (issue #853)
-    ///
-    /// The original implementation (issue #560) used a per-write unique temp
-    /// filename keyed on `(pid, tid, seq)` to allow multiple in-process
-    /// writers to proceed concurrently without sharing the temp path.
-    ///
-    /// On Windows that pattern is AV/EDR-pathological: every new filename
-    /// triggers the full minifilter altitude walk (content scan + cloud
-    /// reputation lookup on enterprise workstations), causing multi-second
-    /// stalls on the calling thread — observable as a frozen host UI during
-    /// plugin load.
-    ///
-    /// The write transaction serialises in-process writers via `write_lock`
-    /// so only one writer touches the temp file at a time, allowing the temp
-    /// filename to be stable (`.tmp.<pid>.services.json`) across writes. AV/EDR
-    /// minifilters fast-path the `CreateFile` on the second and subsequent
-    /// writes because they see the same file being modified, not a new one.
-    ///
-    /// Cross-process read-modify-write cycles are serialized by
-    /// `services.lock`; the bounded `fs::rename` retry loop still handles
-    /// transient reader races on the target path.
-    ///
-    /// The temp file is explicitly `sync_data`'d before the rename so Windows
-    /// cannot persist the directory swap while losing dirty file data during a
-    /// power loss or hard kill (#1104).
-    fn write_atomic(&self, path: &Path, content: String) -> TransportResult<()> {
-        let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-        ensure_registry_dir(dir)?;
-        let pid = std::process::id();
-        // Stable per-process temp name — AV/EDR minifilters see the same
-        // file being rewritten rather than a brand-new path each time.
-        let temp_path = dir.join(format!(".tmp.{pid}.services.json"));
-
-        let mut file = match OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temp_path)
-        {
-            Ok(file) => file,
-            Err(e) => {
-                let _ = fs::remove_file(&temp_path);
-                return Err(TransportError::RegistryFile(format!(
-                    "failed to open temp file {}: {}",
-                    temp_path.display(),
-                    e
-                )));
-            }
-        };
-
-        if let Err(e) = file.write_all(content.as_bytes()) {
-            drop(file);
-            let _ = fs::remove_file(&temp_path);
-            return Err(TransportError::RegistryFile(format!(
-                "failed to write temp file {}: {}",
-                temp_path.display(),
-                e
-            )));
-        }
-
-        #[cfg(test)]
-        if let Err(e) = run_before_temp_sync_hook(dir, &temp_path) {
-            drop(file);
-            let _ = fs::remove_file(&temp_path);
-            return Err(TransportError::RegistryFile(format!(
-                "failed to sync temp file {}: {}",
-                temp_path.display(),
-                e
-            )));
-        }
-
-        if let Err(e) = file.sync_data() {
-            drop(file);
-            let _ = fs::remove_file(&temp_path);
-            return Err(TransportError::RegistryFile(format!(
-                "failed to sync temp file {}: {}",
-                temp_path.display(),
-                e
-            )));
-        }
-        drop(file);
-
-        // Bounded retry around `fs::rename` — Windows can briefly return
-        // `PermissionDenied` if another process has the target file open for
-        // reading at the exact instant we try to swap it in.
-        const MAX_ATTEMPTS: u32 = 8;
-        const BACKOFF_MS: u64 = 10;
-        let mut last_err: Option<std::io::Error> = None;
-        for attempt in 0..MAX_ATTEMPTS {
-            match fs::rename(&temp_path, path) {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    last_err = Some(e);
-                    std::thread::sleep(Duration::from_millis(BACKOFF_MS * (attempt as u64 + 1)));
-                }
-            }
-        }
-        // Best-effort temp cleanup so we don't leak `.tmp.*` files on
-        // persistent failure.
-        let _ = fs::remove_file(&temp_path);
-        Err(TransportError::RegistryFile(format!(
-            "failed to rename {} -> {} after {} attempts: {}",
-            temp_path.display(),
-            path.display(),
-            MAX_ATTEMPTS,
-            last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown error".to_string())
-        )))
-    }
-
-    /// Load services from the JSON file into memory.
-    ///
-    /// Readers do not take a lock — `write_atomic` swaps the target file in
-    /// via `rename`, so the worst case for a racing reader is briefly seeing
-    /// the previous snapshot. With a small bounded retry on
-    /// `read_to_string` we also tolerate the narrow Windows window where a
-    /// concurrent `rename` returns `PermissionDenied` to the reader.
-    fn load_from_file(&self) -> TransportResult<()> {
-        let entries = self.read_entries_from_file()?;
-        let current = entries_to_map(self.list_all_in_memory());
-        let loaded = entries_to_map(entries.iter().cloned());
-        let (added, removed) = membership_delta(&current, &loaded);
-        if entries.is_empty() && !self.services.read().is_empty() {
-            tracing::warn!(
-                path = %self.registry_file_path().display(),
-                "FileRegistry registry file missing or empty; clearing in-memory snapshot"
-            );
-        }
-        self.replace_services(&entries);
-        if added > 0 || removed > 0 {
-            tracing::debug!(
-                count = loaded.len(),
-                added,
-                removed,
-                "registry membership changed"
-            );
-        }
-        Ok(())
-    }
-
-    fn read_entries_from_file(&self) -> TransportResult<Vec<ServiceEntry>> {
-        let path = self.registry_file_path();
-        let Some(content) = Self::read_with_retry(&path)? else {
-            return Ok(Vec::new());
-        };
-
-        if content.trim().is_empty() {
-            return Ok(Vec::new());
-        }
-
-        if Self::looks_like_zero_padded_empty_registry(&content) {
-            self.quarantine_zero_padded_registry_file(&path, content.len());
-            return Ok(Vec::new());
-        }
-
-        match parse_registry_entries(&content) {
-            Ok(entries) => Ok(entries),
-            Err(RegistryParseError::Json(e)) => {
-                self.quarantine_corrupted_registry_file(&path, &e);
-                Ok(Vec::new())
-            }
-            Err(RegistryParseError::UnsupportedSchema {
-                received,
-                supported,
-            }) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    received,
-                    supported,
-                    "FileRegistry: registry schema is newer than this build; preserving the file without loading it"
-                );
-                Err(TransportError::UnsupportedServiceEntrySchemaVersion {
-                    received,
-                    supported,
-                })
-            }
-        }
-    }
-
-    fn looks_like_zero_padded_empty_registry(content: &str) -> bool {
-        content.as_bytes().contains(&0)
-            && content
-                .bytes()
-                .all(|byte| byte == 0 || byte.is_ascii_whitespace())
-    }
-
-    fn quarantine_zero_padded_registry_file(&self, path: &Path, bytes: usize) {
-        let ts = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
-        let quarantined = path.with_extension(format!("json.corrupted-{ts}"));
-        match fs::rename(path, &quarantined) {
-            Ok(()) => tracing::warn!(
-                path = %path.display(),
-                quarantined = %quarantined.display(),
-                bytes,
-                "FileRegistry: registry file looked like a zero-padded NTFS artefact; quarantined and starting empty"
-            ),
-            Err(error) => tracing::warn!(
-                path = %path.display(),
-                quarantined = %quarantined.display(),
-                bytes,
-                error = %error,
-                "FileRegistry: registry file looked like a zero-padded NTFS artefact; failed to quarantine but starting empty"
-            ),
-        }
-    }
-
-    fn quarantine_corrupted_registry_file(&self, path: &Path, error: &serde_json::Error) {
-        let ts = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
-        let quarantined = path.with_extension(format!("json.corrupted-{ts}"));
-        match fs::rename(path, &quarantined) {
-            Ok(()) => tracing::warn!(
-                path = %path.display(),
-                quarantined = %quarantined.display(),
-                %error,
-                "FileRegistry: failed to parse registry file; quarantined and starting empty"
-            ),
-            Err(rename_error) => tracing::warn!(
-                path = %path.display(),
-                quarantined = %quarantined.display(),
-                %error,
-                rename_error = %rename_error,
-                "FileRegistry: failed to parse registry file; failed to quarantine but starting empty"
-            ),
-        }
-    }
-
-    /// Read the registry file with a short bounded retry to tolerate the
-    /// Windows "file briefly held by another process" `PermissionDenied`
-    /// race that can happen during a concurrent `rename`.
-    fn read_with_retry(path: &PathBuf) -> TransportResult<Option<String>> {
-        const MAX_ATTEMPTS: u32 = 5;
-        const BACKOFF_MS: u64 = 5;
-        let mut last_err: Option<std::io::Error> = None;
-        for attempt in 0..MAX_ATTEMPTS {
-            match fs::read_to_string(path) {
-                Ok(s) => return Ok(Some(s)),
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(e) => {
-                    last_err = Some(e);
-                    std::thread::sleep(Duration::from_millis(BACKOFF_MS * (attempt as u64 + 1)));
-                }
-            }
-        }
-        Err(TransportError::RegistryFile(format!(
-            "failed to read {} after {} attempts: {}",
-            path.display(),
-            MAX_ATTEMPTS,
-            last_err
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "unknown error".to_string())
-        )))
     }
 }
 
@@ -1481,6 +997,10 @@ mod tests;
 #[cfg(test)]
 #[path = "file_registry/diagnostics_tests.rs"]
 mod diagnostics_tests;
+
+#[cfg(test)]
+#[path = "file_registry/heartbeat_tests.rs"]
+mod heartbeat_tests;
 
 #[cfg(test)]
 mod logging_tests;

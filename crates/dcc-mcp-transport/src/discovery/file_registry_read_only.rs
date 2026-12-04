@@ -20,7 +20,8 @@ pub(super) fn read_alive_read_only(
     registry_dir: &Path,
 ) -> TransportResult<(Vec<ServiceEntry>, usize)> {
     let _registry_lock = read_shared_registry_lock(registry_dir)?;
-    let entries = FileRegistry::read_snapshot(registry_dir)?;
+    let mut entries = FileRegistry::read_snapshot(registry_dir)?;
+    super::heartbeat::overlay_heartbeats_read_only(registry_dir, &mut entries);
     let mut live = Vec::with_capacity(entries.len());
     let mut dead = 0;
     for entry in entries {
