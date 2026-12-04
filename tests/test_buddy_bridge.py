@@ -134,6 +134,27 @@ def test_stdlib_client_emits_v2_jsonl_frames() -> None:
     }
 
 
+@pytest.mark.parametrize("bad_progress", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_progress_is_omitted_and_raw_nan_rejected(bad_progress: float) -> None:
+    transport = _RecordingTransport()
+    client = _buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport)
+    _buddy.set_buddy_client_for_tests(client)
+
+    assert dcc_buddy_emit("busy", session="maya-nan", detail="sim", progress=bad_progress) is True
+    # Raw emit with non-finite float must be rejected by allow_nan=False without raising.
+    assert dcc_buddy.emit({"type": "status", "session": "maya-nan", "status": "busy", "progress": bad_progress}) is False
+
+    frames = transport.wait_for_frames(1)
+    assert len(frames) == 1
+    assert frames[0]["event"] == {
+        "type": "status",
+        "session": "maya-nan",
+        "status": "busy",
+        "detail": "sim",
+    }
+    assert "progress" not in frames[0]["event"]
+
+
 def test_external_v2_sdk_is_preferred_when_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     emitted: list[dict] = []
 

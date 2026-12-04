@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -274,7 +275,7 @@ class _StdlibBuddyClient:
             "event": event,
         }
         try:
-            frame = json.dumps(payload, separators=(",", ":")) + "\n"
+            frame = json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n"
             self._queue.put_nowait(frame)
             return True
         except (TypeError, ValueError, queue.Full):
@@ -438,9 +439,14 @@ def emit_status(
     norm_status = str(status).strip().lower()
     if norm_status not in VALID_STATUSES:
         norm_status = "idle"
-    clamped_progress = None  # type: Optional[float]
+    clamped_progress: float | None = None
     if progress is not None:
-        clamped_progress = max(0.0, min(1.0, float(progress)))
+        try:
+            val = float(progress)
+        except (TypeError, ValueError):
+            val = float("nan")
+        if math.isfinite(val):
+            clamped_progress = max(0.0, min(1.0, val))
     return _safe_emit(
         lambda: _clean_dict(
             {
