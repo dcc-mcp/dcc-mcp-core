@@ -20,13 +20,22 @@ pub(crate) fn sentinel_lock_path(seg_name: &str) -> std::path::PathBuf {
     sentinel_dir().join(format!("{seg_name}.lock"))
 }
 
-/// Create the sentinel directory and set its mode through a verified directory
-/// fd. A `1777` directory is required for cross-user sharing, but a caller must
-/// never chmod a path that could be a symlink planted in a world-writable
-/// parent, nor follow one when opening lock files inside it.
+/// A sentinel directory must be writable by every local user and sticky so
+/// users cannot unlink each other's lock files. Extra mode bits (setuid/setgid)
+/// are harmless for this purpose.
+#[cfg(unix)]
+pub(crate) fn sentinel_dir_mode_ok(mode: u32) -> bool {
+    mode & 0o1777 == 0o1777
+}
+
+/// Create the sentinel directory and fix its mode through a verified directory
+/// fd. A `1777` directory created by another user already satisfies the
+/// contract; re-chmodding it would fail with EPERM for a non-owner, so we only
+/// call fchmod when the current mode is actually insufficient. The descriptor
+/// is verified as a real directory, so no path lookup can redirect the chmod.
 #[cfg(unix)]
 pub(crate) fn ensure_sentinel_dir() -> bool {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::os::unix::io::AsRawFd;
 
     if std::fs::create_dir_all(sentinel_dir()).is_err() {
@@ -40,8 +49,13 @@ pub(crate) fn ensure_sentinel_dir() -> bool {
         Ok(d) => d,
         Err(_) => return false,
     };
-    // fchmod on the descriptor we just verified as a real directory; no path
-    // lookup is involved, so a racing symlink cannot redirect the chmod.
+    let mode = dir
+        .metadata()
+        .map(|m| m.permissions().mode() & 0o7777)
+        .unwrap_or(0);
+    if sentinel_dir_mode_ok(mode) {
+        return true;
+    }
     (unsafe { libc::fchmod(dir.as_raw_fd(), 0o1777) }) == 0
 }
 
