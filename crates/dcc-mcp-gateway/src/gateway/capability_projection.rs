@@ -18,9 +18,7 @@ pub fn capabilities_json(
     let mut loaded_skills = BTreeSet::new();
     let mut tool_count = 0_usize;
     for record in snapshot
-        .records
-        .iter()
-        .filter(|record| record.instance_id == entry.instance_id)
+        .records_for_instance(entry.instance_id)
         .filter(|record| {
             policy
                 .enforce_record(GatewayPolicyOperation::Search, record)

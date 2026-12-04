@@ -50,7 +50,7 @@ pub use ranking::{
     ExactScorer, FuzzyScorer, Scorer, ScorerFactory, StrategyExactScorer, StrategyFuzzyScorer,
     StrategyScorer, SubstringScorer,
 };
-pub use record::SearchRecord;
+pub use record::{PrecomputedSearchFields, SearchRecord};
 
 /// Fallback reason codes, re-exported as a namespace for callers that want to
 /// match on them without importing each constant.

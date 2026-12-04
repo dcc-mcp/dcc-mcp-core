@@ -85,6 +85,7 @@ pub mod events {
     pub const OPERATION_FAILED: &str = "marketplace.operation.failed";
     pub const SKILLS_RELOADED: &str = "marketplace.skills.reloaded";
     pub const CONNECTION_STATE: &str = "gateway.connection.state";
+    pub const EVENTS_LAGGED: &str = "gateway.events.lagged";
     pub const HANDOFF: &str = "gateway.handoff";
 }
 

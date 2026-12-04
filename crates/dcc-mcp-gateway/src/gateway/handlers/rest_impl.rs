@@ -7,16 +7,13 @@ use crate::gateway::admin::trace::{AgentContext, TraceContext};
 use crate::gateway::agent_telemetry::{
     AgentWorkflowEvent, error_kind_from_text, policy_reason_from_value,
 };
-use crate::gateway::capability::search_cache::SearchCacheKey;
 use crate::gateway::capability::{RefreshReason, tool_slug};
 use crate::gateway::capability_service::{
-    SearchResponseContext, ServiceError, describe_tool_full, index_generation,
-    parse_and_resolve_search_payload, refresh_all_live_backends, refresh_search_backends,
-    search_hit_to_value_with_context, search_service_hits_for_policy_with_generation,
-    service_error_to_json,
+    ServiceError, describe_tool_full, index_generation, parse_and_resolve_search_payload,
+    refresh_all_live_backends, service_error_to_json,
 };
 use crate::gateway::response_codec::{compact_call_batch_payload, compact_describe_payload};
-use crate::gateway::search_telemetry::{SearchTelemetryInput, search_id_from_payload};
+use crate::gateway::search_telemetry::search_id_from_payload;
 use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry};
 
 use super::rest_support::*;
@@ -257,11 +254,12 @@ fn gateway_yield_unavailable_response(
 /// Also served under `GET /v1/instances` for consistency with the
 /// REST-backed dynamic-capability API (#654).
 pub async fn handle_instances(State(gs): State<GatewayState>) -> impl IntoResponse {
-    let registry = &gs.registry;
+    let snap = gs.capability_index.snapshot_arc();
     let instances: Vec<Value> = gs
-        .live_instances(registry)
+        .live_instances_async()
+        .await
         .into_iter()
-        .map(|entry| gs.instance_json(&entry))
+        .map(|entry| gs.instance_json_with_snapshot(&entry, &snap))
         .collect();
     Json(json!({
         "total": instances.len(),
@@ -297,12 +295,13 @@ pub async fn handle_v1_healthz() -> impl IntoResponse {
 
 /// `GET /v1/readyz` — gateway readiness probe.
 pub async fn handle_v1_readyz(State(gs): State<GatewayState>) -> impl IntoResponse {
+    let snap = gs.capability_index.snapshot_arc();
     let instances: Vec<Value> = gs
         .live_instances_async()
         .await
         .into_iter()
         .map(|entry| {
-            let row = gs.instance_json(&entry);
+            let row = gs.instance_json_with_snapshot(&entry, &snap);
             let instance_short = entry.instance_id.simple().to_string()[..8].to_string();
             json!({
                 "instance_id": row["instance_id"].clone(),
@@ -559,113 +558,21 @@ pub async fn handle_v1_search(
         Ok(query) => query,
         Err(err) => return resolve_instance_negotiated_response(&headers, &body, err),
     };
-    refresh_search_backends(&gs, &query).await;
-
-    // Shared helper: hybrid→fuzzy downgrade + semantic diagnostic.
-    // MCP and REST must produce byte-identical search responses for
-    // the same query — this helper is the single source of truth for
-    // the downgrade logic and the `semantic` response field.
-    let (query, semantic) = crate::gateway::capability_service::apply_search_mode_downgrade(
-        query,
-        gs.semantic_search_enabled,
-    );
-
-    // --- LRU cache check (PIP-2471) ---
-    let cache_key = SearchCacheKey::from_query(&query);
-    let index_gen = gs.capability_index.generation();
-    let cached_hits = gs
-        .search_cache
-        .get_with_index_gen(&cache_key, Some(&index_gen))
-        .and_then(|cached_body| {
-            let hits = serde_json::from_slice(&cached_body).unwrap_or_else(|e| {
-                tracing::warn!(?e, "search cache entry corrupt, falling back to recompute");
-                Vec::new()
-            });
-            (!hits.is_empty()).then_some(hits)
-        });
-    // --- end cache check ---
-
-    let (hits, index_generation, search_cache_hit) = match cached_hits {
-        Some(hits) => (hits, index_gen, true),
-        None => {
-            let (hits, generation) = search_service_hits_for_policy_with_generation(
-                &gs.capability_index,
-                &query,
-                &gs.policy,
-            );
-            (hits, generation, false)
-        }
-    };
-    let search_context = SearchResponseContext::new(
-        crate::gateway::search_telemetry::SearchTelemetryStore::new_search_id(),
-        index_generation,
-    );
-    let telemetry_hits = search_hits_for_telemetry(&hits);
-    let total = hits.len();
-    if !search_cache_hit && let Ok(body_bytes) = serde_json::to_vec(&hits) {
-        gs.search_cache.put(
-            cache_key,
-            body_bytes,
-            search_context.index_generation.clone(),
-        );
-    }
-    let hits: Vec<Value> = hits
-        .into_iter()
-        .map(|hit| search_hit_to_value_with_context(hit, Some(&search_context)))
-        .collect();
     let session_id = session_id_from_headers(&headers).or_else(|| {
         agent_context
             .as_ref()
             .and_then(|ctx| ctx.session_id.clone())
     });
-    let query_dcc_type = query.dcc_type.clone();
-    let query_instance_id = query.instance_id.as_ref().map(ToString::to_string);
-    gs.search_telemetry.record_search(SearchTelemetryInput {
-        search_id: search_context.search_id.clone(),
-        transport: "rest".to_string(),
-        kind: "tool".to_string(),
-        query: query.query.clone(),
-        dcc_type: query_dcc_type.clone(),
-        dcc_types: query.dcc_types.clone(),
-        instance_id: query_instance_id.clone(),
-        limit: query.limit,
-        total,
-        ranker_version: search_context.ranker_version.to_string(),
-        index_generation: search_context.index_generation.clone(),
-        hits: telemetry_hits,
-        trace_context: Some(trace_context.clone()),
-        session_id: session_id.clone(),
-        agent_context: agent_context.clone(),
-        tags_any: query.tags_any.clone(),
-    });
-    AgentWorkflowEvent::new("gateway.search", "rest")
-        .with_trace_context(Some(&trace_context))
-        .with_agent_context(agent_context.as_ref())
-        .with_session_id(session_id.as_deref())
-        .with_route(
-            None,
-            None,
-            query_dcc_type.as_deref(),
-            query_instance_id.as_deref(),
-        )
-        .with_search_id(Some(&search_context.search_id))
-        .with_ranker_version(Some(search_context.ranker_version))
-        .with_search_result(&json!({"total": total, "hits": hits}))
-        .with_outcome(true, None)
-        .emit();
-    let metadata = RestResponseMetadata::from_trace_context(&trace_context)
-        .with_index_generation(search_context.index_generation.clone())
-        .with_search(
-            search_context.search_id.clone(),
-            search_context.ranker_version.to_string(),
-        );
-    let metadata = if search_cache_hit {
-        metadata.with_search_cache_hit(true)
-    } else {
-        metadata
-    };
-
-    search_response_with_metadata(&headers, &body, hits, &metadata, Some(semantic))
+    crate::gateway::capability::search_response::execute_rest_search_flow(
+        &gs,
+        &headers,
+        &body,
+        query,
+        trace_context,
+        session_id,
+        agent_context,
+    )
+    .await
 }
 
 /// `POST /v1/load_skill` — load a skill on a target backend instance
@@ -929,6 +836,7 @@ async fn describe_slug_response(
                     parent_request_id: None,
                     trace_flags: None,
                     trace_state: None,
+                    trace_id_generated: trace_context.trace_id_generated,
                 },
             );
             let selected_hit = search_id.as_deref().and_then(|search_id| {
@@ -985,6 +893,7 @@ async fn describe_slug_response(
                     parent_request_id: None,
                     trace_flags: None,
                     trace_state: None,
+                    trace_id_generated: trace_context.trace_id_generated,
                 },
             );
             let selected_hit = search_id.as_deref().and_then(|search_id| {
@@ -1242,10 +1151,6 @@ pub async fn handle_v1_dcc_instance_call(
         );
     };
 
-    refresh_all_live_backends(&gs, RefreshReason::Periodic).await;
-    let metadata = RestResponseMetadata::from_trace_context(&trace_context)
-        .with_index_generation(index_generation(&gs.capability_index));
-
     let entry = match gs
         .resolve_instance_async(Some(instance_id.as_str()), Some(dcc_type.as_str()))
         .await
@@ -1255,6 +1160,20 @@ pub async fn handle_v1_dcc_instance_call(
             return resolve_instance_negotiated_response(&headers, &body, err);
         }
     };
+    if gs
+        .capability_index
+        .fingerprint_for(entry.instance_id)
+        .is_none()
+    {
+        crate::gateway::capability_service::refresh_live_backend_now(
+            &gs,
+            &entry,
+            RefreshReason::Periodic,
+        )
+        .await;
+    }
+    let metadata = RestResponseMetadata::from_trace_context(&trace_context)
+        .with_index_generation(index_generation(&gs.capability_index));
 
     if !entry.dcc_type.eq_ignore_ascii_case(dcc_type.as_str()) {
         return service_error_response_with_metadata(

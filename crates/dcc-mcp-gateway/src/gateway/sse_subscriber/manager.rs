@@ -1,6 +1,9 @@
 use super::backend::{BackendShared, BackendSubscriber};
 use super::helpers::progress_token_key;
+use super::resource_subs::ResourceSubAttemptState;
 use super::*;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicU64;
 
 #[derive(Clone)]
 pub struct SubscriberManager {
@@ -55,6 +58,13 @@ pub(crate) struct SubscriberManagerInner {
     /// prefixed URI so the gateway can rewrite the notification's
     /// `params.uri` before forwarding.
     pub(crate) resource_subscriptions: DashMap<(String, String), DashSet<ResourceSubscriberRoute>>,
+    /// Per-route pending/confirmed subscribe attempt state so concurrent
+    /// `resources/subscribe` retries or cancellations cannot unbind an
+    /// active or still-pending subscription route.
+    pub(crate) resource_sub_states:
+        DashMap<(String, String), HashMap<ResourceSubscriberRoute, ResourceSubAttemptState>>,
+    /// Monotonic token generator for in-flight resource subscribe attempts.
+    pub(crate) next_resource_sub_token: AtomicU64,
     /// Shared HTTP client with connection pooling.
     pub(crate) http_client: reqwest::Client,
     /// TTL beyond which a non-terminal route is evicted by the GC task
@@ -98,7 +108,12 @@ impl SubscriberManagerInner {
 
 impl Default for SubscriberManager {
     fn default() -> Self {
-        Self::new(reqwest::Client::new())
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self::new(client)
     }
 }
 
@@ -130,6 +145,8 @@ impl SubscriberManager {
                 client_sinks: DashMap::new(),
                 job_event_buses: DashMap::new(),
                 resource_subscriptions: DashMap::new(),
+                resource_sub_states: DashMap::new(),
+                next_resource_sub_token: AtomicU64::new(1),
                 http_client,
                 route_ttl,
                 max_routes_per_session,
@@ -193,20 +210,23 @@ impl SubscriberManager {
         tool: &str,
         parent_job_id: Option<&str>,
     ) -> Result<(), BindJobError> {
-        if self.inner.max_routes_per_session > 0 {
-            let live = self
+        {
+            let session_set = self
                 .inner
                 .session_jobs
-                .get(session_id)
-                .map(|e| e.value().len())
-                .unwrap_or(0);
-            if live >= self.inner.max_routes_per_session {
-                return Err(BindJobError::TooManyInFlight {
-                    session_id: session_id.to_string(),
-                    live,
-                    cap: self.inner.max_routes_per_session,
-                });
+                .entry(session_id.to_string())
+                .or_default();
+            if self.inner.max_routes_per_session > 0 {
+                let live = session_set.len();
+                if live >= self.inner.max_routes_per_session {
+                    return Err(BindJobError::TooManyInFlight {
+                        session_id: session_id.to_string(),
+                        live,
+                        cap: self.inner.max_routes_per_session,
+                    });
+                }
             }
+            session_set.insert(job_id.to_string());
         }
         let route = JobRoute {
             client_session_id: session_id.to_string(),
@@ -216,11 +236,6 @@ impl SubscriberManager {
             parent_job_id: parent_job_id.map(str::to_owned),
         };
         self.inner.job_routes.insert(job_id.to_string(), route);
-        self.inner
-            .session_jobs
-            .entry(session_id.to_string())
-            .or_default()
-            .insert(job_id.to_string());
         self.inner
             .backend_inflight
             .entry(backend_url.to_string())
@@ -301,24 +316,23 @@ impl SubscriberManager {
     /// Ensure a reconnecting SSE subscriber exists for `backend_url`.
     /// Idempotent — a second call is a cheap DashMap lookup.
     pub fn ensure_subscribed(&self, backend_url: &str) {
-        if self.inner.backends.contains_key(backend_url) {
-            return;
-        }
-        let shared = Arc::new(BackendShared::new(backend_url.to_string()));
-        let mgr = self.clone();
-        let url = backend_url.to_string();
-        let shared_clone = shared.clone();
-        let task = tokio::spawn(async move {
-            mgr.run_backend_loop(url, shared_clone).await;
-        });
-        self.inner.backends.insert(
-            backend_url.to_string(),
-            BackendSubscriber {
-                url: backend_url.to_string(),
-                task: Some(task),
-                shared,
-            },
-        );
+        self.inner
+            .backends
+            .entry(backend_url.to_string())
+            .or_insert_with(|| {
+                let shared = Arc::new(BackendShared::new(backend_url.to_string()));
+                let mgr = self.clone();
+                let url = backend_url.to_string();
+                let shared_clone = shared.clone();
+                let task = tokio::spawn(async move {
+                    mgr.run_backend_loop(url, shared_clone).await;
+                });
+                BackendSubscriber {
+                    url: backend_url.to_string(),
+                    task: Some(task),
+                    shared,
+                }
+            });
     }
 
     /// Return the stable `Mcp-Session-Id` the gateway uses for every
@@ -408,3 +422,7 @@ impl SubscriberManager {
             .unwrap_or(0)
     }
 }
+
+#[cfg(test)]
+#[path = "scaling_tests.rs"]
+mod scaling_tests;

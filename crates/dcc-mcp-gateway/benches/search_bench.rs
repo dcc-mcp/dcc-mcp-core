@@ -126,10 +126,7 @@ fn capability_records(size: usize, instance_count: usize) -> Vec<CapabilityRecor
 
 fn capability_snapshot(size: usize) -> IndexSnapshot {
     let records = capability_records(size, size);
-    IndexSnapshot {
-        records: Arc::from(records.into_boxed_slice()),
-        fingerprints: Default::default(),
-    }
+    IndexSnapshot::new(Arc::from(records.into_boxed_slice()), Default::default())
 }
 
 fn capability_index(size: usize) -> CapabilityIndex {

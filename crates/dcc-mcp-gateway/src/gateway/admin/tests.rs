@@ -38,6 +38,7 @@ pub(in crate::gateway::admin) mod admin_tests {
             ),
             resilience: std::sync::Arc::new(Default::default()),
             registry,
+            registry_cache: Arc::new(Default::default()),
             http_instance_registry: Arc::new(parking_lot::RwLock::new(
                 crate::gateway::http_registration::HttpInstanceRegistry::default(),
             )),

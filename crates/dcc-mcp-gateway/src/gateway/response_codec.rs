@@ -44,7 +44,7 @@ impl ResponseFormat {
         }
     }
 
-    fn content_type(self) -> &'static str {
+    pub(crate) fn content_type(self) -> &'static str {
         match self {
             Self::Json => JSON_MIME,
             Self::Toon => "application/toon; charset=utf-8",
@@ -479,7 +479,7 @@ fn accept_format(headers: &HeaderMap) -> Option<ResponseFormat> {
 
 pub(crate) use dcc_mcp_gateway_admin::estimate_tokens;
 
-fn attach_accounting_headers(
+pub(crate) fn attach_accounting_headers(
     headers: &mut HeaderMap,
     format: ResponseFormat,
     accounting: TokenAccounting,

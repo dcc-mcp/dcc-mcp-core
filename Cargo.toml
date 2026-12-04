@@ -170,6 +170,7 @@ rand = { version = "0.10", features = ["chacha"] }
 http = "1.0"
 futures = "0.3"
 async-trait = "0.1"
+arc-swap = "1.9"
 
 # Safe zero-copy (de)serialisation for shared-memory headers.
 bytemuck = { version = "1.22", features = ["derive", "extern_crate_alloc", "min_const_generics"] }

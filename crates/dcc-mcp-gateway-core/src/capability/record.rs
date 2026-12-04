@@ -17,10 +17,34 @@
 //! crate (issue #845) lets external Rust tooling pull just
 //! `dcc-mcp-gateway-core` instead of the full gateway crate.
 
+use std::sync::{Arc, OnceLock};
+
+use dcc_mcp_gateway_search::PrecomputedSearchFields;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::capability_naming::{instance_short, is_cursor_safe_alphabet};
+
+#[derive(Debug, Default)]
+struct CachedSearchPrep(OnceLock<Arc<PrecomputedSearchFields>>);
+
+impl Clone for CachedSearchPrep {
+    fn clone(&self) -> Self {
+        let cell = OnceLock::new();
+        if let Some(pre) = self.0.get() {
+            let _ = cell.set(Arc::clone(pre));
+        }
+        Self(cell)
+    }
+}
+
+impl PartialEq for CachedSearchPrep {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CachedSearchPrep {}
 
 /// Placeholder annotation key signalling that an action has an input
 /// schema on its owning backend but the index does not carry it yet.
@@ -306,6 +330,9 @@ pub struct CapabilityRecord {
     /// regardless of load state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discovery_only: bool,
+    /// Cached lowercased/tokenized search fields populated on index build or first search.
+    #[serde(skip)]
+    search_prep: CachedSearchPrep,
 }
 
 impl CapabilityRecord {
@@ -353,6 +380,7 @@ impl CapabilityRecord {
             available_groups: Vec::new(),
             tool_group,
             discovery_only: false,
+            search_prep: CachedSearchPrep::default(),
         }
     }
 
@@ -444,7 +472,18 @@ impl CapabilityRecord {
             available_groups: Vec::new(),
             tool_group,
             discovery_only: false,
+            search_prep: CachedSearchPrep::default(),
         }
+    }
+
+    /// Warm the precomputed lowercased/tokenized search cache for this record.
+    ///
+    /// Safe to call multiple times; subsequent calls are lock-free no-ops.
+    pub fn warm_search_cache(&self) {
+        let _ = self
+            .search_prep
+            .0
+            .get_or_init(|| Arc::new(PrecomputedSearchFields::from_record(self)));
     }
 
     /// Return `true` when the tool is currently callable.
@@ -544,6 +583,15 @@ impl dcc_mcp_gateway_search::SearchRecord for CapabilityRecord {
         // trips the `no_executable_interface` fallback trigger, which is
         // reserved for skill rows that declare no tools.
         Some(1)
+    }
+
+    fn precomputed(&self) -> Option<&PrecomputedSearchFields> {
+        Some(
+            self.search_prep
+                .0
+                .get_or_init(|| Arc::new(PrecomputedSearchFields::from_record(self)))
+                .as_ref(),
+        )
     }
 }
 

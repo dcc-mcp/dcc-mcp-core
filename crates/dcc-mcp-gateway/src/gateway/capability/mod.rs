@@ -61,12 +61,14 @@ mod record;
 mod refresh;
 mod search;
 pub mod search_cache;
+pub(crate) mod search_response;
 
 #[cfg(test)]
 mod tests;
 
 pub use builder::{BuildInput, BuildOutcome, build_records_from_backend};
 pub(crate) use builder::{backend_job_status_tool, is_backend_job_tool};
+pub(crate) use index::InFlightFullRefresh;
 pub use index::{CapabilityIndex, IndexSnapshot, InstanceFingerprint};
 pub use record::{
     CapabilityAnnotations, CapabilityGroupInfo, CapabilityMetadata, CapabilityRecord,

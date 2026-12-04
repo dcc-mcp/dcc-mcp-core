@@ -122,7 +122,7 @@ async fn wait_for_gateway_yield(mut yield_rx: watch::Receiver<bool>) {
 }
 
 fn spawn_gateway_idle_shutdown_task(
-    registry: Arc<FileRegistry>,
+    _registry: Arc<FileRegistry>,
     gw_state: GatewayState,
     yield_tx: Arc<watch::Sender<bool>>,
     grace: Duration,
@@ -133,10 +133,7 @@ fn spawn_gateway_idle_shutdown_task(
 
         loop {
             tokio::time::sleep(poll).await;
-            let live_count = {
-                let reg = &registry;
-                gw_state.live_instances(reg).len()
-            };
+            let live_count = gw_state.live_instances_async().await.len();
 
             if live_count > 0 {
                 if idle_since.take().is_some() {
@@ -503,6 +500,8 @@ pub(crate) async fn start_gateway_tasks(
         crate::gateway::relay_registration::RelayInstanceRegistry::default(),
     ));
 
+    let registry_cache = Arc::new(crate::gateway::state::RegistrySnapshotCache::for_runtime());
+
     // ── Contention event log + Prometheus counters (issue #766) ───────────
     let contention_log = Arc::new(crate::gateway::event_log::EventLog::new());
     #[cfg(feature = "prometheus")]
@@ -517,6 +516,7 @@ pub(crate) async fn start_gateway_tasks(
     // Issue #227: dead-PID pruning reaps ghost rows left behind when a DCC
     // plugin crashes after registering but before its own heartbeat starts.
     let reg_cleanup = registry.clone();
+    let registry_cache_cleanup = registry_cache.clone();
     let mdns_cleanup = mdns_instance_registry.clone();
     let relay_cleanup = relay_instance_registry.clone();
     let own_version = server_version.clone();
@@ -545,6 +545,7 @@ pub(crate) async fn start_gateway_tasks(
 
             match reg_cleanup.cleanup_stale_async(stale_timeout).await {
                 Ok(n) if n > 0 => {
+                    registry_cache_cleanup.invalidate();
                     tracing::info!("Gateway: evicted {} stale instance(s)", n);
                     // Record one synthetic stale-eviction event per batch.
                     crate::gateway::event_log::record_event(
@@ -563,6 +564,7 @@ pub(crate) async fn start_gateway_tasks(
 
             match reg_cleanup.prune_dead_pids_async().await {
                 Ok(n) if n > 0 => {
+                    registry_cache_cleanup.invalidate();
                     tracing::info!("Gateway: reaped {} ghost entry/entries", n);
                     crate::gateway::event_log::record_event(
                         &cleanup_event_log,
@@ -1008,6 +1010,7 @@ pub(crate) async fn start_gateway_tasks(
         ingress,
         resilience,
         registry: registry.clone(),
+        registry_cache,
         http_instance_registry: http_instance_registry.clone(),
         mdns_instance_registry: mdns_instance_registry.clone(),
         relay_instance_registry: relay_instance_registry.clone(),

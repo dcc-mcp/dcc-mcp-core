@@ -6,6 +6,7 @@
 //! resources continue to consume one canonical instance contract.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceStatus};
@@ -74,6 +75,16 @@ pub struct RegistrationRetryPolicy {
     pub max_delay: Duration,
 }
 
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
+static RETRY_JITTER_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
 impl RegistrationRetryPolicy {
     pub fn new(max_attempts: usize, initial_delay: Duration, max_delay: Duration) -> Self {
         Self {
@@ -83,13 +94,22 @@ impl RegistrationRetryPolicy {
         }
     }
 
-    fn delay_for_attempt(&self, attempt: usize) -> Duration {
+    pub(crate) fn delay_for_attempt(&self, attempt: usize) -> Duration {
         let base_ms = self.initial_delay.as_millis().max(1);
         let max_ms = self.max_delay.as_millis().max(1);
         let shift = attempt.saturating_sub(1).min(31);
         let factor = 1u128 << shift;
-        let millis = base_ms.saturating_mul(factor).min(max_ms);
-        Duration::from_millis(millis.min(u64::MAX as u128) as u64)
+        let capped_ms = base_ms.saturating_mul(factor).min(max_ms);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let seq = RETRY_JITTER_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let sample = splitmix64(nanos ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        // Uniform ±25% jitter factor in [750, 1250] per mille.
+        let jitter_milli = 750u128 + (u128::from(sample) % 501);
+        let jittered_ms = ((capped_ms * jitter_milli) / 1000).max(1);
+        Duration::from_millis(jittered_ms.min(u64::MAX as u128) as u64)
     }
 }
 
@@ -128,9 +148,14 @@ impl HttpRegistrationClient {
     pub fn new(base_url: impl AsRef<str>) -> Result<Self, RegistrationClientError> {
         let base_url = Url::parse(base_url.as_ref())
             .map_err(|err| RegistrationClientError::InvalidBaseUrl(err.to_string()))?;
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
         Ok(Self {
             base_url,
-            http: reqwest::Client::new(),
+            http,
             retry: RegistrationRetryPolicy::default(),
         })
     }
@@ -220,6 +245,7 @@ impl HttpRegistrationClient {
         let mut last_retryable = None;
 
         for attempt in 1..=self.retry.max_attempts {
+            let mut explicit_retry_after = None;
             match self.http.post(url.clone()).json(&payload).send().await {
                 Ok(response) if response.status().is_success() => {
                     return response
@@ -229,6 +255,12 @@ impl HttpRegistrationClient {
                 }
                 Ok(response) => {
                     let status = response.status();
+                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                    {
+                        explicit_retry_after =
+                            parse_retry_after_headers(response.headers(), SystemTime::now());
+                    }
                     let body = response.text().await.unwrap_or_default();
                     let err = RegistrationClientError::HttpStatus {
                         endpoint: path.to_string(),
@@ -248,11 +280,33 @@ impl HttpRegistrationClient {
                 }
             }
 
-            tokio::time::sleep(self.retry.delay_for_attempt(attempt)).await;
+            let delay =
+                explicit_retry_after.unwrap_or_else(|| self.retry.delay_for_attempt(attempt));
+            tokio::time::sleep(delay).await;
         }
 
         Err(last_retryable.unwrap_or_else(|| RegistrationClientError::InvalidEndpoint(path.into())))
     }
+}
+
+pub(crate) fn parse_retry_after_headers(
+    headers: &reqwest::header::HeaderMap,
+    now: SystemTime,
+) -> Option<Duration> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(secs).min(MAX_RETRY_AFTER));
+    }
+    let dt = chrono::DateTime::parse_from_rfc2822(raw).ok()?;
+    let target = dt.with_timezone(&chrono::Utc);
+    let now_utc = chrono::DateTime::<chrono::Utc>::from(now);
+    let delta = target.signed_duration_since(now_utc);
+    let std_dur = delta.to_std().unwrap_or(Duration::ZERO);
+    Some(std_dur.min(MAX_RETRY_AFTER))
 }
 
 fn is_retryable_status(status: reqwest::StatusCode) -> bool {
@@ -345,6 +399,41 @@ impl HttpInstanceRegistry {
 
     pub(crate) fn all_entries(&self, now: SystemTime) -> Vec<ServiceEntry> {
         self.live_entries(now)
+    }
+
+    pub(crate) fn get_live(&self, instance_id: Uuid, now: SystemTime) -> Option<ServiceEntry> {
+        self.entries
+            .get(&instance_id)
+            .filter(|registered| !registered.is_expired(now))
+            .map(|registered| registered.entry.clone())
+    }
+
+    pub(crate) fn get_any(&self, instance_id: Uuid, now: SystemTime) -> Option<ServiceEntry> {
+        self.get_live(instance_id, now)
+    }
+
+    pub(crate) fn has_expired(&self, now: SystemTime) -> bool {
+        self.entries
+            .values()
+            .any(|registered| registered.is_expired(now))
+    }
+
+    pub(crate) fn has_live_sidecar_for_owner(
+        &self,
+        dcc_type: &str,
+        pid: u32,
+        now: SystemTime,
+    ) -> bool {
+        self.entries.values().any(|registered| {
+            !registered.is_expired(now)
+                && registered.entry.dcc_type.eq_ignore_ascii_case(dcc_type)
+                && registered.entry.host_pid.or(registered.entry.pid) == Some(pid)
+                && registered
+                    .entry
+                    .metadata
+                    .get("dcc_mcp_role")
+                    .is_some_and(|role| role == "per-dcc-sidecar")
+        })
     }
 
     pub(crate) fn prune_expired(&mut self, now: SystemTime) -> Vec<Uuid> {
@@ -907,3 +996,7 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
     }
 }
+
+#[cfg(test)]
+#[path = "http_registration_retry_tests.rs"]
+mod retry_tests;

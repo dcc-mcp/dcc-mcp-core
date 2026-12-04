@@ -49,6 +49,7 @@ dashmap = { workspace = true }
 reqwest = { workspace = true }
 socket2 = { workspace = true }
 parking_lot = { workspace = true }
+arc-swap = { workspace = true }
 rusqlite = { workspace = true }
 chrono = { version = "0.4", features = ["serde"] }
 tokio-util = { version = "0.7", features = ["rt"] }

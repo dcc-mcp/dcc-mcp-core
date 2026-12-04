@@ -3,13 +3,18 @@
 //! Built-in scorers operate on [`crate::SearchRecord`] so the same ranking
 //! logic can target any compact row type the gateway indexes.
 
+use std::borrow::Cow;
+
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
 use crate::query::{ScoreBreakdown, SearchMode};
-use crate::record::SearchRecord;
+use crate::record::{
+    PrecomputedSearchFields, SearchRecord, is_meta_tool_lower, join_stripped_tokens,
+    strip_token_prefix, tokenize_search_terms,
+};
 
 /// A pluggable scoring strategy for the capability index.
 pub trait Scorer {
@@ -55,32 +60,54 @@ impl Scorer for SubstringScorer {
         scene_hint: Option<&str>,
     ) -> ScoreBreakdown {
         let mut out = ScoreBreakdown::default();
+        let pre = r.precomputed();
 
         if !q.is_empty() {
-            let tool_lower = r.backend_tool().to_ascii_lowercase();
-            if tool_lower == q {
+            let tool_lower: Cow<'_, str> = match pre {
+                Some(p) => Cow::Borrowed(&p.backend_tool_lower),
+                None => Cow::Owned(r.backend_tool().to_ascii_lowercase()),
+            };
+            if tool_lower.as_ref() == q {
                 add_component(&mut out, 10, "tool_exact");
             } else if tool_lower.contains(q) {
                 add_component(&mut out, 6, "tool_substring");
             }
-            if r.tags().iter().any(|t| t.to_ascii_lowercase() == *q) {
+            let tag_exact = match pre {
+                Some(p) => p.tags_lower.iter().any(|t| t == q),
+                None => r.tags().iter().any(|t| t.to_ascii_lowercase() == *q),
+            };
+            if tag_exact {
                 add_component(&mut out, 5, "tag_exact");
             }
-            if r.skill_name()
-                .is_some_and(|s| s.to_ascii_lowercase().contains(q))
-            {
+            let skill_match = match pre {
+                Some(p) => p.skill_name_lower.as_deref().is_some_and(|s| s.contains(q)),
+                None => r
+                    .skill_name()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains(q)),
+            };
+            if skill_match {
                 add_component(&mut out, 4, "skill_substring");
             }
-            if r.summary().to_ascii_lowercase().contains(q) {
+            let summary_match = match pre {
+                Some(p) => p.summary_lower.contains(q),
+                None => r.summary().to_ascii_lowercase().contains(q),
+            };
+            if summary_match {
                 add_component(&mut out, 2, "summary_substring");
             }
         }
 
-        if let Some(hint) = scene_hint
-            && (r.summary().to_ascii_lowercase().contains(hint)
-                || r.tags().iter().any(|t| t.to_ascii_lowercase() == *hint))
-        {
-            add_component(&mut out, 2, "scene_hint");
+        if let Some(hint) = scene_hint {
+            let hint_match = match pre {
+                Some(p) => p.summary_lower.contains(hint) || p.tags_lower.iter().any(|t| t == hint),
+                None => {
+                    r.summary().to_ascii_lowercase().contains(hint)
+                        || r.tags().iter().any(|t| t.to_ascii_lowercase() == *hint)
+                }
+            };
+            if hint_match {
+                add_component(&mut out, 2, "scene_hint");
+            }
         }
 
         out
@@ -93,50 +120,90 @@ const EXACT_BONUS: u32 = 20;
 const FUZZY_QUANTISE_DIVISOR: u32 = 32;
 const AMBIGUOUS_SHORT_QUERY_LEN: usize = 3;
 
-fn relaxed_multiword_haystack_score(r: &dyn SearchRecord, q: &str) -> u32 {
-    let q = q.trim();
-    if !q.chars().any(char::is_whitespace) {
-        return 0;
+pub(crate) struct PreparedClause<'a> {
+    pub(crate) q: &'a str,
+    pub(crate) q_tokens: Vec<String>,
+    pub(crate) multiword_words: Vec<String>,
+    pub(crate) multiword_eligible: bool,
+    pub(crate) is_ambiguous_short: bool,
+    pub(crate) pattern: Pattern,
+}
+
+impl<'a> PreparedClause<'a> {
+    pub(crate) fn new(q: &'a str) -> Self {
+        let trimmed = q.trim();
+        let multiword_eligible = trimmed.len() >= 8 && trimmed.chars().any(char::is_whitespace);
+        let multiword_words = if multiword_eligible {
+            trimmed
+                .split_whitespace()
+                .filter(|w| w.len() >= 2)
+                .map(str::to_ascii_lowercase)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let q_tokens = if q.is_empty() {
+            Vec::new()
+        } else {
+            tokenize_search_terms(q)
+        };
+        Self {
+            q,
+            q_tokens,
+            multiword_words,
+            multiword_eligible,
+            is_ambiguous_short: q.len() == AMBIGUOUS_SHORT_QUERY_LEN,
+            pattern: FuzzyScorer::compile_pattern(q),
+        }
     }
-    if q.len() < 8 {
+}
+
+fn relaxed_multiword_haystack_score_prepared(
+    r: &dyn SearchRecord,
+    pre: Option<&PrecomputedSearchFields>,
+    clause: &PreparedClause<'_>,
+) -> u32 {
+    if !clause.multiword_eligible || clause.multiword_words.len() < 2 {
         return 0;
     }
 
-    let mut hay = String::new();
-    hay.push_str(&r.backend_tool().to_ascii_lowercase());
-    hay.push(' ');
-    hay.push_str(&r.summary().to_ascii_lowercase());
-    if let Some(s) = r.skill_name() {
-        hay.push(' ');
-        hay.push_str(&s.to_ascii_lowercase());
-    }
-    for t in r.tags() {
-        hay.push(' ');
-        hay.push_str(&t.to_ascii_lowercase());
-    }
-    for t in r.search_tokens() {
-        hay.push(' ');
-        hay.push_str(&search_token_text(t).to_ascii_lowercase());
-    }
-    for alias in r.search_aliases() {
-        hay.push(' ');
-        hay.push_str(&alias.to_ascii_lowercase());
-    }
-
-    let words: Vec<&str> = q.split_whitespace().filter(|w| w.len() >= 2).collect();
-    if words.len() < 2 {
-        return 0;
-    }
-
-    let hay_tokens: Vec<String> = hay
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
+    let (hay, hay_tokens): (Cow<'_, str>, Cow<'_, [String]>) = match pre {
+        Some(p) => (
+            Cow::Borrowed(&p.haystack_lower),
+            Cow::Borrowed(&p.haystack_tokens),
+        ),
+        None => {
+            let mut hay = String::new();
+            hay.push_str(&r.backend_tool().to_ascii_lowercase());
+            hay.push(' ');
+            hay.push_str(&r.summary().to_ascii_lowercase());
+            if let Some(s) = r.skill_name() {
+                hay.push(' ');
+                hay.push_str(&s.to_ascii_lowercase());
+            }
+            for t in r.tags() {
+                hay.push(' ');
+                hay.push_str(&t.to_ascii_lowercase());
+            }
+            for t in r.search_tokens() {
+                hay.push(' ');
+                hay.push_str(&strip_token_prefix(t).to_ascii_lowercase());
+            }
+            for alias in r.search_aliases() {
+                hay.push(' ');
+                hay.push_str(&alias.to_ascii_lowercase());
+            }
+            let hay_tokens: Vec<String> = hay
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            (Cow::Owned(hay), Cow::Owned(hay_tokens))
+        }
+    };
 
     let mut matched: u32 = 0;
-    for w in words {
-        let wl = w.to_ascii_lowercase();
+    for wl in &clause.multiword_words {
         if hay.contains(wl.as_str()) {
             matched = matched.saturating_add(1);
         } else if !hay_tokens.is_empty() {
@@ -154,75 +221,40 @@ fn relaxed_multiword_haystack_score(r: &dyn SearchRecord, q: &str) -> u32 {
     (matched * 5).min(30)
 }
 
-fn search_token_text(token: &str) -> &str {
-    token
-        .strip_prefix("alias:")
-        .or_else(|| token.strip_prefix("schema:"))
-        .or_else(|| token.strip_prefix("required:"))
-        .unwrap_or(token)
-}
-
-fn search_tokens_joined<'a>(tokens: impl Iterator<Item = &'a String>) -> String {
-    let mut out = String::new();
-    for token in tokens {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(search_token_text(token));
-    }
-    out
-}
-
-fn search_tokens(value: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut prev_lower = false;
-
-    for ch in value.chars() {
-        if ch.is_ascii_alphanumeric() {
-            if prev_lower && ch.is_ascii_uppercase() && !current.is_empty() {
-                tokens.push(current.to_ascii_lowercase());
-                current.clear();
-            }
-            current.push(ch);
-            prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-        } else {
-            if !current.is_empty() {
-                tokens.push(current.to_ascii_lowercase());
-                current.clear();
-            }
-            prev_lower = false;
-        }
-    }
-
-    if !current.is_empty() {
-        tokens.push(current.to_ascii_lowercase());
-    }
-
-    tokens
-}
-
-fn token_match_score(query: &str, candidate: &str, exact: u32, prefix: u32, substring: u32) -> u32 {
-    if query.is_empty() || candidate.is_empty() {
+#[allow(clippy::too_many_arguments)]
+fn token_match_score_prepared(
+    query: &str,
+    query_tokens: &[String],
+    candidate_lower: &str,
+    precomputed_tokens: Option<&[String]>,
+    raw_candidate: &str,
+    exact: u32,
+    prefix: u32,
+    substring: u32,
+) -> u32 {
+    if query.is_empty() || candidate_lower.is_empty() {
         return 0;
     }
-
-    let candidate_lower = candidate.to_ascii_lowercase();
     if candidate_lower == query {
         return exact;
     }
     if candidate_lower.contains(query) {
         return substring;
     }
+    if query_tokens.is_empty() {
+        return 0;
+    }
 
-    let query_tokens = search_tokens(query);
-    let candidate_tokens = search_tokens(candidate);
-    if query_tokens.is_empty() || candidate_tokens.is_empty() {
+    let candidate_tokens: Cow<'_, [String]> = match precomputed_tokens {
+        Some(tokens) => Cow::Borrowed(tokens),
+        None => Cow::Owned(tokenize_search_terms(raw_candidate)),
+    };
+    if candidate_tokens.is_empty() {
         return 0;
     }
 
     let mut total = 0;
-    for qtok in &query_tokens {
+    for qtok in query_tokens {
         let token_score = candidate_tokens
             .iter()
             .map(|ctok| {
@@ -262,7 +294,7 @@ impl FuzzyScorer {
         }
     }
 
-    fn compile_pattern(q: &str) -> Pattern {
+    pub(crate) fn compile_pattern(q: &str) -> Pattern {
         Pattern::new(
             q,
             CaseMatching::Ignore,
@@ -295,6 +327,271 @@ impl FuzzyScorer {
         }
         bucket
     }
+
+    pub(crate) fn explain_prepared(
+        &mut self,
+        r: &dyn SearchRecord,
+        clause: &PreparedClause<'_>,
+        scene_hint: Option<&str>,
+    ) -> ScoreBreakdown {
+        let mut out = ScoreBreakdown::default();
+        let pre = r.precomputed();
+        let q = clause.q;
+
+        if !q.is_empty() {
+            let tool_lower: Cow<'_, str> = match pre {
+                Some(p) => Cow::Borrowed(&p.backend_tool_lower),
+                None => Cow::Owned(r.backend_tool().to_ascii_lowercase()),
+            };
+            let tool_lexical = token_match_score_prepared(
+                q,
+                &clause.q_tokens,
+                &tool_lower,
+                pre.map(|p| p.backend_tool_tokens.as_slice()),
+                r.backend_tool(),
+                18,
+                12,
+                8,
+            );
+            let summary_lexical = match pre {
+                Some(p) => token_match_score_prepared(
+                    q,
+                    &clause.q_tokens,
+                    &p.summary_lower,
+                    Some(&p.summary_tokens),
+                    r.summary(),
+                    8,
+                    5,
+                    3,
+                ),
+                None => {
+                    let sl = r.summary().to_ascii_lowercase();
+                    token_match_score_prepared(q, &clause.q_tokens, &sl, None, r.summary(), 8, 5, 3)
+                }
+            };
+            let (alias_lexical, schema_lexical, search_token_lexical) = match pre {
+                Some(p) => (
+                    token_match_score_prepared(
+                        q,
+                        &clause.q_tokens,
+                        &p.alias_tokens_joined_lower,
+                        Some(&p.alias_tokens_split),
+                        "",
+                        14,
+                        10,
+                        6,
+                    ),
+                    token_match_score_prepared(
+                        q,
+                        &clause.q_tokens,
+                        &p.schema_tokens_joined_lower,
+                        Some(&p.schema_tokens_split),
+                        "",
+                        12,
+                        8,
+                        5,
+                    ),
+                    token_match_score_prepared(
+                        q,
+                        &clause.q_tokens,
+                        &p.generic_tokens_joined_lower,
+                        Some(&p.generic_tokens_split),
+                        "",
+                        10,
+                        7,
+                        4,
+                    ),
+                ),
+                None => {
+                    let mut alias_tokens = r.search_aliases().join(" ");
+                    let prefixed_aliases = join_stripped_tokens(
+                        r.search_tokens().iter().filter(|t| t.starts_with("alias:")),
+                    );
+                    if !prefixed_aliases.is_empty() {
+                        if !alias_tokens.is_empty() {
+                            alias_tokens.push(' ');
+                        }
+                        alias_tokens.push_str(&prefixed_aliases);
+                    }
+                    let schema_tokens = join_stripped_tokens(
+                        r.search_tokens()
+                            .iter()
+                            .filter(|t| t.starts_with("schema:") || t.starts_with("required:")),
+                    );
+                    let generic_tokens =
+                        join_stripped_tokens(r.search_tokens().iter().filter(|t| {
+                            !t.starts_with("alias:")
+                                && !t.starts_with("schema:")
+                                && !t.starts_with("required:")
+                        }));
+                    (
+                        token_match_score_prepared(
+                            q,
+                            &clause.q_tokens,
+                            &alias_tokens.to_ascii_lowercase(),
+                            None,
+                            &alias_tokens,
+                            14,
+                            10,
+                            6,
+                        ),
+                        token_match_score_prepared(
+                            q,
+                            &clause.q_tokens,
+                            &schema_tokens.to_ascii_lowercase(),
+                            None,
+                            &schema_tokens,
+                            12,
+                            8,
+                            5,
+                        ),
+                        token_match_score_prepared(
+                            q,
+                            &clause.q_tokens,
+                            &generic_tokens.to_ascii_lowercase(),
+                            None,
+                            &generic_tokens,
+                            10,
+                            7,
+                            4,
+                        ),
+                    )
+                }
+            };
+
+            let mut deterministic = tool_lexical
+                + summary_lexical
+                + alias_lexical
+                + schema_lexical
+                + search_token_lexical;
+            add_component(&mut out, tool_lexical, "tool_lexical");
+            add_component(&mut out, summary_lexical, "summary_lexical");
+            add_component(&mut out, alias_lexical, "alias_lexical");
+            add_component(&mut out, schema_lexical, "schema_lexical");
+            add_component(&mut out, search_token_lexical, "search_token_lexical");
+            if deterministic == 0 {
+                let multiword = relaxed_multiword_haystack_score_prepared(r, pre, clause);
+                deterministic = deterministic.max(multiword);
+                add_component(&mut out, multiword, "multi_token_lexical");
+            }
+
+            if clause.is_ambiguous_short && deterministic == 0 {
+                return ScoreBreakdown::default();
+            }
+
+            let pattern = &clause.pattern;
+            let exact_tool = tool_lower.as_ref() == q;
+            let prefix_tool = !exact_tool && tool_lower.starts_with(q);
+
+            let tool_fuzzy =
+                self.score_field(pattern, r.backend_tool(), FUZZY_FIELD_CAP, exact_tool);
+            add_component(&mut out, tool_fuzzy, "tool_fuzzy");
+            if exact_tool {
+                add_component(&mut out, EXACT_BONUS, "tool_exact");
+            } else if prefix_tool {
+                add_component(&mut out, PREFIX_BONUS, "tool_prefix");
+            }
+
+            if let Some(skill) = r.skill_name() {
+                let skill_score = self.score_field(pattern, skill, 7, false);
+                add_component(&mut out, skill_score, "skill_fuzzy");
+            }
+
+            let mut best_tag = 0;
+            for tag in r.tags() {
+                if tag.starts_with("schema:") {
+                    continue;
+                }
+                let s = self.score_field(pattern, tag, 6, false);
+                if s > best_tag {
+                    best_tag = s;
+                }
+            }
+            add_component(&mut out, best_tag, "tag_fuzzy");
+
+            let summary_fuzzy = self.score_field(pattern, r.summary(), 5, false);
+            add_component(&mut out, summary_fuzzy, "summary_fuzzy");
+
+            let mut best_schema = 0;
+            for tag in r.tags() {
+                if let Some(stripped) = tag.strip_prefix("schema:") {
+                    let s = self.score_field(pattern, stripped, 4, false);
+                    if s > best_schema {
+                        best_schema = s;
+                    }
+                }
+            }
+            for token in r.search_tokens() {
+                if token.starts_with("schema:") || token.starts_with("required:") {
+                    let s = self.score_field(pattern, strip_token_prefix(token), 4, false);
+                    if s > best_schema {
+                        best_schema = s;
+                    }
+                }
+            }
+            add_component(&mut out, best_schema, "schema_fuzzy");
+
+            let mut best_alias = 0;
+            for alias in r.search_aliases() {
+                let s = self.score_field(pattern, alias, 5, false);
+                if s > best_alias {
+                    best_alias = s;
+                }
+            }
+            for token in r.search_tokens() {
+                if let Some(alias) = token.strip_prefix("alias:") {
+                    let s = self.score_field(pattern, alias, 5, false);
+                    if s > best_alias {
+                        best_alias = s;
+                    }
+                }
+            }
+            add_component(&mut out, best_alias, "alias_fuzzy");
+
+            // Issue #994: meta-tools are excluded from results unless the
+            // query directly targets the tool by name.
+            let is_meta = pre.map_or_else(|| is_meta_tool_lower(&tool_lower), |p| p.is_meta_tool);
+            if out.score > 0 && is_meta {
+                if tool_lexical == 0 {
+                    return ScoreBreakdown::default();
+                }
+                out.score /= META_TOOL_DIVISOR;
+                if out.score == 0 {
+                    out.score = 1;
+                }
+                add_reason(&mut out.match_reasons, "meta_tool_demoted");
+            }
+
+            // Issue #1325: tools tagged as escape-hatch scripting fallbacks
+            // are kept in results but demoted unless explicitly queried.
+            let is_escape = pre.map_or_else(
+                || r.tool_role().is_some_and(|role| role == "escape_hatch"),
+                |p| p.is_escape_hatch,
+            );
+            if out.score > 0 && is_escape && !tool_lower.contains(q) {
+                out.score /= ESCAPE_HATCH_DIVISOR;
+                if out.score == 0 {
+                    out.score = 1;
+                }
+                add_reason(&mut out.match_reasons, "escape_hatch_demoted");
+            }
+        }
+
+        if let Some(hint) = scene_hint {
+            let hint_match = match pre {
+                Some(p) => p.summary_lower.contains(hint) || p.tags_lower.iter().any(|t| t == hint),
+                None => {
+                    r.summary().to_ascii_lowercase().contains(hint)
+                        || r.tags().iter().any(|t| t.to_ascii_lowercase() == *hint)
+                }
+            };
+            if hint_match {
+                add_component(&mut out, 2, "scene_hint");
+            }
+        }
+
+        out
+    }
 }
 
 impl Default for FuzzyScorer {
@@ -310,199 +607,14 @@ impl Scorer for FuzzyScorer {
         q: &str,
         scene_hint: Option<&str>,
     ) -> ScoreBreakdown {
-        let mut out = ScoreBreakdown::default();
-
-        if !q.is_empty() {
-            let tool_lexical = token_match_score(q, r.backend_tool(), 18, 12, 8);
-            let summary_lexical = token_match_score(q, r.summary(), 8, 5, 3);
-            let mut alias_tokens = r.search_aliases().join(" ");
-            let prefixed_aliases =
-                search_tokens_joined(r.search_tokens().iter().filter(|t| t.starts_with("alias:")));
-            if !prefixed_aliases.is_empty() {
-                if !alias_tokens.is_empty() {
-                    alias_tokens.push(' ');
-                }
-                alias_tokens.push_str(&prefixed_aliases);
-            }
-            let schema_tokens = search_tokens_joined(
-                r.search_tokens()
-                    .iter()
-                    .filter(|t| t.starts_with("schema:") || t.starts_with("required:")),
-            );
-            let generic_tokens = search_tokens_joined(r.search_tokens().iter().filter(|t| {
-                !t.starts_with("alias:") && !t.starts_with("schema:") && !t.starts_with("required:")
-            }));
-            let alias_lexical = token_match_score(q, &alias_tokens, 14, 10, 6);
-            let schema_lexical = token_match_score(q, &schema_tokens, 12, 8, 5);
-            let search_token_lexical = token_match_score(q, &generic_tokens, 10, 7, 4);
-            let mut deterministic = tool_lexical
-                + summary_lexical
-                + alias_lexical
-                + schema_lexical
-                + search_token_lexical;
-            add_component(&mut out, tool_lexical, "tool_lexical");
-            add_component(&mut out, summary_lexical, "summary_lexical");
-            add_component(&mut out, alias_lexical, "alias_lexical");
-            add_component(&mut out, schema_lexical, "schema_lexical");
-            add_component(&mut out, search_token_lexical, "search_token_lexical");
-            if deterministic == 0 {
-                let multiword = relaxed_multiword_haystack_score(r, q);
-                deterministic = deterministic.max(multiword);
-                add_component(&mut out, multiword, "multi_token_lexical");
-            }
-
-            if q.len() == AMBIGUOUS_SHORT_QUERY_LEN && deterministic == 0 {
-                return ScoreBreakdown::default();
-            }
-
-            let pattern = Self::compile_pattern(q);
-            let tool_lower = r.backend_tool().to_ascii_lowercase();
-            let exact_tool = tool_lower == q;
-            let prefix_tool = !exact_tool && tool_lower.starts_with(q);
-
-            let tool_fuzzy =
-                self.score_field(&pattern, r.backend_tool(), FUZZY_FIELD_CAP, exact_tool);
-            add_component(&mut out, tool_fuzzy, "tool_fuzzy");
-            if exact_tool {
-                add_component(&mut out, EXACT_BONUS, "tool_exact");
-            } else if prefix_tool {
-                add_component(&mut out, PREFIX_BONUS, "tool_prefix");
-            }
-
-            if let Some(skill) = r.skill_name() {
-                let skill_score = self.score_field(&pattern, skill, 7, false);
-                add_component(&mut out, skill_score, "skill_fuzzy");
-            }
-
-            let mut best_tag = 0;
-            for tag in r.tags() {
-                if tag.starts_with("schema:") {
-                    continue;
-                }
-                let s = self.score_field(&pattern, tag, 6, false);
-                if s > best_tag {
-                    best_tag = s;
-                }
-            }
-            add_component(&mut out, best_tag, "tag_fuzzy");
-
-            let summary_fuzzy = self.score_field(&pattern, r.summary(), 5, false);
-            add_component(&mut out, summary_fuzzy, "summary_fuzzy");
-
-            let mut best_schema = 0;
-            for tag in r.tags() {
-                if let Some(stripped) = tag.strip_prefix("schema:") {
-                    let s = self.score_field(&pattern, stripped, 4, false);
-                    if s > best_schema {
-                        best_schema = s;
-                    }
-                }
-            }
-            for token in r.search_tokens() {
-                if token.starts_with("schema:") || token.starts_with("required:") {
-                    let s = self.score_field(&pattern, search_token_text(token), 4, false);
-                    if s > best_schema {
-                        best_schema = s;
-                    }
-                }
-            }
-            add_component(&mut out, best_schema, "schema_fuzzy");
-
-            let mut best_alias = 0;
-            for alias in r.search_aliases() {
-                let s = self.score_field(&pattern, alias, 5, false);
-                if s > best_alias {
-                    best_alias = s;
-                }
-            }
-            for token in r.search_tokens() {
-                if let Some(alias) = token.strip_prefix("alias:") {
-                    let s = self.score_field(&pattern, alias, 5, false);
-                    if s > best_alias {
-                        best_alias = s;
-                    }
-                }
-            }
-            add_component(&mut out, best_alias, "alias_fuzzy");
-
-            // Issue #994: meta-tools are excluded from results unless the
-            // query directly targets the tool by name. This prevents verbose
-            // meta-tool descriptions from leaking into the top-N for domain
-            // queries. A "direct target" means `token_match_score` on the
-            // backend_tool name returned a non-zero value.
-            if out.score > 0 && is_meta_tool(r.backend_tool()) {
-                let tool_name_score = token_match_score(q, r.backend_tool(), 18, 12, 8);
-                if tool_name_score == 0 {
-                    // Query doesn't reference the meta-tool's name at all —
-                    // all score came from description/tag token noise. Drop it.
-                    return ScoreBreakdown::default();
-                }
-                // Query does reference the tool name — keep it but demoted.
-                out.score /= META_TOOL_DIVISOR;
-                if out.score == 0 {
-                    out.score = 1;
-                }
-                add_reason(&mut out.match_reasons, "meta_tool_demoted");
-            }
-
-            // Issue #1325: tools tagged as escape-hatch scripting fallbacks
-            // (`execute_python`, host script eval, MaxScript-style execution)
-            // are kept in results but demoted so typed alternatives surface
-            // first when both match the query. A tool that explicitly names
-            // the escape-hatch backend (e.g. q = "execute_python") still
-            // wins via the tool-name boost so debugging workflows are
-            // unaffected.
-            if out.score > 0
-                && r.tool_role().is_some_and(|role| role == "escape_hatch")
-                && !r.backend_tool().to_ascii_lowercase().contains(q)
-            {
-                out.score /= ESCAPE_HATCH_DIVISOR;
-                if out.score == 0 {
-                    out.score = 1;
-                }
-                add_reason(&mut out.match_reasons, "escape_hatch_demoted");
-            }
-        }
-
-        if let Some(hint) = scene_hint
-            && (r.summary().to_ascii_lowercase().contains(hint)
-                || r.tags().iter().any(|t| t.to_ascii_lowercase() == *hint))
-        {
-            add_component(&mut out, 2, "scene_hint");
-        }
-
-        out
+        let clause = PreparedClause::new(q);
+        self.explain_prepared(r, &clause, scene_hint)
     }
 }
 
-/// Return `true` when the tool name matches a "meta-tool" pattern.
-///
-/// Meta-tools are gateway / infrastructure actions whose verbose
-/// descriptions tend to out-rank domain-specific DCC tools in fuzzy
-/// search. Issue #994: demote these so domain actions surface first.
-///
-/// Only targets **known gateway-level meta-tools** — not arbitrary
-/// DCC actions that happen to share a prefix (e.g. `project_save` in
-/// a maya-scene skill is NOT a meta-tool).
+#[cfg(test)]
 fn is_meta_tool(backend_tool: &str) -> bool {
-    let lower = backend_tool.to_ascii_lowercase();
-    // Specific known project meta-tools (NOT `project_save`, `project_open`, etc.)
-    if lower == "project_resume" || lower == "project_checkpoint" {
-        return true;
-    }
-    // recipes__* batch automation tools
-    if lower.starts_with("recipes__") {
-        return true;
-    }
-    // diagnostics__* diagnostic/screenshot tools
-    if lower.starts_with("diagnostics__") {
-        return true;
-    }
-    // dcc_capability_manifest infrastructure tool
-    if lower == "dcc_capability_manifest" {
-        return true;
-    }
-    false
+    is_meta_tool_lower(&backend_tool.to_ascii_lowercase())
 }
 
 /// Demotion divisor applied to meta-tool scores. A factor of 3 means

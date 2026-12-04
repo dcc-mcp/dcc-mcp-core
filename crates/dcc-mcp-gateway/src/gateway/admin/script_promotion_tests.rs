@@ -45,6 +45,7 @@ fn audit_entry(request_id: &str, script: Option<ScriptExecutionTelemetry>) -> Au
             parent_request_id: None,
             trace_flags: None,
             trace_state: None,
+            trace_id_generated: false,
         },
         is_error: false,
         result_preview: "ok".to_string(),

@@ -104,6 +104,7 @@ impl CallContext {
                 parent_request_id: None,
                 trace_flags: Some("00".to_string()),
                 trace_state: None,
+                trace_id_generated: true,
             },
             args,
             metadata: HashMap::new(),

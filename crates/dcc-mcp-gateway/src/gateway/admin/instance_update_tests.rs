@@ -89,6 +89,7 @@ fn make_gateway_state() -> GatewayState {
         ingress: std::sync::Arc::new(crate::gateway::http_limits::GatewayIngressState::from_env()),
         resilience: std::sync::Arc::new(Default::default()),
         registry,
+        registry_cache: Arc::new(Default::default()),
         http_instance_registry: Arc::new(parking_lot::RwLock::new(
             crate::gateway::http_registration::HttpInstanceRegistry::default(),
         )),

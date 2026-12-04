@@ -19,6 +19,7 @@ use crate::gateway::resilience::GatewayResilienceState;
 use dcc_mcp_gateway_core::PendingCall;
 use dcc_mcp_transport::discovery::file_registry::FileRegistry;
 use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry, ServiceStatus};
+use uuid::Uuid;
 
 const ROLE_METADATA_KEY: &str = "dcc_mcp_role";
 const ROLE_PER_DCC_SIDECAR: &str = "per-dcc-sidecar";
@@ -38,6 +39,8 @@ const ROLE_PER_DCC_SIDECAR: &str = "per-dcc-sidecar";
 pub struct DiscoveryState<'a> {
     /// Shared read/write handle on the file-backed service registry.
     pub registry: &'a Arc<FileRegistry>,
+    /// Gateway-level non-blocking snapshot cache for `FileRegistry`.
+    pub registry_cache: &'a super::registry_cache::RegistrySnapshotCache,
     /// Shared in-memory registration source for remote HTTP-registered rows.
     pub http_instance_registry: &'a Arc<parking_lot::RwLock<HttpInstanceRegistry>>,
     /// Shared in-memory source for LAN mDNS-discovered rows.
@@ -128,19 +131,39 @@ pub struct ServerState<'a> {
 impl<'a> DiscoveryState<'a> {
     /// See [`GatewayState::live_instances`].
     pub fn live_instances(&self, registry: &FileRegistry) -> Vec<ServiceEntry> {
-        self.live_instances_from(registry.list_all())
+        self.live_instances_from(&registry.list_all())
     }
 
     pub async fn live_instances_async(&self) -> Vec<ServiceEntry> {
-        self.live_instances_from(self.registry.list_all_async().await.unwrap_or_default())
+        let entries = self.registry_cache.get_all_async(self.registry).await;
+        self.live_instances_from(entries.as_ref())
     }
 
-    fn live_instances_from(&self, file_entries: Vec<ServiceEntry>) -> Vec<ServiceEntry> {
+    fn live_instances_from(&self, file_entries: &[ServiceEntry]) -> Vec<ServiceEntry> {
         let filtered: Vec<ServiceEntry> = file_entries
             .iter()
             .filter(|e| {
-                e.dcc_type != GATEWAY_SENTINEL_DCC_TYPE
-                    && !e.is_stale(self.stale_timeout)
+                is_live_file_entry(
+                    e,
+                    self.stale_timeout,
+                    self.allow_unknown_tools,
+                    self.own_host,
+                    self.own_port,
+                )
+            })
+            .cloned()
+            .collect();
+
+        prefer_live_sidecars(self.merge_remote_entries(filtered, file_entries, false))
+    }
+
+    /// Project the default live-routable view from an already-fetched merged
+    /// alive snapshot (avoids re-reading `FileRegistry` after `read_alive_async`).
+    pub(crate) fn project_live_from_alive(&self, entries: &[ServiceEntry]) -> Vec<ServiceEntry> {
+        let filtered: Vec<ServiceEntry> = entries
+            .iter()
+            .filter(|e| {
+                !e.is_stale(self.stale_timeout)
                     && !matches!(
                         e.status,
                         ServiceStatus::ShuttingDown
@@ -148,25 +171,139 @@ impl<'a> DiscoveryState<'a> {
                             | ServiceStatus::Booting
                             | ServiceStatus::Stale
                     )
-                    && !crate::gateway::is_own_instance(e, self.own_host, self.own_port)
                     && (self.allow_unknown_tools || !e.dcc_type.eq_ignore_ascii_case("unknown"))
             })
             .cloned()
             .collect();
+        prefer_live_sidecars(filtered)
+    }
 
-        prefer_live_sidecars(self.merge_remote_entries(filtered, &file_entries, false))
+    /// Resolve a single live instance by UUID without cloning the full instance list.
+    pub async fn resolve_live_instance_async(&self, instance_id: Uuid) -> Option<ServiceEntry> {
+        let now = SystemTime::now();
+        let file_entries = self.registry_cache.get_all_async(self.registry).await;
+        let file_entry = file_entries
+            .iter()
+            .find(|entry| entry.instance_id == instance_id);
+
+        let mut entry = self
+            .http_instance_registry
+            .read()
+            .get_live(instance_id, now)
+            .filter(|e| self.allow_unknown_tools || !e.dcc_type.eq_ignore_ascii_case("unknown"))
+            .or_else(|| {
+                self.relay_instance_registry
+                    .read()
+                    .get_live(instance_id, now)
+                    .filter(|e| {
+                        self.allow_unknown_tools || !e.dcc_type.eq_ignore_ascii_case("unknown")
+                    })
+            })
+            .or_else(|| {
+                self.mdns_instance_registry
+                    .read()
+                    .get_live(instance_id, now)
+                    .filter(|e| {
+                        self.allow_unknown_tools || !e.dcc_type.eq_ignore_ascii_case("unknown")
+                    })
+            })
+            .or_else(|| {
+                file_entry
+                    .filter(|e| {
+                        is_live_file_entry(
+                            e,
+                            self.stale_timeout,
+                            self.allow_unknown_tools,
+                            self.own_host,
+                            self.own_port,
+                        )
+                    })
+                    .cloned()
+            })?;
+
+        if let Some(fe) = file_entry {
+            FilePoolState::from_entry(fe, now).apply_to(&mut entry);
+        }
+        entry.clear_expired_lease(now);
+
+        if !is_per_dcc_sidecar(&entry)
+            && let Some((dcc, pid)) = sidecar_owner_key(&entry)
+        {
+            let shadowed_by_sidecar = self
+                .http_instance_registry
+                .read()
+                .has_live_sidecar_for_owner(&dcc, pid, now)
+                || self
+                    .relay_instance_registry
+                    .read()
+                    .has_live_sidecar_for_owner(&dcc, pid, now)
+                || self
+                    .mdns_instance_registry
+                    .read()
+                    .has_live_sidecar_for_owner(&dcc, pid, now)
+                || file_entries.iter().any(|other| {
+                    is_live_file_entry(
+                        other,
+                        self.stale_timeout,
+                        self.allow_unknown_tools,
+                        self.own_host,
+                        self.own_port,
+                    ) && is_per_dcc_sidecar(other)
+                        && sidecar_owner_key(other).is_some_and(|k| k == (dcc.clone(), pid))
+                });
+            if shadowed_by_sidecar {
+                return None;
+            }
+        }
+
+        Some(entry)
+    }
+
+    /// Resolve a single known instance (including stale/unreachable/booting) by UUID.
+    pub async fn resolve_known_instance_async(&self, instance_id: Uuid) -> Option<ServiceEntry> {
+        let now = SystemTime::now();
+        let file_entries = self.registry_cache.get_all_async(self.registry).await;
+        let file_entry = file_entries
+            .iter()
+            .find(|entry| entry.instance_id == instance_id);
+
+        let mut entry = self
+            .http_instance_registry
+            .read()
+            .get_any(instance_id, now)
+            .or_else(|| {
+                self.relay_instance_registry
+                    .read()
+                    .get_any(instance_id, now)
+            })
+            .or_else(|| self.mdns_instance_registry.read().get_any(instance_id, now))
+            .or_else(|| {
+                file_entry
+                    .filter(|e| {
+                        e.dcc_type != GATEWAY_SENTINEL_DCC_TYPE
+                            && !crate::gateway::is_own_instance(e, self.own_host, self.own_port)
+                    })
+                    .cloned()
+            })?;
+
+        if let Some(fe) = file_entry {
+            FilePoolState::from_entry(fe, now).apply_to(&mut entry);
+        }
+        entry.clear_expired_lease(now);
+        Some(entry)
     }
 
     /// See [`GatewayState::all_instances`].
     pub fn all_instances(&self, registry: &FileRegistry) -> Vec<ServiceEntry> {
-        self.all_instances_from(registry.list_all())
+        self.all_instances_from(&registry.list_all())
     }
 
     pub async fn all_instances_async(&self) -> Vec<ServiceEntry> {
-        self.all_instances_from(self.registry.list_all_async().await.unwrap_or_default())
+        let entries = self.registry_cache.get_all_async(self.registry).await;
+        self.all_instances_from(entries.as_ref())
     }
 
-    fn all_instances_from(&self, file_entries: Vec<ServiceEntry>) -> Vec<ServiceEntry> {
+    fn all_instances_from(&self, file_entries: &[ServiceEntry]) -> Vec<ServiceEntry> {
         let filtered = file_entries
             .iter()
             .filter(|e| {
@@ -175,7 +312,7 @@ impl<'a> DiscoveryState<'a> {
             })
             .cloned()
             .collect();
-        self.merge_remote_entries(filtered, &file_entries, true)
+        self.merge_remote_entries(filtered, file_entries, true)
     }
 
     /// See [`GatewayState::read_alive_instances`].
@@ -201,17 +338,17 @@ impl<'a> DiscoveryState<'a> {
     pub async fn read_alive_instances_async(
         &self,
     ) -> dcc_mcp_transport::TransportResult<(Vec<ServiceEntry>, usize)> {
-        let (raw, evicted) = self.registry.read_alive_async().await?;
-        let file_entries = raw.clone();
+        let (raw, evicted) = self.registry_cache.read_alive_async(self.registry).await?;
         let filtered = raw
-            .into_iter()
+            .iter()
             .filter(|e| {
                 e.dcc_type != GATEWAY_SENTINEL_DCC_TYPE
                     && !crate::gateway::is_own_instance(e, self.own_host, self.own_port)
             })
+            .cloned()
             .collect();
         Ok((
-            self.merge_remote_entries(filtered, &file_entries, true),
+            self.merge_remote_entries(filtered, raw.as_ref(), true),
             evicted,
         ))
     }
@@ -367,6 +504,26 @@ impl FilePoolState {
     }
 }
 
+fn is_live_file_entry(
+    e: &ServiceEntry,
+    stale_timeout: Duration,
+    allow_unknown_tools: bool,
+    own_host: &str,
+    own_port: u16,
+) -> bool {
+    e.dcc_type != GATEWAY_SENTINEL_DCC_TYPE
+        && !e.is_stale(stale_timeout)
+        && !matches!(
+            e.status,
+            ServiceStatus::ShuttingDown
+                | ServiceStatus::Unreachable
+                | ServiceStatus::Booting
+                | ServiceStatus::Stale
+        )
+        && !crate::gateway::is_own_instance(e, own_host, own_port)
+        && (allow_unknown_tools || !e.dcc_type.eq_ignore_ascii_case("unknown"))
+}
+
 fn is_per_dcc_sidecar(entry: &ServiceEntry) -> bool {
     entry
         .metadata
@@ -400,3 +557,7 @@ fn prefer_live_sidecars(entries: Vec<ServiceEntry>) -> Vec<ServiceEntry> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "resolve_tests.rs"]
+mod resolve_tests;

@@ -3,9 +3,11 @@
 //! The store keeps bounded, prompt-safe search records and correlates later
 //! `describe`, `load_skill`, and `call` operations through `meta.search_id`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
+use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use lru::LruCache;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +17,7 @@ use crate::gateway::admin::trace::{AgentContext, TraceContext};
 pub use dcc_mcp_gateway_core::capability::RANKER_VERSION;
 
 const DEFAULT_CAPACITY: usize = 1_000;
+const DEFAULT_CORRELATION_CAPACITY: usize = 2_048;
 const MAX_QUERY_PREVIEW_CHARS: usize = 120;
 const MAX_FOLLOWUPS_PER_SEARCH: usize = 32;
 const REFORMULATION_WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -160,11 +163,21 @@ struct LastSearch {
     first_success: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct SearchTelemetryInner {
     records: VecDeque<SearchTelemetryRecord>,
-    last_by_correlation: HashMap<String, LastSearch>,
+    last_by_correlation: LruCache<String, LastSearch>,
     query_reformulation_count: usize,
+}
+
+impl SearchTelemetryInner {
+    fn new(correlation_capacity: NonZeroUsize) -> Self {
+        Self {
+            records: VecDeque::new(),
+            last_by_correlation: LruCache::new(correlation_capacity),
+            query_reformulation_count: 0,
+        }
+    }
 }
 
 /// Bounded in-memory search telemetry store.
@@ -180,10 +193,24 @@ impl SearchTelemetryStore {
     }
 
     pub fn with_capacity(capacity: usize) -> Self {
+        let corr_cap = capacity
+            .saturating_mul(2)
+            .clamp(16, DEFAULT_CORRELATION_CAPACITY);
+        Self::with_correlation_capacity(capacity, corr_cap)
+    }
+
+    pub(crate) fn with_correlation_capacity(capacity: usize, correlation_capacity: usize) -> Self {
+        let corr_cap =
+            NonZeroUsize::new(correlation_capacity.max(1)).expect("correlation capacity >= 1");
         Self {
-            inner: Mutex::new(SearchTelemetryInner::default()),
+            inner: Mutex::new(SearchTelemetryInner::new(corr_cap)),
             capacity: capacity.max(1),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn correlation_len(&self) -> usize {
+        self.inner.lock().last_by_correlation.len()
     }
 
     pub fn new_search_id() -> String {
@@ -193,6 +220,17 @@ impl SearchTelemetryStore {
     pub fn record_search(&self, input: SearchTelemetryInput) -> String {
         let mut inner = self.inner.lock();
         let now = SystemTime::now();
+        while let Some((_, oldest)) = inner.last_by_correlation.peek_lru() {
+            let expired = now
+                .duration_since(oldest.timestamp)
+                .map(|age| age > REFORMULATION_WINDOW)
+                .unwrap_or(false);
+            if expired {
+                inner.last_by_correlation.pop_lru();
+            } else {
+                break;
+            }
+        }
         let query_norm = normalise_query(&input.query);
         let agent_context = input.agent_context.clone();
         let session_id = input.session_id.or_else(|| {
@@ -278,7 +316,7 @@ impl SearchTelemetryStore {
         };
 
         if let Some(key) = correlation_key {
-            inner.last_by_correlation.insert(
+            inner.last_by_correlation.put(
                 key,
                 LastSearch {
                     search_id: input.search_id.clone(),
@@ -565,6 +603,7 @@ fn correlation_key(
     agent_context: Option<&AgentContext>,
 ) -> Option<String> {
     trace_context
+        .filter(|ctx| !ctx.trace_id_generated)
         .map(|ctx| format!("trace:{}", ctx.trace_id))
         .or_else(|| session_id.map(|session| format!("session:{session}")))
         .or_else(|| {
@@ -693,6 +732,7 @@ mod tests {
             parent_request_id: None,
             trace_flags: Some("01".to_string()),
             trace_state: None,
+            trace_id_generated: false,
         }
     }
 
@@ -882,3 +922,7 @@ mod tests {
         assert_eq!(agent.user_input_hash.as_deref(), Some("sha256:user"));
     }
 }
+
+#[cfg(test)]
+#[path = "search_telemetry_scaling_tests.rs"]
+mod scaling_tests;

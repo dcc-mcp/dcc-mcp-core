@@ -301,6 +301,8 @@ async fn dropping_a_promoted_gateway_releases_the_gateway_port() {
         "127.0.0.1".to_string(),
         port,
         false,
+        #[cfg(feature = "mdns")]
+        false,
         Vec::new(),
         Default::default(),
         None,

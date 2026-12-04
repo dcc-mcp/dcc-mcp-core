@@ -18,10 +18,12 @@
 //! Callers MUST call [`invalidate`] after any index mutation.
 
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use lru::LruCache;
+use parking_lot::Mutex;
 
 /// Configuration for the search result cache.
 #[derive(Debug, Clone)]
@@ -45,105 +47,198 @@ impl Default for SearchCacheConfig {
     }
 }
 
+/// Slot marker inside a pre-split cached response template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TemplateSlot {
+    Search,
+    Request,
+    Trace,
+}
+
+/// Pre-split response template where dynamic per-request IDs are spliced only
+/// at exact structural slot positions, leaving arbitrary tool metadata untouched.
+#[derive(Debug, Clone)]
+pub(crate) struct CompiledTemplate {
+    segments: Arc<[Box<str>]>,
+    slots: Arc<[TemplateSlot]>,
+}
+
+impl CompiledTemplate {
+    pub(crate) fn compile(
+        template: &str,
+        search_marker: &str,
+        request_marker: Option<&str>,
+        trace_marker: Option<&str>,
+    ) -> Self {
+        let mut segments = Vec::new();
+        let mut slots = Vec::new();
+        let mut pos = 0usize;
+
+        while pos <= template.len() {
+            let rest = &template[pos..];
+            let mut next: Option<(usize, usize, TemplateSlot)> = None;
+
+            if let Some(idx) = rest.find(search_marker) {
+                next = Some((idx, search_marker.len(), TemplateSlot::Search));
+            }
+            if let Some(marker) = request_marker
+                && let Some(idx) = rest.find(marker)
+                && next.is_none_or(|(best_idx, _, _)| idx < best_idx)
+            {
+                next = Some((idx, marker.len(), TemplateSlot::Request));
+            }
+            if let Some(marker) = trace_marker
+                && let Some(idx) = rest.find(marker)
+                && next.is_none_or(|(best_idx, _, _)| idx < best_idx)
+            {
+                next = Some((idx, marker.len(), TemplateSlot::Trace));
+            }
+
+            let Some((rel_idx, marker_len, slot)) = next else {
+                segments.push(rest.to_owned().into_boxed_str());
+                break;
+            };
+            segments.push(rest[..rel_idx].to_owned().into_boxed_str());
+            slots.push(slot);
+            pos += rel_idx + marker_len;
+        }
+
+        Self {
+            segments: Arc::from(segments),
+            slots: Arc::from(slots),
+        }
+    }
+
+    pub(crate) fn render(
+        &self,
+        search_id: &str,
+        request_id: Option<&str>,
+        trace_id: Option<&str>,
+    ) -> String {
+        let seg_len: usize = self.segments.iter().map(|s| s.len()).sum();
+        let slot_len: usize = self
+            .slots
+            .iter()
+            .map(|slot| match slot {
+                TemplateSlot::Search => search_id.len(),
+                TemplateSlot::Request => request_id.map_or(0, str::len),
+                TemplateSlot::Trace => trace_id.map_or(0, str::len),
+            })
+            .sum();
+        let mut out = String::with_capacity(seg_len + slot_len);
+        for (idx, seg) in self.segments.iter().enumerate() {
+            out.push_str(seg);
+            if let Some(slot) = self.slots.get(idx) {
+                let replacement = match slot {
+                    TemplateSlot::Search => search_id,
+                    TemplateSlot::Request => request_id.unwrap_or_default(),
+                    TemplateSlot::Trace => trace_id.unwrap_or_default(),
+                };
+                out.push_str(replacement);
+            }
+        }
+        out
+    }
+}
+
+/// Pre-serialized search response payload stored in the cache so hits can
+/// rebind `search_id` and emit telemetry without `Vec<SearchHit>` serde
+/// deserialization or per-hit `Value` rebuilding.
+#[derive(Debug, Clone)]
+pub struct CachedSearchPayload {
+    /// Pre-split `Vec<Value>` hits JSON template with exact `search_id` slots.
+    pub(crate) hits_template: CompiledTemplate,
+    /// Pre-split TOON response body template with exact ID slots.
+    pub(crate) rest_toon_template: Option<CompiledTemplate>,
+    /// Byte length of the equivalent JSON body template for `TokenAccounting`.
+    pub rest_json_template_bytes: usize,
+    /// Whether `rest_toon_template` was encoded with `mode=hybrid` downgrade note.
+    pub hybrid_downgraded: bool,
+    /// Total hits in the cached page.
+    pub total: usize,
+    /// Index generation at insertion time.
+    pub index_generation: String,
+    /// Compact telemetry hit summaries for `SearchTelemetryStore`.
+    pub telemetry_hits: Arc<Vec<crate::gateway::search_telemetry::SearchTelemetryHit>>,
+}
+
 /// A cached search result entry.
 #[derive(Debug, Clone)]
 pub struct CachedSearchResult {
-    /// Serialized JSON response body (`{hits, total}`).
+    /// Serialized JSON bytes (`Vec<SearchHit>`) for legacy `get`/`put` callers.
     pub body: Vec<u8>,
+    /// Optional pre-serialized response payload for zero-serde cache hits.
+    pub payload: Option<CachedSearchPayload>,
     /// When this entry was inserted.
     pub inserted_at: Instant,
     /// Index generation at insertion time (for cross-check).
     pub index_generation: String,
 }
 
-/// A deterministic cache key built from normalised search parameters.
+/// A deterministic, collision-free cache key built from normalised search parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SearchCacheKey {
-    inner: String,
+    query: String,
+    dcc_type: Option<String>,
+    dcc_types: Vec<String>,
+    instance_id: Option<uuid::Uuid>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+    loaded_only: Option<bool>,
+    tags: Vec<String>,
+    tags_any: Vec<String>,
+    exclude_tags: Vec<String>,
+    scene_hint: Option<String>,
+    min_score: Option<u32>,
+    skill_hint: Option<String>,
+    or_queries: Vec<String>,
+    mode: u8,
+}
+
+fn sorted_strings(values: &[String]) -> Vec<String> {
+    let mut out = values.to_vec();
+    out.sort();
+    out
 }
 
 impl SearchCacheKey {
-    /// Build a cache key from the fields that affect search ranking.
-    ///
-    /// Fields that are `None` or empty are omitted so that a query
-    /// with no filters and the same query with an explicit `None`
-    /// share the same cache entry.
+    /// Build a collision-free canonical cache key from the fields that affect search ranking.
     pub fn from_query(query: &crate::gateway::capability::SearchQuery) -> Self {
-        let mut parts = Vec::new();
-        parts.push(format!("q={}", query.query));
-
-        // Sort and deduplicate multi-value fields for deterministic keys.
-        if !query.dcc_types.is_empty() {
-            let mut types: Vec<&str> = query.dcc_types.iter().map(String::as_str).collect();
-            types.sort();
-            parts.push(format!("dts={}", types.join(",")));
-        }
-        if let Some(ref dt) = query.dcc_type {
-            parts.push(format!("dt={dt}"));
-        }
-        if let Some(iid) = query.instance_id {
-            parts.push(format!("iid={iid}"));
-        }
-        if let Some(offset) = query.offset {
-            parts.push(format!("o={offset}"));
-        }
-        if let Some(limit) = query.limit {
-            parts.push(format!("l={limit}"));
-        }
-        if let Some(lo) = query.loaded_only {
-            parts.push(format!("lo={lo}"));
-        }
-        if !query.tags.is_empty() {
-            let mut tags: Vec<&str> = query.tags.iter().map(String::as_str).collect();
-            tags.sort();
-            parts.push(format!("t={}", tags.join(",")));
-        }
-        if !query.tags_any.is_empty() {
-            let mut tags: Vec<&str> = query.tags_any.iter().map(String::as_str).collect();
-            tags.sort();
-            parts.push(format!("ta={}", tags.join(",")));
-        }
-        if !query.exclude_tags.is_empty() {
-            let mut tags: Vec<&str> = query.exclude_tags.iter().map(String::as_str).collect();
-            tags.sort();
-            parts.push(format!("et={}", tags.join(",")));
-        }
-        // Fields that affect ranking — omitting these would let queries
-        // with different scores/OR-clauses/scene-hints share a cache entry
-        // and return wrong rank order.
-        if let Some(ref sh) = query.scene_hint {
-            parts.push(format!("sh={sh}"));
-        }
-        if let Some(ms) = query.min_score {
-            parts.push(format!("ms={ms}"));
-        }
-        if let Some(ref sk) = query.skill_hint {
-            parts.push(format!("sk={sk}"));
-        }
-        if !query.or_queries.is_empty() {
-            let mut oqs: Vec<&str> = query.or_queries.iter().map(String::as_str).collect();
-            oqs.sort();
-            parts.push(format!("oq={}", oqs.join(",")));
-        }
-        parts.push(format!("m={:?}", query.mode));
-
+        let mode = match query.mode {
+            crate::gateway::capability::SearchMode::Fuzzy => 0,
+            crate::gateway::capability::SearchMode::Exact => 1,
+            crate::gateway::capability::SearchMode::Hybrid => 2,
+        };
         Self {
-            inner: parts.join("|"),
+            query: query.query.clone(),
+            dcc_type: query.dcc_type.clone(),
+            dcc_types: sorted_strings(&query.dcc_types),
+            instance_id: query.instance_id,
+            offset: query.offset,
+            limit: query.limit,
+            loaded_only: query.loaded_only,
+            tags: sorted_strings(&query.tags),
+            tags_any: sorted_strings(&query.tags_any),
+            exclude_tags: sorted_strings(&query.exclude_tags),
+            scene_hint: query.scene_hint.clone(),
+            min_score: query.min_score,
+            skill_hint: query.skill_hint.clone(),
+            or_queries: sorted_strings(&query.or_queries),
+            mode,
         }
     }
 }
 
 /// Thread-safe LRU cache for search results.
 ///
-/// Wrapped in `Arc<Mutex<...>>` so it can be shared across handlers
-/// and invalidated from the refresh path.
+/// Wrapped in `Arc<...>` using `parking_lot::Mutex` (never poisons on panic)
+/// and an atomic generation counter so it can be shared across handlers and
+/// invalidated from the refresh path.
 pub struct SearchCache {
     cache: Mutex<LruCache<SearchCacheKey, CachedSearchResult>>,
     ttl: std::time::Duration,
-    /// Monotonically increasing generation counter bumped on every
-    /// invalidation — used to detect stale entries without holding
-    /// the lock for the duration of a `get`.
-    generation: Mutex<u64>,
+    /// Monotonically increasing generation counter bumped on every invalidation.
+    generation: AtomicU64,
 }
 
 impl SearchCache {
@@ -152,7 +247,7 @@ impl SearchCache {
         Self {
             cache: Mutex::new(LruCache::new(config.capacity)),
             ttl: config.ttl,
-            generation: Mutex::new(0),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -173,7 +268,7 @@ impl SearchCache {
         key: &SearchCacheKey,
         current_index_gen: Option<&str>,
     ) -> Option<Vec<u8>> {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock();
         let entry = cache.get(key)?;
         if entry.inserted_at.elapsed() >= self.ttl {
             cache.pop(key);
@@ -188,13 +283,50 @@ impl SearchCache {
         Some(entry.body.clone())
     }
 
+    /// Look up a pre-serialized cached payload with index-generation validation.
+    pub fn get_payload_with_index_gen(
+        &self,
+        key: &SearchCacheKey,
+        current_index_gen: Option<&str>,
+    ) -> Option<CachedSearchPayload> {
+        let mut cache = self.cache.lock();
+        let entry = cache.get(key)?;
+        if entry.inserted_at.elapsed() >= self.ttl {
+            cache.pop(key);
+            return None;
+        }
+        if let Some(current_gen) = current_index_gen
+            && entry.index_generation != current_gen
+        {
+            cache.pop(key);
+            return None;
+        }
+        entry.payload.clone()
+    }
+
     /// Store a search result.
     pub fn put(&self, key: SearchCacheKey, body: Vec<u8>, index_generation: String) {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock();
         cache.put(
             key,
             CachedSearchResult {
                 body,
+                payload: None,
+                inserted_at: Instant::now(),
+                index_generation,
+            },
+        );
+    }
+
+    /// Store a pre-serialized search response payload.
+    pub fn put_payload(&self, key: SearchCacheKey, payload: CachedSearchPayload) {
+        let index_generation = payload.index_generation.clone();
+        let mut cache = self.cache.lock();
+        cache.put(
+            key,
+            CachedSearchResult {
+                body: Vec::new(),
+                payload: Some(payload),
                 inserted_at: Instant::now(),
                 index_generation,
             },
@@ -206,21 +338,21 @@ impl SearchCache {
     /// Bumps the generation counter so that concurrent `get` calls
     /// with an old generation see a miss. Returns the new generation.
     pub fn invalidate(&self) -> u64 {
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock();
         cache.clear();
-        let mut guard = self.generation.lock().unwrap();
-        *guard = guard.wrapping_add(1);
-        *guard
+        self.generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     /// Return the current generation counter.
     pub fn generation(&self) -> u64 {
-        *self.generation.lock().unwrap()
+        self.generation.load(Ordering::Acquire)
     }
 
     /// Return the number of cached entries.
     pub fn len(&self) -> usize {
-        self.cache.lock().unwrap().len()
+        self.cache.lock().len()
     }
 
     /// Return true if the cache is empty.
@@ -297,8 +429,8 @@ mod tests {
         let q1 = make_query("sphere");
         let q2 = make_query("sphere");
         assert_eq!(
-            SearchCacheKey::from_query(&q1).inner,
-            SearchCacheKey::from_query(&q2).inner,
+            SearchCacheKey::from_query(&q1),
+            SearchCacheKey::from_query(&q2),
         );
     }
 
@@ -306,7 +438,7 @@ mod tests {
     fn different_queries_different_keys() {
         let k1 = SearchCacheKey::from_query(&make_query("sphere"));
         let k2 = SearchCacheKey::from_query(&make_query("cube"));
-        assert_ne!(k1.inner, k2.inner);
+        assert_ne!(k1, k2);
     }
 
     #[test]
@@ -316,8 +448,8 @@ mod tests {
         let q2 = make_query("sphere");
 
         assert_ne!(
-            SearchCacheKey::from_query(&q1).inner,
-            SearchCacheKey::from_query(&q2).inner,
+            SearchCacheKey::from_query(&q1),
+            SearchCacheKey::from_query(&q2),
         );
     }
 
@@ -329,8 +461,8 @@ mod tests {
         q2.tags = vec!["anim".into(), "geo".into()];
 
         assert_eq!(
-            SearchCacheKey::from_query(&q1).inner,
-            SearchCacheKey::from_query(&q2).inner,
+            SearchCacheKey::from_query(&q1),
+            SearchCacheKey::from_query(&q2),
         );
     }
 }
