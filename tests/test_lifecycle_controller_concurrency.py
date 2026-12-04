@@ -351,3 +351,62 @@ def test_stop_releases_guard_when_capture_close_raises_baseexception() -> None:
     handle = ctrl.start(install_atexit_hook=False)
     assert handle is not None
     ctrl.stop()
+
+
+def test_obsolete_start_does_not_shutdown_newer_handle() -> None:
+    """A start() superseded by stop()+start() after it committed its handle
+    must not shut down or clear the newer handle. The post-commit cleanup is
+    scoped to the handle this call owns.
+    """
+    owner = _make_fake_owner("maya", gateway_port=0)
+    shutdown_targets: list[str] = []
+
+    def _make_handle(name: str) -> MagicMock:
+        h = MagicMock()
+        h.mcp_url.return_value = "http://" + name
+        h.shutdown.side_effect = lambda n=name: shutdown_targets.append(n)
+        return h
+
+    handle_a = _make_handle("A")
+    handle_c = _make_handle("C")
+    pending = [handle_a, handle_c]
+    owner._server = SimpleNamespace(start=lambda: pending.pop(0))
+
+    ctrl = LifecycleController(owner)
+    runtime = ctrl._runtime_ctrl()
+    runtime.ensure_gateway_daemon_if_needed = lambda: None
+    runtime.start_gateway_guardian_if_needed = lambda: None
+    runtime.start_gateway_election_if_needed = lambda: None
+    runtime._guardian_watchdog_stop = threading.Event()
+
+    # Simulate the interleaving at A's post-commit check. Pause A by injecting
+    # a one-shot generation bump right after A commits its handle but before
+    # it re-acquires the lock for the supersession check. The bump models a
+    # concurrent stop() (which invalidates A) + start() C (which installs C).
+    # Patch the static supersession check to flip the owner handle to C
+    # exactly once, on the first post-commit evaluation (3rd call overall).
+    original_sup = LifecycleController._start_superseded
+    checks = {"n": 0}
+
+    def _interleaved_sup(owner_arg, generation):
+        checks["n"] += 1
+        if checks["n"] == 3:
+            # Simulate stop() (bump generation) + start() C (new handle)
+            # landing between A's commit and A's post-commit check.
+            owner_arg._handle = handle_c
+            owner_arg.__dict__["_start_generation"] = generation + 1
+            return True
+        return original_sup(owner_arg, generation)
+
+    LifecycleController._start_superseded = staticmethod(_interleaved_sup)
+    try:
+        result = ctrl.start(install_atexit_hook=False)
+    finally:
+        LifecycleController._start_superseded = original_sup
+
+    # A saw itself superseded -> returned None. Critically, the newer
+    # handle C is neither shut down nor cleared by the obsolete start A.
+    assert result is None
+    assert owner._handle is handle_c
+    assert "C" not in shutdown_targets
+    handle_c.shutdown.assert_not_called()

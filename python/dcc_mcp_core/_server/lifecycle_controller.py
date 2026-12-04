@@ -123,6 +123,9 @@ class LifecycleController:
             # Snapshot the generation so a stop() that supersedes this start()
             # can be detected before we commit the server handle.
             start_generation = int(owner.__dict__.get("_start_generation", 0))
+        # Handle this call commits (may stay None if another start already
+        # committed a handle before we reach the commit block).
+        committed_handle = None
 
         host_error_capture = getattr(owner, "_host_error_capture", None)
         if host_error_capture is not None:
@@ -151,7 +154,8 @@ class LifecycleController:
                 if owner._handle is not None:
                     return owner._handle
                 owner._stage_gateway_runtime_metadata()
-                owner._handle = owner._server.start()
+                committed_handle = owner._server.start()
+                owner._handle = committed_handle
         except Exception as exc:
             if host_error_capture is not None:
                 # A primary startup exception is already active. Auxiliary
@@ -170,7 +174,14 @@ class LifecycleController:
             raise
         with lock:
             if self._start_superseded(owner, start_generation):
-                runtime.shutdown_server_handle()
+                # Only tear down the handle this start() committed. A stop()
+                # after commit may have cleared it and a later start() may
+                # have committed a new one; an unscoped shutdown would close
+                # and clear that newer handle (and its owner reference).
+                if owner._handle is committed_handle:
+                    owner._handle = None
+                    with contextlib.suppress(BaseException):
+                        committed_handle.shutdown()
                 return None
             handle = owner._handle
         server_version = getattr(owner._config, "server_version", _PKG_VERSION)
