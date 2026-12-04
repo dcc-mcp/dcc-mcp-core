@@ -61,7 +61,7 @@ def _shorten_unix_socket_path(path: str) -> str:
     candidate = "{}/dcc-buddy-{}.sock".format(tmp_base or "/tmp", digest)
     if len(candidate.encode("utf-8", errors="surrogateescape")) <= 103:
         return candidate
-    return "/tmp/dcc-buddy-{}.sock".format(digest)
+    return f"/tmp/dcc-buddy-{digest}.sock"
 
 
 def resolve_endpoint() -> str:
@@ -82,10 +82,10 @@ def resolve_endpoint() -> str:
                 if expanded and not expanded.startswith("~"):
                     home = expanded
         if home:
-            return _shorten_unix_socket_path("{}/{}".format(home, rest))
+            return _shorten_unix_socket_path(f"{home}/{rest}")
         xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip().rstrip("/\\")
         if xdg:
-            return _shorten_unix_socket_path("{}/{}".format(xdg, rest))
+            return _shorten_unix_socket_path(f"{xdg}/{rest}")
         try:
             tmp_base = tempfile.gettempdir().rstrip("/\\")
         except Exception:

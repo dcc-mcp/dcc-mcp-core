@@ -69,7 +69,9 @@ def test_missing_daemon_falls_back_to_cached_noop(monkeypatch: pytest.MonkeyPatc
     monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
     monkeypatch.setenv(
         "DCC_BUDDY_ENDPOINT",
-        r"\\.\pipe\dcc-buddy-nonexistent-test-" + uuid.uuid4().hex if sys.platform == "win32" else "/tmp/nonexistent-buddy-" + uuid.uuid4().hex + ".sock",
+        r"\\.\pipe\dcc-buddy-nonexistent-test-" + uuid.uuid4().hex
+        if sys.platform == "win32"
+        else "/tmp/nonexistent-buddy-" + uuid.uuid4().hex + ".sock",
     )
     first = _buddy.get_buddy_client()
     second = _buddy.get_buddy_client()
@@ -142,7 +144,9 @@ def test_non_finite_progress_is_omitted_and_raw_nan_rejected(bad_progress: float
 
     assert dcc_buddy_emit("busy", session="maya-nan", detail="sim", progress=bad_progress) is True
     # Raw emit with non-finite float must be rejected by allow_nan=False without raising.
-    assert dcc_buddy.emit({"type": "status", "session": "maya-nan", "status": "busy", "progress": bad_progress}) is False
+    assert (
+        dcc_buddy.emit({"type": "status", "session": "maya-nan", "status": "busy", "progress": bad_progress}) is False
+    )
 
     frames = transport.wait_for_frames(1)
     assert len(frames) == 1
@@ -440,7 +444,7 @@ def test_ipckit_local_frame_stream_fast_path_when_installed(
 
     class _FakeStream:
         @classmethod
-        def connect(cls, endpoint: str, timeout_ms: int) -> "_FakeStream":
+        def connect(cls, endpoint: str, timeout_ms: int) -> _FakeStream:
             assert endpoint == "mock://ipckit"
             assert timeout_ms > 0
             return cls()
@@ -464,5 +468,3 @@ def test_ipckit_local_frame_stream_fast_path_when_installed(
     frame = json.loads(written[0][0].decode("utf-8").strip())
     assert frame["event"]["session"] == "ipckit-py"
     assert frame["event"]["status"] == "done"
-
-
