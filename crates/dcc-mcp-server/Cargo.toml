@@ -45,7 +45,7 @@ reqwest.workspace = true
 rusqlite.workspace = true
 # MCP Streamable HTTP uses HTTP/1.1 SSE only; http2 feature removed to avoid h2 crate.
 axum = { workspace = true, features = ["http1", "tokio"] }
-tower-http = { workspace = true, features = ["cors", "trace"] }
+tower-http = { workspace = true, features = ["cors", "limit", "trace"] }
 clap = { version = "4", features = ["derive", "env"] }
 sysinfo.workspace = true
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
@@ -130,5 +130,6 @@ sentry = ["dep:sentry"]
 
 [dev-dependencies]
 tempfile.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest = { workspace = true }
+futures-util = { workspace = true }
 dcc-mcp-test-utils = { workspace = true }

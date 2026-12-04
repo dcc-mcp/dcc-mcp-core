@@ -84,7 +84,7 @@ pub use audit::{AuditEvent, AuditOutcome, AuditSink, NoopAuditSink, VecAuditSink
 pub use auth::{AllowLocalhostGate, AuthGate, BearerTokenGate, Principal};
 pub use errors::{ServiceError, ServiceErrorKind};
 pub use readiness::{ReadinessProbe, ReadinessReport, StaticReadiness};
-pub use router::{SkillRestConfig, build_skill_rest_router};
+pub use router::{DEFAULT_MAX_REQUEST_BODY_BYTES, SkillRestConfig, build_skill_rest_router};
 pub use service::{
     CallDispatchOutcome, CallOutcome, CallRequest, CatalogSource, ContextSnapshot, DescribeRequest,
     DescribeResponse, DispatcherInvoker, EmptyPromptProvider, EmptyResourceProvider, EventStream,

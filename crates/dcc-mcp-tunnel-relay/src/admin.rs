@@ -21,9 +21,16 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::get};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, State},
+    http::StatusCode,
+    response::IntoResponse,
+    routing::get,
+};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
+use tower_http::limit::RequestBodyLimitLayer;
 use tracing::{info, warn};
 
 use crate::registry::TunnelRegistry;
@@ -76,13 +83,26 @@ pub struct TunnelSummary {
     pub session_count: usize,
 }
 
-/// Build the admin axum router. Exposed for tests so they can mount it
-/// in-process without binding a real port.
+/// Default maximum HTTP request body size accepted by the relay admin router (4 MiB).
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Build the admin axum router with [`DEFAULT_MAX_REQUEST_BODY_BYTES`].
+/// Exposed for tests so they can mount it in-process without binding a real port.
 pub fn router(registry: Arc<TunnelRegistry>) -> Router {
+    router_with_body_limit(registry, DEFAULT_MAX_REQUEST_BODY_BYTES)
+}
+
+/// Build the admin axum router with an explicit request body size limit.
+pub fn router_with_body_limit(
+    registry: Arc<TunnelRegistry>,
+    max_request_body_bytes: usize,
+) -> Router {
     Router::new()
         .route("/tunnels", get(list_tunnels))
         .route("/healthz", get(healthz))
         .with_state(registry)
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(max_request_body_bytes))
 }
 
 async fn list_tunnels(State(reg): State<Arc<TunnelRegistry>>) -> impl IntoResponse {

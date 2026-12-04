@@ -12,9 +12,10 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+#[cfg(not(unix))]
+use ipckit::AsyncLocalSocketStream;
 use ipckit::{
-    AsyncLocalSocketListener, AsyncLocalSocketStream, ReentrantDispatch, ShutdownState,
-    SocketServer, SocketServerConfig,
+    AsyncLocalSocketListener, ReentrantDispatch, ShutdownState, SocketServer, SocketServerConfig,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -331,10 +332,10 @@ async fn connect_local_socket(name: &str) -> TransportResult<BoxedStream> {
 #[cfg(unix)]
 fn cleanup_owned_socket(path: &std::path::Path) {
     use std::os::unix::fs::FileTypeExt;
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_socket() {
-            let _ = std::fs::remove_file(path);
-        }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_socket()
+    {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -548,10 +549,10 @@ impl IpcChannelAdapter {
 #[cfg(unix)]
 impl Drop for IpcChannelAdapter {
     fn drop(&mut self) {
-        if self.is_server {
-            if let Some(path) = &self.owned_socket_path {
-                cleanup_owned_socket(path);
-            }
+        if self.is_server
+            && let Some(path) = &self.owned_socket_path
+        {
+            cleanup_owned_socket(path);
         }
     }
 }

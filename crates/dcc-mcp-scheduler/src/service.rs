@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::post,
@@ -22,6 +22,7 @@ use rand::RngExt;
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
+use tower_http::limit::RequestBodyLimitLayer;
 
 use crate::error::SchedulerError;
 use crate::sink::{SharedJobSink, TriggerFire, TriggerKind};
@@ -230,12 +231,16 @@ impl Drop for SchedulerInner {
 
 // ── Service ─────────────────────────────────────────────────────────────
 
+/// Default maximum HTTP request body size accepted by the webhook router (4 MiB).
+pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 4 * 1024 * 1024;
+
 /// Runtime that owns cron tasks and produces the webhook router.
 pub struct SchedulerService {
     config: SchedulerConfig,
     sink: SharedJobSink,
     // seed for jitter; None → real rng. Exposed for tests.
     jitter_seed: Option<u64>,
+    max_request_body_bytes: usize,
 }
 
 impl SchedulerService {
@@ -246,6 +251,7 @@ impl SchedulerService {
             config,
             sink,
             jitter_seed: None,
+            max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
         }
     }
 
@@ -253,6 +259,13 @@ impl SchedulerService {
     #[must_use]
     pub fn with_jitter_seed(mut self, seed: u64) -> Self {
         self.jitter_seed = Some(seed);
+        self
+    }
+
+    /// Override the maximum HTTP request body size accepted by the webhook router.
+    #[must_use]
+    pub fn with_max_request_body_bytes(mut self, bytes: usize) -> Self {
+        self.max_request_body_bytes = bytes;
         self
     }
 
@@ -288,7 +301,12 @@ impl SchedulerService {
         }
 
         // Build webhook router.
-        let router = build_webhook_router(&self.config, self.sink.clone(), inner.clone());
+        let router = build_webhook_router(
+            &self.config,
+            self.sink.clone(),
+            inner.clone(),
+            self.max_request_body_bytes,
+        );
 
         (handle, router)
     }
@@ -443,6 +461,7 @@ fn build_webhook_router(
     cfg: &SchedulerConfig,
     sink: SharedJobSink,
     inner: Arc<SchedulerInner>,
+    max_request_body_bytes: usize,
 ) -> Router {
     let mut router = Router::new();
     for spec in &cfg.schedules {
@@ -477,6 +496,8 @@ fn build_webhook_router(
         router = router.route(&path, post(handle_webhook).with_state(state));
     }
     router
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(max_request_body_bytes))
 }
 
 async fn handle_webhook(

@@ -53,6 +53,11 @@ pub struct RelayConfig {
     /// `max_connections` permits. `Duration::ZERO` disables the timeout.
     /// Default: 300 s.
     pub frontend_idle_timeout: Duration,
+
+    /// Maximum HTTP request body size accepted by the WebSocket/HTTP proxy
+    /// frontend, clamped to [`crate::ws_frontend::MAX_SAFE_REQUEST_BODY_BYTES`].
+    /// Default: 4 MiB ([`crate::ws_frontend::DEFAULT_MAX_REQUEST_BODY_BYTES`]).
+    pub max_http_request_body_bytes: usize,
 }
 
 impl Default for RelayConfig {
@@ -70,6 +75,7 @@ impl Default for RelayConfig {
             handshake_timeout: Duration::from_secs(10),
             max_connections: 1024,
             frontend_idle_timeout: Duration::from_secs(300),
+            max_http_request_body_bytes: crate::ws_frontend::DEFAULT_MAX_REQUEST_BODY_BYTES,
         }
     }
 }

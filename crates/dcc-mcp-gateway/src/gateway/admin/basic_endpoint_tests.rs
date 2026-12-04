@@ -242,6 +242,7 @@ mod endpoint_contracts {
         assert_eq!(admin_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
         let debug_resp = router
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -255,6 +256,21 @@ mod endpoint_contracts {
             .await
             .unwrap();
         assert_eq!(debug_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let ws_body = format!(r#"{{"payload":"{oversized}"}}"#);
+        let ws_resp = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/marketplace/ws")
+                    .header("content-type", "application/json")
+                    .header("content-length", ws_body.len().to_string())
+                    .body(axum::body::Body::from(ws_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ws_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]

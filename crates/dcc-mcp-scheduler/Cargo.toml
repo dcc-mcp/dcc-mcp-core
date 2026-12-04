@@ -40,6 +40,7 @@ hex = "0.4"
 
 # Axum router for webhook endpoints
 axum = { workspace = true, features = ["http1", "tokio"] }
+tower-http = { workspace = true, features = ["limit"] }
 bytes = "1"
 
 # Seedable PRNG for jitter testing
@@ -49,6 +50,8 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
+reqwest = { workspace = true }
+futures-util = { workspace = true }
 
 [features]
 default = []
