@@ -200,11 +200,12 @@ impl Drop for GatewayHandle {
 /// handle and optional OS-thread handle that must be kept alive for
 /// the lifetime of the gateway role (issue #303).
 ///
-/// Dropping an unconsumed `ElectionOutcome` (for example if the caller task is
-/// cancelled right after `run_election()` resolves) aborts any spawned
-/// listeners/supervisors/challengers and deregisters `sentinel_key`. Callers
-/// that transfer ownership into a long-lived handle must consume it via
-/// [`Self::into_parts`].
+/// This is a plain data holder: every field is public and none of them are
+/// hidden behind accessors, so external callers may construct it with a struct
+/// literal and move fields out of it. Cancellation cleanup for the election
+/// itself is owned by the internal `PromotedGatewayGuard`/`TasksStartupGuard`
+/// inside `run_election`; once an outcome is returned, the caller owns these
+/// handles and is responsible for shutting them down (see `GatewayHandle`).
 #[allow(dead_code)]
 pub struct ElectionOutcome {
     pub is_gateway: bool,
@@ -217,16 +218,15 @@ pub struct ElectionOutcome {
     pub listener_aborts: Vec<AbortHandle>,
     pub gateway_thread: Option<std::thread::JoinHandle<()>>,
     /// `__gateway__` sentinel key registered by the winner path; carried
-    /// back to the `GatewayHandle` so `Drop` can deregister it on clean
+    /// back to the `GatewayHandle` so it can be deregistered on clean
     /// shutdown (issue #718).
     pub sentinel_key: Option<ServiceKey>,
-    /// Shared `FileRegistry` used to deregister `sentinel_key` if this outcome
-    /// is dropped before ownership is transferred.
-    pub(crate) registry: Option<Arc<FileRegistry>>,
 }
 
-/// Owned handles extracted from [`ElectionOutcome::into_parts`], disarming
-/// `ElectionOutcome`'s drop cleanup.
+/// Owned handles extracted from [`ElectionOutcome::into_parts`].
+///
+/// This additive convenience lets callers transfer every handle at once
+/// without changing `ElectionOutcome`'s public shape.
 pub struct ElectionOutcomeParts {
     pub is_gateway: bool,
     pub gateway_abort: Option<AbortHandle>,
@@ -238,37 +238,16 @@ pub struct ElectionOutcomeParts {
 }
 
 impl ElectionOutcome {
-    /// Transfer ownership of all election handles and disarm `Drop` cleanup.
-    pub fn into_parts(mut self) -> ElectionOutcomeParts {
-        let parts = ElectionOutcomeParts {
+    /// Transfer all election handles into an owned parts struct.
+    pub fn into_parts(self) -> ElectionOutcomeParts {
+        ElectionOutcomeParts {
             is_gateway: self.is_gateway,
-            gateway_abort: self.gateway_abort.take(),
-            challenger_abort: self.challenger_abort.take(),
-            gateway_supervisor: self.gateway_supervisor.take(),
-            listener_aborts: std::mem::take(&mut self.listener_aborts),
-            gateway_thread: self.gateway_thread.take(),
-            sentinel_key: self.sentinel_key.take(),
-        };
-        self.registry = None;
-        parts
-    }
-}
-
-impl Drop for ElectionOutcome {
-    fn drop(&mut self) {
-        for abort in std::mem::take(&mut self.listener_aborts) {
-            abort.abort();
-        }
-        if let Some(abort) = self.gateway_abort.take() {
-            abort.abort();
-        }
-        if let Some(abort) = self.challenger_abort.take() {
-            abort.abort();
-        }
-        drop(self.gateway_supervisor.take());
-        drop(self.gateway_thread.take());
-        if let (Some(key), Some(registry)) = (self.sentinel_key.take(), self.registry.take()) {
-            let _ = registry.deregister(&key);
+            gateway_abort: self.gateway_abort,
+            challenger_abort: self.challenger_abort,
+            gateway_supervisor: self.gateway_supervisor,
+            listener_aborts: self.listener_aborts,
+            gateway_thread: self.gateway_thread,
+            sentinel_key: self.sentinel_key,
         }
     }
 }

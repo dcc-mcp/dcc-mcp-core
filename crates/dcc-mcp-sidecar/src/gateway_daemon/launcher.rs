@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use dcc_mcp_gateway::{ElectionInfo, has_newer_sentinel, is_newer_election, is_newer_version};
 use dcc_mcp_gateway_ensure as ensure;
-use dcc_mcp_transport::discovery::file_registry::FileRegistry;
-use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry};
+use dcc_mcp_transport::discovery::file_registry::{FileRegistry, RegistrationCancelToken};
+use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry, ServiceKey};
 use serde_json::Value;
 
 const GATEWAY_SENTINEL_STALE_SECS: u64 = 30;
@@ -34,6 +34,34 @@ pub struct EnsureGatewayOptions {
 
 static GATEWAY_HTTP_CLIENT: std::sync::LazyLock<reqwest::Client> =
     std::sync::LazyLock::new(reqwest::Client::new);
+
+/// Guard for a takeover sentinel registered with a `RegistrationCancelToken`.
+///
+/// `register_async` delegates to `spawn_blocking`; cancelling the awaiting
+/// future does not cancel the detached blocking task, so the row can commit
+/// after the caller has gone away. The token is checked under the registry
+/// write lock (`register_if_pending`), closing that race. `Drop` cancels the
+/// token and deregisters only when the registration actually committed.
+struct TakeoverSentinelGuard {
+    registry: std::sync::Arc<FileRegistry>,
+    key: ServiceKey,
+    token: std::sync::Arc<RegistrationCancelToken>,
+    armed: bool,
+}
+
+impl TakeoverSentinelGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TakeoverSentinelGuard {
+    fn drop(&mut self) {
+        if self.armed && self.token.cancel() {
+            let _ = self.registry.deregister(&self.key);
+        }
+    }
+}
 
 async fn acquire_launch_lock_async(lock_path: &Path) -> std::io::Result<ensure::LaunchLock> {
     let path = lock_path.to_path_buf();
@@ -187,9 +215,22 @@ async fn try_version_takeover(opts: &EnsureGatewayOptions) -> anyhow::Result<()>
     sentinel.version = Some(crate_version.to_string());
     sentinel.adapter_version = opts.adapter_version.clone();
     sentinel.adapter_dcc = opts.adapter_dcc.clone();
-    reg.register_async(sentinel)
+    let sentinel_key = sentinel.key();
+    let token = RegistrationCancelToken::new();
+    let mut guard = TakeoverSentinelGuard {
+        registry: std::sync::Arc::clone(&reg),
+        key: sentinel_key,
+        token: std::sync::Arc::clone(&token),
+        armed: true,
+    };
+    let registered = reg
+        .register_cancellable_async(sentinel, token)
         .await
         .with_context(|| "registering takeover sentinel")?;
+    if !registered {
+        // Cancelled before the blocking task committed; nothing to clean up.
+        guard.disarm();
+    }
 
     // Wait for the old gateway to yield (up to ~20 s for the 15 s cleanup
     // interval + grace).
@@ -201,8 +242,11 @@ async fn try_version_takeover(opts: &EnsureGatewayOptions) -> anyhow::Result<()>
     .await
     {
         tracing::info!("old gateway yielded — spawning new gateway");
+        // The replacement gateway writes its own sentinel; do not delete it.
+        guard.disarm();
         return spawn_gateway_with_lock(opts).await;
     }
+    // Timeout path: dropping `guard` cancels/deregisters our takeover row.
 
     tracing::warn!(
         timeout_secs = GATEWAY_TAKEOVER_WAIT_SECS,
@@ -710,5 +754,39 @@ mod tests {
         assert!(ensure::acquire_launch_lock(&lock_path).is_ok());
 
         health_task.abort();
+    }
+
+    #[tokio::test]
+    async fn takeover_sentinel_guard_deregisters_only_committed_registration() {
+        // Regression: cancelling `register_cancellable_async` cannot cancel
+        // its detached spawn_blocking task, so a guard must use the token to
+        // deregister only when the row actually committed.
+        let dir = tempfile::tempdir().unwrap();
+        let reg = std::sync::Arc::new(FileRegistry::new(dir.path()).unwrap());
+
+        let mut sentinel = ServiceEntry::new(GATEWAY_SENTINEL_DCC_TYPE, "127.0.0.1", 19891);
+        sentinel.version = Some("9.9.9".to_string());
+        let key = sentinel.key();
+        let token = RegistrationCancelToken::new();
+        let registered = reg
+            .register_cancellable_async(sentinel, std::sync::Arc::clone(&token))
+            .await
+            .unwrap();
+        assert!(registered);
+        assert!(reg.get(&key).is_some());
+
+        {
+            let guard = TakeoverSentinelGuard {
+                registry: std::sync::Arc::clone(&reg),
+                key: key.clone(),
+                token: std::sync::Arc::clone(&token),
+                armed: true,
+            };
+            drop(guard);
+        }
+        assert!(
+            reg.get(&key).is_none(),
+            "dropping an armed takeover guard must deregister the committed sentinel"
+        );
     }
 }

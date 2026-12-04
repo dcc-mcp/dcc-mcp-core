@@ -10,6 +10,28 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
 
+/// Tear down an `ElectionOutcome` the way a real caller does. `ElectionOutcome`
+/// is a plain public data holder with no `Drop` (source-compatible API), so the
+/// caller owns these handles once `run_election` returns.
+async fn cleanup_election_outcome(runner: &GatewayRunner, outcome: ElectionOutcome) {
+    let parts = outcome.into_parts();
+    for abort in parts.listener_aborts {
+        abort.abort();
+    }
+    if let Some(abort) = parts.gateway_abort {
+        abort.abort();
+    }
+    if let Some(abort) = parts.challenger_abort {
+        abort.abort();
+    }
+    if let Some(supervisor) = parts.gateway_supervisor {
+        drop(supervisor);
+    }
+    if let Some(key) = parts.sentinel_key {
+        let _ = runner.registry.deregister_async(key).await;
+    }
+}
+
 #[test]
 fn registry_resolution_shares_user_default_and_preserves_override_priority() {
     let home = tempfile::tempdir().unwrap();
@@ -297,8 +319,28 @@ async fn remote_listener_port_only_opt_in_binds_loopback() {
     assert_eq!(listener.local_addr().unwrap().port(), port);
 }
 
+#[test]
+fn election_outcome_keeps_public_struct_literal_and_field_move_compatibility() {
+    // Regression: `ElectionOutcome` is publicly re-exported. It must stay a
+    // plain data holder with all-public fields, no hidden field, and no `Drop`
+    // impl so external callers can build it with a struct literal and move
+    // fields out of it (source compatibility for a patch release).
+    let outcome = crate::gateway::ElectionOutcome {
+        is_gateway: true,
+        gateway_abort: None,
+        challenger_abort: None,
+        gateway_supervisor: None,
+        listener_aborts: Vec::new(),
+        gateway_thread: None,
+        sentinel_key: None,
+    };
+    // Moving a field out is only legal because the type has no `Drop`.
+    let _moved: Option<tokio::task::JoinHandle<()>> = outcome.gateway_supervisor;
+    let _is_gateway = outcome.is_gateway;
+}
+
 #[tokio::test]
-async fn dropping_unconsumed_election_outcome_cleans_up_tasks_and_sentinel() {
+async fn consuming_election_outcome_fields_releases_tasks_and_sentinel() {
     let dir = tempfile::tempdir().unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
@@ -321,14 +363,28 @@ async fn dropping_unconsumed_election_outcome_cleans_up_tasks_and_sentinel() {
     let sentinel_key = outcome.sentinel_key.clone().expect("sentinel key set");
     assert!(runner.registry.get(&sentinel_key).is_some());
 
-    // Dropping the unconsumed outcome must abort listeners/tasks and deregister
-    // the __gateway__ sentinel so no orphan gateway survives.
-    drop(outcome);
+    // The caller owns the handles after `run_election` returns; explicit
+    // teardown aborts listeners/supervisor and deregisters the sentinel.
+    let parts = outcome.into_parts();
+    for abort in parts.listener_aborts {
+        abort.abort();
+    }
+    if let Some(abort) = parts.gateway_abort {
+        abort.abort();
+    }
+    if let Some(supervisor) = parts.gateway_supervisor {
+        drop(supervisor);
+    }
+    runner
+        .registry
+        .deregister_async(sentinel_key.clone())
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     assert!(
         runner.registry.get(&sentinel_key).is_none(),
-        "dropping ElectionOutcome must deregister __gateway__ sentinel"
+        "explicit teardown must deregister __gateway__ sentinel"
     );
     let rebound = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -339,7 +395,7 @@ async fn dropping_unconsumed_election_outcome_cleans_up_tasks_and_sentinel() {
         }
     })
     .await
-    .expect("gateway port must be released after ElectionOutcome drop");
+    .expect("gateway port must be released after teardown");
     drop(rebound);
 }
 
@@ -414,7 +470,9 @@ async fn cancelling_run_election_while_services_lock_held_does_not_leak_sentinel
         .unwrap();
 
         let task = tokio::spawn(async move {
-            let _ = runner.run_election().await;
+            if let Ok(outcome) = runner.run_election().await {
+                cleanup_election_outcome(&runner, outcome).await;
+            }
         });
 
         tokio::time::sleep(Duration::from_millis(80)).await;
@@ -464,7 +522,12 @@ async fn cancelling_run_election_at_varied_delays_never_leaks_sentinel_or_port()
         .unwrap();
 
         let task = tokio::spawn(async move {
-            let _ = runner.run_election().await;
+            // Simulate a real caller: once `run_election` returns, the caller
+            // owns the handles and tears them down explicitly. Cancellation
+            // before that point is covered by `PromotedGatewayGuard`.
+            if let Ok(outcome) = runner.run_election().await {
+                cleanup_election_outcome(&runner, outcome).await;
+            }
         });
 
         let delay = Duration::from_micros(iter as u64 * 1037);

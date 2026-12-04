@@ -460,7 +460,10 @@ impl FileRegistry {
         let result = (|| {
             let baseline_meta = self.read_current_file_meta();
             let raw_baseline = self.read_entries_from_file()?;
-            let baseline = self.force_reload_from_file()?;
+            // This call is inside `with_write_transaction`, which already
+            // holds `write_lock`; use the inner variant to avoid a deadlock
+            // on the non-reentrant mutex.
+            let baseline = self.force_reload_from_file_inner()?;
             let baseline_owned_sentinels = self.owned_sentinel_keys();
             let (value, changed) = match op() {
                 Ok(result) => result,

@@ -22,6 +22,11 @@ const HEARTBEATS_DIR: &str = "heartbeats";
 const HB_MAGIC: u64 = 0x4443_434D_4350_4842; // "DCCMCPHB"
 const HB_MULT: u64 = 0x9E37_79B9_7F4A_7C15;
 const HB_PAYLOAD_LEN: usize = 16;
+/// A `.hb` timestamp further ahead than this is treated as corrupt or the
+/// product of a clock rollback and clamped to "now". Bounding future skew
+/// prevents a forged/rolled-back timestamp from pinning a live row as stale
+/// forever (see `ServiceEntry::is_stale`) or making a dead row look alive.
+const HB_MAX_FUTURE_SKEW: Duration = Duration::from_secs(300);
 
 pub(super) fn heartbeat_dir(registry_dir: &Path) -> PathBuf {
     registry_dir.join(HEARTBEATS_DIR)
@@ -55,7 +60,17 @@ fn decode_timestamp(buf: &[u8; HB_PAYLOAD_LEN]) -> Option<SystemTime> {
     if nanos == 0 || checksum != expected {
         return None;
     }
-    UNIX_EPOCH.checked_add(Duration::from_nanos(nanos))
+    let decoded = UNIX_EPOCH.checked_add(Duration::from_nanos(nanos))?;
+    // Clamp implausible future timestamps. A checksum-valid future value can
+    // come from clock rollback or a stale file written by a peer with a wrong
+    // clock; letting it through would make `is_stale()` flag a live instance
+    // and defeat subsequent real heartbeats (which are always "earlier").
+    let now = SystemTime::now();
+    Some(if decoded > now + HB_MAX_FUTURE_SKEW {
+        now
+    } else {
+        decoded
+    })
 }
 
 /// Read and verify the 16-byte `.hb` timestamp for `key`, returning `None` if
@@ -213,9 +228,13 @@ impl FileRegistry {
         let found = {
             let mut services = self.services.write();
             if let Some(entry) = services.get_mut(key) {
-                if now > entry.last_heartbeat {
-                    entry.last_heartbeat = now;
-                }
+                // Always adopt our own fresh tick. The old `if now > entry`
+                // guard could never self-heal from a future `.hb` timestamp
+                // (clock rollback / forged value) that had been overlaid into
+                // memory: subsequent real heartbeats were all "earlier" and
+                // the live row stayed stale-evictable forever. Our own write
+                // is authoritative for this entry from this moment on.
+                entry.last_heartbeat = now;
                 self.publish_snapshot_from_map(&services);
                 true
             } else {

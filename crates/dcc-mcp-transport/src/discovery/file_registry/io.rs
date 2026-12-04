@@ -47,6 +47,18 @@ impl FileRegistry {
     /// Reload from file if another process has modified `services.json` since
     /// our last read, propagating parse/schema errors to the caller.
     pub(super) fn reload_if_stale_checked(&self) -> TransportResult<()> {
+        // A write transaction owns `write_lock` across the whole window in
+        // which its in-memory mutation is not yet flushed to disk. Replacing
+        // the shared map from here during that window would lose the mutation
+        // when the transaction flushes its (now-reloaded) stale baseline.
+        // The writer publishes correct content itself, so defer/observe
+        // instead. Poisoned means a guard existed and was recovered elsewhere.
+        match self.write_lock.try_lock() {
+            Ok(guard) => drop(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+        }
+
         let path = self.registry_file_path();
 
         let meta = match fs::metadata(&path) {
@@ -162,7 +174,26 @@ impl FileRegistry {
         Ok(())
     }
 
+    /// Force a reload from disk, unless a write transaction currently owns
+    /// `write_lock`. Replacing the shared map while a transaction has an
+    /// unflushed mutation in it would lose that mutation: the transaction's
+    /// flush later reads `list_all_in_memory()` and would persist the stale
+    /// baseline instead. Deferring the reload here is safe because the writer
+    /// publishes correct content itself before releasing `write_lock`.
     pub(super) fn force_reload_from_file(&self) -> TransportResult<Vec<ServiceEntry>> {
+        match self.write_lock.try_lock() {
+            Ok(guard) => drop(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(self.list_all_in_memory()),
+        }
+        self.force_reload_from_file_inner()
+    }
+
+    /// Reload from disk without checking `write_lock`. Must only be called
+    /// from inside `with_write_transaction`, which already holds `write_lock`
+    /// (a `std::sync::Mutex` is not re-entrant, so the guarded wrapper above
+    /// cannot be used there).
+    pub(super) fn force_reload_from_file_inner(&self) -> TransportResult<Vec<ServiceEntry>> {
         let _reload_guard = self.reload_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.load_from_file()?;
         self.update_mtime()?;

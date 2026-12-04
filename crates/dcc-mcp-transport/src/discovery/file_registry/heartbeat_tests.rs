@@ -589,3 +589,198 @@ fn reconcile_unlocked_writer_preserves_explicit_reregister_older_heartbeat() {
         "explicit older last_heartbeat on re-register must win reconciliation"
     );
 }
+
+#[test]
+fn future_hb_timestamp_is_clamped_and_live_entry_is_not_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileRegistry::new(dir.path()).unwrap();
+
+    let mut maya = ServiceEntry::new("maya", "127.0.0.1", 19411);
+    maya.last_heartbeat = SystemTime::now() - Duration::from_secs(120);
+    let maya_key = maya.key();
+    registry.register(maya).unwrap();
+
+    // Inject a checksum-valid but far-future `.hb` (simulates clock rollback
+    // or a peer with a wrong clock). A fresh reader must not treat the live
+    // entry as stale because of it, nor pin it permanently into the future.
+    let hb_path = heartbeat::heartbeat_path(dir.path(), &maya_key);
+    std::fs::create_dir_all(hb_path.parent().unwrap()).unwrap();
+    let far_future = SystemTime::now() + Duration::from_secs(10_000);
+    std::fs::write(&hb_path, heartbeat::encode_timestamp(far_future)).unwrap();
+
+    let reader = FileRegistry::new(dir.path()).unwrap();
+    let observed = reader.get(&maya_key).unwrap();
+    assert!(
+        !observed.is_stale(Duration::from_secs(30)),
+        "future `.hb` must not make a live entry stale"
+    );
+    assert!(
+        observed.last_heartbeat <= SystemTime::now() + Duration::from_secs(301),
+        "future `.hb` timestamp must be clamped to a bounded skew"
+    );
+}
+
+#[test]
+fn heartbeat_self_heals_from_poisoned_future_in_memory_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = FileRegistry::new(dir.path()).unwrap();
+
+    let mut blender = ServiceEntry::new("blender", "127.0.0.1", 19412);
+    blender.last_heartbeat = SystemTime::now() - Duration::from_secs(120);
+    let blender_key = blender.key();
+    registry.register(blender.clone()).unwrap();
+
+    // Poison the in-memory timestamp via a far-future `.hb` that an overlay
+    // (within the allowed skew window) pulls into memory. Use a value inside
+    // the clamp window so it becomes the cached in-memory value.
+    let near_future = SystemTime::now() + Duration::from_secs(120);
+    let hb_path = heartbeat::heartbeat_path(dir.path(), &blender_key);
+    std::fs::create_dir_all(hb_path.parent().unwrap()).unwrap();
+    std::fs::write(&hb_path, heartbeat::encode_timestamp(near_future)).unwrap();
+
+    // Pull the future timestamp into the in-memory map and snapshot.
+    let _ = registry.snapshot();
+    assert!(
+        registry
+            .services
+            .read()
+            .get(&blender_key)
+            .unwrap()
+            .last_heartbeat
+            > SystemTime::now(),
+        "near-future `.hb` should be overlaid into memory"
+    );
+
+    // A real heartbeat must replace the poisoned future value with "now",
+    // restoring the ability of subsequent ticks to keep the row fresh.
+    assert!(registry.heartbeat(&blender_key).unwrap());
+    let healed = registry
+        .services
+        .read()
+        .get(&blender_key)
+        .unwrap()
+        .last_heartbeat;
+    assert!(
+        healed <= SystemTime::now() + Duration::from_secs(5),
+        "heartbeat must self-heal a future in-memory timestamp to now"
+    );
+    assert!(
+        !registry
+            .get(&blender_key)
+            .unwrap()
+            .is_stale(Duration::from_secs(30)),
+        "entry must be fresh after heartbeat self-heal"
+    );
+}
+
+#[test]
+fn same_handle_reload_during_write_transaction_does_not_lose_mutation() {
+    // Regression: `read_alive`/`snapshot` on the SAME Arc used to call
+    // `force_reload_from_file()` without holding `write_lock`, replacing the
+    // in-memory map while a write transaction had an unflushed mutation. The
+    // transaction's flush then wrote the stale reloaded baseline and returned
+    // success, losing register/patch/deregister/update_status changes.
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(FileRegistry::new(dir.path()).unwrap());
+
+    let entry = ServiceEntry::new("maya", "127.0.0.1", 19500);
+    let key = entry.key();
+
+    {
+        let r = Arc::clone(&registry);
+        set_before_transaction_flush_hook(dir.path(), move || {
+            // Runs inside the transaction after op() mutated the map but
+            // before flush. Simulates another task reading on the same Arc.
+            let _ = r.read_alive().unwrap();
+            let _ = r.snapshot();
+            let _ = r.list_all();
+        });
+    }
+
+    registry.register(entry).unwrap();
+
+    let reader = FileRegistry::new(dir.path()).unwrap();
+    assert!(
+        reader.get(&key).is_some(),
+        "register must not be lost by a same-handle reload during the write transaction"
+    );
+}
+
+#[test]
+fn same_handle_concurrent_writes_and_reads_never_lose_or_resurrect_entries() {
+    // Stress variant: two tasks share ONE Arc<FileRegistry>. One churns
+    // register/patch/deregister/update_status; the other loops on the lock-free
+    // readers. All mutations must be observable on disk at the end.
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(FileRegistry::new(dir.path()).unwrap());
+
+    let mut persistent = ServiceEntry::new("blender", "127.0.0.1", 19501);
+    persistent.last_heartbeat = SystemTime::now();
+    let persistent_key = persistent.key();
+    registry.register(persistent).unwrap();
+
+    let churn = ServiceEntry::new("houdini", "127.0.0.1", 19502);
+    let churn_key = churn.key();
+
+    let writer = {
+        let reg = Arc::clone(&registry);
+        let ck = churn_key.clone();
+        let pk = persistent_key.clone();
+        let churn_template = churn.clone();
+        std::thread::spawn(move || {
+            for iter in 0..60u32 {
+                reg.register(churn_template.clone()).unwrap();
+                let mut patch = HashMap::new();
+                patch.insert("tick".to_string(), iter.to_string());
+                assert!(reg.update_instance_metadata(&ck, &patch).unwrap());
+                registry_debug_status(&reg, &ck);
+                assert!(reg.deregister(&ck).unwrap().is_some());
+            }
+            let mut patch = HashMap::new();
+            patch.insert("tick".to_string(), "final".to_string());
+            assert!(reg.update_instance_metadata(&pk, &patch).unwrap());
+        })
+    };
+
+    let reader = {
+        let reg = Arc::clone(&registry);
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                // `snapshot`/`list_all` exercise the `reload_if_stale_checked`
+                // path; `read_alive` is covered by the deterministic hook test
+                // above (it would prune fresh test entries whose bound port is
+                // not actually listening).
+                let _ = reg.snapshot();
+                let _ = reg.list_all();
+            }
+        })
+    };
+
+    writer.join().unwrap();
+    reader.join().unwrap();
+
+    let reader_handle = FileRegistry::new(dir.path()).unwrap();
+    let final_entries = reader_handle.list_all();
+    let found = final_entries
+        .iter()
+        .find(|e| e.key() == persistent_key)
+        .expect("persistent entry must survive concurrent readers");
+    assert_eq!(
+        found.metadata.get("tick").map(String::as_str),
+        Some("final"),
+        "final patch must not be lost by a concurrent same-handle reload"
+    );
+    assert!(
+        !final_entries.iter().any(|e| e.key() == churn_key),
+        "deregistered churn entry must not be resurrected by a stale reload"
+    );
+}
+
+#[cfg(test)]
+fn registry_debug_status(registry: &FileRegistry, key: &crate::discovery::types::ServiceKey) {
+    // Keep the writer loop honest: the entry must exist right before removal.
+    assert!(
+        registry.get(key).is_some(),
+        "churn entry must be present before deregister"
+    );
+}

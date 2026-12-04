@@ -561,7 +561,6 @@ impl GatewayRunner {
                             // Issue #718: winners must also deregister the
                             // `__gateway__` sentinel on clean shutdown.
                             sentinel_key: Some(sentinel_key),
-                            registry: Some(self.registry.clone()),
                         })
                     }
                     // Issue #303: bind() succeeded but the accept-loop never
@@ -588,7 +587,6 @@ impl GatewayRunner {
                             listener_aborts: Vec::new(),
                             gateway_thread: None,
                             sentinel_key: None,
-                            registry: Some(self.registry.clone()),
                         })
                     }
                 }
@@ -671,7 +669,6 @@ impl GatewayRunner {
                         listener_aborts: Vec::new(),
                         gateway_thread: None,
                         sentinel_key: None,
-                        registry: Some(self.registry.clone()),
                     })
                 } else {
                     tracing::info!(
@@ -693,7 +690,6 @@ impl GatewayRunner {
                         listener_aborts: Vec::new(),
                         gateway_thread: None,
                         sentinel_key: None,
-                        registry: Some(self.registry.clone()),
                     })
                 }
             }
