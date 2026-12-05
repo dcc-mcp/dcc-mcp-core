@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.4](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.3...v0.22.4) (2026-12-05)
+
+
+### Bug Fixes
+
+* **marketplace:** record the promoted path so uninstall removes the bundle ([#3059](https://github.com/dcc-mcp/dcc-mcp-core/issues/3059)) ([1d6ad6e](https://github.com/dcc-mcp/dcc-mcp-core/commit/1d6ad6eeca5ded509542ac934b3951ae619b38bb))
+
 ## [0.22.3](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.2...v0.22.3) (2026-12-05)
 
 
