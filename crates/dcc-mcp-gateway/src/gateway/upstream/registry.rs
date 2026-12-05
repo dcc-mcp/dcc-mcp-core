@@ -17,6 +17,9 @@
 //!   fetch that finishes after a removal can never restore the removed tools.
 //! * A cached snapshot is reused only for the exact config that produced it.
 //! * Disabled upstreams are never routable and never keep an index slice.
+//! * Instance links carry an observation sequence taken when a refresh is
+//!   scheduled or a reconciliation runs; an older observation never replaces
+//!   a newer one, so a refresh cannot undo a link that guards a lease.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -57,9 +60,10 @@ struct UpstreamRuntime {
     entry: UpstreamEntry,
     snapshot: Option<UpstreamSnapshot>,
     linked_instance_id: Option<uuid::Uuid>,
-    /// When `linked_instance_id` was last set, so a refresh that started
-    /// earlier does not overwrite a newer link set by reconciliation.
-    link_set_at: Option<Instant>,
+    /// Observation sequence of `linked_instance_id`. A link computed earlier
+    /// (lower sequence) never replaces one computed later, so a refresh that
+    /// was scheduled before a reconciliation cannot restore an older link.
+    link_seq: u64,
     /// Attempt sequence of the snapshot currently published.
     published_attempt: u64,
     unavailable: Option<String>,
@@ -77,7 +81,7 @@ impl UpstreamRuntime {
             entry: entry.clone(),
             snapshot: None,
             linked_instance_id: None,
-            link_set_at: None,
+            link_seq: 0,
             published_attempt: 0,
             unavailable: None,
             last_error_kind: None,
@@ -92,9 +96,12 @@ impl UpstreamRuntime {
             .is_some_and(|at| at.elapsed() < FAILED_DISCOVERY_BACKOFF)
     }
 
-    fn set_link(&mut self, linked: Option<uuid::Uuid>) {
-        self.linked_instance_id = linked;
-        self.link_set_at = Some(Instant::now());
+    /// Apply a link observed at `seq`; older observations are ignored.
+    fn observe_link(&mut self, linked: Option<uuid::Uuid>, seq: u64) {
+        if seq >= self.link_seq {
+            self.linked_instance_id = linked;
+            self.link_seq = seq;
+        }
     }
 }
 
@@ -104,6 +111,8 @@ struct RegistryState {
     generations: HashMap<String, u64>,
     /// Monotonic refresh-attempt counter shared by all upstreams.
     next_attempt: u64,
+    /// Monotonic link-observation counter shared by all upstreams.
+    next_link_seq: u64,
 }
 
 impl RegistryState {
@@ -115,6 +124,27 @@ impl RegistryState {
         self.next_attempt += 1;
         self.next_attempt
     }
+
+    fn allocate_link_seq(&mut self) -> u64 {
+        self.next_link_seq += 1;
+        self.next_link_seq
+    }
+
+    fn issue_ticket(&mut self) -> RefreshTicket {
+        RefreshTicket {
+            attempt: self.allocate_attempt(),
+            link_seq: self.allocate_link_seq(),
+        }
+    }
+}
+
+/// Ordering facts captured when a refresh is scheduled.
+#[derive(Debug, Clone, Copy)]
+struct RefreshTicket {
+    /// Refresh-attempt sequence; only newer attempts publish.
+    attempt: u64,
+    /// Sequence at which the refresh's instance link was observed.
+    link_seq: u64,
 }
 
 /// Registry failure surfaced to REST handlers.
@@ -460,13 +490,16 @@ impl UpstreamHandle {
     ///   (generation + current-config check under the state lock), and
     /// * no later-started refresh has already published (attempt sequence), so
     ///   out-of-order completions never roll the tool list back.
+    ///
+    /// `linked_instance_id` is observed when the refresh is scheduled; a link
+    /// that reconciliation observed later is kept at commit.
     pub async fn refresh(
         &self,
         entry: &UpstreamEntry,
         linked_instance_id: Option<uuid::Uuid>,
     ) -> Result<UpstreamSnapshot, UpstreamError> {
-        let attempt = self.inner.state.lock().allocate_attempt();
-        self.refresh_attempt(entry, linked_instance_id, attempt)
+        let ticket = self.inner.state.lock().issue_ticket();
+        self.refresh_attempt(entry, linked_instance_id, ticket)
             .await
     }
 
@@ -474,8 +507,9 @@ impl UpstreamHandle {
         &self,
         entry: &UpstreamEntry,
         linked_instance_id: Option<uuid::Uuid>,
-        attempt: u64,
+        ticket: RefreshTicket,
     ) -> Result<UpstreamSnapshot, UpstreamError> {
+        let attempt = ticket.attempt;
         let precheck = if !entry.enabled {
             Err(UpstreamError::Disabled(entry.name.clone()))
         } else if let Err(message) = entry.validate() {
@@ -490,7 +524,6 @@ impl UpstreamHandle {
             return Err(err);
         }
         let generation = self.inner.state.lock().generation(&entry.name);
-        let started_at = Instant::now();
         let fetched = fetch_snapshot(entry, self.inner.timeout).await;
 
         let mut state = self.inner.state.lock();
@@ -514,16 +547,11 @@ impl UpstreamHandle {
                 (Ok(snapshot), None) => Ok(snapshot),
             };
         }
-        // Keep a link that reconciliation set while this fetch was running.
-        let linked = if runtime.link_set_at.is_some_and(|at| at > started_at) {
-            runtime.linked_instance_id
-        } else {
-            linked_instance_id
-        };
         match fetched {
             Ok(snapshot) => {
                 runtime.snapshot = Some(snapshot.clone());
-                runtime.set_link(linked);
+                runtime.observe_link(linked_instance_id, ticket.link_seq);
+                let linked = runtime.linked_instance_id;
                 runtime.published_attempt = attempt;
                 runtime.unavailable = None;
                 runtime.last_error_kind = None;
@@ -608,17 +636,18 @@ impl UpstreamHandle {
             }
             match self.plan_warm(&entry, linked) {
                 WarmPlan::Ready => {}
-                WarmPlan::Background(attempt) => {
+                WarmPlan::Background(ticket) => {
                     let this = self.clone();
                     tokio::spawn(async move {
-                        let _ = this.refresh_attempt(&entry, linked, attempt).await;
+                        let _ = this.refresh_attempt(&entry, linked, ticket).await;
                     });
                 }
-                WarmPlan::Cold => cold.push((entry, linked)),
+                WarmPlan::Cold(ticket) => cold.push((entry, linked, ticket)),
             }
         }
-        let discoveries = cold.into_iter().map(|(entry, linked)| async move {
-            match tokio::time::timeout(COLD_DISCOVERY_TIMEOUT, self.refresh(&entry, linked)).await {
+        let discoveries = cold.into_iter().map(|(entry, linked, ticket)| async move {
+            let discovery = self.refresh_attempt(&entry, linked, ticket);
+            match tokio::time::timeout(COLD_DISCOVERY_TIMEOUT, discovery).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) => tracing::warn!(
                     upstream = %entry.name,
@@ -640,36 +669,40 @@ impl UpstreamHandle {
         self.warm_matching(instances, |_, _| true).await;
     }
 
+    /// Decide how to warm one upstream. The link observation and the refresh
+    /// attempt are sequenced here, at scheduling time, so a reconciliation
+    /// that runs before a scheduled refresh starts still wins at commit.
     fn plan_warm(&self, entry: &UpstreamEntry, linked: Option<uuid::Uuid>) -> WarmPlan {
-        let mut state = self.inner.state.lock();
-        let attempt = state.next_attempt + 1;
-        let Some(runtime) = state.runtimes.get_mut(&entry.name) else {
-            return WarmPlan::Cold;
+        let mut guard = self.inner.state.lock();
+        let state = &mut *guard;
+        let ticket = RefreshTicket {
+            attempt: state.next_attempt + 1,
+            link_seq: state.allocate_link_seq(),
         };
-        if runtime.entry != *entry {
-            return WarmPlan::Cold;
-        }
-        let plan = match runtime.snapshot.clone() {
-            Some(snapshot) => {
-                if runtime.linked_instance_id != linked {
-                    runtime.set_link(linked);
-                    self.project(entry, &snapshot, linked);
+        let plan = match state.runtimes.get_mut(&entry.name) {
+            Some(runtime) if runtime.entry == *entry => match runtime.snapshot.clone() {
+                Some(snapshot) => {
+                    if runtime.linked_instance_id != linked {
+                        runtime.observe_link(linked, ticket.link_seq);
+                        self.project(entry, &snapshot, linked);
+                    }
+                    if snapshot.is_fresh(entry.tool_ttl())
+                        || runtime.refreshing.is_some()
+                        || runtime.in_backoff()
+                    {
+                        WarmPlan::Ready
+                    } else {
+                        runtime.refreshing = Some(ticket.attempt);
+                        WarmPlan::Background(ticket)
+                    }
                 }
-                if snapshot.is_fresh(entry.tool_ttl())
-                    || runtime.refreshing.is_some()
-                    || runtime.in_backoff()
-                {
-                    WarmPlan::Ready
-                } else {
-                    runtime.refreshing = Some(attempt);
-                    WarmPlan::Background(attempt)
-                }
-            }
-            None if runtime.in_backoff() => WarmPlan::Ready,
-            None => WarmPlan::Cold,
+                None if runtime.in_backoff() => WarmPlan::Ready,
+                None => WarmPlan::Cold(ticket),
+            },
+            _ => WarmPlan::Cold(ticket),
         };
-        if matches!(plan, WarmPlan::Background(_)) {
-            state.next_attempt = attempt;
+        if !matches!(plan, WarmPlan::Ready) {
+            state.next_attempt = ticket.attempt;
         }
         plan
     }
@@ -695,7 +728,9 @@ impl UpstreamHandle {
     pub async fn reconcile_links(&self, instances: &[ServiceEntry]) {
         for entry in self.entries().into_iter().filter(|e| e.enabled) {
             let linked = linked_instance_for(&entry, instances);
-            let mut state = self.inner.state.lock();
+            let mut guard = self.inner.state.lock();
+            let state = &mut *guard;
+            let link_seq = state.allocate_link_seq();
             let Some(runtime) = state.runtimes.get_mut(&entry.name) else {
                 continue;
             };
@@ -703,7 +738,7 @@ impl UpstreamHandle {
                 continue;
             }
             if let Some(snapshot) = runtime.snapshot.clone() {
-                runtime.set_link(linked);
+                runtime.observe_link(linked, link_seq);
                 self.project(&entry, &snapshot, linked);
             }
         }
@@ -934,9 +969,10 @@ impl UpstreamHandle {
 
 enum WarmPlan {
     Ready,
-    /// Refresh in the background as this reserved attempt.
-    Background(u64),
-    Cold,
+    /// Refresh the stale snapshot in the background with this ticket.
+    Background(RefreshTicket),
+    /// No snapshot yet: discover now with this ticket.
+    Cold(RefreshTicket),
 }
 
 fn normalize_url(url: &str) -> String {

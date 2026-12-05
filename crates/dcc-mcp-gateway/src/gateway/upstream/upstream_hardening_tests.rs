@@ -309,6 +309,159 @@ async fn slugs_of_a_disabled_upstream_report_upstream_disabled() {
     assert!(mock.calls().is_empty());
 }
 
+#[test]
+fn names_and_dcc_types_with_surrounding_whitespace_are_rejected() {
+    let base = entry_with_headers(&[]);
+    for entry in [
+        UpstreamEntry {
+            name: format!("u{}", " ".repeat(60)),
+            ..base.clone()
+        },
+        UpstreamEntry {
+            name: " houdini-native".into(),
+            ..base.clone()
+        },
+        UpstreamEntry {
+            dcc_type: "houdini ".into(),
+            ..base.clone()
+        },
+    ] {
+        assert!(entry.validate().is_err(), "{:?}", entry.name);
+    }
+    assert!(base.validate().is_ok());
+}
+
+#[tokio::test]
+async fn slugs_of_a_never_indexed_disabled_upstream_report_upstream_disabled() {
+    // Mirrors tests/vrs/traces/core-external-mcp-upstreams.jsonl, which uses
+    // the deterministic slug prefix of `vrs-disabled-probe`.
+    let instance = upstream_instance_id("vrs-disabled-probe");
+    assert!(instance.simple().to_string().starts_with("1c47b98b"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_upstreams(dir.path());
+    state
+        .upstreams
+        .upsert(UpstreamEntry {
+            name: "vrs-disabled-probe".into(),
+            url: "https://vrs-upstream.invalid/mcp".into(),
+            dcc_type: "maya".into(),
+            headers: BTreeMap::new(),
+            native: false,
+            protocol_version: None,
+            tool_ttl_secs: None,
+            enabled: false,
+        })
+        .unwrap();
+    let app = crate::gateway::router::build_gateway_router(state);
+    let slug = "maya.1c47b98b.vrs-disabled-probe__list_scene_objects";
+    for (path, body) in [
+        ("/v1/describe", json!({"tool_slug": slug})),
+        ("/v1/call", json!({"tool_slug": slug, "arguments": {}})),
+    ] {
+        let (status, body) = post_json(app.clone(), path, body).await;
+        assert_ne!(status, StatusCode::OK, "{path}: {body}");
+        assert!(
+            body.to_string().contains("upstream-disabled"),
+            "{path}: {body}"
+        );
+    }
+}
+
+fn serving_instance(url: &str) -> dcc_mcp_transport::discovery::types::ServiceEntry {
+    let mut instance =
+        dcc_mcp_transport::discovery::types::ServiceEntry::new("maya", "127.0.0.1", 18_813);
+    instance
+        .metadata
+        .insert(META_BRIDGE_STATE.into(), "serving".into());
+    instance.metadata.insert(META_BRIDGE_URL.into(), url.into());
+    instance
+}
+
+fn projected_link(
+    index: &crate::gateway::capability::CapabilityIndex,
+    name: &str,
+) -> Vec<Option<uuid::Uuid>> {
+    let id = upstream_instance_id(name);
+    index
+        .snapshot()
+        .records
+        .iter()
+        .filter(|record| record.instance_id == id)
+        .map(|record| {
+            record
+                .origin
+                .as_ref()
+                .and_then(|origin| origin.linked_instance_id)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_link_reconciled_before_a_scheduled_refresh_starts_is_kept() {
+    let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let (_dir, handle, index) = handle_with_index();
+    let entry = UpstreamEntry {
+        tool_ttl_secs: Some(1),
+        ..entry_for(&mock)
+    };
+    handle.upsert(entry.clone()).unwrap();
+    handle.refresh(&entry, None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    // Schedules a background refresh with the unlinked view; on the
+    // current-thread runtime the task cannot start before the next await.
+    handle.warm_all(&[]).await;
+    let instance = serving_instance(&mock.url);
+    handle
+        .reconcile_links(std::slice::from_ref(&instance))
+        .await;
+
+    for _ in 0..100 {
+        if mock.tools_list_count() >= 2 && handle.status_rows()[0]["snapshot_age_secs"] == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(mock.tools_list_count(), 2, "the scheduled refresh ran");
+    let links = projected_link(&index, &entry.name);
+    assert!(!links.is_empty());
+    assert!(
+        links.iter().all(|link| *link == Some(instance.instance_id)),
+        "the newer reconciled link must survive the older refresh: {links:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_link_reconciled_while_a_refresh_is_in_flight_is_kept() {
+    let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let (_dir, handle, index) = handle_with_index();
+    let entry = entry_for(&mock);
+    handle.upsert(entry.clone()).unwrap();
+    handle.refresh(&entry, None).await.unwrap();
+
+    mock.hold_next_tools_list();
+    let pending = {
+        let handle = handle.clone();
+        let entry = entry.clone();
+        tokio::spawn(async move { handle.refresh(&entry, None).await })
+    };
+    mock.tools_list_held().await;
+    let instance = serving_instance(&mock.url);
+    handle
+        .reconcile_links(std::slice::from_ref(&instance))
+        .await;
+    mock.release_tools_list();
+    pending.await.unwrap().unwrap();
+
+    let links = projected_link(&index, &entry.name);
+    assert!(!links.is_empty());
+    assert!(
+        links.iter().all(|link| *link == Some(instance.instance_id)),
+        "{links:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_lease_still_guards_the_bridge_when_the_adapter_is_unreachable() {
     let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;

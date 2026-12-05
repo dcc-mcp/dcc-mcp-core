@@ -81,6 +81,12 @@ impl UpstreamEntry {
         if name.is_empty() {
             return Err("upstream name must not be empty".to_string());
         }
+        if name != self.name || self.dcc_type.trim() != self.dcc_type {
+            return Err(
+                "upstream name and dcc_type must not have leading or trailing whitespace"
+                    .to_string(),
+            );
+        }
         if name.len() > MAX_UPSTREAM_NAME_LEN
             || !name
                 .chars()
