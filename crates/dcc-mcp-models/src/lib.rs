@@ -8,6 +8,7 @@ pub mod feedback;
 pub mod feedback_routing;
 mod instance_status;
 pub mod registry;
+mod scene_rollback;
 pub mod session;
 mod skill_metadata;
 pub mod skill_scope;
@@ -37,6 +38,7 @@ pub use feedback_routing::{
 };
 pub use instance_status::{DispatchStatus, InstanceStatus, ServiceStatus};
 pub use registry::{DefaultRegistry, Registry, RegistryEntry, SearchQuery};
+pub use scene_rollback::SceneRollbackOutcome;
 pub use session::{Session, SessionEndReason, SessionStatus};
 #[allow(deprecated)]
 pub use skill_metadata::ToolAnnotations;

@@ -365,6 +365,7 @@ Pure-Python modules: `cancellation`, `checkpoint`, `constants` (#487), `result_e
 - `get_skill_paths_from_env() -> List[str]` — reads `DCC_MCP_SKILL_PATHS` env var
 - `get_app_skill_paths_from_env(app_name: str) -> List[str]` — reads `DCC_MCP_{APP}_SKILL_PATHS` env var
 - `skill_error(message, error, prompt=None, possible_solutions=None, **context) -> dict` — zero-boilerplate error result for skill scripts
+- `dcc_mcp_core.runtime.SceneRollbackOutcome.from_readback(checks)` classifies host comparisons after restoring a failed scene edit. Send its value as `skill_error(..., rollback_outcome=...)`. See `docs/api/skills.md#rollback-of-a-single-scene-edit`.
 - `skill_error_with_trace(message, error=None, prompt=None, **context) -> dict` — same as `skill_error` but includes traceback
 - `skill_warning(message, prompt=None, **context) -> dict` — warning-level result
 - `skill_exception(message, exc_info=None, prompt=None, **context) -> dict` — exception-style result

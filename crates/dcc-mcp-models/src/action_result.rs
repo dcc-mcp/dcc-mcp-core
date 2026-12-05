@@ -181,6 +181,7 @@ impl ActionResultModelData {
     /// Returns `Err(String)` if serialization fails (should never happen for
     /// well-formed data).
     pub fn to_bytes(&self, fmt: SerializeFormat) -> Result<Vec<u8>, String> {
+        self.rollback_outcome()?;
         match fmt {
             SerializeFormat::Json => serde_json::to_vec(self).map_err(|e| e.to_string()),
             SerializeFormat::MsgPack => rmp_serde::to_vec_named(self).map_err(|e| e.to_string()),
@@ -189,15 +190,18 @@ impl ActionResultModelData {
 
     /// Deserialize from bytes using the specified format.
     pub fn from_bytes(data: &[u8], fmt: SerializeFormat) -> Result<Self, String> {
-        match fmt {
+        let result: Self = match fmt {
             SerializeFormat::Json => serde_json::from_slice(data).map_err(|e| e.to_string()),
             SerializeFormat::MsgPack => rmp_serde::from_slice(data).map_err(|e| e.to_string()),
-        }
+        }?;
+        result.rollback_outcome()?;
+        Ok(result)
     }
 
     /// Convenience: serialize to a JSON string.
     /// Convenience: serialize to a JSON string.
     pub fn to_json_string(&self) -> Result<String, String> {
+        self.rollback_outcome()?;
         // RTK-inspired: compact context to reduce token consumption
         let mut compacted = self.clone();
         compacted.context = compacted
@@ -210,7 +214,7 @@ impl ActionResultModelData {
 
     /// Convenience: deserialize from a JSON string.
     pub fn from_json_str(s: &str) -> Result<Self, String> {
-        serde_json::from_str(s).map_err(|e| e.to_string())
+        Self::from_bytes(s.as_bytes(), SerializeFormat::Json)
     }
 }
 
@@ -277,6 +281,7 @@ impl ActionResultModel {
         postcondition: Option<HashMap<String, serde_json::Value>>,
         meta: HashMap<String, serde_json::Value>,
     ) -> Result<Self, String> {
+        data.rollback_outcome()?;
         Self::validate_postcondition(postcondition.as_ref())?;
         Ok(Self {
             inner: data,
@@ -317,6 +322,7 @@ impl ActionResultModel {
 
     /// Serialize the complete model, including top-level `_meta`.
     pub fn to_bytes(&self, fmt: SerializeFormat) -> Result<Vec<u8>, String> {
+        self.inner.rollback_outcome()?;
         let wire = ActionResultWireRef {
             data: &self.inner,
             postcondition: self.postcondition.as_ref(),

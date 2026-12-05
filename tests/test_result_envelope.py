@@ -8,6 +8,8 @@ import pytest
 
 import dcc_mcp_core
 from dcc_mcp_core.result_envelope import ToolResultEnvelope
+from dcc_mcp_core.runtime import SceneRollbackOutcome
+from dcc_mcp_core.skill import skill_error
 
 
 def test_tool_result_ok_puts_kwargs_in_context() -> None:
@@ -18,6 +20,43 @@ def test_tool_result_ok_puts_kwargs_in_context() -> None:
         "message": "Loaded skill",
         "context": {"name": "recipe.x"},
     }
+
+
+@pytest.mark.parametrize(
+    ("checks", "outcome"),
+    [([True, True], "restored"), ([None, False], "residual"), ([True, None], "indeterminate"), ([], "indeterminate")],
+)
+def test_failed_scene_edit_carries_scoped_readback(checks, outcome):
+    result = skill_error("Edit failed", "edit_failed", rollback_outcome=SceneRollbackOutcome.from_readback(checks))
+    wire = json.loads(ToolResultEnvelope.from_dict(result).to_json())
+    assert wire["success"] is False
+    assert wire["error"] == "edit_failed"
+    assert wire["context"]["rollback_outcome"] == outcome
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"rollback_outcome": "pending"},
+        {"rollback_outcome": None},
+        {"rollback_outcome": {"restored": None}},
+        {"rollback_outcome": "restored", "rollback_attempted": False},
+        {"rollback_outcome": "indeterminate", "mutation_applied": False},
+        {"rollback_outcome": "residual", "rollback_verified": True},
+        {"rollback_outcome": "restored", "mutation_applied": 0},
+    ],
+)
+def test_conflicting_rollback_receipts_are_rejected(context):
+    with pytest.raises(ValueError):
+        ToolResultEnvelope.fail("Edit failed", **context)
+
+
+def test_rollback_is_opt_in_and_requires_a_failed_edit():
+    assert "rollback_outcome" not in skill_error("Invalid mesh", "invalid_input")["context"]
+    with pytest.raises(ValueError, match="failed operation"):
+        ToolResultEnvelope.ok("Edit succeeded", rollback_outcome="restored")
+    with pytest.raises(TypeError, match="readback"):
+        SceneRollbackOutcome.from_readback([1])
 
 
 def test_tool_result_fail_sets_error_prompt_and_context() -> None:

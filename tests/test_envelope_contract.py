@@ -9,8 +9,10 @@ import pytest
 
 from dcc_mcp_core import SerializeFormat
 from dcc_mcp_core import deserialize_result
+from dcc_mcp_core import error_result
 from dcc_mcp_core import from_exception
 from dcc_mcp_core import serialize_result
+from dcc_mcp_core import success_result
 from dcc_mcp_core import validate_action_result
 from dcc_mcp_core._server.inprocess_executor import exception_to_error_envelope
 from dcc_mcp_core._server.inprocess_executor import sandbox_denied_envelope
@@ -108,6 +110,17 @@ def test_native_result_rejects_non_boolean_verification_evidence() -> None:
                 "postcondition": {"verified": "unknown"},
             }
         )
+
+
+def test_native_factories_preserve_the_original_edit_error_and_validate_rollback() -> None:
+    result = error_result("Pose edit failed", "edit_failed", rollback_outcome="residual", rolled_back=False)
+    wire = validate_action_result(result.to_dict()).to_dict()
+    assert wire["error"] == "edit_failed"
+    assert wire["context"] == {"rollback_outcome": "residual", "rolled_back": False}
+    with pytest.raises(ValueError, match="requires a failed operation"):
+        success_result("Updated", rollback_outcome="restored")
+    with pytest.raises(ValueError, match="mutation_applied"):
+        error_result("Pose edit failed", "edit_failed", rollback_outcome="indeterminate", mutation_applied=False)
 
 
 @pytest.mark.parametrize(
