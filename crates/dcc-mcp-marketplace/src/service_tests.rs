@@ -1141,6 +1141,65 @@ async fn uninstall_by_host_removes_the_shared_install() {
 }
 
 #[tokio::test]
+async fn uninstall_removes_a_skill_bundle_and_its_delivered_skills() {
+    let temp = tempfile::tempdir().unwrap();
+    let pack = temp.path().join("pack");
+    for name in ["maya-first", "maya-second"] {
+        let skill = pack.join("skill").join(name);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), format!("# {name}\n")).unwrap();
+    }
+    let catalog_path = temp.path().join("marketplace.json");
+    fs::write(
+        &catalog_path,
+        serde_json::to_string(&serde_json::json!({
+            "version": "1",
+            "entries": [{
+                "name": "multi-skill-pack",
+                "description": "Multi skill pack",
+                "dcc": ["maya"],
+                "tags": ["test"],
+                "version": "0.1.0",
+                "install": {
+                    "type": "path",
+                    "url": pack.display().to_string(),
+                    "skillRoots": ["skill/maya-first"]
+                }
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let root = temp.path().join("root");
+    let service = MarketplaceService::new(root.clone());
+
+    service
+        .install(
+            "multi-skill-pack".into(),
+            Some("maya".into()),
+            vec![catalog_path.display().to_string()],
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+    let bundle = root.join("maya").join(".packages").join("multi-skill-pack");
+    assert!(bundle.is_dir());
+    assert!(root.join("maya").join("maya-first").is_dir());
+
+    let result = service.uninstall("multi-skill-pack", "maya").unwrap();
+
+    assert!(result.uninstalled);
+    assert!(result.removed_files);
+    assert!(!bundle.exists(), "bundle directory must be removed");
+    assert!(
+        !root.join("maya").join("maya-first").exists(),
+        "delivered skill must be removed"
+    );
+    assert_eq!(service.list_installed(None).unwrap().count, 0);
+}
+
+#[tokio::test]
 async fn shared_install_survives_an_update_lookup() {
     let temp = tempfile::tempdir().unwrap();
     let skill_src = temp.path().join("skill-src");
