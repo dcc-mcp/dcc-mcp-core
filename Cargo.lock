@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-actions"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dashmap",
  "dcc-mcp-models",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-artefact"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "chrono",
  "hex",
@@ -1201,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-attestation"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "sha2 0.11.0",
  "sigstore-verify",
@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-capture"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "image",
  "libc",
@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-catalog"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-gateway-search",
  "jsonschema",
@@ -1245,7 +1245,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-client"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "dcc-mcp-jsonrpc",
@@ -1258,7 +1258,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-core"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-actions",
  "dcc-mcp-artefact",
@@ -1292,7 +1292,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-db"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-models",
  "dcc-mcp-paths",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-ffi"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-sdk",
  "parking_lot 0.12.5",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "arc-swap",
  "axum",
@@ -1380,7 +1380,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway-admin"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "chrono",
@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway-core"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "chrono",
  "dcc-mcp-gateway-search",
@@ -1417,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway-ensure"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "dcc-mcp-paths",
@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-gateway-search"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "nucleo-matcher",
  "serde",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-host"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "parking_lot 0.12.5",
  "pyo3",
@@ -1460,7 +1460,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-host-rpc"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "async-trait",
  "dcc-mcp-protocols",
@@ -1476,7 +1476,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-http"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "axum-test",
@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-http-py"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-actions",
  "dcc-mcp-artefact",
@@ -1556,7 +1556,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-http-server"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-http-types"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "base64 0.22.1",
  "dcc-mcp-gateway-core",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-job"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "chrono",
  "dashmap",
@@ -1626,7 +1626,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-jsonrpc"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "base64 0.22.1",
  "dcc-mcp-protocols",
@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-logging"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-paths",
  "parking_lot 0.12.5",
@@ -1656,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-marketplace"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-attestation",
  "dcc-mcp-catalog",
@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-models"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-naming",
  "dcc-mcp-pybridge",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-naming"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "pyo3",
  "pyo3-stub-gen",
@@ -1707,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-node"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "dcc-mcp-sdk",
@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-paths"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dirs",
  "pyo3",
@@ -1738,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-process"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-models",
  "ipckit",
@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-protocols"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-models",
  "parking_lot 0.12.5",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-pybridge"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-pybridge-derive",
  "pyo3",
@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-pybridge-derive"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1799,7 +1799,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-sandbox"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-pybridge",
  "parking_lot 0.12.5",
@@ -1816,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-scheduler"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "bytes",
@@ -1850,7 +1850,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-sdk"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-semantic"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "fastembed",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-server"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-shm"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "bytemuck",
  "ipckit",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-sidecar"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-skill-rest"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-skills"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "criterion",
  "dashmap",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-skills-bench"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "criterion",
  "dcc-mcp-actions",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-telemetry"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dashmap",
  "opentelemetry",
@@ -2098,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-test-utils"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-skill-rest",
  "serde_json",
@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-transport"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "criterion",
  "dashmap",
@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-tunnel-agent"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -2154,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-tunnel-protocol"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "jsonwebtoken",
  "rmp-serde",
@@ -2168,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-tunnel-relay"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-updater"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "fs4",
@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-usd"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-protocols",
  "pyo3",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-wire"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "dcc-mcp-protocols",
  "dcc-mcp-pybridge",
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-workflow"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
