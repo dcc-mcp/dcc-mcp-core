@@ -63,7 +63,7 @@ test = [
     "zipp>=3.19.1; python_version>='3.8'",  # CVE-2024-5569; fixed releases require Python 3.8+
     # Qt UI inspector live-Qt tests (issue #1332); skipped on Py<3.9 / when missing
     "pytest-qt>=4.4; python_version>='3.9'",
-    "PySide6-Essentials>=6.5; python_version>='3.9'",
+    "PySide6-Essentials>=6.12.1; python_version>='3.9'",
 ]
 dev = [
     "dcc-mcp-core[test]",
