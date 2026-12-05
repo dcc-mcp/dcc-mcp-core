@@ -999,6 +999,10 @@ Headers are treated as secrets everywhere:
   cross the network in clear text.
 - Upstream names are 1–32 of `[A-Za-z0-9_-]` (so `<upstream>__<tool>` always fits the 64-character tool-name limit) and must not contain `__`, the
   tool namespace separator.
+- The file is validated when it is loaded: a hand-edited entry that the API
+  would refuse (for example a non-loopback `http://` URL or a duplicate name)
+  is skipped at startup, and `reload` rejects such a file as a whole while the
+  previous configuration stays active.
 
 Never paste a token into an issue, a PR, or a shared log. The bridge token is
 per-open by default in Maya, so the stale-token path below is the normal case,
@@ -1009,7 +1013,12 @@ not an error condition to hide.
 Every `/v1/upstreams*` route rejects requests whose peer address is not
 loopback (`403 upstream-loopback-only`, fail-closed when the peer is unknown),
 even when the primary listener is bound to `0.0.0.0`; the remote listener
-never mounts them at all. The check uses the TCP peer address, so do not put a
+never mounts them at all. Requests that carry a browser `Origin` header for a
+non-loopback page are rejected too (`403 upstream-cross-origin`), so a web
+page open in the user's browser cannot register its own upstream through the
+loopback address; CLI and agent clients send no `Origin`, and the
+same-machine Admin UI sends a loopback one. The routes share the gateway's
+ingress body limit and rate limit. The peer check uses the TCP peer address, so do not put a
 local reverse proxy in front of the gateway that forwards `/v1/upstreams*`: every
 proxied request would appear to come from loopback. Upstreams whose DCC type the
 gateway policy hides are never contacted. There is no CLI in this repository — `dccmcp` lives
@@ -1037,11 +1046,16 @@ One import is one atomic write: every server in the snippet is saved or none
 is. A `name` override is only accepted for a single-server snippet, and two
 entries resolving to the same name reject the whole batch. Re-importing the
 same name **keeps the previous headers when the new entry has none and the URL
-is unchanged**; when the URL changes the old credential is never carried over.
+is unchanged** (exact comparison: only scheme/host case and default ports are
+normalised, so a different path, path case, or query is a different endpoint);
+when the URL changes the old credential is never carried over. The import
+response's `has_credentials` reports what was actually saved.
 
 Setting `"enabled": false` (via `POST /v1/upstreams`) removes the upstream's
-tools from the index immediately and makes describe/call return
-`upstream-disabled` without contacting it. Any config change or removal
+tools from the index immediately and the upstream is never contacted again
+while disabled: its slugs stop resolving (`unknown-slug`), a call that resolved
+its slug just before the change is rejected with `upstream-disabled`, and
+`POST /v1/upstreams/{name}/refresh` returns `409 upstream-disabled`. Any config change or removal
 invalidates the cached snapshot, and a refresh that was in flight when the
 upstream changed is discarded instead of restoring old tools.
 
@@ -1136,6 +1150,29 @@ metadata alone.
 6. When the bridge restarts it rotates its token (mode 1 default): copy the
    config again and re-import with the same name. A `401` shows the remediation
    in the error message.
+
+#### Other vendor MCP servers
+
+Nothing above is Maya-specific. Any vendor or community MCP server that the
+gateway can reach over Streamable HTTP federates the same way — import its
+client configuration with its own `name` and `dcc_type` (for example
+`unity`, `unreal`, `blender`, `houdini`, or a custom studio bucket). Adapter
+tools and the vendor's tools then appear side by side in one search, each
+namespaced and tagged with `origin`, so an agent can combine the adapter's
+DCC-MCP skills with the vendor's official tools without either overwriting
+the other. Tools the vendor adds later appear after the next TTL refresh or
+`POST /v1/upstreams/{name}/refresh`; no gateway code changes are needed.
+
+Choose the entry point by transport:
+
+| Vendor server | Path |
+|---------------|------|
+| Streamable HTTP endpoint (optionally with headers) | Import it as an upstream (this section). |
+| stdio-only server (launched as a command) | Wrap it with `dcc-mcp-server translate --stdio "<command>" --app-type <dcc>`; the bridge registers itself as a gateway instance, so its tools are searched and called like any adapter. |
+
+An adapter that can detect its host's native server should publish the
+generic `native_mcp_*` metadata keys described above, so the gateway can link
+the upstream to that instance and hint when it is not configured yet.
 
 ### Optional Instance Pooling
 Instances can opt into warm-pool semantics through the registry fields surfaced

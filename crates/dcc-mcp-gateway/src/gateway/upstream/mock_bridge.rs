@@ -47,8 +47,13 @@ struct MockState {
     request_count: Arc<std::sync::atomic::AtomicUsize>,
     /// `readOnlyHint` advertised for `list_scene_objects`.
     scene_list_read_only: Arc<std::sync::atomic::AtomicBool>,
-    /// Artificial delay applied to `tools/list`, in milliseconds.
-    tools_list_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// When set, the next `tools/list` builds its response, signals
+    /// `tools_list_started`, and waits for `tools_list_release`.
+    hold_next_tools_list: Arc<std::sync::atomic::AtomicBool>,
+    tools_list_started: Arc<tokio::sync::Notify>,
+    tools_list_release: Arc<tokio::sync::Notify>,
+    /// When set, every request is answered with HTTP 503.
+    reject_all: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Running mock bridge.
@@ -106,12 +111,29 @@ impl MockBridge {
             .store(read_only, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Delay every subsequent `tools/list` response.
-    pub fn set_tools_list_delay(&self, delay: std::time::Duration) {
-        self.state.tools_list_delay_ms.store(
-            u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+    /// Hold the next `tools/list` response (built from the state at request
+    /// time) until [`Self::release_tools_list`].
+    pub fn hold_next_tools_list(&self) {
+        self.state
+            .hold_next_tools_list
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Wait until a held `tools/list` request has been received.
+    pub async fn tools_list_held(&self) {
+        self.state.tools_list_started.notified().await;
+    }
+
+    /// Release the held `tools/list` response.
+    pub fn release_tools_list(&self) {
+        self.state.tools_list_release.notify_one();
+    }
+
+    /// Make every request fail with HTTP 503 (a bridge that is shutting down).
+    pub fn set_reject_all(&self, reject: bool) {
+        self.state
+            .reject_all
+            .store(reject, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -133,7 +155,10 @@ pub async fn spawn_mock_bridge(token: &str, level: MockToolLevel) -> MockBridge 
         tools_list_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         request_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         scene_list_read_only: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        tools_list_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        hold_next_tools_list: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        tools_list_started: Arc::new(tokio::sync::Notify::new()),
+        tools_list_release: Arc::new(tokio::sync::Notify::new()),
+        reject_all: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     let app = Router::new()
         .route("/mcp", post(handle_post).get(handle_get))
@@ -175,6 +200,9 @@ async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: S
     state
         .request_count
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if state.reject_all.load(std::sync::atomic::Ordering::SeqCst) {
+        return (StatusCode::SERVICE_UNAVAILABLE, "bridge is shutting down").into_response();
+    }
     if let Err(response) = guard(&state, &headers) {
         return response;
     }
@@ -218,19 +246,21 @@ async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: S
             state
                 .tools_list_count
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let delay = state
-                .tools_list_delay_ms
-                .load(std::sync::atomic::Ordering::SeqCst);
-            if delay > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            }
             let scene_list_read_only = state
                 .scene_list_read_only
                 .load(std::sync::atomic::Ordering::SeqCst);
-            json_rpc_result(
+            let response = json_rpc_result(
                 id,
                 json!({ "tools": tool_definitions(state.level, scene_list_read_only) }),
-            )
+            );
+            if state
+                .hold_next_tools_list
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                state.tools_list_started.notify_one();
+                state.tools_list_release.notified().await;
+            }
+            response
         }
         "tools/call" => handle_tool_call(&state, id, &request),
         other => json_rpc_error(id, -32601, &format!("Method not found: {other}")),

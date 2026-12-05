@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use dcc_mcp_gateway_core::capability::CapabilityRecord;
 
-use super::config::{UpstreamEntry, redact_entry_secrets};
+use super::config::{UpstreamEntry, redact_entry_json, redact_entry_secrets};
 
 /// One tool as advertised by an upstream, plus its namespaced gateway name.
 #[derive(Debug, Clone)]
@@ -257,31 +257,48 @@ pub async fn fetch_snapshot(
         .await
         .map_err(|err| map_client_error(entry, err))?;
 
-    let mut namespaced = Vec::with_capacity(tools.len());
-    let mut seen = std::collections::HashSet::new();
-    for mut tool in tools {
-        let native_name = tool.name.clone();
-        let gateway_name = namespaced_tool_name(&entry.name, &native_name);
-        if gateway_name == native_name || dcc_mcp_naming::validate_tool_name(&gateway_name).is_err()
-        {
+    Ok(UpstreamSnapshot {
+        tools: namespace_tools(&entry.name, tools),
+        protocol_version: initialized.protocol_version,
+        fetched_at: Instant::now(),
+    })
+}
+
+/// Map native tools to unique gateway names, independent of listing order.
+///
+/// Names that are not slug-safe are skipped. When two or more native tools map
+/// to the same gateway name, *all* of them are excluded: keeping a "winner"
+/// would let a reordered listing silently route a saved gateway name to a
+/// different native tool.
+pub(crate) fn namespace_tools(upstream: &str, tools: Vec<McpTool>) -> Vec<UpstreamTool> {
+    let mut candidates = Vec::with_capacity(tools.len());
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for tool in tools {
+        let gateway_name = namespaced_tool_name(upstream, &tool.name);
+        if gateway_name == tool.name || dcc_mcp_naming::validate_tool_name(&gateway_name).is_err() {
             tracing::warn!(
-                upstream = %entry.name,
-                tool = %native_name,
+                upstream = %upstream,
+                tool = %tool.name,
                 "skipping upstream tool whose namespaced name is not slug-safe"
             );
             continue;
         }
-        if !seen.insert(gateway_name.clone()) {
-            // Never let two native tools share one gateway name: lookups would
-            // silently route both to whichever was listed first.
+        *counts.entry(gateway_name.clone()).or_insert(0) += 1;
+        candidates.push((gateway_name, tool));
+    }
+
+    let mut namespaced = Vec::with_capacity(candidates.len());
+    for (gateway_name, mut tool) in candidates {
+        if counts.get(&gateway_name).copied().unwrap_or(0) > 1 {
             tracing::warn!(
-                upstream = %entry.name,
-                tool = %native_name,
-                "skipping upstream tool whose namespaced name collides with another tool"
+                upstream = %upstream,
+                tool = %tool.name,
+                gateway_name = %gateway_name,
+                "excluding upstream tools whose namespaced names collide"
             );
             continue;
         }
-        tool.name = gateway_name.clone();
+        let native_name = std::mem::replace(&mut tool.name, gateway_name.clone());
         let meta = tool.meta.clone();
         namespaced.push(UpstreamTool {
             native_name,
@@ -290,12 +307,7 @@ pub async fn fetch_snapshot(
             meta,
         });
     }
-
-    Ok(UpstreamSnapshot {
-        tools: namespaced,
-        protocol_version: initialized.protocol_version,
-        fetched_at: Instant::now(),
-    })
+    namespaced
 }
 
 /// Describe one namespaced tool by returning the upstream's own definition.
@@ -351,7 +363,7 @@ pub async fn call_upstream_tool(
 /// Every free-form string is passed through [`redact_entry_secrets`] so neither
 /// `Bearer` tokens nor any other configured header value can leak through an
 /// upstream that echoes credentials back in error bodies or JSON-RPC messages.
-fn map_client_error(entry: &UpstreamEntry, err: McpClientError) -> UpstreamCallError {
+pub(crate) fn map_client_error(entry: &UpstreamEntry, err: McpClientError) -> UpstreamCallError {
     let redact = |text: &str| redact_entry_secrets(entry, text);
     match err {
         McpClientError::HttpStatus { status, body } => {
@@ -377,17 +389,24 @@ fn map_client_error(entry: &UpstreamEntry, err: McpClientError) -> UpstreamCallE
             message,
             data,
         } => {
-            let raw = match data {
-                Some(data) => format!("code {code}: {message} ({data})"),
-                None => format!("code {code}: {message}"),
+            // Classify on the complete, unredacted diagnostic so a marker past
+            // the truncation point (or inside a masked span) still counts.
+            let raw_data = data.as_ref().map(Value::to_string).unwrap_or_default();
+            let auth_failure = code == -32001
+                || [message.as_str(), raw_data.as_str()]
+                    .iter()
+                    .any(|text| looks_like_credential_failure(text));
+            // Redact decoded JSON strings before serialising: escaping would
+            // otherwise hide a secret containing `"` or `\` from the redactor.
+            let detail = match data {
+                Some(mut data) => {
+                    redact_entry_json(entry, &mut data);
+                    format!("code {code}: {} ({data})", redact(&message))
+                }
+                None => format!("code {code}: {}", redact(&message)),
             };
-            let detail = truncate(&redact(&raw));
-            let lower = detail.to_ascii_lowercase();
-            if lower.contains("unauthorized")
-                || lower.contains("401")
-                || lower.contains("bearer")
-                || lower.contains("token")
-            {
+            let detail = truncate(&detail);
+            if auth_failure {
                 UpstreamCallError::AuthExpired { message: detail }
             } else {
                 UpstreamCallError::Protocol { message: detail }
@@ -407,4 +426,19 @@ fn truncate(text: &str) -> String {
     let mut out: String = text.chars().take(MAX).collect();
     out.push('…');
     out
+}
+
+/// Whether a JSON-RPC diagnostic reports a rejected credential.
+///
+/// User-approval failures (`consent_token` missing, unknown, used, expired)
+/// mention tokens too, but they are tool-level decisions that must reach the
+/// agent unchanged, never be relabeled as an expired bridge credential.
+fn looks_like_credential_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("consent") {
+        return false;
+    }
+    ["unauthorized", "401", "bearer", "token"]
+        .iter()
+        .any(|marker| lower.contains(marker))
 }

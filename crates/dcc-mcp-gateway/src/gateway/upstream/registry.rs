@@ -30,8 +30,8 @@ use crate::gateway::capability::{CapabilityIndex, CapabilityRecord};
 use dcc_mcp_transport::discovery::types::ServiceEntry;
 
 use super::config::{
-    UpstreamConfigFile, UpstreamEntry, UpstreamProbeOutcome, read_config, redact_secrets,
-    resolve_upstreams_path, write_config,
+    UpstreamConfigFile, UpstreamEntry, UpstreamProbeOutcome, partition_valid, read_config,
+    redact_secrets, resolve_upstreams_path, same_endpoint, write_config,
 };
 use super::federation::{
     UpstreamCallError, UpstreamSnapshot, call_upstream_tool, fetch_snapshot, upstream_instance_id,
@@ -57,11 +57,18 @@ struct UpstreamRuntime {
     entry: UpstreamEntry,
     snapshot: Option<UpstreamSnapshot>,
     linked_instance_id: Option<uuid::Uuid>,
+    /// When `linked_instance_id` was last set, so a refresh that started
+    /// earlier does not overwrite a newer link set by reconciliation.
+    link_set_at: Option<Instant>,
+    /// Attempt sequence of the snapshot currently published.
+    published_attempt: u64,
     unavailable: Option<String>,
     last_error_kind: Option<String>,
     last_error_at: Option<SystemTime>,
     last_failure: Option<Instant>,
-    refreshing: bool,
+    /// Attempt that owns the single in-flight background refresh, if any.
+    /// Only that attempt may clear it.
+    refreshing: Option<u64>,
 }
 
 impl UpstreamRuntime {
@@ -70,12 +77,24 @@ impl UpstreamRuntime {
             entry: entry.clone(),
             snapshot: None,
             linked_instance_id: None,
+            link_set_at: None,
+            published_attempt: 0,
             unavailable: None,
             last_error_kind: None,
             last_error_at: None,
             last_failure: None,
-            refreshing: false,
+            refreshing: None,
         }
+    }
+
+    fn in_backoff(&self) -> bool {
+        self.last_failure
+            .is_some_and(|at| at.elapsed() < FAILED_DISCOVERY_BACKOFF)
+    }
+
+    fn set_link(&mut self, linked: Option<uuid::Uuid>) {
+        self.linked_instance_id = linked;
+        self.link_set_at = Some(Instant::now());
     }
 }
 
@@ -83,11 +102,18 @@ impl UpstreamRuntime {
 struct RegistryState {
     runtimes: HashMap<String, UpstreamRuntime>,
     generations: HashMap<String, u64>,
+    /// Monotonic refresh-attempt counter shared by all upstreams.
+    next_attempt: u64,
 }
 
 impl RegistryState {
     fn generation(&self, name: &str) -> u64 {
         self.generations.get(name).copied().unwrap_or(0)
+    }
+
+    fn allocate_attempt(&mut self) -> u64 {
+        self.next_attempt += 1;
+        self.next_attempt
     }
 }
 
@@ -191,12 +217,22 @@ impl UpstreamHandle {
     }
 
     /// Build a handle, loading the config from `path` when it exists.
+    ///
+    /// Entries that fail validation (for example a hand-edited non-loopback
+    /// `http://` URL) are not loaded, so they can never connect.
     #[must_use]
     pub fn new(path: PathBuf, timeout: Duration) -> Self {
         let config = read_config(&path).unwrap_or_else(|err| {
             tracing::warn!(error = %redact_secrets(&err), "cannot load upstream config; starting empty");
             UpstreamConfigFile::default()
         });
+        let (config, rejected) = partition_valid(config);
+        if !rejected.is_empty() {
+            tracing::warn!(
+                upstreams = ?rejected,
+                "ignoring invalid upstream entries in config; fix or re-import them"
+            );
+        }
         Self::with_config(path, config, timeout)
     }
 
@@ -255,9 +291,19 @@ impl UpstreamHandle {
     }
 
     /// Reload the config from disk, invalidating every changed upstream.
+    ///
+    /// A file containing any invalid entry is rejected as a whole and the
+    /// previous (valid) config stays active.
     pub fn reload(&self) -> Result<(), UpstreamError> {
         let _guard = self.inner.mutation.lock();
         let config = read_config(&self.inner.path).map_err(UpstreamError::Config)?;
+        let (config, rejected) = partition_valid(config);
+        if !rejected.is_empty() {
+            return Err(UpstreamError::Invalid(format!(
+                "upstream config has invalid or duplicate entries {rejected:?}; \
+                 the previous configuration is still active"
+            )));
+        }
         self.publish(config);
         Ok(())
     }
@@ -300,7 +346,7 @@ impl UpstreamHandle {
         for mut entry in entries {
             if entry.headers.is_empty()
                 && let Some(existing) = config.get(&entry.name)
-                && normalize_url(&existing.url) == normalize_url(&entry.url)
+                && same_endpoint(&existing.url, &entry.url)
             {
                 entry.headers = existing.headers.clone();
             }
@@ -389,50 +435,87 @@ impl UpstreamHandle {
 
     /// Force a refetch and reproject the index slice.
     ///
-    /// `entry` must be the upstream's current configuration: a stale clone
-    /// (taken before a removal or edit) is rejected before any request is
-    /// sent. The result is committed only if the upstream was not changed or
-    /// removed while the fetch was in flight.
+    /// `entry` must be the upstream's current, valid configuration: a stale
+    /// clone (taken before a removal or edit) is rejected before any request
+    /// is sent. The result is committed only if
+    ///
+    /// * the upstream was not changed or removed while the fetch was in flight
+    ///   (generation + current-config check under the state lock), and
+    /// * no later-started refresh has already published (attempt sequence), so
+    ///   out-of-order completions never roll the tool list back.
     pub async fn refresh(
         &self,
         entry: &UpstreamEntry,
         linked_instance_id: Option<uuid::Uuid>,
     ) -> Result<UpstreamSnapshot, UpstreamError> {
-        if !entry.enabled {
-            return Err(UpstreamError::Disabled(entry.name.clone()));
-        }
-        if !self.is_current(entry) {
-            return Err(UpstreamError::NotFound(entry.name.clone()));
+        let attempt = self.inner.state.lock().allocate_attempt();
+        self.refresh_attempt(entry, linked_instance_id, attempt)
+            .await
+    }
+
+    async fn refresh_attempt(
+        &self,
+        entry: &UpstreamEntry,
+        linked_instance_id: Option<uuid::Uuid>,
+        attempt: u64,
+    ) -> Result<UpstreamSnapshot, UpstreamError> {
+        let precheck = if !entry.enabled {
+            Err(UpstreamError::Disabled(entry.name.clone()))
+        } else if let Err(message) = entry.validate() {
+            Err(UpstreamError::Invalid(message))
+        } else if !self.is_current(entry) {
+            Err(UpstreamError::NotFound(entry.name.clone()))
+        } else {
+            Ok(())
+        };
+        if let Err(err) = precheck {
+            self.release_refresh_token(&entry.name, attempt);
+            return Err(err);
         }
         let generation = self.inner.state.lock().generation(&entry.name);
+        let started_at = Instant::now();
         let fetched = fetch_snapshot(entry, self.inner.timeout).await;
 
         let mut state = self.inner.state.lock();
         if state.generation(&entry.name) != generation || !self.is_current(entry) {
-            if let Some(runtime) = state.runtimes.get_mut(&entry.name) {
-                runtime.refreshing = false;
-            }
+            // Superseded: the runtime (if any) belongs to a newer config whose
+            // own refresh owns its `refreshing` token.
             return Err(UpstreamError::NotFound(entry.name.clone()));
         }
         let runtime = state
             .runtimes
             .entry(entry.name.clone())
             .or_insert_with(|| UpstreamRuntime::new(entry));
-        runtime.refreshing = false;
+        if runtime.refreshing == Some(attempt) {
+            runtime.refreshing = None;
+        }
+        if attempt <= runtime.published_attempt {
+            // A refresh that started later already published; never roll back.
+            return match (fetched, runtime.snapshot.clone()) {
+                (_, Some(current)) => Ok(current),
+                (Err(err), None) => Err(UpstreamError::Probe(err)),
+                (Ok(snapshot), None) => Ok(snapshot),
+            };
+        }
+        // Keep a link that reconciliation set while this fetch was running.
+        let linked = if runtime.link_set_at.is_some_and(|at| at > started_at) {
+            runtime.linked_instance_id
+        } else {
+            linked_instance_id
+        };
         match fetched {
             Ok(snapshot) => {
-                *runtime = UpstreamRuntime {
-                    snapshot: Some(snapshot.clone()),
-                    linked_instance_id,
-                    ..UpstreamRuntime::new(entry)
-                };
-                self.project(entry, &snapshot, linked_instance_id);
+                runtime.snapshot = Some(snapshot.clone());
+                runtime.set_link(linked);
+                runtime.published_attempt = attempt;
+                runtime.unavailable = None;
+                runtime.last_error_kind = None;
+                runtime.last_error_at = None;
+                runtime.last_failure = None;
+                self.project(entry, &snapshot, linked);
                 Ok(snapshot)
             }
             Err(err) => {
-                if runtime.entry != *entry {
-                    *runtime = UpstreamRuntime::new(entry);
-                }
                 runtime.last_error_kind = Some(err.kind().to_string());
                 runtime.last_error_at = Some(SystemTime::now());
                 runtime.last_failure = Some(Instant::now());
@@ -444,6 +527,14 @@ impl UpstreamHandle {
                 }
                 Err(UpstreamError::Probe(err))
             }
+        }
+    }
+
+    fn release_refresh_token(&self, name: &str, attempt: u64) {
+        if let Some(runtime) = self.inner.state.lock().runtimes.get_mut(name)
+            && runtime.refreshing == Some(attempt)
+        {
+            runtime.refreshing = None;
         }
     }
 
@@ -472,34 +563,38 @@ impl UpstreamHandle {
 
     /// Make enabled upstreams searchable without stalling the search path.
     ///
-    /// * An existing snapshot for the current config is served as-is; if it
-    ///   is stale or its instance link changed, it is relinked immediately and
-    ///   refreshed in the background (one refresh in flight per upstream).
+    /// * An existing snapshot for the current config is served as-is; if its
+    ///   instance link changed it is relinked immediately, and if it is stale
+    ///   it is refreshed in the background (one refresh in flight per
+    ///   upstream).
     /// * Upstreams without a snapshot are discovered concurrently, each bounded
     ///   by [`COLD_DISCOVERY_TIMEOUT`].
-    /// * After a failed discovery an upstream is skipped for
-    ///   [`FAILED_DISCOVERY_BACKOFF`], so a dead bridge costs at most one
-    ///   bounded wait per backoff window instead of one per search.
+    /// * After a failed discovery or background refresh, an upstream is not
+    ///   contacted again for [`FAILED_DISCOVERY_BACKOFF`]; a retained snapshot
+    ///   keeps being served meanwhile.
     ///
-    /// `dcc_filter` limits work to upstreams whose bucket the query can return.
+    /// `instances` is used only to compute the native-bridge link and should
+    /// include unreachable rows, so a lease on an adapter that stopped
+    /// answering still guards its bridge. `select` receives each enabled entry
+    /// with its computed link and decides whether the current query can use
+    /// it (DCC filter, instance filter, policy).
     pub async fn warm_matching(
         &self,
         instances: &[ServiceEntry],
-        dcc_filter: impl Fn(&str) -> bool,
+        select: impl Fn(&UpstreamEntry, Option<uuid::Uuid>) -> bool,
     ) {
         let mut cold = Vec::new();
-        for entry in self
-            .entries()
-            .into_iter()
-            .filter(|entry| entry.enabled && dcc_filter(&entry.dcc_type))
-        {
+        for entry in self.entries().into_iter().filter(|entry| entry.enabled) {
             let linked = linked_instance_for(&entry, instances);
+            if !select(&entry, linked) {
+                continue;
+            }
             match self.plan_warm(&entry, linked) {
                 WarmPlan::Ready => {}
-                WarmPlan::Background => {
+                WarmPlan::Background(attempt) => {
                     let this = self.clone();
                     tokio::spawn(async move {
-                        let _ = this.refresh(&entry, linked).await;
+                        let _ = this.refresh_attempt(&entry, linked, attempt).await;
                     });
                 }
                 WarmPlan::Cold => cold.push((entry, linked)),
@@ -515,7 +610,7 @@ impl UpstreamHandle {
                     "upstream discovery failed"
                 ),
                 Err(_) => {
-                    self.note_failure(&entry, "upstream discovery timed out");
+                    self.note_timeout(&entry);
                     tracing::warn!(upstream = %entry.name, "upstream discovery timed out");
                 }
             }
@@ -523,56 +618,63 @@ impl UpstreamHandle {
         futures::future::join_all(discoveries).await;
     }
 
-    /// Backwards-compatible: warm every enabled upstream.
+    /// Warm every enabled upstream (no query filter).
     pub async fn warm_all(&self, instances: &[ServiceEntry]) {
-        self.warm_matching(instances, |_| true).await;
+        self.warm_matching(instances, |_, _| true).await;
     }
 
     fn plan_warm(&self, entry: &UpstreamEntry, linked: Option<uuid::Uuid>) -> WarmPlan {
         let mut state = self.inner.state.lock();
+        let attempt = state.next_attempt + 1;
         let Some(runtime) = state.runtimes.get_mut(&entry.name) else {
             return WarmPlan::Cold;
         };
-        let current_config = runtime.entry == *entry;
-        match runtime.snapshot.clone() {
-            Some(snapshot) if current_config => {
+        if runtime.entry != *entry {
+            return WarmPlan::Cold;
+        }
+        let plan = match runtime.snapshot.clone() {
+            Some(snapshot) => {
                 if runtime.linked_instance_id != linked {
-                    runtime.linked_instance_id = linked;
+                    runtime.set_link(linked);
                     self.project(entry, &snapshot, linked);
                 }
-                if snapshot.is_fresh(entry.tool_ttl()) || runtime.refreshing {
+                if snapshot.is_fresh(entry.tool_ttl())
+                    || runtime.refreshing.is_some()
+                    || runtime.in_backoff()
+                {
                     WarmPlan::Ready
                 } else {
-                    runtime.refreshing = true;
-                    WarmPlan::Background
+                    runtime.refreshing = Some(attempt);
+                    WarmPlan::Background(attempt)
                 }
             }
-            _ if runtime
-                .last_failure
-                .is_some_and(|at| at.elapsed() < FAILED_DISCOVERY_BACKOFF)
-                && current_config =>
-            {
-                WarmPlan::Ready
-            }
-            _ => WarmPlan::Cold,
+            None if runtime.in_backoff() => WarmPlan::Ready,
+            None => WarmPlan::Cold,
+        };
+        if matches!(plan, WarmPlan::Background(_)) {
+            state.next_attempt = attempt;
         }
+        plan
     }
 
-    fn note_failure(&self, entry: &UpstreamEntry, message: &str) {
+    fn note_timeout(&self, entry: &UpstreamEntry) {
         let mut state = self.inner.state.lock();
+        if !self.is_current(entry) {
+            return;
+        }
         let runtime = state
             .runtimes
             .entry(entry.name.clone())
             .or_insert_with(|| UpstreamRuntime::new(entry));
-        runtime.refreshing = false;
         runtime.last_failure = Some(Instant::now());
         runtime.last_error_at = Some(SystemTime::now());
         runtime.last_error_kind = Some("upstream-unavailable".to_string());
-        runtime.unavailable = Some(message.to_string());
+        runtime.unavailable = Some("upstream discovery timed out".to_string());
     }
 
     /// Reconcile instance linkage after registry changes without fetching:
     /// snapshots are relinked in place, cold upstreams are left to search.
+    /// Pass every known instance (including unreachable ones).
     pub async fn reconcile_links(&self, instances: &[ServiceEntry]) {
         for entry in self.entries().into_iter().filter(|e| e.enabled) {
             let linked = linked_instance_for(&entry, instances);
@@ -584,10 +686,26 @@ impl UpstreamHandle {
                 continue;
             }
             if let Some(snapshot) = runtime.snapshot.clone() {
-                runtime.linked_instance_id = linked;
+                runtime.set_link(linked);
                 self.project(&entry, &snapshot, linked);
             }
         }
+    }
+
+    /// Run `remove` only if `instance_id` is not an enabled upstream, holding
+    /// the registry state lock so the decision cannot interleave with a
+    /// projection that (re)creates the upstream's slice.
+    ///
+    /// Registry reconciliation uses this for stale-slice cleanup: upstreams
+    /// have no registry row, so without the locked recheck a cleanup that
+    /// picked the ID earlier could delete a slice rebuilt after re-enabling.
+    pub fn remove_unless_upstream(&self, instance_id: uuid::Uuid, remove: impl FnOnce()) -> bool {
+        let _state = self.inner.state.lock();
+        if self.is_upstream_instance(instance_id) {
+            return false;
+        }
+        remove();
+        true
     }
 
     /// Unconfigured native bridges currently reported as serving.
@@ -733,6 +851,13 @@ impl UpstreamHandle {
         arguments: Value,
         meta: Option<Value>,
     ) -> Result<Value, UpstreamError> {
+        // A caller may have resolved `entry` before the upstream was disabled,
+        // edited, or removed: re-check right before anything is sent.
+        match self.routable_entry(&entry.name) {
+            Ok(current) if current == *entry => {}
+            Ok(_) => return Err(UpstreamError::NotFound(entry.name.clone())),
+            Err(err) => return Err(err),
+        }
         if !snapshot
             .tools
             .iter()
@@ -792,7 +917,8 @@ impl UpstreamHandle {
 
 enum WarmPlan {
     Ready,
-    Background,
+    /// Refresh in the background as this reserved attempt.
+    Background(u64),
     Cold,
 }
 

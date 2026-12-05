@@ -143,7 +143,7 @@ impl UpstreamEntry {
 
 /// Whether `url` addresses the local machine, the only place plain HTTP may
 /// carry upstream credentials.
-fn is_loopback_host(url: &reqwest::Url) -> bool {
+pub(crate) fn is_loopback_host(url: &reqwest::Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
@@ -212,6 +212,42 @@ pub fn read_config(path: &Path) -> Result<UpstreamConfigFile, String> {
             "{}: cannot read upstream config: {err}",
             path.display()
         )),
+    }
+}
+
+/// Split a parsed config into entries that pass [`UpstreamEntry::validate`]
+/// (and have a unique name) and the names of the ones that do not.
+///
+/// A hand-edited file can contain entries the API would refuse, for example a
+/// credential-bearing non-loopback `http://` URL. Such entries must never be
+/// able to connect, so callers drop or reject them before publishing.
+#[must_use]
+pub fn partition_valid(config: UpstreamConfigFile) -> (UpstreamConfigFile, Vec<String>) {
+    let mut valid = UpstreamConfigFile {
+        schema_version: config.schema_version,
+        upstreams: Vec::with_capacity(config.upstreams.len()),
+    };
+    let mut rejected = Vec::new();
+    for entry in config.upstreams {
+        if entry.validate().is_ok() && valid.get(&entry.name).is_none() {
+            valid.upstreams.push(entry);
+        } else {
+            rejected.push(entry.name);
+        }
+    }
+    (valid, rejected)
+}
+
+/// Whether two endpoint URLs are the same endpoint for credential reuse.
+///
+/// Scheme and host are case-insensitive and default ports are implied (URL
+/// parsing normalises both); path, query, and trailing slashes are compared
+/// exactly because they can address different resources.
+#[must_use]
+pub fn same_endpoint(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a.trim()), reqwest::Url::parse(b.trim())) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.trim() == b.trim(),
     }
 }
 
@@ -336,23 +372,97 @@ pub fn redact_secrets(text: &str) -> String {
 /// `Bearer <token>` values — is masked wherever it appears.
 #[must_use]
 pub fn redact_entry_secrets(entry: &UpstreamEntry, text: &str) -> String {
-    let mut out = text.to_string();
+    redact_secrets(&mask_spans(text, &entry_secret_values(entry)))
+}
+
+/// Redact configured secrets from every string (and key) inside a JSON value.
+///
+/// Must run on the decoded value *before* serialisation: JSON escaping turns a
+/// secret containing `"` or `\` into a different byte sequence that a textual
+/// redactor would no longer match.
+pub fn redact_entry_json(entry: &UpstreamEntry, value: &mut serde_json::Value) {
+    let secrets = entry_secret_values(entry);
+    redact_json_strings(value, &|text| redact_secrets(&mask_spans(text, &secrets)));
+}
+
+fn redact_json_strings(value: &mut serde_json::Value, redact: &dyn Fn(&str) -> String) {
+    match value {
+        serde_json::Value::String(text) => *text = redact(text),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_json_strings(item, redact);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let entries = std::mem::take(map);
+            for (key, mut item) in entries {
+                redact_json_strings(&mut item, redact);
+                map.insert(redact(&key), item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every configured header value plus the token part of `Bearer` values.
+fn entry_secret_values(entry: &UpstreamEntry) -> Vec<String> {
+    let mut secrets = Vec::new();
     for value in entry.headers.values() {
         let value = value.trim();
         if value.is_empty() {
             continue;
         }
-        out = out.replace(value, REDACTED);
+        secrets.push(value.to_string());
         if let Some(token) = value
-            .strip_prefix("Bearer ")
-            .or_else(|| value.strip_prefix("bearer "))
+            .get(..7)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("bearer "))
+            .and_then(|_| value.get(7..))
             .map(str::trim)
             .filter(|token| !token.is_empty())
         {
-            out = out.replace(token, REDACTED);
+            secrets.push(token.to_string());
         }
     }
-    redact_secrets(&out)
+    secrets
+}
+
+/// Mask every occurrence of every secret, matched against the *original*
+/// text: all spans are collected first, overlapping spans are merged, and each
+/// merged span is replaced once. Sequential `replace` calls would let a short
+/// secret corrupt a longer one (`abc` vs `abcdef`) and leak its suffix.
+fn mask_spans(text: &str, secrets: &[String]) -> String {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
+        let mut from = 0;
+        while let Some(offset) = text[from..].find(secret.as_str()) {
+            let start = from + offset;
+            spans.push((start, start + secret.len()));
+            from = start + 1;
+            while !text.is_char_boundary(from) {
+                from += 1;
+            }
+        }
+    }
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end) in merged {
+        out.push_str(&text[cursor..start]);
+        out.push_str(REDACTED);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
 }
 
 /// Result of a one-shot connectivity probe.

@@ -20,7 +20,7 @@ use super::mock_bridge::{MockToolLevel, spawn_mock_bridge};
 use super::registry::{UpstreamError, UpstreamHandle};
 use crate::gateway::capability::CapabilityIndex;
 
-fn handle_with_index() -> (tempfile::TempDir, UpstreamHandle, Arc<CapabilityIndex>) {
+pub(super) fn handle_with_index() -> (tempfile::TempDir, UpstreamHandle, Arc<CapabilityIndex>) {
     let dir = tempfile::tempdir().unwrap();
     let handle = UpstreamHandle::new(dir.path().join("upstreams.json"), Duration::from_secs(5));
     let index = Arc::new(CapabilityIndex::new());
@@ -28,7 +28,7 @@ fn handle_with_index() -> (tempfile::TempDir, UpstreamHandle, Arc<CapabilityInde
     (dir, handle, index)
 }
 
-fn slice_len(index: &CapabilityIndex, name: &str) -> usize {
+pub(super) fn slice_len(index: &CapabilityIndex, name: &str) -> usize {
     let id = upstream_instance_id(name);
     index
         .snapshot()
@@ -347,24 +347,43 @@ async fn changing_an_upstream_url_invalidates_its_cached_snapshot() {
 #[tokio::test]
 async fn a_refresh_finishing_after_removal_does_not_restore_tools() {
     let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
-    mock.set_tools_list_delay(Duration::from_millis(400));
     let (_dir, handle, index) = handle_with_index();
     let entry = entry_for(&mock);
     handle.upsert(entry.clone()).unwrap();
 
+    mock.hold_next_tools_list();
     let pending = {
         let handle = handle.clone();
         let entry = entry.clone();
         tokio::spawn(async move { handle.refresh(&entry, None).await })
     };
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    mock.tools_list_held().await;
     handle.remove(&entry.name).unwrap();
+    mock.release_tools_list();
 
     let result = pending.await.unwrap();
     assert!(
         matches!(result, Err(UpstreamError::NotFound(_))),
         "{result:?}"
     );
+    assert_eq!(slice_len(&index, &entry.name), 0);
+}
+
+#[tokio::test]
+async fn a_refresh_of_an_entry_removed_before_it_starts_sends_nothing() {
+    let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let (_dir, handle, index) = handle_with_index();
+    let entry = entry_for(&mock);
+    handle.upsert(entry.clone()).unwrap();
+    let stale = handle.entry(&entry.name).unwrap();
+    handle.remove(&entry.name).unwrap();
+
+    let result = handle.refresh(&stale, None).await;
+    assert!(
+        matches!(result, Err(UpstreamError::NotFound(_))),
+        "{result:?}"
+    );
+    assert_eq!(mock.request_count(), 0, "no request for a removed upstream");
     assert_eq!(slice_len(&index, &entry.name), 0);
 }
 
@@ -377,6 +396,12 @@ async fn a_dead_upstream_does_not_stall_every_search() {
         .headers
         .insert("Authorization".to_string(), "Bearer wrong".to_string());
     handle.upsert(entry).unwrap();
+
+    // A DCC filter that excludes the bucket skips the upstream entirely.
+    handle
+        .warm_matching(&[], |entry, _| entry.dcc_type == "blender")
+        .await;
+    assert_eq!(mock.request_count(), 0, "filtered-out upstream untouched");
 
     handle.warm_all(&[]).await;
     let attempts = mock.request_count();
@@ -392,10 +417,6 @@ async fn a_dead_upstream_does_not_stall_every_search() {
         attempts,
         "failed upstream is backed off"
     );
-
-    // A DCC filter that excludes the bucket skips the upstream entirely.
-    handle.warm_matching(&[], |dcc| dcc == "blender").await;
-    assert_eq!(mock.request_count(), attempts);
 }
 
 #[tokio::test]

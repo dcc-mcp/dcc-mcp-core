@@ -93,9 +93,17 @@ pub(crate) async fn reconcile_search_instances(
     // warm-up. Existing snapshots are served immediately (stale ones refresh
     // in the background); only cold upstreams the query can match are fetched
     // here, concurrently and with a bounded timeout.
+    // Links use every known row (including unreachable ones) so a lease on an
+    // adapter that stopped answering still guards its native bridge.
+    let known_instances = gs.all_instances_async().await;
     gs.upstreams
-        .warm_matching(&reachable_instances, |dcc| {
-            gs.policy.allows_dcc(dcc) && query_matches_dcc(query, dcc)
+        .warm_matching(&known_instances, |entry, linked| {
+            gs.policy.allows_dcc(&entry.dcc_type)
+                && query_matches_dcc(query, &entry.dcc_type)
+                && query.instance_id.is_none_or(|wanted| {
+                    wanted == super::upstream::upstream_instance_id(&entry.name)
+                        || linked == Some(wanted)
+                })
         })
         .await;
     reachable_instances
@@ -435,11 +443,16 @@ async fn remove_missing_capability_instances(gs: &GatewayState, live_ids: &HashS
             None => Some("exited".to_string()),
         };
         if let Some(previous_status) = previous_status {
-            super::capability::remove_instance_with_status(
-                &gs.capability_index,
-                instance_id,
-                &previous_status,
-            );
+            // Upstream slices have no registry row; re-check ownership under
+            // the upstream registry lock so a slice rebuilt after re-enabling
+            // is never removed by this earlier-planned cleanup.
+            gs.upstreams.remove_unless_upstream(instance_id, || {
+                super::capability::remove_instance_with_status(
+                    &gs.capability_index,
+                    instance_id,
+                    &previous_status,
+                );
+            });
         }
     }
 }
@@ -512,13 +525,14 @@ pub async fn refresh_for_describe(gs: &GatewayState, slug: &str) {
     // snapshot is reused unless it went stale.
     if let Some(entry) = gs.upstreams.entries().into_iter().find(|entry| {
         entry.enabled
+            && entry.dcc_type.eq_ignore_ascii_case(dcc_type)
             && gs.policy.allows_dcc(&entry.dcc_type)
             && super::upstream::upstream_instance_id(&entry.name)
                 .simple()
                 .to_string()
                 .starts_with(&instance_hint.to_ascii_lowercase())
     }) {
-        let instances = gs.live_instances_async().await;
+        let instances = gs.all_instances_async().await;
         let linked = super::upstream::linked_instance_for(&entry, &instances);
         if let Err(err) = gs.upstreams.refresh(&entry, linked).await {
             tracing::debug!(

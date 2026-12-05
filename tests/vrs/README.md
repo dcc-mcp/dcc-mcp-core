@@ -29,6 +29,7 @@ Each trace is a UTF-8 `.jsonl` file:
 | `status` | HTTP status int, or list of allowed ints |
 | `body_contains` | Substring that must appear in the raw body |
 | `body_contains_all` | List of substrings that must all appear in the raw body |
+| `body_not_contains` | Substring, or list of substrings, that must **not** appear in the raw body (e.g. leaked credentials) |
 | `json_subset` | Recursive partial match on parsed JSON (dict leaves must match) |
 
 ### `skip_preflight.skip_when`
@@ -109,6 +110,7 @@ python scripts/vrs_replay.py --base-url http://127.0.0.1:1 --dry-run --trace tes
 | `traces/core-996-instance-offline-carries-previous-status.jsonl` | No | `instance-offline` (or `unknown-slug`) carries lifecycle provenance and actionability; never-registered is 404 while known exited owners are 410, not a generic 503 (core#996). |
 | `traces/core-1037-gateway-yield-unsupported-envelope.jsonl` | No | `POST /gateway/yield` unsupported/invalid optional-capability path MUST return a structured envelope that tells runners to poll instead of treating it as a crash. |
 | `traces/core-1092-stable-debug-api.jsonl` | No | Stable `/v1/debug/*` routes expose agent diagnostics without scraping Admin HTML, including compact agent trace packets, compact TOON debug-bundle summaries, and public-safe issue reports. |
+| `traces/core-external-mcp-upstreams.jsonl` | No (writes then removes one disabled upstream) | Loopback `/v1/upstreams*` surface: listing never leaks header values, a disabled upsert is masked and refuses refresh (`409 upstream-disabled`), multi-server imports with a `name` override are rejected atomically, cross-origin browser requests get `403 upstream-cross-origin`, and removal is idempotently reported (`404` on the second delete). |
 | `traces/core-1093-trace-context-debug-bundle.jsonl` | No | `X-Request-Id` and W3C `traceparent` stay distinct, and `/v1/debug/bundles/{trace_id}` can retrieve the retained trace. |
 | `traces/core-2013-gateway-stats-attribution.jsonl` | Yes (Unity) | A gateway-routed read-only call with `agent_context.session_id` appears in persisted task-scoped stats (core#2013). |
 | `traces/core-1108-deregistered-history.jsonl` | Optional booting row | Stable debug route exposes recently auto-deregistered history and, when present, keeps port=0 booting diagnostics visible across debug health reads. |

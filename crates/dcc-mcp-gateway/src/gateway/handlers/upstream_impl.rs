@@ -65,7 +65,6 @@ pub async fn handle_v1_upstreams_import(
         }
     };
 
-    let credentials: Vec<bool> = imported.iter().map(|item| item.has_credentials).collect();
     let entries = imported
         .into_iter()
         .map(|item| {
@@ -82,8 +81,10 @@ pub async fn handle_v1_upstreams_import(
         Ok(saved) => {
             let saved: Vec<_> = saved
                 .into_iter()
-                .zip(credentials)
-                .map(|(entry, has_credentials)| {
+                .map(|entry| {
+                    // Report what was saved: a same-URL re-import without
+                    // headers keeps the stored credential.
+                    let has_credentials = !entry.headers.is_empty();
                     json!({
                         "name": entry.name,
                         "dcc_type": entry.dcc_type,
@@ -198,7 +199,7 @@ pub async fn handle_v1_upstreams_refresh(
         Ok(entry) => entry,
         Err(err) => return upstream_registry_error(err),
     };
-    let instances = gs.live_instances_async().await;
+    let instances = gs.all_instances_async().await;
     let linked = linked_instance_for(&entry, &instances);
     match gs.upstreams.refresh(&entry, linked).await {
         Ok(snapshot) => Json(json!({
@@ -241,10 +242,17 @@ fn upstream_error_response(status: StatusCode, kind: &str, message: &str) -> Res
         .into_response()
 }
 
-/// Reject any request whose peer address is not loopback.
+/// Reject any request whose peer address is not loopback, or that a browser
+/// sent on behalf of a non-loopback page.
 ///
 /// Fails closed: a request without connection info (a router served without
 /// `into_make_service_with_connect_info`) is rejected too.
+///
+/// The gateway answers CORS for any origin, so a web page open in the user's
+/// browser could otherwise reach these routes through the loopback peer
+/// address (cross-site request or DNS rebinding) and register its own
+/// upstream. Browsers always attach `Origin` to such requests; local CLI and
+/// agent clients do not, and the same-machine Admin UI sends a loopback one.
 pub async fn require_loopback_peer(request: Request, next: Next) -> Response {
     // Same resolution order as the `ConnectInfo` extractor: real connection
     // info first, then the `MockConnectInfo` used by in-process callers.
@@ -265,17 +273,39 @@ pub async fn require_loopback_peer(request: Request, next: Next) -> Response {
             "upstream management is only available from the local machine",
         );
     }
+    if !origin_is_loopback_or_absent(request.headers()) {
+        return upstream_error_response(
+            StatusCode::FORBIDDEN,
+            "upstream-cross-origin",
+            "upstream management does not accept requests from web pages on other origins",
+        );
+    }
     next.run(request).await
+}
+
+fn origin_is_loopback_or_absent(headers: &axum::http::HeaderMap) -> bool {
+    let Some(origin) = headers.get(axum::http::header::ORIGIN) else {
+        return true;
+    };
+    origin
+        .to_str()
+        .ok()
+        .and_then(|origin| reqwest::Url::parse(origin).ok())
+        .is_some_and(|url| crate::gateway::upstream::config::is_loopback_host(&url))
 }
 
 /// Build the upstream management router.
 ///
 /// These routes write a credential-bearing config file. Every route is
 /// guarded by [`require_loopback_peer`]; in addition the gateway merges the
-/// router into its primary listener only, never the remote listener.
+/// router into its primary listener only, never the remote listener. The
+/// router carries the gateway's shared ingress stack itself (body limit,
+/// attribution, rate limit) because it is merged after the main router's
+/// layers were applied.
 pub fn build_upstream_admin_router(state: GatewayState) -> axum::Router {
     use axum::routing::{delete, get, post};
-    axum::Router::new()
+    let ingress = state.ingress.clone();
+    let router = axum::Router::new()
         .route(
             "/v1/upstreams",
             get(handle_v1_upstreams_list).post(handle_v1_upstreams_upsert),
@@ -288,5 +318,16 @@ pub fn build_upstream_admin_router(state: GatewayState) -> axum::Router {
             post(handle_v1_upstreams_refresh),
         )
         .route_layer(axum::middleware::from_fn(require_loopback_peer))
-        .with_state(state)
+        .with_state(state);
+    crate::gateway::router::with_ingress_layers(router, &ingress)
+}
+
+/// Primary-listener router: the gateway router plus the upstream management
+/// routes.
+///
+/// The loopback / same-origin guard is a route layer of the management
+/// routes only, so health, readiness, MCP, and REST routes of `gateway` keep
+/// working for every peer and without connection info.
+pub fn with_upstream_admin_routes(gateway: axum::Router, state: GatewayState) -> axum::Router {
+    gateway.merge(build_upstream_admin_router(state))
 }

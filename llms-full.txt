@@ -1333,9 +1333,12 @@ Contract highlights:
   (`0600` file, `0700` dir on Unix), plain `http://` is accepted only for
   loopback hosts, and a stored credential is never reused after a URL change.
 - Names are `[A-Za-z0-9_-]{1,32}` without `__`. Imports are atomic per snippet;
-  a `name` override needs a single-server snippet. `enabled: false` drops the
-  index slice and returns `upstream-disabled`. Config changes or removal
-  invalidate snapshots and discard in-flight refreshes.
+  a `name` override needs a single-server snippet. Entries are validated again
+  on load (invalid hand-edited rows are skipped; a bad reload keeps the
+  previous config). `enabled: false` drops the index slice and the upstream is
+  never contacted while disabled: its slugs return `unknown-slug`, and a call
+  or refresh racing the change returns `upstream-disabled`. Config changes or
+  removal invalidate snapshots and discard in-flight refreshes.
 - Calls re-apply gateway policy and the linked DCC instance's lease to the
   exact tool definition that is dispatched.
 - Errors: `upstream-unavailable` (bridge off), `upstream-auth-expired`
@@ -1350,7 +1353,16 @@ Contract highlights:
 
 Management routes (`GET/POST /v1/upstreams`, `/import`, `DELETE /{name}`,
 `/{name}/test`, `/{name}/refresh`) reject non-loopback peers with
-`403 upstream-loopback-only` and are never mounted on the remote listener.
+`403 upstream-loopback-only`, reject browser requests from a non-loopback
+`Origin` with `403 upstream-cross-origin`, share the gateway ingress body and
+rate limits, and are never mounted on the remote listener.
+
+Nothing is Maya-specific: any Streamable HTTP vendor MCP server (Unity,
+Unreal, Blender, Houdini, a studio service) is imported the same way with its
+own `dcc_type`, so adapter skills and the vendor's official tools are searched
+and called together. Stdio-only vendor servers use
+`dcc-mcp-server translate --stdio "<command>" --app-type <dcc>`, which
+registers them as a normal gateway instance.
 The `dccmcp` CLI lives in the separate `dcc-mcp/dcc-mcp-cli` repository.
 
 ### PromptHandle — Registering Prompts from Python (issue #792)

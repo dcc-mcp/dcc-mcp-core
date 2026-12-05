@@ -64,7 +64,7 @@ pub use rest_impl::{
 };
 pub use sse_impl::handle_gateway_get;
 pub(crate) use update_impl::{handle_v1_update_check, handle_v1_update_download};
-pub use upstream_impl::build_upstream_admin_router;
+pub use upstream_impl::{build_upstream_admin_router, with_upstream_admin_routes};
 
 pub(crate) use mcp_impl::JsonRpcRequest;
 pub(crate) use notification_impl::handle_notification;

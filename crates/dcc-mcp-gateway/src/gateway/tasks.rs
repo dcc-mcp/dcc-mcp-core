@@ -1231,9 +1231,7 @@ pub(crate) async fn start_gateway_tasks(
     }
 
     let local_yield_rx = yield_rx.clone();
-    let local_router = gw_router
-        .clone()
-        .merge(handlers::build_upstream_admin_router(gw_state));
+    let local_router = handlers::with_upstream_admin_routes(gw_router.clone(), gw_state);
     let gw_handle = tokio::spawn(async move {
         use std::net::SocketAddr;
 

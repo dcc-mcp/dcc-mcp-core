@@ -60,3 +60,7 @@ mod gateway_route_tests;
 #[cfg(test)]
 #[path = "upstream_review_tests.rs"]
 mod review_tests;
+
+#[cfg(test)]
+#[path = "upstream_hardening_tests.rs"]
+mod hardening_tests;
