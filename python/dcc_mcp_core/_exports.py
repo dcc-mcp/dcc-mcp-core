@@ -444,8 +444,8 @@ _ALL_LAZY: dict[str, str] = {
     "launch_detached": "dcc_mcp_core.daemon_launch",
     "read_custom_skill_paths": "dcc_mcp_core.admin_sqlite_lane",
     "resolve_admin_db_path": "dcc_mcp_core.admin_sqlite_lane",
-    "native_mcp_bridge_status": "dcc_mcp_core.native_mcp_bridge",
-    "native_mcp_bridge_needs_config": "dcc_mcp_core.native_mcp_bridge",
+    "native_mcp_bridge_status": "dcc_mcp_core.host.native_mcp_bridge",
+    "native_mcp_bridge_needs_config": "dcc_mcp_core.host.native_mcp_bridge",
     # Pure-Python constants
     "CAPABILITY_KEYS": "dcc_mcp_core.adapters",
     "WEBVIEW_DEFAULT_CAPABILITIES": "dcc_mcp_core.adapters",

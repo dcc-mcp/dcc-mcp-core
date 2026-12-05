@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dcc_mcp_core.native_mcp_bridge import native_mcp_bridge_needs_config
-from dcc_mcp_core.native_mcp_bridge import native_mcp_bridge_status
+from dcc_mcp_core.host.native_mcp_bridge import native_mcp_bridge_needs_config
+from dcc_mcp_core.host.native_mcp_bridge import native_mcp_bridge_status
 
 
 def _maya_row(**overrides):
@@ -58,16 +58,5 @@ def test_unknown_values_are_preserved_not_coerced():
 def test_needs_config_only_for_unconfigured_serving_bridge():
     row = _maya_row()
     assert native_mcp_bridge_needs_config(row) is True
-    assert (
-        native_mcp_bridge_needs_config(
-            row, ["http://127.0.0.1:27210/mcp/"]
-        )
-        is False
-    )
-    assert (
-        native_mcp_bridge_needs_config(
-            _maya_row(native_mcp_bridge="stopped", native_mcp_bridge_url=None)
-        )
-        is False
-    )
-
+    assert native_mcp_bridge_needs_config(row, ["http://127.0.0.1:27210/mcp/"]) is False
+    assert native_mcp_bridge_needs_config(_maya_row(native_mcp_bridge="stopped", native_mcp_bridge_url=None)) is False
