@@ -86,7 +86,7 @@ sha2 = { version = "0.10.9", features = ["oid"] }
 signature = { version = "2.2.0", default-features = false, features = ["digest", "rand_core", "std"] }
 simd-adler32 = { version = "0.3.9" }
 slab = { version = "0.4.12" }
-smallvec = { version = "1.15.1", default-features = false, features = ["const_new"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 spin = { version = "0.9.8" }
 subtle = { version = "2.6.1" }
 sync_wrapper = { version = "1.0.2", default-features = false, features = ["futures"] }
@@ -184,7 +184,7 @@ sha2 = { version = "0.10.9", features = ["oid"] }
 signature = { version = "2.2.0", default-features = false, features = ["digest", "rand_core", "std"] }
 simd-adler32 = { version = "0.3.9" }
 slab = { version = "0.4.12" }
-smallvec = { version = "1.15.1", default-features = false, features = ["const_new"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 spin = { version = "0.9.8" }
 subtle = { version = "2.6.1" }
 syn = { version = "2.0.117", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
@@ -214,7 +214,7 @@ bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
-libc = { version = "0.2.186", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["retry", "timeout"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
@@ -224,7 +224,7 @@ bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
-libc = { version = "0.2.186", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["retry", "timeout"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
@@ -234,7 +234,7 @@ bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
-libc = { version = "0.2.186", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["retry", "timeout"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
@@ -244,7 +244,7 @@ bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
-libc = { version = "0.2.186", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["retry", "timeout"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
@@ -255,7 +255,7 @@ errno = { version = "0.3.14" }
 futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
-libc = { version = "0.2.186", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["retry", "timeout"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
@@ -266,7 +266,7 @@ errno = { version = "0.3.14" }
 futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
-libc = { version = "0.2.186", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["retry", "timeout"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
@@ -277,7 +277,7 @@ errno = { version = "0.3.14" }
 futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
-libc = { version = "0.2.186", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["retry", "timeout"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
@@ -288,7 +288,7 @@ errno = { version = "0.3.14" }
 futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
-libc = { version = "0.2.186", features = ["extra_traits"] }
+libc = { version = "0.2.191", features = ["extra_traits"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
 tower = { version = "0.5.3", default-features = false, features = ["retry", "timeout"] }
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
