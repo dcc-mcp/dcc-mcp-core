@@ -212,7 +212,7 @@ jobs:
     needs: pack
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: marketplace-manifest-*
           path: manifests
@@ -292,7 +292,7 @@ jobs:
               handle.write("value={}\n".format(value))
           PY
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: marketplace-manifest-ubuntu-latest
           path: current
@@ -378,12 +378,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: marketplace-skill-bundles-ubuntu-latest
           path: dist/marketplace
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: marketplace-manifest-ubuntu-latest
           path: dist/marketplace

@@ -241,7 +241,7 @@ jobs:
           fi
       - name: Download prebuilt admin UI bundle
         if: env.DCC_MCP_ADMIN_UI_PREBUILT == '1'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: admin-ui-bundle
           path: crates/dcc-mcp-gateway-admin/src/generated
@@ -432,7 +432,7 @@ jobs:
       # `admin-ui-bundle` job already built instead of paying for a second
       # Node/npm install in every matrix leg.
       - name: Download prebuilt admin UI bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: admin-ui-bundle
           path: crates/dcc-mcp-gateway-admin/src/generated
