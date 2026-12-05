@@ -13,6 +13,7 @@ dcc-mcp-jsonrpc.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }

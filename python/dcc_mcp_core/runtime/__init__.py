@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dcc_mcp_core._buddy import dcc_buddy
+from dcc_mcp_core._buddy import dcc_buddy_emit
 from dcc_mcp_core._lite_fallback import DccCapabilities
 from dcc_mcp_core._lite_fallback import GuiExecutableHint
 from dcc_mcp_core._lite_fallback import PyPumpedDispatcher
@@ -41,6 +43,8 @@ __all__ = [
     "build_capture_response",
     "capture_response",
     "correct_python_executable",
+    "dcc_buddy",
+    "dcc_buddy_emit",
     "is_gui_executable",
     "parse_skill_md",
     "scan_and_load_strict",

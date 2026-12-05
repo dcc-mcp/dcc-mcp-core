@@ -1,6 +1,9 @@
 use super::*;
 
 mod early_tasks;
+#[cfg(test)]
+pub(crate) mod health;
+#[cfg(not(test))]
 mod health;
 #[cfg(feature = "prometheus")]
 mod metrics;
@@ -1009,6 +1012,9 @@ pub(crate) async fn start_gateway_tasks(
         tracing::info!("Gateway traffic capture enabled");
     }
 
+    let buddy = dcc_buddy_client::BuddyClient::try_connect();
+    crate::gateway::buddy::emit_gateway_session_start(&buddy);
+
     #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
     let mut gw_state = GatewayState {
         instance_resolver: std::sync::Arc::new(
@@ -1062,6 +1068,7 @@ pub(crate) async fn start_gateway_tasks(
         semantic_search_enabled,
         #[cfg(feature = "admin-persist-sqlite")]
         admin_sqlite_lane: None,
+        buddy: buddy.clone(),
     };
 
     let idle_shutdown_handle = if matches!(gw_state.adapter_dcc.as_deref(), Some("gateway"))
@@ -1282,6 +1289,7 @@ pub(crate) async fn start_gateway_tasks(
         own_port,
         health_check_interval_secs,
         health_check_failures,
+        buddy,
         #[cfg(feature = "prometheus")]
         metrics: gateway_metrics.clone(),
     };

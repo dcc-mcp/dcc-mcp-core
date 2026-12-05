@@ -90,9 +90,22 @@ pub(super) async fn call_service_with_admin_trace(
     if let Some((dcc_type, instance_hint, _)) = parse_slug(slug) {
         ctx = ctx.with_backend(dcc_type, instance_hint);
     }
+    crate::gateway::buddy::emit_call_begin(
+        &gs.buddy,
+        ctx.session_id.as_deref(),
+        slug,
+        ctx.dcc_type.as_deref(),
+    );
     if !gs.middleware_chain.is_empty()
         && let Err(err) = gs.middleware_chain.run_before(&mut ctx).await
     {
+        crate::gateway::buddy::emit_call_end(
+            &gs.buddy,
+            ctx.session_id.as_deref(),
+            slug,
+            false,
+            ctx.dcc_type.as_deref(),
+        );
         let message = err.to_string();
         crate::gateway::metrics::record_gateway_governance_event(
             err.governance_category(),
@@ -225,6 +238,13 @@ pub(super) async fn call_service_with_admin_trace(
     if !gs.middleware_chain.is_empty()
         && let Err(err) = gs.middleware_chain.run_after(&ctx, &mut call_result).await
     {
+        crate::gateway::buddy::emit_call_end(
+            &gs.buddy,
+            ctx.session_id.as_deref(),
+            slug,
+            false,
+            ctx.dcc_type.as_deref(),
+        );
         let selected_hit = selected_search_hit(gs, search_id.as_deref(), Some(slug), None);
         AgentWorkflowEvent::new("gateway.call", "rest")
             .with_trace_context(Some(&ctx.trace_context))
@@ -285,6 +305,14 @@ pub(super) async fn call_service_with_admin_trace(
         },
     );
 
+    crate::gateway::buddy::emit_call_end(
+        &gs.buddy,
+        ctx.session_id.as_deref(),
+        slug,
+        !is_error,
+        ctx.dcc_type.as_deref(),
+    );
+
     result
 }
 
@@ -310,9 +338,22 @@ pub(super) async fn call_batch_with_admin_trace(
     if let Some(session_id) = session_id_from_headers(headers) {
         ctx = ctx.with_session_id(session_id);
     }
+    crate::gateway::buddy::emit_call_begin(
+        &gs.buddy,
+        ctx.session_id.as_deref(),
+        "call_batch",
+        None,
+    );
     if !gs.middleware_chain.is_empty()
         && let Err(err) = gs.middleware_chain.run_before(&mut ctx).await
     {
+        crate::gateway::buddy::emit_call_end(
+            &gs.buddy,
+            ctx.session_id.as_deref(),
+            "call_batch",
+            false,
+            None,
+        );
         let message = err.to_string();
         crate::gateway::metrics::record_gateway_governance_event(
             err.governance_category(),
@@ -421,6 +462,13 @@ pub(super) async fn call_batch_with_admin_trace(
     if !gs.middleware_chain.is_empty()
         && let Err(err) = gs.middleware_chain.run_after(&ctx, &mut call_result).await
     {
+        crate::gateway::buddy::emit_call_end(
+            &gs.buddy,
+            ctx.session_id.as_deref(),
+            "call_batch",
+            false,
+            None,
+        );
         AgentWorkflowEvent::new("gateway.call_batch", "rest")
             .with_trace_context(Some(&ctx.trace_context))
             .with_agent_context(ctx.agent_context.as_ref())
@@ -480,6 +528,14 @@ pub(super) async fn call_batch_with_admin_trace(
             status: Some(if transport_error { 400 } else { 200 }),
             body: observed_output,
         },
+    );
+
+    crate::gateway::buddy::emit_call_end(
+        &gs.buddy,
+        ctx.session_id.as_deref(),
+        "call_batch",
+        batch_success,
+        None,
     );
 
     result.map_err(|message| ServiceError::new("bad-request", message))

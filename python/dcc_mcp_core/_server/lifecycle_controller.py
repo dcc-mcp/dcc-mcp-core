@@ -15,10 +15,12 @@ from __future__ import annotations
 import atexit
 import contextlib
 import logging
+import os
 import socket
 from typing import Any
 import weakref
 
+from dcc_mcp_core import _buddy
 from dcc_mcp_core._server.lifecycle import ServerLifecycleController
 from dcc_mcp_core._server.runtime import ServerRuntimeController
 from dcc_mcp_core._server.runtime import _is_stop_in_progress
@@ -194,7 +196,42 @@ class LifecycleController:
         runtime.start_gateway_guardian_if_needed()
         runtime.start_gateway_election_if_needed()
 
+        # A stop() may have superseded this start() after the commit block
+        # released the lock. Never publish a lead session for a server that is
+        # already being torn down, and never overwrite a newer session ID.
+        with lock:
+            if self._start_superseded(owner, start_generation) or owner._handle is not handle:
+                return None
+            self._emit_buddy_session_start(handle)
+
         return handle
+
+    def _emit_buddy_session_start(self, handle: Any) -> None:
+        owner = self._owner
+        with contextlib.suppress(Exception):
+            dcc_name = str(getattr(owner, "_dcc_name", "dcc") or "dcc")
+            dcc_pid = getattr(owner, "_dcc_pid", None) or os.getpid()
+            instance_id = getattr(handle, "instance_id", None)
+            session_id = f"{dcc_name}-{instance_id}" if instance_id else f"{dcc_name}-{dcc_pid}"
+            owner._buddy_session_id = session_id
+            target: dict[str, Any] = {"pid": int(dcc_pid), "app": dcc_name}
+            hwnd = getattr(owner, "_dcc_window_handle", None)
+            if hwnd is not None:
+                target["hwnd"] = int(hwnd)
+            _buddy.session_start(
+                session_id,
+                role="lead",
+                label=dcc_name,
+                dcc_type=dcc_name,
+                target=target,
+            )
+
+    def _emit_buddy_session_end(self) -> None:
+        owner = self._owner
+        with contextlib.suppress(BaseException):
+            session_id = owner.__dict__.pop("_buddy_session_id", None)
+            if session_id:
+                _buddy.session_end(str(session_id))
 
     def stop(self) -> None:
         """Gracefully stop the server, background threads, and quit hooks."""
@@ -248,6 +285,7 @@ class LifecycleController:
                         owner._hot_reloader.disable()
                 runtime.shutdown_server_handle()
             finally:
+                self._emit_buddy_session_end()
                 self._run_quit_hooks()
         finally:
             # Even if an auxiliary cleanup raises, the guard must be released

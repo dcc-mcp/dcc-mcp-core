@@ -95,4 +95,7 @@ class TestDccCuaSkill:
             assert phrase in prompt
 
     def test_skill_stays_compact(self) -> None:
-        assert len((DCC_CUA_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").splitlines()) <= 220
+        # 240 lines: the dcc-buddy visual-companion contract adds 22 lines to the
+        # previously 218-line router. Keep this budget tight and revisit if the
+        # Skill grows beyond the documented integration surface.
+        assert len((DCC_CUA_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").splitlines()) <= 240

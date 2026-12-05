@@ -737,6 +737,13 @@ class DccServerBase(HostCapabilityRegistrationMixin):
     ) -> dict[str, Any]:
         return self._get_observability().dispatch_session_end(session_id=session_id, payload=payload)
 
+    def _resolve_buddy_session_id(self, session_id: str | None) -> str | None:
+        """Prefer the active lead session the lifecycle controller opened."""
+        if session_id:
+            return session_id
+        active = self.__dict__.get("_buddy_session_id")
+        return str(active) if active else None
+
     def dispatch_before_tool_call(
         self,
         tool_name: str,
@@ -747,7 +754,7 @@ class DccServerBase(HostCapabilityRegistrationMixin):
         return self._get_observability().dispatch_before_tool_call(
             tool_name,
             payload=payload,
-            session_id=session_id,
+            session_id=self._resolve_buddy_session_id(session_id),
         )
 
     def dispatch_after_tool_call(
@@ -762,7 +769,7 @@ class DccServerBase(HostCapabilityRegistrationMixin):
             tool_name,
             ok=ok,
             payload=payload,
-            session_id=session_id,
+            session_id=self._resolve_buddy_session_id(session_id),
         )
 
     def unload_skill(self, name: str) -> bool:

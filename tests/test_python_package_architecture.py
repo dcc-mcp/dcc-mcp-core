@@ -64,6 +64,7 @@ _LEGACY_TOP_LEVEL_MODULES = {
     # not a capability, so it does not count against the flat-namespace budget.
     "__main__",
     "__init__",
+    "_buddy",
     "_exports",
     "_install_lifecycle_process",
     "_install_lifecycle_readiness",

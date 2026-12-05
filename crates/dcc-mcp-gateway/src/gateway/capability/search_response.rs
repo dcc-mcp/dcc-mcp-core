@@ -498,6 +498,14 @@ pub(crate) async fn execute_rest_search_flow(
         .with_search(search_id.clone(), RANKER_VERSION.to_string())
         .with_search_cache_hit(cached_payload.is_some());
 
+    crate::gateway::buddy::emit_search_end(
+        &gs.buddy,
+        session_id.as_deref(),
+        true,
+        Some(query.query.as_str()),
+        query_dcc_type.as_deref(),
+    );
+
     if let Some(payload) = cached_payload {
         let format = negotiate_response_format(headers, body);
         match format {

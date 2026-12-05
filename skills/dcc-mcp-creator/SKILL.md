@@ -102,14 +102,16 @@ routable.
 5. Route host API calls onto the audited main/UI/game thread: Python hosts use `HostExecutionBridge` (do not hand-roll a second script executor); native in-process hosts register `ThreadAffinity::Main` (`DCC_MCP_AFFINITY_MAIN`) handlers and pump `pump_main_thread` (`dcc_mcp_runtime_pump_main_thread_v1`) from the host tick callback.
 6. Keep DCC identity data-driven: `dcc_name`, `server_name`, env-var prefix, skill names, and gateway metadata.
    Leave the instance port unset so core resolves `DCC_MCP_<DCC>_PORT` or asks the OS for a free port.
-7. Use core helpers for skill discovery, `MinimalModeConfig`, project tools, resources, diagnostics, context snapshots, install lifecycle, and gateway failover before writing adapter-local wrappers. Python `DccServerBase.collect_skill_search_paths()` includes the shared `~/.dcc-mcp/marketplace/any` directory, the legacy `all` directory, and then `~/.dcc-mcp/marketplace/<dcc>` (or the matching `DCC_MCP_MARKETPLACE_INSTALL_ROOT` roots) when they exist, so adapters should not add a second marketplace path convention. Hermetic adapter tests should set `DCC_MCP_DISABLE_DEFAULT_SKILL_PATHS=1`; this excludes implicit local/platform defaults, marketplace installs, and Admin custom paths while explicit, bundled, and environment-provided skill paths remain active.
+7. Use core helpers for skill discovery, `MinimalModeConfig`, project tools, resources, diagnostics, context snapshots, install lifecycle, optional zero-dependency `dcc-buddy` progress bridging (`dcc_mcp_core._buddy.dcc_buddy_emit` / `dcc_buddy.emit()`, which no-ops immediately when `dcc-buddy-daemon` is absent or `DCC_BUDDY_DISABLE=1`), and gateway failover before writing adapter-local wrappers. Python `DccServerBase.collect_skill_search_paths()` includes the shared `~/.dcc-mcp/marketplace/any` directory, the legacy `all` directory, and then `~/.dcc-mcp/marketplace/<dcc>` (or the matching `DCC_MCP_MARKETPLACE_INSTALL_ROOT` roots) when they exist, so adapters should not add a second marketplace path convention. Hermetic adapter tests should set `DCC_MCP_DISABLE_DEFAULT_SKILL_PATHS=1`; this excludes implicit local/platform defaults, marketplace installs, and Admin custom paths while explicit, bundled, and environment-provided skill paths remain active.
    - For Windows visual UI fallback, reuse the bundled `ui-control` skill and the
      isolated `dcc-mcp-ui-control-host.exe`; do not instantiate
      `ComputerUseSession` or add adapter-local screenshot/`SendInput` wrappers.
      Keep `ui_control__snapshot` and `ui_control__act` in the same long-lived adapter
      process so one thin named-pipe client retains the opaque host capability.
-     The per-logon-session host owns the screenshot/UIA observations, visible
-     banner, Ctrl+Alt+Esc token, input owner, confirmation, and native input.
+     The per-logon-session host owns the screenshot/UIA observations, execution
+     frame, Ctrl+Alt+Esc token, input owner, confirmation, and native input
+     (while visual companion overlays are rendered out-of-process by `dcc-buddy-daemon`
+     with a 15 ms `YieldOverlay` capture handoff).
      `ui-control` declares `requires_in_process: true` while keeping
      `affinity: any`; register `HostExecutionBridge` before skill loading.
      Never weaken this into per-call subprocess execution or route it onto a

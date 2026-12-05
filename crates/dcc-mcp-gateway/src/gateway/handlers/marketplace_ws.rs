@@ -1010,6 +1010,7 @@ mod tests {
             semantic_search_enabled: false,
             #[cfg(feature = "admin-persist-sqlite")]
             admin_sqlite_lane: None,
+            buddy: dcc_buddy_client::BuddyClient::noop(),
         };
 
         let admin_state = AdminState::new(gw_state);
@@ -1323,6 +1324,7 @@ mod tests {
             semantic_search_enabled: false,
             #[cfg(feature = "admin-persist-sqlite")]
             admin_sqlite_lane: None,
+            buddy: dcc_buddy_client::BuddyClient::noop(),
         };
 
         let ws_state = MarketplaceWsState::new(AdminState::new(gw_state));

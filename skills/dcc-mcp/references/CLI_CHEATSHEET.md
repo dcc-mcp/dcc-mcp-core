@@ -84,6 +84,9 @@ vx python scripts/dcc_gateway.py --ensure-cli list
 | `dccmcp gateway daemon restart` | Stop the pidfile-tracked daemon, then start it again with the same persistent default |
 | `dccmcp gateway daemon stop` | Stop the pidfile-tracked local daemon |
 | `dccmcp gateway daemon status` | Explicit local daemon lifecycle check with registry dir, PID file, health URL, and CLI version |
+| `dccmcp components status dcc-buddy` | Check installed `dcc-buddy-daemon` / `dcc-buddy` companion component status (parallel to `dcc-cua`) |
+| `dccmcp components ensure dcc-buddy` | Install or repair `dcc-buddy-daemon` on demand (consent-gated; connects gateway/CLI/adapters to **DCC Buddy**) |
+| `dcc-buddy status --json` | Query the running `dcc-buddy-daemon` Protocol v2 state (`\\.\pipe\dcc-buddy-v1` / `~/.dcc-mcp/buddy.sock`; `< 2 ns` no-op on producers when absent or `DCC_BUDDY_DISABLE=1`) |
 | `dccmcp list --pretty` (or `python scripts/dcc_gateway.py --pretty list`) | Human-readable JSON |
 
 ## Continuation identity

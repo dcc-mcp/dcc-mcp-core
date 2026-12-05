@@ -35,6 +35,7 @@
 pub(crate) mod agent_telemetry;
 pub mod aggregator;
 pub mod backend_client;
+pub(crate) mod buddy;
 pub(crate) mod caller_attribution;
 pub mod capability;
 pub(crate) mod capability_projection;

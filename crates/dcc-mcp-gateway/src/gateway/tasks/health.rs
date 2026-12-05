@@ -1,9 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dcc_buddy_client::BuddyClient;
+use dcc_buddy_protocol::BuddyStatus;
 use dcc_mcp_transport::discovery::file_registry::FileRegistry;
 use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry, ServiceStatus};
 
+use crate::gateway::buddy::emit_instance_probe_status;
 use crate::gateway::http_registration::entry_mcp_url_candidates;
 use crate::gateway::instance_diagnostics::InstanceDiagnosticsStore;
 
@@ -13,6 +16,7 @@ pub(crate) struct HealthCheckConfig {
     pub own_port: u16,
     pub health_check_interval_secs: u64,
     pub health_check_failures: u32,
+    pub buddy: BuddyClient,
     #[cfg(feature = "prometheus")]
     pub metrics: Arc<crate::gateway::event_log::GatewayMetrics>,
 }
@@ -185,6 +189,13 @@ pub(crate) async fn run_health_check_tick(
                 let _ = registry
                     .update_status_async(entry.key(), ServiceStatus::Booting)
                     .await;
+                emit_instance_probe_status(
+                    &cfg.buddy,
+                    &key,
+                    BuddyStatus::Connecting,
+                    Some("booting"),
+                    entry,
+                );
             }
             if first_seen || !matches!(entry.status, ServiceStatus::Booting) {
                 let reason = port_zero_boot_reason(entry);
@@ -231,9 +242,18 @@ pub(crate) async fn run_health_check_tick(
             let recovered_from_failure = failure_counts.remove(&key).is_some();
             let was_not_available = !matches!(entry.status, ServiceStatus::Available);
             if recovered_from_failure || was_not_available {
-                let _ = registry
+                let updated = registry
                     .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Available)
                     .await;
+                if matches!(updated, Ok(true)) {
+                    emit_instance_probe_status(
+                        &cfg.buddy,
+                        &key,
+                        BuddyStatus::Done,
+                        Some("available"),
+                        entry,
+                    );
+                }
                 tracing::info!(
                     dcc_type = %entry.dcc_type,
                     instance_id = %entry.instance_id,
@@ -248,9 +268,18 @@ pub(crate) async fn run_health_check_tick(
 
         if outcome.is_alive() {
             if !matches!(entry.status, ServiceStatus::Booting) {
-                let _ = registry
+                let updated = registry
                     .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Booting)
                     .await;
+                if matches!(updated, Ok(true)) {
+                    emit_instance_probe_status(
+                        &cfg.buddy,
+                        &key,
+                        BuddyStatus::Connecting,
+                        Some("booting"),
+                        entry,
+                    );
+                }
                 tracing::info!(
                     dcc_type = %entry.dcc_type,
                     instance_id = %entry.instance_id,
@@ -284,9 +313,18 @@ pub(crate) async fn run_health_check_tick(
         );
 
         if count >= effective_failures {
-            let _ = registry
+            let updated = registry
                 .update_status_if_unchanged_async(entry.clone(), ServiceStatus::Unreachable)
                 .await;
+            if !matches!(entry.status, ServiceStatus::Unreachable) && matches!(updated, Ok(true)) {
+                emit_instance_probe_status(
+                    &cfg.buddy,
+                    &key,
+                    BuddyStatus::Connecting,
+                    Some("unreachable"),
+                    entry,
+                );
+            }
             crate::gateway::event_log::record_event(
                 event_log,
                 #[cfg(feature = "prometheus")]
@@ -388,6 +426,7 @@ mod tests {
                 own_port,
                 health_check_interval_secs: interval_secs,
                 health_check_failures: 99,
+                buddy: BuddyClient::noop(),
                 #[cfg(feature = "prometheus")]
                 metrics: Arc::new(crate::gateway::event_log::GatewayMetrics::new()),
             },
@@ -419,6 +458,7 @@ mod tests {
                 own_port: 9765,
                 health_check_interval_secs: 60,
                 health_check_failures: 1,
+                buddy: BuddyClient::noop(),
                 #[cfg(feature = "prometheus")]
                 metrics: Arc::new(crate::gateway::event_log::GatewayMetrics::new()),
             },
@@ -485,6 +525,7 @@ mod tests {
                 own_port: 9766,
                 health_check_interval_secs: 1,
                 health_check_failures: 99,
+                buddy: BuddyClient::noop(),
                 #[cfg(feature = "prometheus")]
                 metrics: Arc::new(crate::gateway::event_log::GatewayMetrics::new()),
             },
@@ -539,6 +580,7 @@ mod tests {
                 own_port: 9765,
                 health_check_interval_secs: 1,
                 health_check_failures: 1,
+                buddy: BuddyClient::noop(),
                 #[cfg(feature = "prometheus")]
                 metrics: Arc::new(crate::gateway::event_log::GatewayMetrics::new()),
             },

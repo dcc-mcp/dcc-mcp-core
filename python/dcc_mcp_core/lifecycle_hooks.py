@@ -20,9 +20,11 @@ from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
 import logging
+import os
 from typing import Any
 from typing import Callable
 
+from dcc_mcp_core import _buddy
 from dcc_mcp_core.errors import DccMcpError
 
 logger = logging.getLogger(__name__)
@@ -142,6 +144,42 @@ class LifecycleHooks:
                     exc,
                     exc_info=True,
                 )
+        emit_buddy_for_hook(context)
 
 
-__all__ = ["HookContext", "HookDeny", "HookEvent", "HookHandler", "LifecycleHooks"]
+def emit_buddy_for_hook(context: HookContext) -> None:
+    """Emit optional ``dcc-buddy`` session/status events for a lifecycle hook."""
+    try:
+        dcc_name = context.dcc_name or "dcc"
+        session_id = context.session_id or f"{dcc_name}-{os.getpid()}"
+        payload = context.payload or {}
+        if context.event == HookEvent.SESSION_START:
+            label = str(payload.get("label") or dcc_name)
+            _buddy.session_start(
+                session_id,
+                role=str(payload.get("role") or "lead"),
+                label=label,
+                dcc_type=dcc_name,
+            )
+        elif context.event == HookEvent.SESSION_END:
+            _buddy.session_end(session_id)
+        elif context.event == HookEvent.BEFORE_TOOL_CALL:
+            tool_name = payload.get("tool_name")
+            _buddy.emit_status(
+                session_id,
+                "busy",
+                detail=str(tool_name) if tool_name else None,
+            )
+        elif context.event == HookEvent.AFTER_TOOL_CALL:
+            ok = bool(payload.get("ok", True))
+            tool_name = payload.get("tool_name")
+            _buddy.emit_status(
+                session_id,
+                "done" if ok else "failed",
+                detail=str(tool_name) if tool_name else None,
+            )
+    except Exception:
+        pass
+
+
+__all__ = ["HookContext", "HookDeny", "HookEvent", "HookHandler", "LifecycleHooks", "emit_buddy_for_hook"]
