@@ -331,6 +331,9 @@ pub(crate) fn compact_record(record: &Value) -> Value {
     // DCC scope
     copy_field(&mut out, record, "dcc_type");
     copy_field(&mut out, record, "instance_id");
+    // Provenance for federated external MCP tools. Only present on upstream
+    // records, so adapter-only responses keep their existing shape.
+    copy_field(&mut out, record, "origin");
     // Readiness hints
     copy_field(&mut out, record, "has_schema");
     copy_field(&mut out, record, "loaded");

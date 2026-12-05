@@ -1,0 +1,455 @@
+//! Mock of the Maya 2027 native MCP bridge, used by unit and integration tests.
+//!
+//! It reproduces the documented behaviours the federation code must survive:
+//!
+//! * loopback endpoint at `/mcp`, `Content-Type: application/json` only;
+//! * `Authorization: Bearer <token>` required, `401` plus
+//!   `WWW-Authenticate: Bearer realm="Maya MCP"` on mismatch;
+//! * browser-style `Origin` headers rejected;
+//! * `MCP-Protocol-Version` required and restricted to the three supported
+//!   revisions;
+//! * stateless: no `Mcp-Session-Id` is issued, `initialize`/`tools/list`/
+//!   `tools/call` are all plain POSTs;
+//! * no SSE stream (`GET /mcp` returns 405), so no `listChanged` notifications;
+//! * tool-level read-only vs read-write split, and a script tool that demands a
+//!   user-approved `consent_token`, echoing vendor error text verbatim.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+/// Protocol revisions the real bridge accepts.
+pub const SUPPORTED_VERSIONS: &[&str] = &["2025-03-26", "2025-06-18", "2025-11-25"];
+
+/// Which tool level the mock is configured with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockToolLevel {
+    /// Read-only tools plus the script tool marked not callable.
+    ReadOnly,
+    /// Read-only tools plus a callable read-write tool.
+    ReadWrite,
+}
+
+#[derive(Debug, Clone)]
+struct MockState {
+    token: String,
+    level: MockToolLevel,
+    tools_calls: Arc<parking_lot::Mutex<Vec<Value>>>,
+    initialize_count: Arc<std::sync::atomic::AtomicUsize>,
+    tools_list_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// Every POST, including ones rejected by the auth/Origin/version guard.
+    request_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// `readOnlyHint` advertised for `list_scene_objects`.
+    scene_list_read_only: Arc<std::sync::atomic::AtomicBool>,
+    /// Artificial delay applied to `tools/list`, in milliseconds.
+    tools_list_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Running mock bridge.
+pub struct MockBridge {
+    /// Full `http://127.0.0.1:<port>/mcp` URL.
+    pub url: String,
+    /// Bearer token the mock accepts.
+    pub token: String,
+    shutdown: Option<oneshot::Sender<()>>,
+    state: MockState,
+}
+
+impl MockBridge {
+    /// `Authorization` header value a client should send.
+    #[must_use]
+    pub fn authorization(&self) -> String {
+        format!("Bearer {}", self.token)
+    }
+
+    /// Number of `initialize` requests observed.
+    #[must_use]
+    pub fn initialize_count(&self) -> usize {
+        self.state
+            .initialize_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Number of `tools/list` requests observed.
+    #[must_use]
+    pub fn tools_list_count(&self) -> usize {
+        self.state
+            .tools_list_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Number of POSTs received, including rejected ones.
+    #[must_use]
+    pub fn request_count(&self) -> usize {
+        self.state
+            .request_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Raw `tools/call` params captured by the mock.
+    #[must_use]
+    pub fn calls(&self) -> Vec<Value> {
+        self.state.tools_calls.lock().clone()
+    }
+
+    /// Change the `readOnlyHint` the bridge advertises for `list_scene_objects`,
+    /// as a vendor update or a user tool-level change would.
+    pub fn set_scene_list_read_only(&self, read_only: bool) {
+        self.state
+            .scene_list_read_only
+            .store(read_only, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Delay every subsequent `tools/list` response.
+    pub fn set_tools_list_delay(&self, delay: std::time::Duration) {
+        self.state.tools_list_delay_ms.store(
+            u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+}
+
+impl Drop for MockBridge {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+    }
+}
+
+/// Spawn a mock bridge on an ephemeral loopback port.
+pub async fn spawn_mock_bridge(token: &str, level: MockToolLevel) -> MockBridge {
+    let state = MockState {
+        token: token.to_string(),
+        level,
+        tools_calls: Arc::new(parking_lot::Mutex::new(Vec::new())),
+        initialize_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        tools_list_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        request_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        scene_list_read_only: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        tools_list_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    };
+    let app = Router::new()
+        .route("/mcp", post(handle_post).get(handle_get))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock bridge");
+    let addr = listener.local_addr().expect("mock bridge addr");
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+    MockBridge {
+        url: format!("http://{addr}/mcp"),
+        token: token.to_string(),
+        shutdown: Some(shutdown_tx),
+        state,
+    }
+}
+
+/// `GET /mcp` — the real bridge offers no SSE stream.
+async fn handle_get() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_static("text/plain"),
+        )],
+        "This endpoint offers no SSE stream",
+    )
+        .into_response()
+}
+
+async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: String) -> Response {
+    state
+        .request_count
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Err(response) = guard(&state, &headers) {
+        return response;
+    }
+    let request: Value = match serde_json::from_str(&body) {
+        Ok(request) => request,
+        Err(err) => return json_rpc_error(Value::Null, -32700, &format!("parse error: {err}")),
+    };
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let method = request
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match method {
+        "initialize" => {
+            state
+                .initialize_count
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let requested = request
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("2025-03-26");
+            let version = if SUPPORTED_VERSIONS.contains(&requested) {
+                requested
+            } else {
+                "2025-03-26"
+            };
+            json_rpc_result(
+                id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": {
+                        "tools": {"listChanged": false},
+                        "experimental": {"io.modelcontextprotocol/ui": {}}
+                    },
+                    "serverInfo": {"name": "Maya MCP", "version": "2027.3"}
+                }),
+            )
+        }
+        "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+        "tools/list" => {
+            state
+                .tools_list_count
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let delay = state
+                .tools_list_delay_ms
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            let scene_list_read_only = state
+                .scene_list_read_only
+                .load(std::sync::atomic::Ordering::SeqCst);
+            json_rpc_result(
+                id,
+                json!({ "tools": tool_definitions(state.level, scene_list_read_only) }),
+            )
+        }
+        "tools/call" => handle_tool_call(&state, id, &request),
+        other => json_rpc_error(id, -32601, &format!("Method not found: {other}")),
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn guard(state: &MockState, headers: &HeaderMap) -> Result<(), Response> {
+    if headers.contains_key(header::ORIGIN) {
+        return Err((StatusCode::FORBIDDEN, "Origin not allowed").into_response());
+    }
+    let version = headers
+        .get("mcp-protocol-version")
+        .and_then(|value| value.to_str().ok());
+    match version {
+        Some(version) if SUPPORTED_VERSIONS.contains(&version) => {}
+        _ => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unsupported MCP-Protocol-Version: {}",
+                    version.unwrap_or("<missing>")
+                ),
+            )
+                .into_response());
+        }
+    }
+    let expected = format!("Bearer {}", state.token);
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if presented != expected {
+        // Some bridges echo the rejected credential; the gateway must mask it.
+        let api_key = headers
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        let mut response = (
+            StatusCode::UNAUTHORIZED,
+            format!("Unauthorized: rejected '{presented}' x-api-key={api_key}"),
+        )
+            .into_response();
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            header::HeaderValue::from_static("Bearer realm=\"Maya MCP\""),
+        );
+        return Err(response);
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !content_type.starts_with("application/json") {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+fn tool_definitions(level: MockToolLevel, scene_list_read_only: bool) -> Vec<Value> {
+    let mut tools = vec![
+        json!({
+            "name": "list_scene_objects",
+            "description": "List transform nodes in the current Maya scene.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"filter": {"type": "string"}},
+                "additionalProperties": false
+            },
+            "annotations": {"title": "List Scene Objects", "readOnlyHint": scene_list_read_only},
+            "_meta": {"io.modelcontextprotocol/ui": {"resourceUri": "ui://maya/scene-list"}}
+        }),
+        json!({
+            "name": "get_frame_range",
+            "description": "Read the playback range.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": true}
+        }),
+    ];
+    match level {
+        MockToolLevel::ReadOnly => {
+            tools.push(json!({
+                "name": "execute_mel_script_maya",
+                "description": "Propose a MEL script; the user must approve it before it runs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "script": {"type": "string"},
+                        "consent_token": {"type": "string"}
+                    },
+                    "required": ["script"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "destructiveHint": true}
+            }));
+        }
+        MockToolLevel::ReadWrite => {
+            tools.push(json!({
+                "name": "set_frame_range",
+                "description": "Set the playback range.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"start": {"type": "number"}, "end": {"type": "number"}},
+                    "required": ["start", "end"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false}
+            }));
+            tools.push(json!({
+                "name": "execute_mel_script_maya",
+                "description": "Propose a MEL script; the user must approve it before it runs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "script": {"type": "string"},
+                        "consent_token": {"type": "string"}
+                    },
+                    "required": ["script"],
+                    "additionalProperties": false
+                },
+                "annotations": {"readOnlyHint": false, "destructiveHint": true}
+            }));
+        }
+    }
+    tools
+}
+
+fn handle_tool_call(state: &MockState, id: Value, request: &Value) -> Response {
+    let params = request.get("params").cloned().unwrap_or(Value::Null);
+    state.tools_calls.lock().push(params.clone());
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    match name {
+        "list_scene_objects" => json_rpc_result(
+            id,
+            json!({
+                "content": [{"type": "text", "text": "persp, pCube1, pSphere1"}],
+                "structuredContent": {"objects": ["persp", "pCube1", "pSphere1"]},
+                "_meta": {"maya": {"scene": "untitled.ma"}}
+            }),
+        ),
+        "get_frame_range" => {
+            json_rpc_result(id, json!({"content": [{"type": "text", "text": "1-120"}]}))
+        }
+        "set_frame_range" => {
+            if state.level == MockToolLevel::ReadOnly {
+                return tool_error(
+                    id,
+                    "tool 'set_frame_range' is disabled: this bridge is configured read-only",
+                );
+            }
+            json_rpc_result(
+                id,
+                json!({"content": [{"type": "text", "text": format!("range {}", arguments)}]}),
+            )
+        }
+        "execute_mel_script_maya" => {
+            let script = arguments
+                .get("script")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match arguments.get("consent_token").and_then(Value::as_str) {
+                None => tool_error(
+                    id,
+                    "the script must be proposed and approved by the user first",
+                ),
+                Some("unknown-consent") => tool_error(id, "consent_token is unknown"),
+                Some("used-consent") => tool_error(id, "consent_token has already been used"),
+                Some("expired-consent") => tool_error(id, "consent_token has expired"),
+                Some("approved-consent") => json_rpc_result(
+                    id,
+                    json!({"content": [{"type": "text", "text": format!("executed: {script}")}]}),
+                ),
+                Some(other) => tool_error(
+                    id,
+                    &format!("approved script does not match consent_token {other}"),
+                ),
+            }
+        }
+        other => tool_error(id, &format!("unknown tool: {other}")),
+    }
+}
+
+fn tool_error(id: Value, message: &str) -> Response {
+    json_rpc_result(
+        id,
+        json!({
+            "content": [{"type": "text", "text": message}],
+            "isError": true
+        }),
+    )
+}
+
+fn json_rpc_result(id: Value, result: Value) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        Json(json!({"jsonrpc": "2.0", "id": id, "result": result})),
+    )
+        .into_response()
+}
+
+fn json_rpc_error(id: Value, code: i64, message: &str) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        Json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": code, "message": message}
+        })),
+    )
+        .into_response()
+}

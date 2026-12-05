@@ -11,7 +11,7 @@ use dcc_mcp_jsonrpc::{
     MCP_LEGACY_PROTOCOL_VERSION, MCP_SESSION_HEADER, McpPrompt, McpResource, McpTool,
     ReadResourceResult, SUPPORTED_PROTOCOL_VERSIONS,
 };
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -52,6 +52,7 @@ pub struct McpHttpClient {
     session_id: Option<String>,
     initialized: bool,
     next_request_id: u64,
+    extra_headers: HeaderMap,
 }
 
 impl McpHttpClient {
@@ -79,6 +80,7 @@ impl McpHttpClient {
             session_id: None,
             initialized: false,
             next_request_id: 1,
+            extra_headers: HeaderMap::new(),
         })
     }
 
@@ -87,6 +89,41 @@ impl McpHttpClient {
         self.client_name = name.into();
         self.client_version = version.into();
         self
+    }
+
+    /// Attach headers sent with every request (for example `Authorization`
+    /// for servers that require a bearer token). Protocol headers owned by
+    /// the client (`Content-Type`, `Accept`, `MCP-Protocol-Version`,
+    /// `Mcp-Session-Id`) always take precedence over these values.
+    #[must_use]
+    pub fn with_headers(mut self, mut headers: HeaderMap) -> Self {
+        for reserved in [
+            CONTENT_TYPE.as_str(),
+            ACCEPT.as_str(),
+            "mcp-protocol-version",
+            "mcp-session-id",
+        ] {
+            headers.remove(reserved);
+        }
+        self.extra_headers = headers;
+        self
+    }
+
+    /// Request a specific protocol version during `initialize`. Versions this
+    /// client cannot speak are rejected so the handshake never advertises an
+    /// unsupported revision.
+    pub fn with_protocol_version(
+        mut self,
+        protocol_version: impl Into<String>,
+    ) -> Result<Self, McpClientError> {
+        let protocol_version = protocol_version.into();
+        if !SUPPORTED_PROTOCOL_VERSIONS.contains(&protocol_version.as_str()) {
+            return Err(McpClientError::Protocol(format!(
+                "unsupported protocol version {protocol_version}"
+            )));
+        }
+        self.protocol_version = protocol_version;
+        Ok(self)
     }
 
     #[must_use]
@@ -107,6 +144,12 @@ impl McpHttpClient {
     #[must_use]
     pub fn protocol_version(&self) -> &str {
         &self.protocol_version
+    }
+
+    /// Whether the `initialize` handshake has completed on this client.
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.initialized
     }
 
     pub async fn initialize(&mut self) -> Result<InitializeResult, McpClientError> {
@@ -322,6 +365,7 @@ impl McpHttpClient {
         let mut request = self
             .client
             .post(self.endpoint.clone())
+            .headers(self.extra_headers.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, STREAMABLE_HTTP_ACCEPT)
             .header("Mcp-Protocol-Version", self.protocol_version.as_str())
@@ -665,6 +709,61 @@ mod tests {
         assert_eq!(error.code, -32601);
         assert_eq!(error.message, "missing");
         assert_eq!(error.data, Some(json!({"tool": "x"})));
+    }
+
+    #[test]
+    fn extra_headers_cannot_override_protocol_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            "Bearer secret".parse().expect("header value"),
+        );
+        headers.insert("content-type", "text/plain".parse().unwrap());
+        headers.insert("mcp-session-id", "stale".parse().unwrap());
+        headers.insert("origin", "https://example.invalid".parse().unwrap());
+        let client = McpHttpClient::new("http://127.0.0.1:27210/mcp")
+            .unwrap()
+            .with_headers(headers);
+        assert_eq!(
+            client.extra_headers.get("authorization").unwrap(),
+            "Bearer secret"
+        );
+        assert!(client.extra_headers.get("content-type").is_none());
+        assert!(client.extra_headers.get("mcp-session-id").is_none());
+        // Origin is caller-controlled and preserved; the client never adds one.
+        assert_eq!(
+            client.extra_headers.get("origin").unwrap(),
+            "https://example.invalid"
+        );
+    }
+
+    #[test]
+    fn protocol_version_override_rejects_unsupported_versions() {
+        let client = McpHttpClient::new("http://127.0.0.1:27210/mcp")
+            .unwrap()
+            .with_protocol_version("2025-03-26")
+            .unwrap();
+        assert_eq!(client.protocol_version(), "2025-03-26");
+        let err = match client.with_protocol_version("1999-01-01") {
+            Ok(_) => panic!("unsupported protocol version must be rejected"),
+            Err(err) => err,
+        };
+        match err {
+            McpClientError::Protocol(message) => assert!(message.contains("unsupported")),
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn initialize_is_idempotent_and_reports_initialized() {
+        let fixture = fixture().await;
+        let mut client = McpHttpClient::new(&fixture.url).unwrap();
+        assert!(!client.is_initialized());
+        client.initialize().await.unwrap();
+        assert!(client.is_initialized());
+        // A second initialize restarts the handshake; the client stays usable.
+        client.initialize().await.unwrap();
+        client.tools_list().await.unwrap();
     }
 
     #[test]

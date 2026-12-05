@@ -233,6 +233,15 @@ pub trait SearchRecord {
     fn instance_id(&self) -> Uuid;
     /// Whether the skill is loaded on the backend.
     fn loaded(&self) -> bool;
+    /// Registered instance this record is linked to without being owned by
+    /// it (for example a vendor-native MCP tool federated next to the
+    /// adapter instance that reported the same bridge). Instance filters
+    /// match either the owning or the linked instance.
+    ///
+    /// Defaults to `None` so existing implementations stay valid.
+    fn linked_instance_id(&self) -> Option<Uuid> {
+        None
+    }
     /// Tool semantic role label propagated from `ToolDeclaration::tool_role`
     /// (issues #1335, #1325).  Returning `Some("escape_hatch")` lets the
     /// ranker demote generic-scripting fallbacks below typed alternatives.

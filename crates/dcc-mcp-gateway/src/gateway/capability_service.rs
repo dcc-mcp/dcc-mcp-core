@@ -647,6 +647,9 @@ pub async fn describe_tool_full(
 ) -> Result<(CapabilityRecord, McpTool), ServiceError> {
     let record = resolve_record_for_slug(gs, slug).await?;
     enforce_record_policy(&gs.policy, GatewayPolicyOperation::Describe, &record)?;
+    if record.origin.is_some() {
+        return super::upstream::service::describe_upstream_record(gs, &record).await;
+    }
     let Some(entry) = gs.resolve_live_instance_async(record.instance_id).await else {
         let known = gs.resolve_known_instance_async(record.instance_id).await;
         return Err(unroutable_instance_error(gs, &record, known.as_ref()));
@@ -743,6 +746,9 @@ pub async fn call_service(
 ) -> Result<Value, ServiceError> {
     let record = resolve_record_for_slug(gs, slug).await?;
     enforce_record_policy(&gs.policy, GatewayPolicyOperation::Call, &record)?;
+    if record.origin.is_some() {
+        return super::upstream::service::call_upstream_record(gs, &record, arguments, meta).await;
+    }
     // Discovery-only tools (e.g. dcc_capability_manifest) must not be
     // dispatched via sidecar tools/call — they are served by the discovery
     // MCP endpoint. Return a clear error so callers get actionable guidance
@@ -972,7 +978,7 @@ pub(crate) fn policy_denied_error(denial: GatewayPolicyDenial) -> ServiceError {
     ServiceError::new("policy-denied", denial.message.clone()).with_policy_denial(denial)
 }
 
-fn enforce_record_policy(
+pub(crate) fn enforce_record_policy(
     policy: &GatewayPolicy,
     operation: GatewayPolicyOperation,
     record: &CapabilityRecord,
@@ -992,7 +998,7 @@ fn policy_allows_candidate(policy: &GatewayPolicy, record: &CapabilityRecord) ->
     enforce_record_policy(policy, GatewayPolicyOperation::Describe, record).is_ok()
 }
 
-fn inject_call_instance_meta(result: &mut Value, entry: &ServiceEntry) {
+pub(crate) fn inject_call_instance_meta(result: &mut Value, entry: &ServiceEntry) {
     let Some(obj) = result.as_object_mut() else {
         return;
     };

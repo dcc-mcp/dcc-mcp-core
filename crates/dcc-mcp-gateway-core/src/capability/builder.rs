@@ -21,8 +21,8 @@ use crate::capability_naming::{
 use dcc_mcp_jsonrpc::McpTool;
 
 use super::record::{
-    CapabilityAnnotations, CapabilityGroupInfo, CapabilityMetadata, CapabilityRecord,
-    SCHEMA_AVAILABLE, is_valid_dcc_bucket, tool_slug,
+    CapabilityAnnotations, CapabilityGroupInfo, CapabilityMetadata, CapabilityOrigin,
+    CapabilityRecord, ORIGIN_KIND_EXTERNAL_MCP, SCHEMA_AVAILABLE, is_valid_dcc_bucket, tool_slug,
 };
 
 /// Output of the capability builder.
@@ -81,6 +81,109 @@ pub struct BuildInput<'a> {
     pub dcc_type: &'a str,
     /// Raw `tools/list` response as an array of [`McpTool`].
     pub backend_tools: &'a [McpTool],
+}
+
+/// Identity of one federated external MCP upstream.
+///
+/// `upstream` is the operator-assigned name used both for the gateway slug
+/// instance segment and for the `_meta` provenance block. `dcc_type` is the
+/// bucket the upstream's tools are indexed under, so `search --dcc-type maya`
+/// keeps returning them next to adapter tools.
+#[derive(Debug, Clone, Copy)]
+pub struct ExternalUpstreamRef<'a> {
+    /// Operator-assigned upstream name, already normalised to a slug segment.
+    pub upstream: &'a str,
+    /// DCC bucket the upstream's tools belong to.
+    pub dcc_type: &'a str,
+    /// True when the upstream is the host application's own MCP server.
+    pub native: bool,
+    /// Adapter instance that reported the same native bridge endpoint.
+    pub linked_instance_id: Option<Uuid>,
+}
+
+/// Build the instance slice for one federated external MCP upstream.
+///
+/// Unlike [`build_records_from_backend`], nothing is filtered out by name:
+/// a vendor-native bridge may legitimately expose tools whose names collide
+/// with gateway meta-tools or adapter naming conventions (`skill__action`).
+/// Namespacing is handled by the caller, which prefixes `backend_tool` with
+/// the upstream name; this builder only decides which names are slug-safe.
+/// Tools whose names cannot form a valid slug segment are skipped rather
+/// than being silently mangled.
+pub fn build_records_from_external_upstream(
+    instance_id: Uuid,
+    upstream: ExternalUpstreamRef<'_>,
+    backend_tools: &[McpTool],
+) -> BuildOutcome {
+    if !is_valid_dcc_bucket(upstream.dcc_type) {
+        tracing::warn!(
+            dcc = upstream.dcc_type,
+            upstream = upstream.upstream,
+            "capability index: refusing to build external upstream records for unsafe DCC bucket",
+        );
+        return BuildOutcome::default();
+    }
+
+    let origin = CapabilityOrigin {
+        kind: ORIGIN_KIND_EXTERNAL_MCP.to_string(),
+        upstream: upstream.upstream.to_string(),
+        native: upstream.native,
+        linked_instance_id: upstream.linked_instance_id,
+    };
+
+    let mut records = Vec::with_capacity(backend_tools.len());
+    let mut skipped = 0usize;
+    for tool in backend_tools {
+        if dcc_mcp_naming::validate_tool_name(&tool.name).is_err() {
+            skipped += 1;
+            continue;
+        }
+        let has_schema = has_meaningful_schema(&tool.input_schema);
+        let summary = if tool.description.trim().is_empty() {
+            tool.name.clone()
+        } else {
+            tool.description.clone()
+        };
+        let mut tags = extract_tags(&tool.annotations, tool.meta.as_ref());
+        tags.retain(|tag| {
+            !matches!(
+                tag.as_str(),
+                "skill" | "gateway" | "builtin" | "core" | "local"
+            )
+        });
+        tags.push("native-mcp".to_string());
+        let search_tokens = extract_search_tokens(tool);
+        let slug = tool_slug(upstream.dcc_type, &instance_id, &tool.name);
+        records.push(
+            CapabilityRecord::new(
+                slug,
+                tool.name.clone(),
+                tool.name.clone(),
+                None,
+                &summary,
+                tags,
+                upstream.dcc_type.to_string(),
+                instance_id,
+                has_schema,
+                true,
+                extract_tool_group_from_meta(tool.meta.as_ref()),
+            )
+            .with_surface_metadata(
+                extract_annotations(&tool.annotations),
+                extract_metadata(tool.meta.as_ref()),
+            )
+            .with_search_tokens(search_tokens)
+            .with_origin(Some(origin.clone())),
+        );
+    }
+
+    records.sort_by(|a, b| a.tool_slug.cmp(&b.tool_slug));
+    let fingerprint = compute_fingerprint(&records);
+    BuildOutcome {
+        records,
+        fingerprint,
+        skipped,
+    }
 }
 
 /// Build the instance slice from a backend `tools/list` response.

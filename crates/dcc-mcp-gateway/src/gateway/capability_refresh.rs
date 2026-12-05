@@ -89,6 +89,13 @@ pub(crate) async fn reconcile_search_instances(
         .map(|entry| entry.instance_id)
         .collect();
     remove_missing_capability_instances(gs, &live_ids).await;
+    // Federated upstreams are not registry rows, so they need their own
+    // warm-up. Existing snapshots are served immediately (stale ones refresh
+    // in the background); only cold upstreams the query can match are fetched
+    // here, concurrently and with a bounded timeout.
+    gs.upstreams
+        .warm_matching(&reachable_instances, |dcc| query_matches_dcc(query, dcc))
+        .await;
     reachable_instances
         .into_iter()
         .filter(|entry| search_query_matches_instance(query, entry))
@@ -408,7 +415,9 @@ async fn remove_missing_capability_instances(gs: &GatewayState, live_ids: &HashS
         .capability_index
         .instance_ids()
         .into_iter()
-        .filter(|instance_id| !live_ids.contains(instance_id))
+        .filter(|instance_id| {
+            !live_ids.contains(instance_id) && !gs.upstreams.is_upstream_instance(*instance_id)
+        })
         .collect();
     for instance_id in stale_ids {
         let gate = gs.capability_index.refresh_gate(instance_id);
@@ -443,18 +452,23 @@ fn search_query_matches_instance(
     {
         return false;
     }
+    query_matches_dcc(query, &entry.dcc_type)
+}
+
+/// Whether a search with this DCC filter can return rows from `dcc_type`.
+fn query_matches_dcc(query: &super::capability::SearchQuery, dcc_type: &str) -> bool {
     let dcc_matches = query
         .dcc_type
         .as_deref()
         .map(str::trim)
         .filter(|dcc| !dcc.is_empty())
-        .is_some_and(|dcc| entry.dcc_type.eq_ignore_ascii_case(dcc))
+        .is_some_and(|dcc| dcc_type.eq_ignore_ascii_case(dcc))
         || query
             .dcc_types
             .iter()
             .map(|dcc| dcc.trim())
             .filter(|dcc| !dcc.is_empty())
-            .any(|dcc| entry.dcc_type.eq_ignore_ascii_case(dcc));
+            .any(|dcc| dcc_type.eq_ignore_ascii_case(dcc));
     let has_dcc_filter = query
         .dcc_type
         .as_deref()
@@ -466,6 +480,8 @@ fn search_query_matches_instance(
 /// Refresh the capability index for every currently-live backend.
 pub async fn refresh_all_live_backends(gs: &GatewayState, reason: RefreshReason) {
     refresh_all_live_backends_inner(gs, reason, true).await;
+    let instances = gs.all_instances_async().await;
+    gs.upstreams.reconcile_links(&instances).await;
 }
 
 /// Refresh every live backend without reusing a recent periodic checkpoint.
@@ -488,6 +504,29 @@ pub async fn refresh_for_describe(gs: &GatewayState, slug: &str) {
     let Some((dcc_type, instance_hint, _)) = parse_slug(slug) else {
         return;
     };
+
+    // The slug may name a federated upstream, which is not a registry row.
+    // Match on the upstream's deterministic instance prefix first; the cached
+    // snapshot is reused unless it went stale.
+    if let Some(entry) = gs.upstreams.entries().into_iter().find(|entry| {
+        entry.enabled
+            && super::upstream::upstream_instance_id(&entry.name)
+                .simple()
+                .to_string()
+                .starts_with(&instance_hint.to_ascii_lowercase())
+    }) {
+        let instances = gs.live_instances_async().await;
+        let linked = super::upstream::linked_instance_for(&entry, &instances);
+        if let Err(err) = gs.upstreams.refresh(&entry, linked).await {
+            tracing::debug!(
+                upstream = %entry.name,
+                kind = err.kind(),
+                error = %err.message(),
+                "upstream refresh on slug miss failed"
+            );
+        }
+        return;
+    }
 
     match gs
         .resolve_instance_async(Some(instance_hint), Some(dcc_type))
