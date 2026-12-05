@@ -253,6 +253,31 @@ pub struct CapabilityGroupInfo {
     pub active: Option<bool>,
 }
 
+/// Origin kind for capabilities federated from an external MCP upstream.
+pub const ORIGIN_KIND_EXTERNAL_MCP: &str = "external_mcp";
+
+/// Provenance of a capability that does not come from a DCC-MCP adapter.
+///
+/// Adapter-owned records omit this object entirely, so existing REST payloads
+/// are unchanged. Records federated from an external MCP server (for example a
+/// DCC vendor's built-in MCP bridge) carry it so agents can tell vendor-native
+/// tools apart from adapter tools without parsing slugs.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CapabilityOrigin {
+    /// Origin discriminator, currently always [`ORIGIN_KIND_EXTERNAL_MCP`].
+    pub kind: String,
+    /// Operator-assigned upstream name.
+    pub upstream: String,
+    /// Whether the upstream is the host application's own (vendor-native)
+    /// MCP server rather than a third-party MCP service.
+    pub native: bool,
+    /// Registered adapter instance that reported the same native bridge
+    /// endpoint, when one is live. Search filters on `instance_id` also match
+    /// records linked to that instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_instance_id: Option<Uuid>,
+}
+
 /// One compact capability record.
 ///
 /// Field ordering and field names are part of the REST wire contract
@@ -330,6 +355,10 @@ pub struct CapabilityRecord {
     /// regardless of load state.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discovery_only: bool,
+    /// Provenance for records federated from an external MCP upstream.
+    /// Absent for adapter-owned records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<CapabilityOrigin>,
     /// Cached lowercased/tokenized search fields populated on index build or first search.
     #[serde(skip)]
     search_prep: CachedSearchPrep,
@@ -380,6 +409,7 @@ impl CapabilityRecord {
             available_groups: Vec::new(),
             tool_group,
             discovery_only: false,
+            origin: None,
             search_prep: CachedSearchPrep::default(),
         }
     }
@@ -432,6 +462,13 @@ impl CapabilityRecord {
         self
     }
 
+    /// Attach external-upstream provenance to this record.
+    #[must_use]
+    pub fn with_origin(mut self, origin: Option<CapabilityOrigin>) -> Self {
+        self.origin = origin;
+        self
+    }
+
     /// Build a record for a tool from an **unloaded** skill's metadata.
     ///
     /// Used by the gateway's `update_unloaded_skills` refresh path to
@@ -472,6 +509,7 @@ impl CapabilityRecord {
             available_groups: Vec::new(),
             tool_group,
             discovery_only: false,
+            origin: None,
             search_prep: CachedSearchPrep::default(),
         }
     }
@@ -567,6 +605,12 @@ impl dcc_mcp_gateway_search::SearchRecord for CapabilityRecord {
 
     fn loaded(&self) -> bool {
         self.loaded
+    }
+
+    fn linked_instance_id(&self) -> Option<Uuid> {
+        self.origin
+            .as_ref()
+            .and_then(|origin| origin.linked_instance_id)
     }
 
     fn tool_role(&self) -> Option<&str> {

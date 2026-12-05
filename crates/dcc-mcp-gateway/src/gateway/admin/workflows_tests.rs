@@ -120,6 +120,7 @@ fn make_gateway_state() -> GatewayState {
         #[cfg(feature = "admin-persist-sqlite")]
         admin_sqlite_lane: None,
         buddy: dcc_buddy_client::BuddyClient::noop(),
+        upstreams: std::sync::Arc::new(crate::gateway::upstream::UpstreamHandle::empty()),
     }
 }
 

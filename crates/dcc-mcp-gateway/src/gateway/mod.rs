@@ -75,6 +75,7 @@ pub mod state;
 pub mod tools;
 pub mod traffic;
 pub(crate) mod update_manifest;
+pub mod upstream;
 pub use update_manifest::{UpdateManifestError, release_platform, resolve_release_update};
 
 pub use caller_attribution::ClientAttributionStore;

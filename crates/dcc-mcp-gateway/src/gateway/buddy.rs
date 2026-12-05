@@ -290,6 +290,7 @@ mod tests {
             #[cfg(feature = "admin-persist-sqlite")]
             admin_sqlite_lane: None,
             buddy,
+            upstreams: std::sync::Arc::new(crate::gateway::upstream::UpstreamHandle::empty()),
         };
         (dir, state)
     }

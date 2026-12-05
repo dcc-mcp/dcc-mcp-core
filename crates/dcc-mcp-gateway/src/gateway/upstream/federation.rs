@@ -1,0 +1,381 @@
+//! MCP handshake, namespacing, snapshots, and call routing for one upstream.
+//!
+//! Each upstream is represented in the capability index as one deterministic
+//! instance UUID, so no new routing table is required. Tool names are
+//! namespaced as `<upstream>__<native tool name>`: the double underscore is the
+//! gateway's existing skill/action separator, which means adapter tools and
+//! vendor-native tools can never collide, and the `search → describe → call`
+//! contract keeps working unchanged.
+
+use std::time::{Duration, Instant};
+
+use dcc_mcp_client::{McpClientError, McpHttpClient};
+use dcc_mcp_jsonrpc::{MCP_PROTOCOL_VERSION_HEADER, MCP_SESSION_HEADER, McpTool};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use serde_json::Value;
+use uuid::Uuid;
+
+use dcc_mcp_gateway_core::capability::CapabilityRecord;
+
+use super::config::{UpstreamEntry, redact_secrets};
+
+/// One tool as advertised by an upstream, plus its namespaced gateway name.
+#[derive(Debug, Clone)]
+pub struct UpstreamTool {
+    /// Name the upstream expects in `tools/call`.
+    pub native_name: String,
+    /// Name exposed through the gateway (`<upstream>__<native>`).
+    pub gateway_name: String,
+    /// Tool definition with the namespaced name substituted.
+    pub definition: McpTool,
+    /// `_meta` preserved verbatim, including MCP Apps UI hints.
+    pub meta: Option<serde_json::Map<String, Value>>,
+}
+
+/// Cached `tools/list` view of one upstream.
+#[derive(Debug, Clone)]
+pub struct UpstreamSnapshot {
+    /// Tools in upstream order.
+    pub tools: Vec<UpstreamTool>,
+    /// Protocol version negotiated by `initialize`.
+    pub protocol_version: String,
+    /// When the snapshot was fetched.
+    pub fetched_at: Instant,
+}
+
+impl UpstreamSnapshot {
+    /// Whether the snapshot is still inside `ttl`.
+    #[must_use]
+    pub fn is_fresh(&self, ttl: Duration) -> bool {
+        self.fetched_at.elapsed() < ttl
+    }
+
+    /// Capability records for the index.
+    #[must_use]
+    pub fn records(
+        &self,
+        entry: &UpstreamEntry,
+        linked_instance_id: Option<Uuid>,
+    ) -> Vec<CapabilityRecord> {
+        let instance_id = upstream_instance_id(&entry.name);
+        let handle = dcc_mcp_gateway_core::capability::ExternalUpstreamRef {
+            upstream: &entry.name,
+            dcc_type: &entry.dcc_type,
+            native: entry.native,
+            linked_instance_id,
+        };
+        let tools: Vec<McpTool> = self
+            .tools
+            .iter()
+            .map(|tool| tool.definition.clone())
+            .collect();
+        dcc_mcp_gateway_core::capability::build_records_from_external_upstream(
+            instance_id,
+            handle,
+            &tools,
+        )
+        .records
+    }
+}
+
+/// Deterministic instance UUID for an upstream name.
+///
+/// Using a v5 UUID keeps slugs stable across gateway restarts and across
+/// reregistration, so a slug an agent cached stays valid as long as the
+/// upstream entry keeps its name.
+#[must_use]
+pub fn upstream_instance_id(name: &str) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("dcc-mcp-upstream:{name}").as_bytes(),
+    )
+}
+
+/// Namespaced gateway tool name for one upstream tool.
+#[must_use]
+pub fn namespaced_tool_name(upstream: &str, native_name: &str) -> String {
+    let name = format!("{upstream}__{native_name}");
+    // Adapter tool names are capped; keep the upstream namespace under the
+    // same ceiling so slugs stay client-safe.
+    if name.len() <= dcc_mcp_naming::MAX_TOOL_NAME_LEN {
+        return name;
+    }
+    let suffix: String = native_name
+        .chars()
+        .take(dcc_mcp_naming::MAX_TOOL_NAME_LEN.saturating_sub(upstream.len() + 2))
+        .collect();
+    format!("{upstream}__{suffix}")
+}
+
+/// Failure classes surfaced to agents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamCallError {
+    /// The bridge is not answering at all (stopped, port closed, DNS, timeouts).
+    Unreachable {
+        /// Redacted detail.
+        message: String,
+    },
+    /// The upstream rejected the credential.
+    AuthExpired {
+        /// Redacted detail.
+        message: String,
+    },
+    /// Any other HTTP-level failure.
+    Http {
+        /// Status line.
+        status: String,
+        /// Redacted body.
+        message: String,
+    },
+    /// The tool ran and returned an error result. Carried verbatim, including
+    /// consent/approval errors, so agents can react to the original payload.
+    ToolError {
+        /// The raw `tools/call` result.
+        result: Value,
+    },
+    /// A protocol-level problem (bad handshake, unsupported version, …).
+    Protocol {
+        /// Redacted detail.
+        message: String,
+    },
+}
+
+impl UpstreamCallError {
+    /// Stable machine-readable kind for the gateway error envelope.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Unreachable { .. } => "upstream-unavailable",
+            Self::AuthExpired { .. } => "upstream-auth-expired",
+            Self::Http { .. } => "upstream-http-error",
+            Self::ToolError { .. } => "upstream-tool-error",
+            Self::Protocol { .. } => "upstream-protocol-error",
+        }
+    }
+
+    /// Agent-facing message. Never contains raw credentials.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::Unreachable { message } => format!(
+                "external MCP upstream is unreachable: {message}. The host application's MCP \
+                 bridge may be switched off; enable it in the application and retry."
+            ),
+            Self::AuthExpired { message } => format!(
+                "external MCP upstream rejected the credential ({message}). The token is very \
+                 likely stale: reopen the application's MCP preferences page and copy the client \
+                 configuration JSON again, then import it with the same upstream name."
+            ),
+            Self::Http { status, message } => {
+                format!("external MCP upstream returned HTTP {status}: {message}")
+            }
+            Self::ToolError { .. } => {
+                "external MCP upstream returned a tool error; see the preserved result payload"
+                    .to_string()
+            }
+            Self::Protocol { message } => {
+                format!("external MCP upstream protocol error: {message}")
+            }
+        }
+    }
+
+    /// Whether the failure means the upstream should be marked unavailable.
+    #[must_use]
+    pub fn marks_unavailable(&self) -> bool {
+        matches!(self, Self::Unreachable { .. } | Self::Protocol { .. })
+    }
+}
+
+/// Build a client for one upstream.
+///
+/// Headers are applied verbatim; `Origin` is never added because vendor
+/// bridges reject browser-style origins. Protocol/session headers are owned by
+/// the client so a malformed operator-supplied value cannot desync the
+/// handshake.
+pub fn build_client(
+    entry: &UpstreamEntry,
+    timeout: Duration,
+) -> Result<McpHttpClient, UpstreamCallError> {
+    let mut headers = HeaderMap::new();
+    for (key, value) in &entry.headers {
+        let name = HeaderName::from_bytes(key.trim().as_bytes()).map_err(|err| {
+            UpstreamCallError::Protocol {
+                message: format!("invalid header name {key:?}: {err}"),
+            }
+        })?;
+        let value =
+            HeaderValue::from_str(value.trim()).map_err(|_| UpstreamCallError::Protocol {
+                message: format!("invalid value for header {key:?}"),
+            })?;
+        headers.insert(name, value);
+    }
+    headers.remove(CONTENT_TYPE);
+    headers.remove(MCP_SESSION_HEADER);
+    headers.remove(MCP_PROTOCOL_VERSION_HEADER);
+
+    let mut client = McpHttpClient::with_timeout(entry.url.trim(), timeout)
+        .map_err(|err| UpstreamCallError::Protocol {
+            message: redact_secrets(&err.to_string()),
+        })?
+        .with_headers(headers);
+    if let Some(protocol_version) = entry.protocol_version.as_deref() {
+        client = client
+            .with_protocol_version(protocol_version)
+            .map_err(|err| UpstreamCallError::Protocol {
+                message: err.to_string(),
+            })?;
+    }
+    Ok(client)
+}
+
+/// Run `initialize` + `tools/list` and build a snapshot.
+pub async fn fetch_snapshot(
+    entry: &UpstreamEntry,
+    timeout: Duration,
+) -> Result<UpstreamSnapshot, UpstreamCallError> {
+    let mut client = build_client(entry, timeout)?;
+    let initialized = client
+        .initialize()
+        .await
+        .map_err(|err| map_client_error(entry, err))?;
+    let tools = client
+        .tools_list_all()
+        .await
+        .map_err(|err| map_client_error(entry, err))?;
+
+    let mut namespaced = Vec::with_capacity(tools.len());
+    for mut tool in tools {
+        let native_name = tool.name.clone();
+        let gateway_name = namespaced_tool_name(&entry.name, &native_name);
+        if gateway_name == native_name || dcc_mcp_naming::validate_tool_name(&gateway_name).is_err()
+        {
+            tracing::warn!(
+                upstream = %entry.name,
+                tool = %native_name,
+                "skipping upstream tool whose namespaced name is not slug-safe"
+            );
+            continue;
+        }
+        tool.name = gateway_name.clone();
+        let meta = tool.meta.clone();
+        namespaced.push(UpstreamTool {
+            native_name,
+            gateway_name,
+            definition: tool,
+            meta,
+        });
+    }
+
+    Ok(UpstreamSnapshot {
+        tools: namespaced,
+        protocol_version: initialized.protocol_version,
+        fetched_at: Instant::now(),
+    })
+}
+
+/// Describe one namespaced tool by returning the upstream's own definition.
+#[must_use]
+pub fn describe_upstream_tool(snapshot: &UpstreamSnapshot, gateway_name: &str) -> Option<McpTool> {
+    snapshot
+        .tools
+        .iter()
+        .find(|tool| tool.gateway_name == gateway_name)
+        .map(|tool| tool.definition.clone())
+}
+
+/// Invoke one namespaced tool on the upstream.
+///
+/// `meta` is forwarded unchanged so MCP Apps and progress tokens keep working.
+/// Tool-level errors are returned verbatim as [`UpstreamCallError::ToolError`];
+/// nothing is retried and no consent token is synthesized.
+pub async fn call_upstream_tool(
+    entry: &UpstreamEntry,
+    timeout: Duration,
+    snapshot: &UpstreamSnapshot,
+    gateway_name: &str,
+    arguments: Value,
+    meta: Option<Value>,
+) -> Result<Value, UpstreamCallError> {
+    let tool = snapshot
+        .tools
+        .iter()
+        .find(|tool| tool.gateway_name == gateway_name)
+        .ok_or_else(|| UpstreamCallError::Protocol {
+            message: format!("tool {gateway_name:?} is no longer advertised by the upstream"),
+        })?;
+
+    let mut client = build_client(entry, timeout)?;
+    client
+        .initialize()
+        .await
+        .map_err(|err| map_client_error(entry, err))?;
+    let result = client
+        .tools_call(tool.native_name.clone(), arguments, meta)
+        .await
+        .map_err(|err| map_client_error(entry, err))?;
+
+    let value = serde_json::to_value(&result).unwrap_or(Value::Null);
+    if result.is_error {
+        return Err(UpstreamCallError::ToolError { result: value });
+    }
+    Ok(value)
+}
+
+fn map_client_error(_entry: &UpstreamEntry, err: McpClientError) -> UpstreamCallError {
+    match err {
+        McpClientError::HttpStatus { status, body } => {
+            let body = redact_secrets(&body);
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                UpstreamCallError::AuthExpired {
+                    message: format!("HTTP {status}: {}", truncate(&body)),
+                }
+            } else {
+                UpstreamCallError::Http {
+                    status: status.to_string(),
+                    message: truncate(&body),
+                }
+            }
+        }
+        McpClientError::Request(err) => UpstreamCallError::Unreachable {
+            message: redact_secrets(&err.to_string()),
+        },
+        McpClientError::JsonRpc {
+            code,
+            message,
+            data,
+        } => {
+            let detail = match data {
+                Some(data) => format!(
+                    "code {code}: {message} ({})",
+                    truncate(&redact_secrets(&data.to_string()))
+                ),
+                None => format!("code {code}: {message}"),
+            };
+            let lower = detail.to_ascii_lowercase();
+            if lower.contains("unauthorized")
+                || lower.contains("401")
+                || lower.contains("bearer")
+                || lower.contains("token")
+            {
+                UpstreamCallError::AuthExpired { message: detail }
+            } else {
+                UpstreamCallError::Protocol { message: detail }
+            }
+        }
+        other => UpstreamCallError::Protocol {
+            message: redact_secrets(&other.to_string()),
+        },
+    }
+}
+
+fn truncate(text: &str) -> String {
+    const MAX: usize = 400;
+    if text.chars().count() <= MAX {
+        return text.trim().to_string();
+    }
+    let mut out: String = text.chars().take(MAX).collect();
+    out.push('…');
+    out
+}

@@ -89,6 +89,10 @@ pub(crate) async fn reconcile_search_instances(
         .map(|entry| entry.instance_id)
         .collect();
     remove_missing_capability_instances(gs, &live_ids).await;
+    // Federated upstreams are not registry rows, so they need their own
+    // warm-up. Fresh snapshots come from the TTL cache; a cold or stale one is
+    // fetched here, before the search snapshot is taken.
+    gs.upstreams.warm_all(&reachable_instances).await;
     reachable_instances
         .into_iter()
         .filter(|entry| search_query_matches_instance(query, entry))
@@ -408,7 +412,9 @@ async fn remove_missing_capability_instances(gs: &GatewayState, live_ids: &HashS
         .capability_index
         .instance_ids()
         .into_iter()
-        .filter(|instance_id| !live_ids.contains(instance_id))
+        .filter(|instance_id| {
+            !live_ids.contains(instance_id) && !gs.upstreams.is_upstream_instance(*instance_id)
+        })
         .collect();
     for instance_id in stale_ids {
         let gate = gs.capability_index.refresh_gate(instance_id);
@@ -466,6 +472,8 @@ fn search_query_matches_instance(
 /// Refresh the capability index for every currently-live backend.
 pub async fn refresh_all_live_backends(gs: &GatewayState, reason: RefreshReason) {
     refresh_all_live_backends_inner(gs, reason, true).await;
+    let instances = gs.all_instances_async().await;
+    gs.upstreams.reconcile_links(&instances).await;
 }
 
 /// Refresh every live backend without reusing a recent periodic checkpoint.
@@ -488,6 +496,29 @@ pub async fn refresh_for_describe(gs: &GatewayState, slug: &str) {
     let Some((dcc_type, instance_hint, _)) = parse_slug(slug) else {
         return;
     };
+
+    // The slug may name a federated upstream, which is not a registry row.
+    // Match on the upstream's deterministic instance prefix first; the cached
+    // snapshot is reused unless it went stale.
+    if let Some(entry) = gs.upstreams.entries().into_iter().find(|entry| {
+        entry.enabled
+            && super::upstream::upstream_instance_id(&entry.name)
+                .simple()
+                .to_string()
+                .starts_with(&instance_hint.to_ascii_lowercase())
+    }) {
+        let instances = gs.live_instances_async().await;
+        let linked = super::upstream::linked_instance_for(&entry, &instances);
+        if let Err(err) = gs.upstreams.refresh(&entry, linked).await {
+            tracing::debug!(
+                upstream = %entry.name,
+                kind = err.kind(),
+                error = %err.message(),
+                "upstream refresh on slug miss failed"
+            );
+        }
+        return;
+    }
 
     match gs
         .resolve_instance_async(Some(instance_hint), Some(dcc_type))

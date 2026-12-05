@@ -1299,6 +1299,49 @@ Gateway resources preserve backend ownership in the URI. Agents must pass the ex
 
 Gateway prompt aggregation follows the same progressive discovery principle: use `prompts/list` to see namespaced prompt templates from every live backend and `prompts/get` with the returned name to fetch one template.
 
+### Federated External MCP Upstreams (Vendor-Native Bridges)
+
+The gateway can federate an external Streamable HTTP MCP server — the Maya 2027
+native bridge is the first production case — without per-tool adapter code.
+Given a pasted client-config snippet from the application's MCP preferences
+page, `POST /v1/upstreams/import` stores the entry and the gateway runs
+`initialize` + `tools/list` and projects the result into the ordinary
+capability index:
+
+```json
+// POST /v1/upstreams/import  (loopback listener only)
+{"config": "{\"mcpServers\":{\"maya\":{\"url\":\"http://127.0.0.1:27210/mcp\",\"headers\":{\"Authorization\":\"Bearer …\"}}}}",
+ "name": "maya-2027", "dcc_type": "maya"}
+```
+
+Contract highlights:
+
+- Tools are namespaced `<upstream>__<native>`; `search`, `describe`, `call`,
+  and `call_batch` route them like any other capability, and `dcc_type` filters
+  keep vendor tools next to adapter tools.
+- Federated records carry `origin {kind:"external_mcp", upstream, native,
+  linked_instance_id?}`. Adapter records omit the field, so the existing wire
+  shape is unchanged.
+- Vendor bridges are stateless and emit no `listChanged`, so snapshots are
+  TTL-cached (default 300 s) and refreshed manually via
+  `POST /v1/upstreams/{name}/refresh`.
+- `Authorization` headers are secrets: every API/CLI/log surface masks values,
+  `upstreams.json` is written atomically (`0600` file, `0700` dir on Unix), and
+  error text passes through a `Bearer` redactor.
+- Errors: `upstream-unavailable` (bridge off), `upstream-auth-expired`
+  (`401`/`403`; message says to reopen the app's MCP page and re-import the
+  copied config), `upstream-tool-error` (user-consent/approval failures passed
+  through verbatim, never retried), `upstream-protocol-error`.
+- `_meta`, `structuredContent`, and other unknown upstream result fields are
+  preserved, including MCP Apps UI hints; `_meta.dcc` / `_meta.upstream`
+  attribution is added alongside them.
+- Instance linkage consumes generic `native_mcp_bridge*` registry metadata and
+  only links/hints — it never creates a callable upstream without a token.
+
+Management routes (`GET/POST /v1/upstreams`, `/import`, `DELETE /{name}`,
+`/{name}/test`, `/{name}/refresh`) are mounted on the loopback listener only.
+The `dccmcp` CLI lives in the separate `dcc-mcp/dcc-mcp-cli` repository.
+
 ### PromptHandle — Registering Prompts from Python (issue #792)
 
 Python adapters can register MCP prompts directly without touching Rust code, mirroring the `ResourceHandle` pattern:

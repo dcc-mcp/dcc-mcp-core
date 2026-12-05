@@ -955,8 +955,159 @@ private/link-local literal (including IPv4-mapped IPv6), or cannot be proven
 safe. Such rows remain visible for diagnostics but are not contacted until
 their registration is replaced with a safe endpoint.
 
-### Optional Instance Pooling
+### Federated external MCP upstreams (vendor-native bridges)
 
+DCC applications increasingly ship their own MCP server. Autodesk Maya 2027
+is the first: Preferences → MCP (or the status-bar button) starts a
+Streamable HTTP bridge on `http://127.0.0.1:<port>/mcp`. Those tools are not
+adapter tools — they exist only in the vendor's process, their names and
+schemas change with the vendor release, and the gateway cannot enumerate them
+through the capability index unless it federates the upstream.
+
+Federation treats one external MCP server as one more capability-index slice
+keyed by a deterministic UUID. Nothing else in the gateway is special-cased,
+so `search`, `describe`, `call`, `/v1/call_batch`, policy filters, and the MCP
+wrappers all work unchanged.
+
+```text
+vendor bridge (http://127.0.0.1:27210/mcp)
+        │  initialize + tools/list (Bearer, no Origin, MCP-Protocol-Version)
+        ▼
+gateway upstream registry ──► capability index slice (instance = uuid5(name))
+        │                              │
+        │                              └─► /v1/search, /v1/describe, /v1/call
+        └─► /v1/upstreams (loopback only)
+```
+
+#### Configuration and secrets
+
+Upstreams are stored in `upstreams.json` under the platform config directory
+(`dcc_mcp_paths::get_config_dir()/gateway/upstreams.json`), overridable with
+`DCC_MCP_UPSTREAMS_PATH`. Writes are atomic, and on Unix the directory is
+`0700` and the file `0600` because headers carry bearer credentials.
+
+Headers are treated as secrets everywhere:
+
+- `GET /v1/upstreams`, admin views, and CLI output print header **names** with
+  masked values.
+- Error bodies, probe results, and log lines are passed through a `Bearer`
+  redactor before they leave the process.
+- Import never echoes the pasted JSON back.
+
+Never paste a token into an issue, a PR, or a shared log. The bridge token is
+per-open by default in Maya, so the stale-token path below is the normal case,
+not an error condition to hide.
+
+#### Import and management
+
+Mutating routes are mounted on the **loopback listener only**; the LAN listener
+does not expose them. There is no CLI in this repository — `dccmcp` lives in
+`dcc-mcp/dcc-mcp-cli`, so the commands below are the REST surface it will wrap.
+
+```bash
+# 1. User copies the client configuration JSON from the application's MCP page,
+#    then pastes it (the token only exists in that blob).
+curl -sS -X POST http://127.0.0.1:9765/v1/upstreams/import \
+  -H 'content-type: application/json' \
+  -d '{"config": "{\"mcpServers\":{\"maya\":{\"type\":\"http\",\"url\":\"http://127.0.0.1:27210/mcp\",\"headers\":{\"Authorization\":\"Bearer …\"}}}}",
+       "name": "maya-2027", "dcc_type": "maya"}'
+
+# 2. List (values masked), probe, refresh, remove.
+curl -sS http://127.0.0.1:9765/v1/upstreams
+curl -sS -X POST http://127.0.0.1:9765/v1/upstreams/maya-2027/test
+curl -sS -X POST http://127.0.0.1:9765/v1/upstreams/maya-2027/refresh
+curl -sS -X DELETE http://127.0.0.1:9765/v1/upstreams/maya-2027
+```
+
+Import accepts `mcpServers`, `servers`, `mcp.servers`, a `{"server": {…}}`
+wrapper, a bare single entry, `url`/`endpoint`/`baseUrl`, and ignores `type`.
+Re-importing the same name **keeps the previous headers when the new entry has
+none**, so a template-shaped paste cannot silently erase a token.
+
+#### Namespacing and discovery
+
+Every upstream tool is exposed as `<upstream>__<native tool>`; for example the
+Maya bridge's `execute_mel_script_maya` becomes
+`maya-2027__execute_mel_script_maya`. The double underscore is the gateway's
+existing skill/action separator, so adapter tools and vendor tools can never
+overwrite each other. Records carry an `origin` object:
+
+```json
+{
+  "tool_slug": "maya.6475dcf5.maya-2027__list_scene_objects",
+  "dcc_type": "maya",
+  "origin": {
+    "kind": "external_mcp",
+    "upstream": "maya-2027",
+    "native": true,
+    "linked_instance_id": "0f3c…"
+  }
+}
+```
+
+`origin` is only present on federated records, so adapter-only responses keep
+their existing shape. `linked_instance_id` is set when a live adapter instance
+reports the same bridge (see below); an `instance_id` search filter matches
+either the owning or the linked instance.
+
+#### Freshness
+
+Vendor bridges document no SSE stream and no `listChanged` notifications, so
+there is nothing to subscribe to. Tool lists are snapshot-cached per upstream
+with a TTL (default 300 s, `tool_ttl_secs` per entry); a stale snapshot is
+refetched on the next search/describe/call, and `POST /v1/upstreams/{name}/refresh`
+forces one immediately, which is what to use after enabling new tools in the
+application.
+
+#### Error mapping
+
+| Condition | `error.kind` | Behaviour |
+|-----------|--------------|-----------|
+| Bridge stopped / port closed / timeout | `upstream-unavailable` | Upstream marked unavailable; other gateway features unaffected. |
+| `401`/`403` (stale token) | `upstream-auth-expired` | Message tells the user to reopen the app's MCP page and re-import the copied config. |
+| Script needs user approval, unknown/used/expired consent, approved script mismatch | `upstream-tool-error` | Returned **verbatim** as the tool result (`isError: true`). Never retried, never rewritten. |
+| Protocol/schema problem | `upstream-protocol-error` | Upstream marked unavailable. |
+
+`Origin`, `Content-Type`, `MCP-Protocol-Version`, and `Mcp-Session-Id` are
+owned by the client: caller-supplied values for those headers are dropped, no
+browser-style `Origin` is ever sent, and no session id is invented (the bridge
+is stateless). `_meta`, `structuredContent`, and other unknown result fields
+are preserved, including MCP Apps UI hints.
+
+#### Instance association
+
+Adapters may publish these metadata keys on their registry rows (Maya is the
+first; the prefix is generic so Blender/Houdini bridges can reuse it):
+
+`native_mcp_bridge` (`serving` / `stopped` / `forced_off` / `unsupported` /
+`unknown`), `native_mcp_bridge_url` (set only while serving),
+`native_mcp_bridge_tool_level` (`read_only` / `read_write`),
+`native_mcp_bridge_token_mode` (`per_open` / `persistent`),
+`native_mcp_bridge_probed_at_unix`, and `native_mcp_assistant`
+(`enabled` / `disabled` / `unsupported`).
+
+Metadata never contains a token, so it is **hint-only**: the gateway links an
+upstream to the instance whose `native_mcp_bridge_url` matches the configured
+URL, and `GET /v1/upstreams` reports `native_bridge_hints` for bridges that are
+serving but not configured. It never synthesizes a callable upstream from
+metadata alone.
+
+#### Maya 2027 example
+
+1. In Maya: Preferences → MCP (or the status-bar button), enable the bridge,
+   and copy the client configuration JSON.
+2. Import it with `name: "maya-2027"`, `dcc_type: "maya"`.
+3. `GET /v1/upstreams` shows the entry with masked headers, and
+   `POST /v1/upstreams/maya-2027/test` confirms the handshake and tool count.
+4. Search normally: `{"query": "scene objects", "dcc_type": "maya"}` returns
+   both adapter tools and `maya-2027__*` tools, with `origin.native: true`.
+5. Call the vendor tools; script tools that need approval return the bridge's
+   own consent error until the user approves them in Maya.
+6. When the bridge restarts it rotates its token (mode 1 default): copy the
+   config again and re-import with the same name. A `401` shows the remediation
+   in the error message.
+
+### Optional Instance Pooling
 Instances can opt into warm-pool semantics through the registry fields surfaced
 under `pool` in the `gateway://instances` resource:
 

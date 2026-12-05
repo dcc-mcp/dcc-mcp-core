@@ -41,6 +41,7 @@ pub(crate) mod rest_support;
 mod rest_trace;
 mod sse_impl;
 mod update_impl;
+mod upstream_impl;
 
 pub use feedback::handle_v1_feedback;
 pub use lifecycle_impl::handle_v1_dcc_instance_stop;
@@ -51,6 +52,9 @@ pub use proxy_impl::{handle_proxy_dcc, handle_proxy_instance};
 pub use registration_impl::{
     handle_v1_instances_deregister, handle_v1_instances_heartbeat, handle_v1_instances_register,
 };
+#[cfg(test)]
+pub(crate) use rest_impl::rest_impl_tests::test_gateway_state;
+
 pub use rest_impl::{
     handle_gateway_yield, handle_health, handle_instances, handle_v1_call, handle_v1_call_batch,
     handle_v1_context, handle_v1_dcc_instance_call, handle_v1_dcc_instance_describe,
@@ -60,6 +64,7 @@ pub use rest_impl::{
 };
 pub use sse_impl::handle_gateway_get;
 pub(crate) use update_impl::{handle_v1_update_check, handle_v1_update_download};
+pub use upstream_impl::build_upstream_admin_router;
 
 pub(crate) use mcp_impl::JsonRpcRequest;
 pub(crate) use notification_impl::handle_notification;

@@ -647,6 +647,9 @@ pub async fn describe_tool_full(
 ) -> Result<(CapabilityRecord, McpTool), ServiceError> {
     let record = resolve_record_for_slug(gs, slug).await?;
     enforce_record_policy(&gs.policy, GatewayPolicyOperation::Describe, &record)?;
+    if record.origin.is_some() {
+        return describe_upstream_record(gs, &record).await;
+    }
     let Some(entry) = gs.resolve_live_instance_async(record.instance_id).await else {
         let known = gs.resolve_known_instance_async(record.instance_id).await;
         return Err(unroutable_instance_error(gs, &record, known.as_ref()));
@@ -685,6 +688,163 @@ pub async fn describe_tool_full(
         )
     })?;
     Ok((record, tool))
+}
+
+/// Describe a capability federated from an external MCP upstream.
+///
+/// The schema comes from the upstream's own `tools/list` entry, so vendor-only
+/// fields (`outputSchema`, `_meta` with MCP Apps hints, annotations) survive
+/// unchanged instead of being re-derived locally.
+async fn describe_upstream_record(
+    gs: &GatewayState,
+    record: &CapabilityRecord,
+) -> Result<(CapabilityRecord, McpTool), ServiceError> {
+    let origin = record
+        .origin
+        .as_ref()
+        .expect("caller checked origin is present");
+    let entry = gs
+        .upstreams
+        .owner_of_gateway_tool(&record.backend_tool)
+        .ok_or_else(|| {
+            ServiceError::new(
+                "upstream-not-found",
+                format!(
+                    "upstream {:?} owning {} is no longer configured",
+                    origin.upstream, record.backend_tool
+                ),
+            )
+            .with_actionability(
+                false,
+                "Run search again; the upstream was removed or renamed.",
+            )
+        })?;
+    let snapshot = gs
+        .upstreams
+        .snapshot(&entry, origin.linked_instance_id)
+        .await
+        .map_err(upstream_service_error)?;
+    let tool = super::upstream::describe_upstream_tool(&snapshot, &record.backend_tool)
+        .ok_or_else(|| {
+            ServiceError::new(
+                "upstream-unknown-tool",
+                format!(
+                    "upstream {:?} no longer advertises {}",
+                    entry.name, record.backend_tool
+                ),
+            )
+            .with_actionability(true, "Refresh the upstream and search again.")
+        })?;
+    Ok((record.clone(), tool))
+}
+
+/// Translate an upstream registry error into the shared service envelope.
+fn upstream_service_error(err: super::upstream::UpstreamError) -> ServiceError {
+    let kind = err.kind();
+    let actionability = match kind {
+        "upstream-auth-expired" => (
+            true,
+            "Reopen the application's MCP preferences page, copy the client configuration JSON \
+             again, and re-import it with the same upstream name.",
+        ),
+        "upstream-unavailable" => (
+            true,
+            "Enable the host application's MCP bridge (or start the application) and retry; \
+             other gateway capabilities are unaffected.",
+        ),
+        _ => (
+            true,
+            "Run the upstream test endpoint to diagnose the connection.",
+        ),
+    };
+    ServiceError::new(kind, err.message()).with_actionability(actionability.0, actionability.1)
+}
+
+/// Call a capability federated from an external MCP upstream.
+///
+/// Upstream tool errors (including user-consent failures) are returned as the
+/// service result with `isError: true`, preserving the original payload so
+/// agents can act on the vendor's own error text.
+async fn call_upstream_record(
+    gs: &GatewayState,
+    record: &CapabilityRecord,
+    arguments: Value,
+    meta: Option<Value>,
+) -> Result<Value, ServiceError> {
+    let origin = record
+        .origin
+        .as_ref()
+        .expect("caller checked origin is present");
+    let entry = gs
+        .upstreams
+        .owner_of_gateway_tool(&record.backend_tool)
+        .ok_or_else(|| {
+            ServiceError::new(
+                "upstream-not-found",
+                format!("upstream {:?} is no longer configured", origin.upstream),
+            )
+            .with_actionability(false, "Run search again.")
+        })?;
+    let linked_entry = match origin.linked_instance_id {
+        Some(instance_id) => gs.resolve_known_instance_async(instance_id).await,
+        None => None,
+    };
+    match gs
+        .upstreams
+        .call_tool(
+            &entry,
+            origin.linked_instance_id,
+            &record.backend_tool,
+            arguments,
+            meta,
+        )
+        .await
+    {
+        Ok(mut result) => {
+            // Same attribution contract as adapter calls so `_meta.dcc`
+            // always identifies the owning DCC/instance, even when the
+            // vendor result already carries its own `_meta`.
+            if let Some(linked_entry) = linked_entry.as_ref() {
+                inject_call_instance_meta(&mut result, linked_entry);
+            }
+            inject_upstream_origin_meta(&mut result, origin);
+            Ok(result)
+        }
+        Err(super::upstream::UpstreamError::Probe(
+            super::upstream::UpstreamCallError::ToolError { result },
+        )) => {
+            let mut result = result;
+            if let Some(linked_entry) = linked_entry.as_ref() {
+                inject_call_instance_meta(&mut result, linked_entry);
+            }
+            inject_upstream_origin_meta(&mut result, origin);
+            Ok(result)
+        }
+        Err(err) => Err(upstream_service_error(err)),
+    }
+}
+
+/// Attribution block for upstream calls that have no live linked instance.
+fn inject_upstream_origin_meta(
+    result: &mut Value,
+    origin: &dcc_mcp_gateway_core::capability::CapabilityOrigin,
+) {
+    let Some(obj) = result.as_object_mut() else {
+        return;
+    };
+    let meta = obj.entry("_meta".to_string()).or_insert_with(|| json!({}));
+    if !meta.is_object() {
+        *meta = json!({});
+    }
+    let meta_obj = meta.as_object_mut().expect("_meta just normalised");
+    meta_obj.insert(
+        "upstream".to_string(),
+        json!({
+            "name": origin.upstream,
+            "native": origin.native,
+            "linked_instance_id": origin.linked_instance_id.map(|id| id.to_string()),
+        }),
+    );
 }
 
 /// Call a backend action by slug. Returns the raw backend
@@ -743,6 +903,9 @@ pub async fn call_service(
 ) -> Result<Value, ServiceError> {
     let record = resolve_record_for_slug(gs, slug).await?;
     enforce_record_policy(&gs.policy, GatewayPolicyOperation::Call, &record)?;
+    if record.origin.is_some() {
+        return call_upstream_record(gs, &record, arguments, meta).await;
+    }
     // Discovery-only tools (e.g. dcc_capability_manifest) must not be
     // dispatched via sidecar tools/call — they are served by the discovery
     // MCP endpoint. Return a clear error so callers get actionable guidance

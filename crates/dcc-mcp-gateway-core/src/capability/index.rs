@@ -76,6 +76,7 @@ pub fn compute_fingerprint(records: &[CapabilityRecord]) -> InstanceFingerprint 
         }
         r.rank_layer.hash(&mut hasher);
         r.rank_path_source.hash(&mut hasher);
+        r.origin.hash(&mut hasher);
     }
     InstanceFingerprint(hasher.finish())
 }
