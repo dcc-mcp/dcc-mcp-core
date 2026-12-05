@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.16.0,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -69,7 +69,7 @@ dev = [
     "dcc-mcp-core[test]",
     "ruff>=0.8.0; python_version>='3.8'",
     "mypy>=1.0; python_version>='3.8'",
-    "maturin>=1.0",
+    "maturin>=1.16.0",
 ]
 bridge = ["websockets>=11,<18"]
 # Optional ONNX-backed semantic embeddings for VectorSkillIndex
