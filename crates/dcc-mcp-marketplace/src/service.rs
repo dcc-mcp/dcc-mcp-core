@@ -384,7 +384,7 @@ impl MarketplaceService {
         // matching ledger entry, and no `await` belongs inside that section.
         let resolved_commit = resolved_git_commit_async(&install, &staging, self.git_timeout).await;
 
-        let package = InstalledMarketplacePackage {
+        let mut package = InstalledMarketplacePackage {
             name: package_name.clone(),
             dcc: dcc.clone(),
             target: CatalogTarget {
@@ -392,7 +392,9 @@ impl MarketplaceService {
                 id: dcc.clone(),
             },
             components: components.clone(),
-            package_format: hit.entry.package.as_ref().map(|package| package.format),
+            // The handler decides what it promotes (bundle, single skill, or
+            // no directory); `path` is replaced with its return value below.
+            package_format: Some(package_format),
             version: hit.entry.version.clone(),
             path: dest.display().to_string(),
             source_name: hit.source.name.clone(),
@@ -430,6 +432,7 @@ impl MarketplaceService {
                 let _ = remove_path(&staging_c);
             }
             let final_path = promote?;
+            package.path = final_path.display().to_string();
             let superseded = svc.superseded_host_installs(&pkg_name_c, &dcc_c);
             svc.upsert_installed_unlocked(package)?;
             Ok((final_path, superseded))

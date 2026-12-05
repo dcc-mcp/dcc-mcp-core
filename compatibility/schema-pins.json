@@ -47,6 +47,12 @@
         "v0.20.46": "b75a18ba7662860b725eceae2a04720d59181f2137eff7286de27aacb2106ce4"
       }
     },
+    "https://dcc-mcp.dev/contracts/adapter-release-candidate-v2.schema.json": {
+      "path": "contracts/adapter-release-candidate-v2.schema.json",
+      "released": {
+        "v0.22.3": "c4d9486ff986d27a79537ce87984641ffd1f90f6165a6091835e4e7d1583d8bb"
+      }
+    },
     "https://dcc-mcp.github.io/dcc-mcp-core/schemas/anim-curves-v1.schema.json": {
       "path": "python/dcc_mcp_core/schemas/anim-curves-v1.schema.json",
       "released": {
