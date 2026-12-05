@@ -20,7 +20,7 @@ aws-lc-rs = { version = "1.17.0", features = ["prebuilt-nasm"] }
 axum = { version = "0.8.9", features = ["ws"] }
 axum-core = { version = "0.5.6", default-features = false, features = ["tracing"] }
 bit-set = { version = "0.8.0" }
-bit-vec = { version = "0.8.0" }
+bit-vec = { version = "0.10.2" }
 bytemuck = { version = "1.25.0", default-features = false, features = ["derive", "extern_crate_alloc", "min_const_generics"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive", "env"] }
@@ -115,7 +115,7 @@ aws-lc-rs = { version = "1.17.0", features = ["prebuilt-nasm"] }
 axum = { version = "0.8.9", features = ["ws"] }
 axum-core = { version = "0.5.6", default-features = false, features = ["tracing"] }
 bit-set = { version = "0.8.0" }
-bit-vec = { version = "0.8.0" }
+bit-vec = { version = "0.10.2" }
 bytemuck = { version = "1.25.0", default-features = false, features = ["derive", "extern_crate_alloc", "min_const_generics"] }
 cc = { version = "1.2.63", default-features = false, features = ["parallel"] }
 chrono = { version = "0.4.45", features = ["serde"] }
