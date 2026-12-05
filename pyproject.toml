@@ -95,7 +95,7 @@ bridge = ["websockets>=11,<18"]
 # resolver will pick the matching version. Users that want lockstep can
 # pin both explicitly.
 semantic = [
-    "dcc-mcp-core-semantic>=0.17.37",
+    "dcc-mcp-core-semantic>=0.22.2",
     "fastembed>=0.3; python_version>='3.8'",
 ]
 
