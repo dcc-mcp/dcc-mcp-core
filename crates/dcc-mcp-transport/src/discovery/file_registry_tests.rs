@@ -100,6 +100,37 @@ fn read_alive_read_only_respects_owned_sentinel_without_writing() {
 }
 
 #[test]
+fn read_alive_legacy_tags_live_rows_and_skips_unreadable_dirs() {
+    let unreadable = tempfile::tempdir().unwrap();
+    std::fs::write(unreadable.path().join(REGISTRY_FILE), "not json").unwrap();
+    let legacy = tempfile::tempdir().unwrap();
+    let mut live = ServiceEntry::new("nuke", "127.0.0.1", 18820);
+    live.pid = Some(std::process::id());
+    let mut dead = ServiceEntry::new("blender", "127.0.0.1", 18821);
+    dead.pid = Some(u32::MAX);
+    std::fs::write(
+        legacy.path().join(REGISTRY_FILE),
+        serde_json::to_string(&[live, dead]).unwrap(),
+    )
+    .unwrap();
+
+    let entries = FileRegistry::read_alive_legacy(&[
+        unreadable.path().to_path_buf(),
+        legacy.path().to_path_buf(),
+    ]);
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].dcc_type, "nuke");
+    assert_eq!(
+        entries[0].extras.get("source_meta"),
+        Some(&serde_json::json!({
+            "registry": "legacy",
+            "registry_dir": legacy.path().display().to_string(),
+        }))
+    );
+}
+
+#[test]
 fn test_file_registry_register_and_list() {
     let dir = tempfile::tempdir().unwrap();
     let registry = FileRegistry::new(dir.path()).unwrap();

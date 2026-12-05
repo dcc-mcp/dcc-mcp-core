@@ -510,7 +510,11 @@ pub(crate) async fn start_gateway_tasks(
         crate::gateway::relay_registration::RelayInstanceRegistry::default(),
     ));
 
-    let registry_cache = Arc::new(crate::gateway::state::RegistrySnapshotCache::for_runtime());
+    let registry_cache = Arc::new(
+        crate::gateway::state::RegistrySnapshotCache::for_runtime().with_legacy_registry_dirs(
+            dcc_mcp_gateway_ensure::legacy_registry_dirs_for(registry.registry_dir()),
+        ),
+    );
 
     // ── Contention event log + Prometheus counters (issue #766) ───────────
     let contention_log = Arc::new(crate::gateway::event_log::EventLog::new());

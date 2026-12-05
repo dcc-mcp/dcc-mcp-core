@@ -66,5 +66,6 @@ marketplace = ["dep:dcc-mcp-marketplace", "dep:dcc-mcp-catalog"]
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
+dcc-mcp-test-utils = { workspace = true }
 rstest = "0.26"
 tempfile.workspace = true

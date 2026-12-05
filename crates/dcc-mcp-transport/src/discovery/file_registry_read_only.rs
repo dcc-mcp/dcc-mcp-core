@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fs4::{FileExt, TryLockError};
@@ -15,6 +15,9 @@ use super::{
 use crate::discovery::liveness::{is_pid_alive, legacy_sidecar_host_pid};
 use crate::discovery::types::ServiceEntry;
 use crate::error::{TransportError, TransportResult};
+
+/// `source_meta.registry` value for rows read from a legacy registry.
+const LEGACY_REGISTRY_SOURCE: &str = "legacy";
 
 pub(super) fn read_alive_read_only(
     registry_dir: &Path,
@@ -35,6 +38,30 @@ pub(super) fn read_alive_read_only(
         }
     }
     Ok((live, dead))
+}
+
+pub(super) fn read_alive_legacy(registry_dirs: &[PathBuf]) -> Vec<ServiceEntry> {
+    let mut rows = Vec::new();
+    for dir in registry_dirs {
+        match read_alive_read_only(dir) {
+            Ok((live, _)) => rows.extend(live.into_iter().map(|mut entry| {
+                entry.extras.insert(
+                    "source_meta".to_string(),
+                    serde_json::json!({
+                        "registry": LEGACY_REGISTRY_SOURCE,
+                        "registry_dir": dir.display().to_string(),
+                    }),
+                );
+                entry
+            })),
+            Err(error) => tracing::debug!(
+                registry_dir = %dir.display(),
+                %error,
+                "legacy registry is unreadable"
+            ),
+        }
+    }
+    rows
 }
 
 fn read_shared_registry_lock(registry_dir: &Path) -> TransportResult<Option<File>> {

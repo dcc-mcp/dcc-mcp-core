@@ -62,8 +62,12 @@ on Windows). An explicit registry option takes precedence over
 `DCC_MCP_REGISTRY_DIR`, which takes precedence over that user default. Redirecting
 `TEMP`, `TMP`, or `TMPDIR` does not change the registry. If the user home cannot
 be resolved, set `DCC_MCP_REGISTRY_DIR` explicitly; there is no temporary fallback.
-No existing registry is moved or merged. During a mixed-version rollout, keep
-`DCC_MCP_REGISTRY_DIR` pinned to the directory already used by the live services.
+No existing registry is moved or merged on disk. While the shared user registry is
+in use, the gateway also serves live rows from the legacy `<temp>/dcc-mcp-registry`
+written by hosts that embed Core < 0.20.54. It reads that directory only, never
+prunes it, and tags those rows with `source_meta.registry: "legacy"`; upgrade those
+adapters to drop the fallback. A custom `DCC_MCP_REGISTRY_DIR` is an exact pin and
+disables it.
 
 Per-DCC servers and sidecars auto-launch that process when
 `GET /health` is not reachable. They use a single-flight

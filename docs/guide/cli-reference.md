@@ -197,8 +197,10 @@ variable is absent or empty. `TEMP`/`TMP` redirection does not affect inventory.
 Explicit registry options and `DCC_MCP_REGISTRY_DIR` retain priority; use the
 environment override to share a registry with older running services or select
 a temporary test directory. `list.registry_dir` and `doctor.local.registry_dir`
-report the directory read. Old registries are never scanned, migrated, or merged
-automatically.
+report the directory read. Old registries are never migrated or merged on disk.
+While the shared user registry is in use, gateway inventory and routing also read
+the legacy `<temp>/dcc-mcp-registry` of hosts that embed Core < 0.20.54, read-only;
+those rows carry `source_meta.registry: "legacy"`. A custom registry is an exact pin.
 
 The local inventory is a `read_only_snapshot`: doctor never creates the registry
 directory, opens `services.lock`, prunes rows, or quarantines malformed JSON.
@@ -868,7 +870,7 @@ flag surface and rejects server-only flags such as `--app`.
 | `--legacy-gateway-election` | `DCC_MCP_LEGACY_GATEWAY_ELECTION` | `false` | Restore the old embedded first-wins election path. |
 | `--no-admin` | `DCC_MCP_NO_ADMIN` | `false` | Disable the Admin UI on the elected gateway. Admin is enabled by default when a process wins the gateway role. |
 | `--admin-path` | `DCC_MCP_ADMIN_PATH` | `/admin` | URL prefix for the Admin UI and its JSON APIs. |
-| `--registry-dir` | `DCC_MCP_REGISTRY_DIR` | `<temp>/dcc-mcp-registry` | shared `FileRegistry` directory used by CLI local mode, sidecars, and gateway runners. |
+| `--registry-dir` | `DCC_MCP_REGISTRY_DIR` | `~/.dcc-mcp/registry-live` | shared `FileRegistry` directory used by CLI local mode, sidecars, and gateway runners. |
 | `--stale-timeout-secs` | `DCC_MCP_STALE_TIMEOUT` | `30` | Seconds without heartbeat before an instance is considered stale. |
 | `--app-version` | `DCC_MCP_APP_VERSION` | — | App version (e.g., `"2024.2"`); recorded in the registry. |
 | `--scene` | `DCC_MCP_SCENE` | — | Currently-open scene / document; recorded in the registry, used by multi-instance disambiguation. |

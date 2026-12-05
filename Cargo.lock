@@ -1420,8 +1420,8 @@ name = "dcc-mcp-gateway-ensure"
 version = "0.22.2"
 dependencies = [
  "anyhow",
+ "dcc-mcp-paths",
  "dcc-mcp-test-utils",
- "dirs",
  "libc",
  "reqwest 0.13.4",
  "serde",
@@ -1732,6 +1732,7 @@ dependencies = [
  "pyo3-stub-gen",
  "pyo3-stub-gen-derive",
  "serde_json",
+ "tempfile",
  "workspace-hack",
 ]
 
@@ -1872,6 +1873,7 @@ dependencies = [
  "dcc-mcp-shm",
  "dcc-mcp-skills",
  "dcc-mcp-telemetry",
+ "dcc-mcp-test-utils",
  "dcc-mcp-transport",
  "dcc-mcp-usd",
  "dirs",

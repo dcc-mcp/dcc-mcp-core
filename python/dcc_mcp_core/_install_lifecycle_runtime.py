@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import tempfile
 from typing import Any
 from typing import Dict
 from typing import Iterable
@@ -29,6 +30,8 @@ GATEWAY_RECOVERY_DRIVER_NONE = "none"
 REGISTRATION_REFRESH_MODE_FILE_REGISTRY_HEARTBEAT = "file_registry_heartbeat"
 REGISTRY_ENV = ENV_REGISTRY_DIR
 REGISTRY_FILE = "services.json"
+_LEGACY_REGISTRY_DIR_NAME = "dcc-mcp-registry"
+_GATEWAY_SENTINEL_DCC_TYPE = "__gateway__"
 
 _INSTALL_ROOT_KEYS = (
     "install_root",
@@ -49,15 +52,46 @@ _LAUNCH_COMMAND_KEYS = ("launch_command", "dcc_mcp_launch_command")
 
 
 def default_registry_dir() -> str:
-    """Return the shared FileRegistry directory without importing ``_core``."""
+    """Return the shared FileRegistry directory without importing ``_core``.
+
+    Mirrors ``dcc_mcp_paths::default_registry_dir``: ``DCC_MCP_REGISTRY_DIR``
+    when set, otherwise ``<home>/.dcc-mcp/registry-live``.
+    """
     override = os.environ.get(REGISTRY_ENV)
     if override:
         return override
+    return str(_user_registry_dir())
+
+
+def _user_registry_dir() -> Path:
     home = os.environ.get("USERPROFILE" if os.name == "nt" else "HOME")
     root = Path(home) if home else Path.home()
     if not root.is_absolute():
         raise RuntimeError("Cannot resolve absolute user home; set DCC_MCP_REGISTRY_DIR explicitly")
-    return str(root / ".dcc-mcp" / "registry-live")
+    return root / ".dcc-mcp" / "registry-live"
+
+
+def _legacy_registry_dirs_for(registry_dir: Path) -> List[Path]:
+    """Mirror ``dcc_mcp_paths::legacy_registry_dirs_for`` for stdlib-only readers.
+
+    Hosts that embed Core < 0.20.54 register under ``<temp>/dcc-mcp-registry``;
+    only the shared user registry reads it, and never writes to it.
+    """
+    try:
+        user_dir = _user_registry_dir()
+    except (KeyError, RuntimeError):
+        return []
+    legacy = Path(tempfile.gettempdir()) / _LEGACY_REGISTRY_DIR_NAME
+    if _same_dir(registry_dir, user_dir) and not _same_dir(registry_dir, legacy):
+        return [legacy]
+    return []
+
+
+def _same_dir(left: Path, right: Path) -> bool:
+    try:
+        return left.samefile(right)
+    except OSError:
+        return os.path.normcase(os.path.normpath(left)) == os.path.normcase(os.path.normpath(right))
 
 
 def query_runtime_state(
@@ -68,11 +102,15 @@ def query_runtime_state(
     install_root: Optional[Any] = None,
     include_dead: bool = True,
 ) -> Dict[str, Any]:
-    """Read registered DCC runtimes from ``services.json`` using stdlib only."""
+    """Read registered DCC runtimes from ``services.json`` using stdlib only.
+
+    For the shared user registry, live rows that Core < 0.20.54 hosts wrote to
+    the legacy temp registry are included with ``legacy_registry: True``.
+    """
     root = _to_path(install_root)
+    base = _to_path(registry_dir) or Path(default_registry_dir())
     entries = []
-    for raw in _read_registry_entries(registry_dir):
-        entry = _normalise_entry(raw)
+    for entry in _registry_runtime_entries(base):
         if dcc_type and entry.get("dcc_type") != dcc_type:
             continue
         if role and entry.get("role") != role:
@@ -87,12 +125,36 @@ def query_runtime_state(
 
     return {
         "success": True,
-        "registry_dir": str(_to_path(registry_dir) or Path(default_registry_dir())),
+        "registry_dir": str(base),
         "total": len(entries),
         "alive_count": sum(1 for entry in entries if entry.get("runtime_alive") is True),
         "dead_count": sum(1 for entry in entries if entry.get("runtime_alive") is False),
         "entries": entries,
     }
+
+
+def _registry_runtime_entries(registry_dir: Path) -> List[Dict[str, Any]]:
+    entries = [_normalise_entry(raw) for raw in _read_registry_entries(registry_dir)]
+    known = {entry.get("instance_id") for entry in entries}
+    for legacy_dir in _legacy_registry_dirs_for(registry_dir):
+        for raw in _read_legacy_registry_entries(legacy_dir):
+            if raw.get("dcc_type") == _GATEWAY_SENTINEL_DCC_TYPE or raw.get("instance_id") in known:
+                continue
+            entry = _normalise_entry(raw)
+            if entry.get("runtime_alive") is not True:
+                continue
+            entry["legacy_registry"] = True
+            entry["registry_dir"] = str(legacy_dir)
+            known.add(entry.get("instance_id"))
+            entries.append(entry)
+    return entries
+
+
+def _read_legacy_registry_entries(registry_dir: Path) -> List[Dict[str, Any]]:
+    try:
+        return _read_registry_entries(registry_dir)
+    except (OSError, ValueError):
+        return []
 
 
 def _normalise_entry(entry: Dict[str, Any]) -> Dict[str, Any]:

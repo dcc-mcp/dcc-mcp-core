@@ -18,6 +18,9 @@ dirs = { workspace = true }
 serde_json = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [features]
 default = []
 python-bindings = ["pyo3"]

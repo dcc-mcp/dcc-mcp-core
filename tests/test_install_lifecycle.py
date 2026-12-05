@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import types
 
@@ -131,6 +132,58 @@ def test_registry_inventory_ignores_redirected_temp(monkeypatch, tmp_path: Path)
     result = lifecycle.query_runtime_state()
     assert {entry["dcc_type"] for entry in result["entries"]} == {"houdini", "photoshop"}
     assert not (tmp_path / "agent-temp" / "dcc-mcp-registry").exists()
+
+
+def _use_isolated_user_registry(monkeypatch, tmp_path: Path) -> tuple[Path, Path]:
+    user_home = tmp_path / "user"
+    agent_temp = tmp_path / "agent-temp"
+    agent_temp.mkdir()
+    monkeypatch.delenv("DCC_MCP_REGISTRY_DIR", raising=False)
+    if os.name == "nt":
+        monkeypatch.delenv("HOME", raising=False)
+        monkeypatch.setenv("USERPROFILE", str(user_home))
+    else:
+        monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setattr(tempfile, "tempdir", str(agent_temp))
+    return user_home / ".dcc-mcp" / "registry-live", agent_temp / "dcc-mcp-registry"
+
+
+def _write_registry(directory: Path, rows: list[dict]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "services.json").write_text(json.dumps(rows), encoding="utf-8")
+
+
+def test_registry_inventory_includes_live_hosts_from_the_legacy_registry(monkeypatch, tmp_path: Path) -> None:
+    registry, legacy = _use_isolated_user_registry(monkeypatch, tmp_path)
+    _write_registry(registry, [{"dcc_type": "maya", "instance_id": "maya-1", "pid": os.getpid()}])
+    _write_registry(
+        legacy,
+        [
+            {"dcc_type": "nuke", "instance_id": "nuke-1", "pid": os.getpid()},
+            {"dcc_type": "maya", "instance_id": "maya-1", "pid": os.getpid(), "port": 9},
+            {"dcc_type": "houdini", "instance_id": "houdini-1", "pid": 2**31 - 2},
+            {"dcc_type": "__gateway__", "instance_id": "gateway-1", "pid": os.getpid()},
+        ],
+    )
+
+    result = lifecycle.query_runtime_state()
+
+    assert result["registry_dir"] == str(registry)
+    by_type = {entry["dcc_type"]: entry for entry in result["entries"]}
+    assert set(by_type) == {"maya", "nuke"}
+    assert by_type["maya"]["port"] == 0
+    assert "legacy_registry" not in by_type["maya"]
+    assert by_type["nuke"]["legacy_registry"] is True
+    assert by_type["nuke"]["registry_dir"] == str(legacy)
+
+
+def test_custom_registry_never_reads_the_legacy_registry(monkeypatch, tmp_path: Path) -> None:
+    _, legacy = _use_isolated_user_registry(monkeypatch, tmp_path)
+    _write_registry(legacy, [{"dcc_type": "nuke", "instance_id": "nuke-1", "pid": os.getpid()}])
+    studio = tmp_path / "studio-registry"
+    _write_registry(studio, [])
+
+    assert lifecycle.query_runtime_state(studio)["entries"] == []
 
 
 def test_registry_override_does_not_require_user_home(monkeypatch, tmp_path: Path) -> None:
