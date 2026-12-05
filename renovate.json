@@ -1,8 +1,18 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Quota-safe Renovate configuration for dcc-mcp-core",
   "extends": [
-    "config:recommended"
+    "github>dcc-mcp/.github"
   ],
+  "timezone": "Asia/Shanghai",
+  "schedule": [
+    "* 3-5 1 * *"
+  ],
+  "prHourlyLimit": 1,
+  "prConcurrentLimit": 2,
+  "branchConcurrentLimit": 2,
+  "rebaseWhen": "conflicted",
+  "dependencyDashboard": true,
   "ignorePaths": [
     "crates/workspace-hack/Cargo.toml"
   ],
@@ -22,62 +32,122 @@
   ],
   "packageRules": [
     {
-      "matchManagers": ["cargo"],
-      "groupName": "rust dependencies",
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true,
-      "automergeType": "pr"
+      "description": "Require manual Dependency Dashboard approval for third-party major upgrades",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "excludePackageNames": [
+        "dcc-mcp*",
+        "dcc-buddy*",
+        "dcc-cua*",
+        "ipckit",
+        "cua-driver-*",
+        "auroraview*",
+        "@auroraview/*",
+        "dcc-mcp/*",
+        "loonghao/*",
+        "try-auroraview/*"
+      ],
+      "dependencyDashboardApproval": true,
+      "automerge": false
     },
     {
-      "matchManagers": ["github-actions"],
-      "groupName": "github actions",
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true,
-      "automergeType": "pr"
-    },
-    {
-      "description": "Keep legacy Python runner labels pinned until Python 3.7 support is dropped.",
-      "matchManagers": ["github-actions"],
-      "matchPackageNames": ["ubuntu", "windows"],
-      "matchCurrentValue": "/^(22\\.04|2022)$/",
+      "description": "Prevent Renovate from altering intentional workflow Python and runner matrix pins",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchPackageNames": [
+        "python",
+        "actions/python-versions",
+        "ubuntu",
+        "windows"
+      ],
       "enabled": false
     },
     {
-      "matchManagers": ["pep621", "pip_requirements"],
-      "groupName": "python dependencies",
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true,
-      "automergeType": "pr"
-    },
-    {
-      "matchManagers": ["npm"],
-      "groupName": "docs dependencies",
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true,
-      "automergeType": "pr"
-    },
-    {
-      "matchManagers": ["pre-commit"],
-      "groupName": "pre-commit hooks",
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true,
-      "automergeType": "pr"
-    },
-    {
-      "description": "Prioritize ipckit, dcc-buddy, dcc-cua, dcc-mcp, and AuroraView ecosystem updates in dedicated immediate PRs",
+      "description": "Keep pyo3 below 0.29.0 to preserve Python 3.7 compatibility",
       "matchPackageNames": [
-        "ipckit",
+        "pyo3"
+      ],
+      "allowedVersions": "<0.29.0"
+    },
+    {
+      "matchManagers": [
+        "cargo"
+      ],
+      "groupName": "rust dependencies",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "automerge": false
+    },
+    {
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "github actions",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "automerge": false
+    },
+    {
+      "matchManagers": [
+        "pep621",
+        "pip_requirements"
+      ],
+      "groupName": "python dependencies",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "automerge": false
+    },
+    {
+      "matchManagers": [
+        "npm"
+      ],
+      "groupName": "docs dependencies",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "automerge": false
+    },
+    {
+      "matchManagers": [
+        "pre-commit"
+      ],
+      "groupName": "pre-commit hooks",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Consolidate internal ecosystem updates into off-peak PRs with a 2-hour stabilization window",
+      "matchPackageNames": [
+        "dcc-mcp*",
         "dcc-buddy*",
         "dcc-cua*",
-        "dcc-mcp-*",
+        "ipckit",
+        "cua-driver-*",
         "auroraview*",
         "@auroraview/*",
         "dcc-mcp/*",
         "loonghao/ipckit",
+        "loonghao/cua",
         "try-auroraview/*"
       ],
       "groupName": "dcc-mcp ecosystem",
-      "schedule": ["at any time"],
+      "schedule": [
+        "* 2-5 * * 0,3"
+      ],
+      "minimumReleaseAge": "2 hours",
       "prPriority": 10,
       "automerge": false
     }
