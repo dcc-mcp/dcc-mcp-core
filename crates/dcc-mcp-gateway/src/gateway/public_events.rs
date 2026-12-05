@@ -1,4 +1,4 @@
-//! Public gateway event API (`GET /v1/events`).
+//! Gateway lifecycle hook events, streamed on `GET /v1/events`.
 //!
 //! Gateway lifecycle points (search, skill load/unload, tool call) publish
 //! structured, text-free events here. Any program can subscribe over SSE to
@@ -10,14 +10,9 @@
 //! Cost: a publish is a single atomic load when nobody is subscribed; the event
 //! is only built and serialized when at least one subscriber is connected.
 
-use std::convert::Infallible;
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::extract::Query;
-use axum::response::sse::{Event, KeepAlive, Sse};
-use futures::stream::{Stream, StreamExt};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
@@ -65,20 +60,9 @@ pub fn put_str(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
     }
 }
 
-/// `filter` query: comma-separated names or `prefix.*` patterns (default: all).
-#[derive(Debug, Default, Deserialize)]
-pub struct EventsQuery {
-    #[serde(default)]
-    pub filter: Option<String>,
-}
-
-fn parse_filter(raw: Option<&str>) -> Vec<String> {
-    raw.unwrap_or("")
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "*")
-        .map(str::to_owned)
-        .collect()
+/// Subscribe to the hook hub (merged into `GET /v1/events` by the admin stream).
+pub fn subscribe() -> broadcast::Receiver<String> {
+    hub().subscribe()
 }
 
 /// Whether event `name` matches any pattern (`skill.*`, `tool.failed`, ...).
@@ -88,49 +72,6 @@ pub fn matches_filter(patterns: &[String], name: &str) -> bool {
             Some(prefix) => name.starts_with(prefix) && name[prefix.len()..].starts_with('.'),
             None => p == name,
         })
-}
-
-fn event_name(payload: &str) -> Option<String> {
-    serde_json::from_str::<Value>(payload)
-        .ok()?
-        .get("event")?
-        .as_str()
-        .map(str::to_owned)
-}
-
-/// `GET /v1/events?filter=skill.*,tool.*` — Server-Sent Events stream.
-pub async fn handle_v1_events(
-    Query(query): Query<EventsQuery>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let patterns = parse_filter(query.filter.as_deref());
-    let rx = hub().subscribe();
-    let ready = Event::default()
-        .event("ready")
-        .data(json!({"schema": EVENTS_SCHEMA_VERSION, "filter": patterns}).to_string());
-    let events = futures::stream::unfold((rx, patterns), |(mut rx, patterns)| async move {
-        loop {
-            match rx.recv().await {
-                Ok(payload) => {
-                    let Some(name) = event_name(&payload) else {
-                        continue;
-                    };
-                    if matches_filter(&patterns, &name) {
-                        let ev = Event::default().event(name).data(payload);
-                        return Some((Ok(ev), (rx, patterns)));
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    let ev = Event::default()
-                        .event("lagged")
-                        .data(json!({"skipped": skipped}).to_string());
-                    return Some((Ok(ev), (rx, patterns)));
-                }
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    });
-    let stream = futures::stream::once(async move { Ok(ready) }).chain(events);
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 // ── Typed publishers for gateway lifecycle points ────────────────────────────
