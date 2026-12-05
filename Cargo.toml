@@ -182,7 +182,7 @@ bytemuck = { version = "1.22", features = ["derive", "extern_crate_alloc", "min_
 # type-confusion bypass). v10 made the crypto backend non-default; we pick
 # `rust_crypto` for portability across the wheels we ship (it works on every
 # host without `aws-lc-rs`'s build-time C toolchain requirement).
-jsonwebtoken = { version = "10.3", default-features = false, features = ["rust_crypto"] }
+jsonwebtoken = { version = "11.1", default-features = false, features = ["rust_crypto"] }
 
 # Official Rust MCP SDK (issue #985). Provides MCP Streamable HTTP transport
 # via modelcontextprotocol/rust-sdk.
