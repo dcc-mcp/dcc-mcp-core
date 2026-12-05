@@ -178,6 +178,65 @@ pub(crate) fn emit_call_end(
     });
 }
 
+/// Emit `Status(Connecting)` when a skill starts loading. The companion shows voxels
+/// assembling into its body, so "learning a new skill" is visible.
+#[inline]
+pub(crate) fn emit_skill_load_begin(
+    buddy: &BuddyClient,
+    session_id: Option<&str>,
+    skill: Option<&str>,
+    dcc_type: Option<&str>,
+) {
+    if !buddy.is_connected() {
+        return;
+    }
+    let session = resolve_session(session_id);
+    buddy.emit_with(|| BuddyEvent::Status {
+        session: session.to_owned(),
+        status: BuddyStatus::Connecting,
+        detail: Some(match skill.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => format!("加载技能 · {name}"),
+            None => "加载技能".to_owned(),
+        }),
+        progress: None,
+        target: target_for_dcc(dcc_type),
+    });
+}
+
+/// Emit `Status(Busy|Failed)` once a skill has loaded (Busy: ready to act, not "done").
+#[inline]
+pub(crate) fn emit_skill_load_end(
+    buddy: &BuddyClient,
+    session_id: Option<&str>,
+    skill: Option<&str>,
+    ok: bool,
+    dcc_type: Option<&str>,
+) {
+    if !buddy.is_connected() {
+        return;
+    }
+    let session = resolve_session(session_id);
+    let name = skill
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("skill");
+    buddy.emit_with(|| BuddyEvent::Status {
+        session: session.to_owned(),
+        status: if ok {
+            BuddyStatus::Busy
+        } else {
+            BuddyStatus::Failed
+        },
+        detail: Some(if ok {
+            format!("已掌握 {name}")
+        } else {
+            format!("{name} 加载失败")
+        }),
+        progress: None,
+        target: target_for_dcc(dcc_type),
+    });
+}
+
 /// Emit `Status(Connecting|Idle)` from the instance probe loop in `tasks/health.rs`.
 #[inline]
 pub(crate) fn emit_instance_probe_status(
@@ -354,6 +413,49 @@ mod tests {
         emit_call_end(&client, Some("s1"), "maya.abcd.cube", true, Some("maya"));
         let entry = ServiceEntry::new("maya", "127.0.0.1", 8000);
         emit_instance_probe_status(&client, "maya:1", BuddyStatus::Connecting, None, &entry);
+        emit_skill_load_begin(&client, Some("s1"), Some("maya-rigging"), Some("maya"));
+        emit_skill_load_end(
+            &client,
+            Some("s1"),
+            Some("maya-rigging"),
+            true,
+            Some("maya"),
+        );
+    }
+
+    #[tokio::test]
+    async fn skill_load_emits_connecting_then_busy_or_failed() {
+        let (client, frames) = connected_test_client();
+        emit_skill_load_begin(&client, Some("agent-1"), Some("maya-rigging"), Some("maya"));
+        emit_skill_load_end(
+            &client,
+            Some("agent-1"),
+            Some("maya-rigging"),
+            true,
+            Some("maya"),
+        );
+        emit_skill_load_end(&client, Some("agent-1"), None, false, None);
+        let events = collect_events(&frames, 3).await;
+        assert_eq!(events.len(), 3, "expected 3 events, got {events:?}");
+        assert!(matches!(
+            &events[0],
+            BuddyEvent::Status { session, status: BuddyStatus::Connecting, detail: Some(d), .. }
+                if session == "agent-1" && d.contains("maya-rigging")
+        ));
+        assert!(matches!(
+            &events[1],
+            BuddyEvent::Status {
+                status: BuddyStatus::Busy,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &events[2],
+            BuddyEvent::Status {
+                status: BuddyStatus::Failed,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

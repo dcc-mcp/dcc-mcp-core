@@ -195,7 +195,14 @@ pub async fn tool_load_skill_for_session(
 ) -> (String, bool) {
     let mut pinned = args.clone();
     let echo = pin_default_instance(gs, &mut pinned, session).await;
+    let skill = pinned
+        .get("skill_name")
+        .or_else(|| pinned.get("name"))
+        .and_then(Value::as_str);
+    let dcc = pinned.get("dcc_type").and_then(Value::as_str);
+    crate::gateway::buddy::emit_skill_load_begin(&gs.buddy, session, skill, dcc);
     let (text, is_error) = tool_load_skill(gs, &pinned).await;
+    crate::gateway::buddy::emit_skill_load_end(&gs.buddy, session, skill, !is_error, dcc);
     match echo {
         Some(echo) if !is_error => (
             crate::gateway::instance_resolver::annotate_resolved_instance(&text, &echo),
