@@ -227,6 +227,10 @@ fn upstream_error_response(status: StatusCode, kind: &str, message: &str) -> Res
 }
 
 /// Build the loopback-only upstream management router.
+///
+/// These routes write a credential-bearing config file, so the gateway
+/// merges them into the local listener only; the remote listener never
+/// exposes `/v1/upstreams*`.
 pub fn build_upstream_admin_router(state: GatewayState) -> axum::Router {
     use axum::routing::{delete, get, post};
     axum::Router::new()

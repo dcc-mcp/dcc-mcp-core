@@ -167,6 +167,15 @@ impl UpstreamHandle {
         *self.inner.index.write() = Some(index);
     }
 
+    /// Build the gateway-owned handle from the default config path and
+    /// project its snapshots into `index`.
+    #[must_use]
+    pub fn for_gateway(timeout: Duration, index: &Arc<CapabilityIndex>) -> Arc<Self> {
+        let handle = Self::new(super::resolve_upstreams_path(), timeout);
+        handle.attach_index(index.clone());
+        Arc::new(handle)
+    }
+
     /// Configured upstreams.
     #[must_use]
     pub fn entries(&self) -> Vec<UpstreamEntry> {

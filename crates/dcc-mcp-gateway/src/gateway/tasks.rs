@@ -1014,12 +1014,7 @@ pub(crate) async fn start_gateway_tasks(
 
     let buddy = dcc_buddy_client::BuddyClient::try_connect();
     crate::gateway::buddy::emit_gateway_session_start(&buddy);
-
-    let upstreams = std::sync::Arc::new(crate::gateway::upstream::UpstreamHandle::new(
-        crate::gateway::upstream::resolve_upstreams_path(),
-        backend_timeout,
-    ));
-    upstreams.attach_index(capability_index.clone());
+    let upstreams = upstream::UpstreamHandle::for_gateway(backend_timeout, &capability_index);
 
     #[cfg_attr(not(feature = "admin"), allow(unused_mut))]
     let mut gw_state = GatewayState {
@@ -1123,7 +1118,7 @@ pub(crate) async fn start_gateway_tasks(
     }
 
     #[cfg(feature = "admin")]
-    let (gw_router, router_state) = {
+    let gw_router = {
         let admin_state_opt = if admin_enabled {
             let durable_store = crate::gateway::admin::state::DurableAuditStore::from_env();
 
@@ -1212,14 +1207,10 @@ pub(crate) async fn start_gateway_tasks(
         } else {
             None
         };
-        let router_state = gw_state.clone();
-        (
-            build_gateway_router_with_admin(gw_state, admin_state_opt, &admin_path),
-            router_state,
-        )
+        build_gateway_router_with_admin(gw_state.clone(), admin_state_opt, &admin_path)
     };
     #[cfg(not(feature = "admin"))]
-    let (gw_router, router_state) = (build_gateway_router(gw_state.clone()), gw_state);
+    let gw_router = build_gateway_router(gw_state.clone());
 
     #[cfg(feature = "prometheus")]
     let gw_router = super::metrics::attach_gateway_metrics_route(gw_router);
@@ -1240,16 +1231,9 @@ pub(crate) async fn start_gateway_tasks(
     }
 
     let local_yield_rx = yield_rx.clone();
-    // Upstream management writes a credential-bearing file, so it is mounted
-    // on the loopback listener only. The remote listener keeps the read-only
-    // generic surface and never exposes `/v1/upstreams*`.
-    let local_router = {
-        gw_router
-            .clone()
-            .merge(crate::gateway::handlers::build_upstream_admin_router(
-                router_state,
-            ))
-    };
+    let local_router = gw_router
+        .clone()
+        .merge(handlers::build_upstream_admin_router(gw_state));
     let gw_handle = tokio::spawn(async move {
         use std::net::SocketAddr;
 
