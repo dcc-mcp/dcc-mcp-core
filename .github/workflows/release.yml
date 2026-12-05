@@ -193,7 +193,7 @@ jobs:
           exit 1
 
       - name: Upload admin UI bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: admin-ui-bundle
           path: crates/dcc-mcp-gateway-admin/src/generated/index.html
@@ -414,7 +414,7 @@ jobs:
         run: python scripts/release/server_wheel_tags.py validate
 
       - name: Upload raw binary artefact (for cross-job collection)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: server-binary-${{ matrix.os }}
           path: |
@@ -423,7 +423,7 @@ jobs:
             ${{ steps.update-manifest.outputs.manifest_path }}
 
       - name: Upload server wheel artefact (for cross-job collection)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: server-wheel-${{ matrix.os }}
           path: pkg/dcc-mcp-server-bin/wheels/*.whl
@@ -640,7 +640,7 @@ jobs:
             pkg/dcc-mcp-core-semantic/wheels/*.whl
 
       - name: Upload semantic wheel artefact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: pkg/dcc-mcp-core-semantic/wheels/*.whl

@@ -262,7 +262,7 @@ jobs:
 
       - name: Upload drift results
         if: always() && hashFiles('drift-results.json') != ''
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: adapter-pointer-drift
           path: drift-results.json
@@ -377,7 +377,7 @@ jobs:
 
       - name: Upload regeneration results
         if: always() && hashFiles('regen-results.json') != ''
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: adapter-pointer-regen
           path: regen-results.json

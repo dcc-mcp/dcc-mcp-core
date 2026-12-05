@@ -139,13 +139,13 @@ jobs:
           print("all {} archives reproducible on this host".format(len(first)))
           PY
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           # One artifact per OS; the cross-os job compares them below.
           name: marketplace-manifest-${{ matrix.os }}
           path: dist/marketplace/manifest.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: marketplace-skill-bundles-${{ matrix.os }}
           path: dist/marketplace/*.zip
@@ -200,7 +200,7 @@ jobs:
           print("all {} entries valid against marketplace-v1.schema.json".format(len(entries)))
           PY
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: marketplace-entries-${{ matrix.os }}
           path: dist/marketplace/entries.json
