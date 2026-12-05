@@ -94,7 +94,9 @@ pub(crate) async fn reconcile_search_instances(
     // in the background); only cold upstreams the query can match are fetched
     // here, concurrently and with a bounded timeout.
     gs.upstreams
-        .warm_matching(&reachable_instances, |dcc| query_matches_dcc(query, dcc))
+        .warm_matching(&reachable_instances, |dcc| {
+            gs.policy.allows_dcc(dcc) && query_matches_dcc(query, dcc)
+        })
         .await;
     reachable_instances
         .into_iter()
@@ -510,6 +512,7 @@ pub async fn refresh_for_describe(gs: &GatewayState, slug: &str) {
     // snapshot is reused unless it went stale.
     if let Some(entry) = gs.upstreams.entries().into_iter().find(|entry| {
         entry.enabled
+            && gs.policy.allows_dcc(&entry.dcc_type)
             && super::upstream::upstream_instance_id(&entry.name)
                 .simple()
                 .to_string()

@@ -389,7 +389,9 @@ impl UpstreamHandle {
 
     /// Force a refetch and reproject the index slice.
     ///
-    /// The result is committed only if the upstream was not changed or
+    /// `entry` must be the upstream's current configuration: a stale clone
+    /// (taken before a removal or edit) is rejected before any request is
+    /// sent. The result is committed only if the upstream was not changed or
     /// removed while the fetch was in flight.
     pub async fn refresh(
         &self,
@@ -399,11 +401,14 @@ impl UpstreamHandle {
         if !entry.enabled {
             return Err(UpstreamError::Disabled(entry.name.clone()));
         }
+        if !self.is_current(entry) {
+            return Err(UpstreamError::NotFound(entry.name.clone()));
+        }
         let generation = self.inner.state.lock().generation(&entry.name);
         let fetched = fetch_snapshot(entry, self.inner.timeout).await;
 
         let mut state = self.inner.state.lock();
-        if state.generation(&entry.name) != generation {
+        if state.generation(&entry.name) != generation || !self.is_current(entry) {
             if let Some(runtime) = state.runtimes.get_mut(&entry.name) {
                 runtime.refreshing = false;
             }
@@ -440,6 +445,15 @@ impl UpstreamHandle {
                 Err(UpstreamError::Probe(err))
             }
         }
+    }
+
+    /// Whether `entry` is exactly the configured upstream of that name.
+    ///
+    /// Config publication writes the new config before invalidating, so a
+    /// commit racing a publication fails either this check or the generation
+    /// check — never both pass with a stale entry.
+    fn is_current(&self, entry: &UpstreamEntry) -> bool {
+        self.inner.config.read().get(&entry.name) == Some(entry)
     }
 
     fn project(

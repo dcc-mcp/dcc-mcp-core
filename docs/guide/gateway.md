@@ -997,7 +997,7 @@ Headers are treated as secrets everywhere:
 - Plain `http://` is accepted only for loopback hosts (`127.0.0.1`, `::1`,
   `localhost`); any other upstream must use `https://` so credentials never
   cross the network in clear text.
-- Upstream names are 1–64 of `[A-Za-z0-9_-]` and must not contain `__`, the
+- Upstream names are 1–32 of `[A-Za-z0-9_-]` (so `<upstream>__<tool>` always fits the 64-character tool-name limit) and must not contain `__`, the
   tool namespace separator.
 
 Never paste a token into an issue, a PR, or a shared log. The bridge token is
@@ -1009,7 +1009,10 @@ not an error condition to hide.
 Every `/v1/upstreams*` route rejects requests whose peer address is not
 loopback (`403 upstream-loopback-only`, fail-closed when the peer is unknown),
 even when the primary listener is bound to `0.0.0.0`; the remote listener
-never mounts them at all. There is no CLI in this repository — `dccmcp` lives
+never mounts them at all. The check uses the TCP peer address, so do not put a
+local reverse proxy in front of the gateway that forwards `/v1/upstreams*`: every
+proxied request would appear to come from loopback. Upstreams whose DCC type the
+gateway policy hides are never contacted. There is no CLI in this repository — `dccmcp` lives
 in `dcc-mcp/dcc-mcp-cli`, so the commands below are the REST surface it will
 wrap.
 

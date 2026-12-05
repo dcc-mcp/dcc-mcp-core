@@ -157,6 +157,7 @@ async fn echoed_non_bearer_credentials_never_reach_the_agent() {
         .headers
         .insert("X-Api-Key".to_string(), "api-key-987".to_string());
     let (_dir, handle, _index) = handle_with_index();
+    handle.upsert(entry.clone()).unwrap();
     let err = handle.refresh(&entry, None).await.unwrap_err();
     assert_eq!(err.kind(), "upstream-auth-expired");
     let message = err.message();
@@ -177,6 +178,59 @@ fn upstream_names_cannot_contain_the_namespace_separator() {
         enabled: true,
     };
     assert!(entry.validate().is_err());
+
+    // Names are capped so `<upstream>__<tool>` always fits the tool-name limit.
+    let long = UpstreamEntry {
+        name: "u".repeat(super::config::MAX_UPSTREAM_NAME_LEN + 1),
+        ..entry.clone()
+    };
+    assert!(long.validate().is_err());
+    let longest = "u".repeat(super::config::MAX_UPSTREAM_NAME_LEN);
+    let tool = namespaced_tool_name(&longest, &"t".repeat(80));
+    assert!(dcc_mcp_naming::validate_tool_name(&tool).is_ok(), "{tool}");
+}
+
+#[tokio::test]
+async fn a_stale_entry_clone_cannot_refresh_or_restore_tools() {
+    let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let (_dir, handle, index) = handle_with_index();
+    let entry = entry_for(&mock);
+
+    // Never configured: nothing is sent and nothing is indexed.
+    assert!(matches!(
+        handle.refresh(&entry, None).await,
+        Err(UpstreamError::NotFound(_))
+    ));
+    assert_eq!(mock.request_count(), 0);
+
+    // Configured, then removed: a clone taken before the removal is stale.
+    handle.upsert(entry.clone()).unwrap();
+    let stale = handle.entry(&entry.name).unwrap();
+    handle.remove(&entry.name).unwrap();
+    assert!(matches!(
+        handle.refresh(&stale, None).await,
+        Err(UpstreamError::NotFound(_))
+    ));
+
+    // Edited: the pre-edit clone is stale too.
+    handle.upsert(entry.clone()).unwrap();
+    let before_edit = handle.entry(&entry.name).unwrap();
+    handle
+        .upsert(UpstreamEntry {
+            tool_ttl_secs: Some(42),
+            ..entry.clone()
+        })
+        .unwrap();
+    assert!(matches!(
+        handle.refresh(&before_edit, None).await,
+        Err(UpstreamError::NotFound(_))
+    ));
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "stale clones never contact the upstream"
+    );
+    assert_eq!(slice_len(&index, &entry.name), 0);
 }
 
 #[test]
@@ -426,6 +480,27 @@ async fn native_calls_honour_the_linked_instance_lease() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(mock.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn policy_hidden_dcc_upstreams_are_never_contacted() {
+    let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_with_upstreams(dir.path());
+    state.policy = Arc::new(crate::gateway::GatewayPolicy {
+        allowed_dcc_types: vec!["blender".into()],
+        ..Default::default()
+    });
+    state.upstreams.upsert(entry_for(&mock)).unwrap();
+
+    let app = crate::gateway::router::build_gateway_router(state.clone());
+    let (status, body) = post_json(app, "/v1/search", json!({"query": "scene"})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "credentials must not be sent to an upstream whose DCC the policy hides"
+    );
 }
 
 #[tokio::test]

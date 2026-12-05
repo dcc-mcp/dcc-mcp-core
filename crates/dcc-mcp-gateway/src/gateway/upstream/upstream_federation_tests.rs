@@ -120,6 +120,7 @@ async fn ttl_cache_serves_repeat_calls_then_refresh_forces_a_refetch() {
     let entry = bridge_entry(&mock, "maya-2027");
     let (_dir, handle) = temp_handle();
 
+    handle.upsert(entry.clone()).unwrap();
     handle.snapshot(&entry, None).await.unwrap();
     let after_first = mock.tools_list_count();
     handle.snapshot(&entry, None).await.unwrap();

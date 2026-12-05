@@ -21,6 +21,14 @@ pub const ENV_UPSTREAMS_PATH: &str = "DCC_MCP_UPSTREAMS_PATH";
 /// cached snapshot is served, after it the next access refetches.
 pub const DEFAULT_UPSTREAM_TOOL_TTL_SECS: u64 = 300;
 
+/// Longest accepted upstream name.
+///
+/// Gateway tool names are <upstream>__<native> and share the adapter tool-name
+/// ceiling (64). Capping the upstream at 32 leaves room for the separator, a
+/// readable native-name prefix, and the collision hash suffix, so a long
+/// upstream name can never make every one of its tools unaddressable.
+pub const MAX_UPSTREAM_NAME_LEN: usize = 32;
+
 /// Mask used wherever a secret is rendered.
 pub const REDACTED: &str = "********";
 
@@ -73,13 +81,13 @@ impl UpstreamEntry {
         if name.is_empty() {
             return Err("upstream name must not be empty".to_string());
         }
-        if name.len() > 64
+        if name.len() > MAX_UPSTREAM_NAME_LEN
             || !name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
             return Err(format!(
-                "upstream name {name:?} must be 1-64 ASCII letters, digits, '_' or '-'"
+                "upstream name {name:?} must be 1-{MAX_UPSTREAM_NAME_LEN} ASCII letters, digits, '_' or '-'"
             ));
         }
         if name.contains("__") {
