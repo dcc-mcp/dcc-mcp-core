@@ -40,7 +40,7 @@
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "jsdom": "^29.1.1",
+    "jsdom": "^31.0.1",
     "typescript": "latest",
     "vite": ">=6.2.5",
     "vitest": "^4.1.8"
