@@ -171,7 +171,7 @@ jobs:
         with:
           ref: ${{ needs.release-please.outputs.source_ref }}
 
-      - uses: loonghao/vx@v0.9.34
+      - uses: loonghao/vx@v0.9.38
         with:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
@@ -261,7 +261,7 @@ jobs:
           rustup target add $target
           "CARGO_BUILD_TARGET=$target" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - uses: loonghao/vx@v0.9.34
+      - uses: loonghao/vx@v0.9.38
         with:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
@@ -1092,7 +1092,7 @@ jobs:
           --dist-dir dist
 
       - name: Upload dcc-mcp-core to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist
           verbose: true
@@ -1148,7 +1148,7 @@ jobs:
       # Owner = dcc-mcp, Repo = dcc-mcp-core, Workflow = release.yml,
       # Environment = pypi, Project = dcc-mcp-server.
       - name: Upload dcc-mcp-server to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist-server
           verbose: true
@@ -1214,7 +1214,7 @@ jobs:
       # Owner = dcc-mcp, Repo = dcc-mcp-core, Workflow = release.yml,
       # Environment = pypi, Project = dcc-mcp-core-semantic.
       - name: Upload dcc-mcp-core-semantic to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist-semantic
           verbose: true

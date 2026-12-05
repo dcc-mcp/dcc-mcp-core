@@ -33,7 +33,7 @@ jobs:
           ref: refs/tags/${{ steps.source.outputs.tag }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
-      - uses: loonghao/vx@v0.9.34
+      - uses: loonghao/vx@v0.9.38
         with:
           version: "0.9.34"
       - name: Prepare the embedded Dashboard and release notices

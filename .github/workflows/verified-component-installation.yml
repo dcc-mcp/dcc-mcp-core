@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: "3.14"
       - uses: dtolnay/rust-toolchain@stable
-      - uses: loonghao/vx@v0.9.34
+      - uses: loonghao/vx@v0.9.38
         with:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"

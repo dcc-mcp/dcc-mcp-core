@@ -60,7 +60,7 @@ jobs:
       # ref. cache:false prevents a stale cached binary from skipping install,
       # so the harness below proves the pinned binary actually executes.
       - name: Setup vx (pinned)
-        uses: loonghao/vx@debe4f035713d28366ec0c322e0b87de2a25d2f2 # v0.9.34
+        uses: loonghao/vx@d5ebd674ac95464372c1860d1655f30116dfb790 # v0.9.38
         with:
           version: "0.9.34"
           cache: false
