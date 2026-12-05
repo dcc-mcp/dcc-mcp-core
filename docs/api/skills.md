@@ -885,6 +885,38 @@ return skill_error(
 )
 ```
 
+#### Rollback of a single scene edit
+
+After attempting to restore a failed edit, compare every protected property
+with its pre-call value in the same host instance and scene. Preserve the
+original error. Send the outcome in `context.rollback_outcome` through
+`skill_error`. Omit it when execution stopped before restoration or the
+adapter has no rollback receipt.
+
+| Outcome | Host evidence |
+|---------|---------------|
+| `restored` | Readback matched the complete protected state. |
+| `residual` | At least one observed property still differs, even if other checks were unavailable. |
+| `indeterminate` | Evidence was missing or incomplete and no observed difference established a residual. |
+
+```python
+from dcc_mcp_core.runtime import SceneRollbackOutcome
+from dcc_mcp_core.skill import skill_error
+
+# Each check is True for a match, False for a difference, or None for an
+# unavailable readback. Include every property protected by the edit.
+outcome = SceneRollbackOutcome.from_readback([channel_matches, revision_matches])
+return skill_error("Pose edit failed", "pose_edit_failed", rollback_outcome=outcome.value)
+```
+
+Rust adapters can use `dcc_mcp_models::SceneRollbackOutcome::from_readback`
+with `Option<bool>` comparisons. Any emitted `rollback_attempted` must be
+true. Optional `rollback_verified` and `rolled_back` are true only for
+`restored`. Optional `mutation_applied` is false, true, or null for
+`restored`, `residual`, or `indeterminate`, respectively. Keep cleanup
+errors as separate diagnostics. The protected scope covers only the scene
+state actually compared by the adapter.
+
 ---
 
 ### skill_warning

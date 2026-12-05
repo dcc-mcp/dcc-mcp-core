@@ -28,13 +28,63 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
+from enum import Enum
 import json
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import Iterable
 from typing import Mapping
 import warnings
 
 _KNOWN_KEYS = frozenset({"success", "message", "error", "prompt", "context", "postcondition", "_meta"})
+
+
+class SceneRollbackOutcome(str, Enum):
+    """Host readback after undoing one failed scene modification."""
+
+    RESTORED = "restored"
+    RESIDUAL = "residual"
+    INDETERMINATE = "indeterminate"
+
+    @classmethod
+    def from_readback(cls, checks: Iterable[bool | None]) -> SceneRollbackOutcome:
+        """Classify scoped comparisons with the pre-call state after restoration.
+
+        Supply None for each unavailable check. An observed difference takes
+        precedence over an unavailable check elsewhere in the protected scope.
+        """
+        saw_match = False
+        missing = False
+        for check in checks:
+            if check is False:
+                return cls.RESIDUAL
+            if check is True:
+                saw_match = True
+            elif check is None:
+                missing = True
+            else:
+                raise TypeError("rollback readback checks must be bool or None")
+        if saw_match and not missing:
+            return cls.RESTORED
+        return cls.INDETERMINATE
+
+
+def _validate_rollback_outcome(success: bool, context: Mapping[str, Any]) -> None:
+    if "rollback_outcome" not in context:
+        return
+    if success:
+        raise ValueError("context.rollback_outcome requires a failed operation")
+    outcome = SceneRollbackOutcome(context["rollback_outcome"])
+    restored = outcome is SceneRollbackOutcome.RESTORED
+    expected = {
+        "rollback_attempted": True,
+        "rollback_verified": restored,
+        "rolled_back": restored,
+        "mutation_applied": None if outcome is SceneRollbackOutcome.INDETERMINATE else not restored,
+    }
+    for key, value in expected.items():
+        if key in context and context[key] is not value:
+            raise ValueError(f"context.{key} conflicts with rollback_outcome={outcome.value}")
 
 
 @dataclass
@@ -83,6 +133,7 @@ class ToolResultEnvelope:
         if not isinstance(self._meta, Mapping):
             raise TypeError("'_meta' field must be a mapping")
         self.context = dict(self.context)
+        _validate_rollback_outcome(self.success, self.context)
         if self.postcondition is not None:
             self.postcondition = dict(self.postcondition)
         self._meta = dict(self._meta)
@@ -96,6 +147,7 @@ class ToolResultEnvelope:
                 indexing ``prompt``, ``error``, and ``context`` directly.
 
         """
+        _validate_rollback_outcome(self.success, self.context)
         out: dict[str, Any] = {"success": self.success}
         if self.message or not prune_empty:
             out["message"] = self.message
@@ -329,4 +381,4 @@ def __dir__() -> list[str]:
     return sorted([*globals(), "ToolResult"])
 
 
-__all__ = ["ToolResult", "ToolResultEnvelope"]
+__all__ = ["SceneRollbackOutcome", "ToolResult", "ToolResultEnvelope"]

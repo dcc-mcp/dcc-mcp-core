@@ -1,4 +1,58 @@
 use super::*;
+use crate::SceneRollbackOutcome;
+
+#[test]
+fn scene_rollback_readback_survives_json_and_msgpack() {
+    for (checks, expected, name) in [
+        (
+            vec![Some(true), Some(true)],
+            SceneRollbackOutcome::Restored,
+            "restored",
+        ),
+        (
+            vec![None, Some(false)],
+            SceneRollbackOutcome::Residual,
+            "residual",
+        ),
+        (
+            vec![Some(true), None],
+            SceneRollbackOutcome::Indeterminate,
+            "indeterminate",
+        ),
+        (vec![], SceneRollbackOutcome::Indeterminate, "indeterminate"),
+    ] {
+        let outcome = SceneRollbackOutcome::from_readback(checks);
+        assert_eq!(outcome, expected);
+        let data = ActionResultModelData::failure(
+            "Channel edit failed".into(),
+            Some("edit_failed".into()),
+            None,
+            HashMap::from([("rollback_outcome".into(), serde_json::json!(outcome))]),
+        );
+        assert_eq!(data.context["rollback_outcome"], name);
+        let model = ActionResultModel::from_data(data);
+        for format in [SerializeFormat::Json, SerializeFormat::MsgPack] {
+            let decoded =
+                ActionResultModel::from_bytes(&model.to_bytes(format).unwrap(), format).unwrap();
+            assert_eq!(decoded.data().rollback_outcome().unwrap(), Some(outcome));
+        }
+    }
+}
+
+#[test]
+fn scene_rollback_rejects_contradictory_wire_evidence() {
+    for payload in [
+        serde_json::json!({"success": true, "context": {"rollback_outcome": "restored"}}),
+        serde_json::json!({"success": false, "context": {"rollback_outcome": "pending"}}),
+        serde_json::json!({"success": false, "context": {"rollback_outcome": {"restored": null}}}),
+        serde_json::json!({"success": false, "context": {"rollback_outcome": "residual", "rolled_back": true}}),
+        serde_json::json!({"success": false, "context": {"rollback_outcome": "indeterminate", "mutation_applied": false}}),
+    ] {
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        assert!(ActionResultModel::from_bytes(&bytes, SerializeFormat::Json).is_err());
+        assert!(ActionResultModelData::from_bytes(&bytes, SerializeFormat::Json).is_err());
+    }
+}
 
 // ── Default ─────────────────────────────────────────────────────────────────
 

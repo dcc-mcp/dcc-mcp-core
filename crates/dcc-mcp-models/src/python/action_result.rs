@@ -167,6 +167,9 @@ impl ActionResultModel {
 
     /// Convert to dictionary.
     fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        self.data()
+            .rollback_outcome()
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
         let dict = PyDict::new(py);
         dict.set_item("success", self.data().success)?;
         dict.set_item("message", &self.data().message)?;
@@ -452,10 +455,8 @@ pub fn py_success_result(
 ) -> PyResult<ActionResultModel> {
     let ctx = extract_context(context)?;
     let data = ActionResultModelData::success(message, prompt, ctx);
-    Ok(ActionResultModel::from_data_with_meta(
-        data,
-        extract_context(_meta)?,
-    ))
+    ActionResultModel::from_data_with_envelope(data, None, extract_context(_meta)?)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
@@ -473,10 +474,8 @@ pub fn py_error_result(
     let mut ctx = extract_context(context)?;
     insert_possible_solutions(&mut ctx, possible_solutions);
     let data = ActionResultModelData::failure(message, Some(error), prompt, ctx);
-    Ok(ActionResultModel::from_data_with_meta(
-        data,
-        extract_context(_meta)?,
-    ))
+    ActionResultModel::from_data_with_envelope(data, None, extract_context(_meta)?)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
@@ -526,7 +525,8 @@ pub fn py_from_exception(
     );
     let mut meta = extract_context(_meta)?;
     insert_error_meta(&mut meta, &error_type, &error_detail, traceback);
-    Ok(ActionResultModel::from_data_with_meta(data, meta))
+    ActionResultModel::from_data_with_envelope(data, None, meta)
+        .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
 #[cfg_attr(feature = "stub-gen", gen_stub_pyfunction)]
