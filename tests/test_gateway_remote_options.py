@@ -110,3 +110,34 @@ def test_remote_host_rejects_invalid_explicit_values(value):
 def test_remote_options_append_without_changing_positional_contract():
     options = GatewayOptions(19765, None, None, None, False, True)
     assert options.strict_gateway is True and options.remote_port is None
+
+
+def test_mcp_http_config_defaults_and_respects_remote_env(monkeypatch):
+    from dcc_mcp_core._runtime.config_bridge import resolve_mcp_http_config_class
+    from dcc_mcp_core._runtime.mcp_http_config import McpHttpConfig as PureMcpHttpConfig
+
+    candidates = [PureMcpHttpConfig]
+    resolved = resolve_mcp_http_config_class()
+    if resolved not in candidates:
+        candidates.append(resolved)
+
+    for cfg_cls in candidates:
+        monkeypatch.delenv(ENV_GATEWAY_REMOTE_HOST, raising=False)
+        monkeypatch.delenv(ENV_GATEWAY_REMOTE_PORT, raising=False)
+        default_cfg = cfg_cls(port=0)
+        assert default_cfg.gateway_remote_host == "127.0.0.1"
+        assert default_cfg.gateway_remote_port == 0
+
+        monkeypatch.setenv(ENV_GATEWAY_REMOTE_HOST, "0.0.0.0")
+        monkeypatch.setenv(ENV_GATEWAY_REMOTE_PORT, "59765")
+        opted_in_cfg = cfg_cls(port=0)
+        assert opted_in_cfg.gateway_remote_host == "0.0.0.0"
+        assert opted_in_cfg.gateway_remote_port == 59765
+
+        monkeypatch.setenv(ENV_GATEWAY_REMOTE_PORT, "0")
+        disabled_cfg = cfg_cls(port=0)
+        assert disabled_cfg.gateway_remote_port == 0
+
+        monkeypatch.setenv(ENV_GATEWAY_REMOTE_PORT, "invalid")
+        fallback_cfg = cfg_cls(port=0)
+        assert fallback_cfg.gateway_remote_port == 0

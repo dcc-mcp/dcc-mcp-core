@@ -128,6 +128,178 @@ def test_serve_can_leave_gateway_election(recorder: _Recorder) -> None:
     assert recorder.call["config"].gateway_port == 0
 
 
+def test_serve_disables_remote_listener_by_default(recorder: _Recorder, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_HOST", raising=False)
+    monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_PORT", raising=False)
+
+    assert core_cli.main(["serve", "--dcc", "maya", "--max-run-secs", "0"]) == 0
+
+    cfg = recorder.call["config"]
+    assert cfg.gateway_remote_host == "127.0.0.1"
+    assert cfg.gateway_remote_port == 0
+
+
+@pytest.mark.parametrize("dcc_name", ["blender", "photoshop"])
+@pytest.mark.parametrize(
+    ("env_host", "env_port", "expected_host", "expected_port"),
+    [
+        (None, "0", "127.0.0.1", 0),
+        ("127.0.0.1", "0", "127.0.0.1", 0),
+        ("127.0.0.1", "59765", "127.0.0.1", 59765),
+        ("0.0.0.0", "59765", "0.0.0.0", 59765),
+    ],
+)
+def test_serve_respects_remote_listener_env_vars(
+    recorder: _Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+    dcc_name: str,
+    env_host: str | None,
+    env_port: str,
+    expected_host: str,
+    expected_port: int,
+) -> None:
+    if env_host is None:
+        monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_HOST", raising=False)
+    else:
+        monkeypatch.setenv("DCC_MCP_GATEWAY_REMOTE_HOST", env_host)
+    monkeypatch.setenv("DCC_MCP_GATEWAY_REMOTE_PORT", env_port)
+
+    assert core_cli.main(["serve", "--dcc", dcc_name, "--max-run-secs", "0"]) == 0
+
+    cfg = recorder.call["config"]
+    assert cfg.gateway_remote_host == expected_host
+    assert cfg.gateway_remote_port == expected_port
+
+
+@pytest.mark.parametrize(
+    ("host_flag", "port_flag"),
+    [("--remote-host", "--remote-port"), ("--gateway-remote-host", "--gateway-remote-port")],
+)
+def test_serve_cli_flags_override_remote_listener_env(
+    recorder: _Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+    host_flag: str,
+    port_flag: str,
+) -> None:
+    monkeypatch.setenv("DCC_MCP_GATEWAY_REMOTE_HOST", "0.0.0.0")
+    monkeypatch.setenv("DCC_MCP_GATEWAY_REMOTE_PORT", "59765")
+
+    assert core_cli.main(["serve", "--dcc", "maya", host_flag, "127.0.0.1", port_flag, "0", "--max-run-secs", "0"]) == 0
+
+    cfg = recorder.call["config"]
+    assert cfg.gateway_remote_host == "127.0.0.1"
+    assert cfg.gateway_remote_port == 0
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "env_overrides"),
+    [
+        (["--remote-port", "70000"], {}),
+        (["--remote-host", "   "], {}),
+        ([], {"DCC_MCP_GATEWAY_REMOTE_PORT": "not-a-port"}),
+        ([], {"DCC_MCP_GATEWAY_REMOTE_HOST": ""}),
+    ],
+)
+def test_serve_rejects_invalid_remote_listener_config(
+    recorder: _Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: List[str],
+    env_overrides: Dict[str, str],
+) -> None:
+    monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_HOST", raising=False)
+    monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_PORT", raising=False)
+    for key, val in env_overrides.items():
+        monkeypatch.setenv(key, val)
+
+    assert core_cli.main(["serve", "--dcc", "maya", *extra_args, "--max-run-secs", "0"]) == 1
+    assert "dcc-mcp-core serve failed:" in capsys.readouterr().err
+
+
+def test_serve_live_gateway_disables_remote_listener_by_default_and_allows_opt_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from urllib.request import urlopen
+
+    from conftest import allocate_gateway_port
+    from dcc_mcp_core._runtime.core_availability import is_core_extension_available
+
+    if not is_core_extension_available():
+        pytest.skip("requires native _core extension")
+
+    monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_HOST", raising=False)
+    monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_PORT", raising=False)
+    monkeypatch.setenv("DCC_MCP_REGISTRY_DIR", str(tmp_path / "reg"))
+    monkeypatch.setattr(core_cli, "_SHUTDOWN_POLL_SECS", 0.05)
+
+    gw_port = allocate_gateway_port()
+    monkeypatch.setenv("DCC_MCP_GATEWAY_PORT", str(gw_port))
+
+    # Spy on create_skill_server and _emit_ready to inspect both the resolved
+    # config and the live gateway handle while it is running.
+    import dcc_mcp_core.server_base as server_base
+
+    real_create = server_base.create_skill_server
+    seen_configs: List[Any] = []
+
+    def _spy_create(app_name: str, config: Any = None, **kwargs: Any) -> Any:
+        seen_configs.append(config)
+        return real_create(app_name, config, **kwargs)
+
+    monkeypatch.setattr(server_base, "create_skill_server", _spy_create)
+
+    observed: List[Dict[str, Any]] = []
+    real_emit = core_cli._emit_ready
+
+    def _inspect_while_running(handle: Any, dcc_name: str, *, as_json: bool) -> None:
+        real_emit(handle, dcc_name, as_json=as_json)
+        gw_ok = False
+        if handle.is_gateway:
+            with urlopen(f"http://127.0.0.1:{gw_port}/health", timeout=2) as resp:
+                gw_ok = resp.status == 200
+        observed.append({"is_gateway": handle.is_gateway, "gw_ok": gw_ok})
+
+    monkeypatch.setattr(core_cli, "_emit_ready", _inspect_while_running)
+    assert core_cli.main(["serve", "--dcc", "maya", "--json", "--max-run-secs", "0.1"]) == 0
+    payload = json.loads(capsys.readouterr().out.splitlines()[0])
+    assert payload["gateway"] is True
+    assert observed == [{"is_gateway": True, "gw_ok": True}]
+    assert seen_configs[-1].gateway_remote_host == "127.0.0.1"
+    assert seen_configs[-1].gateway_remote_port == 0
+
+    # Now opt into an explicit loopback secondary listener and verify /health serves on it.
+    gw_port_2 = allocate_gateway_port()
+    remote_port = allocate_gateway_port()
+    monkeypatch.setenv("DCC_MCP_GATEWAY_PORT", str(gw_port_2))
+    remote_ok: List[bool] = []
+
+    def _inspect_with_remote(handle: Any, dcc_name: str, *, as_json: bool) -> None:
+        real_emit(handle, dcc_name, as_json=as_json)
+        with urlopen(f"http://127.0.0.1:{remote_port}/health", timeout=2) as resp:
+            remote_ok.append(resp.status == 200)
+
+    monkeypatch.setattr(core_cli, "_emit_ready", _inspect_with_remote)
+    assert (
+        core_cli.main(
+            [
+                "serve",
+                "--dcc",
+                "photoshop",
+                "--remote-host",
+                "127.0.0.1",
+                "--remote-port",
+                str(remote_port),
+                "--json",
+                "--max-run-secs",
+                "0.1",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert remote_ok == [True]
+
+
 def test_serve_emits_json_endpoint(recorder: _Recorder, capsys: pytest.CaptureFixture[str]) -> None:
     assert core_cli.main(["serve", "--dcc", "maya", "--json", "--max-run-secs", "0"]) == 0
 

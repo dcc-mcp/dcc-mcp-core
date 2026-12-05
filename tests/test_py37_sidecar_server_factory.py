@@ -62,13 +62,17 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestPureMcpHttpConfig:
-    def test_defaults_match_rust_surface(self):
+    def test_defaults_match_rust_surface(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_HOST", raising=False)
+        monkeypatch.delenv("DCC_MCP_GATEWAY_REMOTE_PORT", raising=False)
         cfg = PureMcpHttpConfig()
         assert cfg.port == 0
         assert cfg.server_name == "dcc-mcp"
         assert isinstance(cfg.server_version, str)
         assert len(cfg.server_version) > 0
         assert cfg.gateway_port == 9765
+        assert cfg.gateway_remote_host == "127.0.0.1"
+        assert cfg.gateway_remote_port == 0
         assert cfg.session_ttl_secs == 3600
 
     def test_repr_contains_name_and_port(self):

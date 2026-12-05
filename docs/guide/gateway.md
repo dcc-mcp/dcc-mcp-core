@@ -189,12 +189,14 @@ must set both their desired host and a positive port, through public options or
 the two environment variables above. Upgrading Core alone does not reconfigure
 a healthy resident gateway.
 
-The low-level native `McpHttpConfig` constructor still retains its historical
-`0.0.0.0:59765` defaults. Direct standalone CLI startup keeps its own
-`127.0.0.1:59765` defaults. This change does not claim globally unified defaults;
-configure those entry points explicitly with their documented listener fields
-or `--remote-host` / `--remote-port` flags. Rebuild/install a matching release
-and verify it in the target application before production rollout.
+The Python `McpHttpConfig` constructor and `dcc-mcp-core serve` also default
+to `127.0.0.1:0` (secondary listener disabled) and honor
+`DCC_MCP_GATEWAY_REMOTE_HOST` and `DCC_MCP_GATEWAY_REMOTE_PORT` (with
+`--remote-host` / `--remote-port` overrides on `dcc-mcp-core serve`). Direct
+standalone `dcc-mcp-server` CLI startup keeps its own `127.0.0.1:59765`
+defaults; configure it explicitly with `--remote-host` / `--remote-port`
+flags. Rebuild/install a matching release and verify it in the target
+application before production rollout.
 
 ## Standalone gateway daemon (#1358)
 

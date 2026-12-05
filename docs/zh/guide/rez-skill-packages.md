@@ -85,7 +85,7 @@ rez-env dcc_mcp_core -- dcc-mcp-core serve --dcc maya
 # dcc-mcp-core serving maya at http://127.0.0.1:57448/mcp
 ```
 
-`--port` 默认为 `0`，即由操作系统分配空闲端口；解析出的 URL 会打印到 stdout，便于脚本捕获。加 `--json` 可输出单个可解析对象；`--skill-path <dir>`（可重复）用于补充 Rez 包没有通过 `DCC_MCP_<DCC>_SKILL_PATHS` 贡献的技能目录。
+`--port` 默认为 `0`，即由操作系统分配空闲端口；解析出的 URL 会打印到 stdout，便于脚本捕获。加 `--json` 可输出单个可解析对象；`--skill-path <dir>`（可重复）用于补充 Rez 包没有通过 `DCC_MCP_<DCC>_SKILL_PATHS` 贡献的技能目录。二级远程 gateway 监听器默认关闭（`127.0.0.1:0`）；仅在需要时通过 `--remote-host` / `--remote-port` 或 `DCC_MCP_GATEWAY_REMOTE_HOST` / `DCC_MCP_GATEWAY_REMOTE_PORT` 显式开启。
 
 | 命令 | 用途 |
 |---|---|
