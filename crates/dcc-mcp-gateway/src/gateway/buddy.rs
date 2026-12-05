@@ -61,6 +61,7 @@ pub(crate) fn emit_search_begin(
     query: Option<&str>,
     dcc_type: Option<&str>,
 ) {
+    crate::gateway::public_events::search_started(session_id, query, dcc_type);
     if !buddy.is_connected() {
         return;
     }
@@ -91,6 +92,7 @@ pub(crate) fn emit_search_end(
     detail: Option<&str>,
     dcc_type: Option<&str>,
 ) {
+    crate::gateway::public_events::search_finished(session_id, ok, dcc_type);
     if !buddy.is_connected() {
         return;
     }
@@ -124,6 +126,7 @@ pub(crate) fn emit_call_begin(
     detail: &str,
     dcc_type: Option<&str>,
 ) {
+    crate::gateway::public_events::tool_dispatched(session_id, detail, dcc_type);
     if !buddy.is_connected() {
         return;
     }
@@ -153,6 +156,7 @@ pub(crate) fn emit_call_end(
     ok: bool,
     dcc_type: Option<&str>,
 ) {
+    crate::gateway::public_events::tool_finished(session_id, detail, ok, dcc_type);
     if !buddy.is_connected() {
         return;
     }
@@ -179,7 +183,8 @@ pub(crate) fn emit_call_end(
 }
 
 /// Emit `Status(Connecting)` when a skill starts loading. The companion shows voxels
-/// assembling into its body, so "learning a new skill" is visible.
+/// assembling into its body. `detail` carries only the skill name; display text is
+/// localized by the companion / agent, never hard-coded here.
 #[inline]
 pub(crate) fn emit_skill_load_begin(
     buddy: &BuddyClient,
@@ -187,6 +192,7 @@ pub(crate) fn emit_skill_load_begin(
     skill: Option<&str>,
     dcc_type: Option<&str>,
 ) {
+    crate::gateway::public_events::skill_loading(session_id, skill, dcc_type);
     if !buddy.is_connected() {
         return;
     }
@@ -194,10 +200,10 @@ pub(crate) fn emit_skill_load_begin(
     buddy.emit_with(|| BuddyEvent::Status {
         session: session.to_owned(),
         status: BuddyStatus::Connecting,
-        detail: Some(match skill.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(name) => format!("加载技能 · {name}"),
-            None => "加载技能".to_owned(),
-        }),
+        detail: skill
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         progress: None,
         target: target_for_dcc(dcc_type),
     });
@@ -212,14 +218,11 @@ pub(crate) fn emit_skill_load_end(
     ok: bool,
     dcc_type: Option<&str>,
 ) {
+    crate::gateway::public_events::skill_loaded(session_id, skill, ok, dcc_type);
     if !buddy.is_connected() {
         return;
     }
     let session = resolve_session(session_id);
-    let name = skill
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("skill");
     buddy.emit_with(|| BuddyEvent::Status {
         session: session.to_owned(),
         status: if ok {
@@ -227,11 +230,10 @@ pub(crate) fn emit_skill_load_end(
         } else {
             BuddyStatus::Failed
         },
-        detail: Some(if ok {
-            format!("已掌握 {name}")
-        } else {
-            format!("{name} 加载失败")
-        }),
+        detail: skill
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         progress: None,
         target: target_for_dcc(dcc_type),
     });

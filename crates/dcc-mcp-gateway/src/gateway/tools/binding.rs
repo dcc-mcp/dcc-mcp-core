@@ -225,6 +225,14 @@ pub async fn tool_unload_skill_for_session(
     let echo = pin_default_instance(gs, &mut pinned, session).await;
     let (text, is_error) =
         crate::gateway::aggregator::skill_mgmt_dispatch(gs, "unload_skill", &pinned).await;
+    crate::gateway::public_events::skill_unloaded(
+        session,
+        args.get("skill_name")
+            .or_else(|| args.get("name"))
+            .and_then(Value::as_str),
+        !is_error,
+        args.get("dcc_type").and_then(Value::as_str),
+    );
     match echo {
         Some(echo) if !is_error => (
             crate::gateway::instance_resolver::annotate_resolved_instance(&text, &echo),

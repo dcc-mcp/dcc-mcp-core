@@ -162,6 +162,10 @@ fn build_base_router(state: GatewayState) -> Router {
             "/v1/instances/deregister",
             routing::post(handle_v1_instances_deregister),
         )
+        .route(
+            "/v1/events",
+            routing::get(crate::gateway::public_events::handle_v1_events),
+        )
         .route("/v1/healthz", routing::get(handle_v1_healthz))
         .route("/v1/readyz", routing::get(handle_v1_readyz))
         .route("/v1/feedback", routing::post(handle_v1_feedback))
