@@ -26,7 +26,7 @@ jobs:
     outputs:
       native-matrix: ${{ steps.validate.outputs.native-matrix }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -53,7 +53,7 @@ jobs:
     name: Release metadata
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -100,7 +100,7 @@ jobs:
     name: Workflow expression sync
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v6
         with:
@@ -119,7 +119,7 @@ jobs:
     # Playwright-supported release.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: loonghao/vx@v0.9.34
         with:
           version: "0.9.34"
@@ -177,7 +177,7 @@ jobs:
       fail-fast: false
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -421,7 +421,7 @@ jobs:
             features: gateway-admin-sqlite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: loonghao/vx@v0.9.34
         with:
@@ -474,7 +474,7 @@ jobs:
     name: cargo-deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
@@ -489,7 +489,7 @@ jobs:
     name: Server binary dependency policy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Forbid OpenSSL in release server graph
         shell: bash
@@ -499,7 +499,7 @@ jobs:
     name: License metadata gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Check root license metadata
         run: python scripts/ci/check_license_metadata.py
 
@@ -507,7 +507,7 @@ jobs:
     name: SPDX dependency inventory
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 1
       - uses: dtolnay/rust-toolchain@stable
@@ -534,7 +534,7 @@ jobs:
       fail-fast: false
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Download admin UI bundle
         uses: actions/download-artifact@v8
         with:
@@ -572,7 +572,7 @@ jobs:
     name: Build wheel (py37-lite)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.7"
@@ -604,7 +604,7 @@ jobs:
       # The native full-suite contract attests the immutable trusted validator
       # ref; retain repository history so that fixed ref can be verified even
       # on the shallow PR merge checkout.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Download admin UI bundle
@@ -743,7 +743,7 @@ jobs:
       # there's no interactive console (WinError 123 in _pyrepl).
       PYTHON_BASIC_REPL: "1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # The released-schema gate discovers releases independently of its pins.
           # Fetch once here; tests fail closed on missing history and never fetch.
@@ -858,7 +858,7 @@ jobs:
     needs: [build-py37-wheel]
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.7"
@@ -895,7 +895,7 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v6
         id: py314
@@ -936,7 +936,7 @@ jobs:
     name: Offline evaluation report
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v6
         with:
@@ -970,7 +970,7 @@ jobs:
     name: Line endings
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v6
         with:
@@ -1003,7 +1003,7 @@ jobs:
     name: Release workflow integrity
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v6
         with:
@@ -1042,7 +1042,7 @@ jobs:
     name: Released schema immutability
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # `git cat-file blob <tag>:<path>` needs the release tags. The
           # default depth-1 checkout cannot establish release completeness;
@@ -1092,7 +1092,7 @@ jobs:
     name: VFX Platform baseline
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -1146,7 +1146,7 @@ jobs:
     name: py37 syntax check
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.7"
@@ -1194,7 +1194,7 @@ jobs:
     # stalled transport cannot hold every PR's required CI indefinitely.
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: loonghao/vx@v0.9.34
         with:
@@ -1235,7 +1235,7 @@ jobs:
     needs: [build-wheel]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v6
         with:
@@ -1298,7 +1298,7 @@ jobs:
     needs: [build-wheel]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v6
         with:
@@ -1350,7 +1350,7 @@ jobs:
             blender-url: "https://download.blender.org/release/Blender3.6/blender-3.6.21-linux-x64.tar.xz"
             blender-dir: "blender-3.6.21-linux-x64"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -1379,7 +1379,7 @@ jobs:
     needs: [build-wheel]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -1409,7 +1409,7 @@ jobs:
     env:
       GODOT_VERSION: "4.4.1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -1441,7 +1441,7 @@ jobs:
     needs: [build-wheel]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -1472,7 +1472,7 @@ jobs:
       - name: Set isolated media evidence directory
         shell: bash
         run: echo "MEDIA_AUDIO_EVIDENCE=$RUNNER_TEMP/media-audio-evidence" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

@@ -62,7 +62,7 @@ jobs:
       # is ever restored. Neither condition matches the dispatch entry point
       # above, so on a release window both steps are skipped and release-please
       # decides on its own.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         if: github.event_name == 'push' || github.event_name == 'schedule'
 
       - name: Classify push release state
@@ -167,7 +167,7 @@ jobs:
       !(github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.backfill_assets != true)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-please.outputs.source_ref }}
 
@@ -243,7 +243,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-please.outputs.source_ref }}
 
@@ -491,7 +491,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-please.outputs.source_ref }}
 
@@ -602,7 +602,7 @@ jobs:
       # the current validator and contract so old tags do not need to contain
       # scripts introduced by a later workflow.
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -672,7 +672,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-please.outputs.source_ref }}
 
@@ -828,7 +828,7 @@ jobs:
     steps:
       # fetch-depth 0: the notes gate walks the history between the previous
       # release tag and this one; a shallow clone cannot resolve the range.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ needs.release-please.outputs.tag_name }}
@@ -954,7 +954,7 @@ jobs:
       # needs no git credential: the gate reads the local history and `gh`
       # authenticates with GH_TOKEN. Keeping the token out of the checkout
       # leaves nothing write-scoped for the checked-out scripts to pick up.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ needs.release-please.outputs.tag_name }}
@@ -1066,7 +1066,7 @@ jobs:
       # workflow revision being executed - fetch it from the workflow ref
       # like the other compatibility tooling.
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -1129,7 +1129,7 @@ jobs:
       # Same PyPI total-size budget gate as publish-core-pypi - fail before
       # upload instead of leaving a partially published release.
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -1195,7 +1195,7 @@ jobs:
       # Same PyPI total-size budget gate as publish-core-pypi - fail before
       # upload instead of leaving a partially published release.
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -1367,7 +1367,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.release-please.outputs.version }}
     steps:
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools

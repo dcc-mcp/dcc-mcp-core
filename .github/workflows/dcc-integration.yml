@@ -42,7 +42,7 @@ jobs:
     name: Build Wheel (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # Pre-installed clippy from the runner image conflicts with the
       # clippy component rustup installs when it honours rust-toolchain.toml.
       # See the matching workaround in .github/actions/build-wheel/action.yml.
@@ -101,7 +101,7 @@ jobs:
             blender-dir: "blender-3.6.21-linux-x64"
       fail-fast: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -147,7 +147,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.dcc == '' || inputs.dcc == 'all' || inputs.dcc == 'openscad'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -179,7 +179,7 @@ jobs:
     env:
       GODOT_VERSION: "4.4.1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -213,7 +213,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.dcc == '' || inputs.dcc == 'all' || inputs.dcc == 'cross'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"

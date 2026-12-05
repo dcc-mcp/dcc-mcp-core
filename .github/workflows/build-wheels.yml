@@ -69,7 +69,7 @@ jobs:
       mode: ${{ steps.classify.outputs.mode }}
     steps:
       - name: Checkout immutable distribution verification tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -124,7 +124,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
       - uses: ./.github/actions/build-wheel
@@ -135,7 +135,7 @@ jobs:
           test-wheel: 'false'
           artifact-name: wheels-linux-x86_64
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -172,7 +172,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
       - uses: ./.github/actions/build-wheel
@@ -190,7 +190,7 @@ jobs:
           maturin-extra-args: ''
           artifact-name: wheels-windows-x64
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -232,7 +232,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
       - uses: actions/setup-python@v6
@@ -248,7 +248,7 @@ jobs:
           python scripts/build_py37_pure_wheel.py
         shell: bash
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -290,7 +290,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
       - uses: ./.github/actions/build-wheel
@@ -303,7 +303,7 @@ jobs:
           # this workflow so backfills do not rerun a tag's broken test step.
           test-wheel: 'false'
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -341,7 +341,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
       - uses: ./.github/actions/build-wheel
@@ -356,7 +356,7 @@ jobs:
           # Use the workflow-owned clean-venv smoke below instead.
           test-wheel: 'false'
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -413,7 +413,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
 
@@ -456,7 +456,7 @@ jobs:
           artifact-name: spike-wheels-macos-x86_64-py37
 
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -492,7 +492,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
       - uses: ./.github/actions/build-wheel
@@ -504,7 +504,7 @@ jobs:
           maturin-extra-args: '--sdist --find-interpreter'
           artifact-name: wheels-macos-universal2
       - name: Checkout workflow compatibility tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -546,7 +546,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout immutable distribution verification tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
@@ -650,7 +650,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Checkout immutable distribution verification tooling
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools

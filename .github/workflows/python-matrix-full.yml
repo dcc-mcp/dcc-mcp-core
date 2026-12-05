@@ -37,7 +37,7 @@ jobs:
             maturin_args: "--find-interpreter"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Build ABI3 wheel once per platform
         uses: ./.github/actions/build-wheel
         with:
@@ -69,7 +69,7 @@ jobs:
       # Avoid Python 3.13+'s interactive REPL on headless Windows runners.
       PYTHON_BASIC_REPL: "1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           # Discover released schemas from all stable tags without runtime fetches.
           fetch-depth: 0

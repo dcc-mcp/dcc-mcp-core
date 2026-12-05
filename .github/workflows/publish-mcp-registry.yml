@@ -75,7 +75,7 @@ jobs:
       MCP_PUBLISHER_SHA256: "a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc"
       MCP_REGISTRY_URL: "https://registry.modelcontextprotocol.io"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.version && format('refs/tags/v{0}', inputs.version) || github.sha }}
           persist-credentials: false
