@@ -612,6 +612,15 @@ async fn resolve_record_for_slug(
         Ok(record) => Ok(record),
         Err(err) if err.kind == "instance-offline" => {
             if let Some((dcc, instance_hint, _)) = parse_slug(slug)
+                && let Some(entry) = gs.upstreams.entry_for_slug(dcc, instance_hint)
+                && !entry.enabled
+                && gs.policy.allows_dcc(&entry.dcc_type)
+            {
+                return Err(super::upstream::service::upstream_service_error(
+                    super::upstream::UpstreamError::Disabled(entry.name),
+                ));
+            }
+            if let Some((dcc, instance_hint, _)) = parse_slug(slug)
                 && matches!(
                     gs.resolve_instance_async(Some(instance_hint), Some(dcc))
                         .await,

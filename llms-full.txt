@@ -1336,8 +1336,8 @@ Contract highlights:
   a `name` override needs a single-server snippet. Entries are validated again
   on load (invalid hand-edited rows are skipped; a bad reload keeps the
   previous config). `enabled: false` drops the index slice and the upstream is
-  never contacted while disabled: its slugs return `unknown-slug`, and a call
-  or refresh racing the change returns `upstream-disabled`. Config changes or
+  never contacted while disabled: describe/call of its slugs and refresh
+  return `upstream-disabled`. Config changes or
   removal invalidate snapshots and discard in-flight refreshes.
 - Calls re-apply gateway policy and the linked DCC instance's lease to the
   exact tool definition that is dispatched.

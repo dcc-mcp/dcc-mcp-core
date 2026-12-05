@@ -1053,8 +1053,8 @@ response's `has_credentials` reports what was actually saved.
 
 Setting `"enabled": false` (via `POST /v1/upstreams`) removes the upstream's
 tools from the index immediately and the upstream is never contacted again
-while disabled: its slugs stop resolving (`unknown-slug`), a call that resolved
-its slug just before the change is rejected with `upstream-disabled`, and
+while disabled: describe and call of its slugs return `upstream-disabled`
+(also for a call that resolved its slug just before the change), and
 `POST /v1/upstreams/{name}/refresh` returns `409 upstream-disabled`. Any config change or removal
 invalidates the cached snapshot, and a refresh that was in flight when the
 upstream changed is discarded instead of restoring old tools.

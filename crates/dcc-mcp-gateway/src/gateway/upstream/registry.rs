@@ -290,6 +290,23 @@ impl UpstreamHandle {
         }
     }
 
+    /// Configured upstream (enabled or not) that a tool slug's DCC type and
+    /// instance hint address, matched on the upstream's synthetic instance ID.
+    ///
+    /// Federated upstreams have no registry row, so slug paths that miss the
+    /// index use this to tell an upstream slug apart from an adapter slug.
+    #[must_use]
+    pub fn entry_for_slug(&self, dcc_type: &str, instance_hint: &str) -> Option<UpstreamEntry> {
+        let hint = instance_hint.to_ascii_lowercase();
+        self.entries().into_iter().find(|entry| {
+            entry.dcc_type.eq_ignore_ascii_case(dcc_type)
+                && upstream_instance_id(&entry.name)
+                    .simple()
+                    .to_string()
+                    .starts_with(&hint)
+        })
+    }
+
     /// Reload the config from disk, invalidating every changed upstream.
     ///
     /// A file containing any invalid entry is rejected as a whole and the

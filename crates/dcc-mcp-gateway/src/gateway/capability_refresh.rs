@@ -523,15 +523,11 @@ pub async fn refresh_for_describe(gs: &GatewayState, slug: &str) {
     // The slug may name a federated upstream, which is not a registry row.
     // Match on the upstream's deterministic instance prefix first; the cached
     // snapshot is reused unless it went stale.
-    if let Some(entry) = gs.upstreams.entries().into_iter().find(|entry| {
-        entry.enabled
-            && entry.dcc_type.eq_ignore_ascii_case(dcc_type)
-            && gs.policy.allows_dcc(&entry.dcc_type)
-            && super::upstream::upstream_instance_id(&entry.name)
-                .simple()
-                .to_string()
-                .starts_with(&instance_hint.to_ascii_lowercase())
-    }) {
+    if let Some(entry) = gs
+        .upstreams
+        .entry_for_slug(dcc_type, instance_hint)
+        .filter(|entry| entry.enabled && gs.policy.allows_dcc(&entry.dcc_type))
+    {
         let instances = gs.all_instances_async().await;
         let linked = super::upstream::linked_instance_for(&entry, &instances);
         if let Err(err) = gs.upstreams.refresh(&entry, linked).await {

@@ -272,6 +272,44 @@ fn registry_state(
 }
 
 #[tokio::test]
+async fn slugs_of_a_disabled_upstream_report_upstream_disabled() {
+    let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_upstreams(dir.path());
+    let entry = entry_for(&mock);
+    state.upstreams.upsert(entry.clone()).unwrap();
+    state.upstreams.refresh(&entry, None).await.unwrap();
+    let slug = crate::gateway::capability::tool_slug(
+        "maya",
+        &upstream_instance_id(&entry.name),
+        "maya-2027__list_scene_objects",
+    );
+    state
+        .upstreams
+        .upsert(UpstreamEntry {
+            enabled: false,
+            ..entry
+        })
+        .unwrap();
+    let requests_before = mock.request_count();
+
+    let app = crate::gateway::router::build_gateway_router(state.clone());
+    for (path, body) in [
+        ("/v1/describe", json!({"tool_slug": slug})),
+        ("/v1/call", json!({"tool_slug": slug, "arguments": {}})),
+    ] {
+        let (status, body) = post_json(app.clone(), path, body).await;
+        assert_ne!(status, StatusCode::OK, "{path}: {body}");
+        assert!(
+            body.to_string().contains("upstream-disabled"),
+            "{path}: {body}"
+        );
+    }
+    assert_eq!(mock.request_count(), requests_before, "never contacted");
+    assert!(mock.calls().is_empty());
+}
+
+#[tokio::test]
 async fn a_lease_still_guards_the_bridge_when_the_adapter_is_unreachable() {
     let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
     let dir = tempfile::tempdir().unwrap();
