@@ -560,3 +560,81 @@ def test_disconnected_client_reconnects_in_background(monkeypatch: pytest.Monkey
         _buddy.get_buddy_client()
         time.sleep(0.01)
     assert len(attempts) >= 2
+
+
+def test_uri_endpoint_is_preserved_not_rewritten_as_a_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "mock://ipckit")
+    assert _buddy.resolve_endpoint() == "mock://ipckit"
+
+
+def test_abstract_and_tilde_endpoints_are_preserved(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "@dcc-buddy-abstract")
+    assert _buddy.resolve_endpoint() == "@dcc-buddy-abstract"
+    monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "~other/.dcc-mcp/buddy.sock")
+    assert _buddy.resolve_endpoint() == "~other/.dcc-mcp/buddy.sock"
+
+
+def test_first_event_is_replayed_after_background_connect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lead session_start emitted before connect must not be lost."""
+    transport = _RecordingTransport()
+    live_client = _buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport)
+    attempts = []
+
+    def _delayed_connect(endpoint=None):
+        attempts.append(endpoint)
+        if len(attempts) == 1:
+            return _buddy._StdlibBuddyClient.noop()
+        return live_client
+
+    monkeypatch.setattr(_buddy, "_connect_client", _delayed_connect)
+    monkeypatch.setattr(_buddy, "_RECONNECT_INTERVAL_SECS", 0.0)
+    monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
+    monkeypatch.setenv("DCC_BUDDY_ENDPOINT", "mock://buddy")
+
+    # First call installs the no-op placeholder while connect is in flight.
+    assert dcc_buddy.session_start("lead-1", dcc_type="maya") is False
+    deadline = time.monotonic() + 2.0
+    while len(attempts) < 2 and time.monotonic() < deadline:
+        _buddy.get_buddy_client()
+        time.sleep(0.01)
+    assert len(attempts) >= 2
+
+    frames = transport.wait_for_frames(1)
+    assert len(frames) == 1, "buffered session_start must be replayed after connect"
+    assert frames[0]["event"]["type"] == "session_start"
+    assert frames[0]["event"]["session"] == "lead-1"
+
+
+def test_close_drains_queued_frames_and_closes_transport() -> None:
+    class _ClosingTransport(_RecordingTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    transport = _ClosingTransport()
+    client = _buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport)
+    assert client.emit({"type": "status", "session": "s1", "status": "done"}) is True
+    client.close()
+    assert transport.closed is True
+    assert any(json.loads(line)["event"]["status"] == "done" for line in transport.frames)
+
+
+def test_thread_start_failure_does_not_wedge_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+    original_start = threading.Thread.start
+
+    def _fail_once(self):
+        if self.name == "dcc-buddy-core-connect":
+            raise RuntimeError("can't start new thread")
+        return original_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", _fail_once)
+    monkeypatch.delenv("DCC_BUDDY_DISABLE", raising=False)
+    monkeypatch.setattr(_buddy, "_RECONNECT_INTERVAL_SECS", 0.0)
+    # Must not raise even though the background thread cannot be started.
+    client = _buddy.get_buddy_client()
+    assert client.is_connected is False
+    # A later call may still schedule a new attempt (flag was reset).
+    assert _buddy._CONNECT_IN_FLIGHT is False

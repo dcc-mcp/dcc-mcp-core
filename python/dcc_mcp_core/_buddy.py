@@ -12,6 +12,7 @@ listening, all calls resolve to a cached no-op that never blocks or raises.
 from __future__ import annotations
 
 import atexit
+from collections import deque
 import contextlib
 import hashlib
 import json
@@ -43,6 +44,8 @@ _WIN_PIPE_WAIT_MS = 2
 _WIN_WRITE_TIMEOUT_MS = 50
 _RECONNECT_INTERVAL_SECS = 1.0  # Bounded retry after the daemon comes back.
 _FLUSH_TIMEOUT_SECS = 0.2  # Bounded drain of queued events on orderly exit.
+_DRAIN_SENTINEL = object()  # Internal marker; never enqueued via emit().
+_PENDING_EVENT_CAPACITY = _QUEUE_CAPACITY
 
 
 def is_disabled_by_env() -> bool:
@@ -95,13 +98,25 @@ def resolve_endpoint() -> str:
         except Exception:
             tmp_base = "/tmp"
         return _shorten_unix_socket_path("{}/{}".format(tmp_base or "/tmp", rest.lstrip(".")))
-    # A bare relative Unix socket name is interpreted against the current
-    # working directory by the stdlib transport, but ipckit rewrites it to
-    # temp_dir/<name>.sock. Normalise to an absolute path so every backend
-    # connects to the same socket the daemon actually bound.
-    if sys.platform != "win32" and target and not target.startswith(("/", "\\", "@")):
+    # Normalise only a genuine bare relative filesystem path. A stdlib socket
+    # transport binds such a name against the client CWD while ipckit maps it
+    # to temp_dir/<name>.sock, so make it absolute up front. Never rewrite
+    # URI-like endpoints (`mock://...`), abstract socket names (`@name`),
+    # NUL-prefixed names, `~user/...`, or the Windows pipe prefix.
+    if _is_bare_relative_path(target):
         return _shorten_unix_socket_path(str(Path(target).resolve()))
     return _shorten_unix_socket_path(target)
+
+
+def _is_bare_relative_path(target: str) -> bool:
+    """Return True only for a plain relative Unix filesystem socket path."""
+    if not target or sys.platform == "win32":
+        return False
+    if "://" in target or any(ch in target for ch in ("\\", "\0")):
+        return False
+    # A bare name or a simple relative directory/name pair is a filesystem
+    # path; anything with an explicit scheme or marker is left untouched.
+    return not target.startswith(("/", "@", "~", "."))
 
 
 def _default_session_id(dcc_name: str = "dcc") -> str:
@@ -311,6 +326,7 @@ class _StdlibBuddyClient:
         self._connected = transport is not None
         self._queue = None  # type: Optional[queue.Queue]
         self._worker = None  # type: Optional[threading.Thread]
+        self._transport = transport  # type: Optional[_BaseTransport]
         if self._connected and transport is not None:
             q: queue.Queue = queue.Queue(maxsize=_QUEUE_CAPACITY)
             worker = threading.Thread(
@@ -354,17 +370,24 @@ class _StdlibBuddyClient:
         return self._endpoint
 
     def _emit_worker(self, transport: _BaseTransport, q: queue.Queue) -> None:
-        while self._connected:
+        while True:
             try:
                 frame = q.get(timeout=0.5)
             except queue.Empty:
+                if not self._connected:
+                    break
                 continue
+            if frame is _DRAIN_SENTINEL:
+                break
             try:
                 transport.write_frame(frame)
             except (OSError, TimeoutError):
                 self._connected = False
-                transport.close()
+                with contextlib.suppress(Exception):
+                    transport.close()
                 break
+            finally:
+                q.task_done()
 
     def emit(self, event: dict[str, Any]) -> bool:
         if not self._connected or self._queue is None:
@@ -387,13 +410,23 @@ class _StdlibBuddyClient:
             return False
 
     def close(self) -> None:
-        """Stop the worker with a bounded join so queued events are flushed."""
-        self._connected = False
+        """Drain queued frames, stop the worker, and close the transport."""
+        q = self._queue
         worker = self._worker
+        self._connected = False
+        if q is not None:
+            # Wake a worker blocked in q.get() so it can drain and exit.
+            with contextlib.suppress(queue.Full):
+                q.put_nowait(_DRAIN_SENTINEL)
         if worker is not None and worker is not threading.current_thread():
             with contextlib.suppress(Exception):
                 worker.join(timeout=_FLUSH_TIMEOUT_SECS)
         self._worker = None
+        transport = self._transport
+        if transport is not None:
+            with contextlib.suppress(Exception):
+                transport.close()
+            self._transport = None
 
 
 def _try_connect_external_sdk(endpoint: str | None = None) -> Any:
@@ -435,6 +468,9 @@ _CONNECT_IN_FLIGHT = False
 _LAST_CONNECT_ATTEMPT = 0.0  # Monotonic throttle for background reconnects.
 _CONNECT_GENERATION = 0  # Invalidates in-flight connects after a reset.
 _NOOP_CLIENT: Any = None  # Shared disconnected placeholder used while connecting.
+# Events emitted while the background connect is in flight. Bounded so a
+# missing daemon cannot grow memory without limit; replayed once connected.
+_PENDING_EVENTS: deque = deque(maxlen=_PENDING_EVENT_CAPACITY)
 
 
 def _current_env_key() -> tuple[str, str]:
@@ -471,6 +507,16 @@ def _connect_async(expected_env_key: tuple[str, str], expected_generation: int) 
         if previous is not None and previous is not _CACHED_CLIENT:
             # Retire the superseded client so its emit worker stops polling.
             _close_client(previous)
+        # Replay events buffered during the connect so the first session_start
+        # and its statuses are not lost (NEW-1). Keep them buffered if this
+        # attempt still failed to connect, so the next retry can replay them.
+        connected = client is not None and bool(getattr(client, "is_connected", False))
+        pending = list(_PENDING_EVENTS) if connected else []
+        if connected:
+            _PENDING_EVENTS.clear()
+    for event in pending:
+        with contextlib.suppress(Exception):
+            client.emit(event)
 
 
 def _noop_client() -> Any:
@@ -490,12 +536,17 @@ def _start_connect_locked(env_key: tuple[str, str]) -> None:
         return
     _LAST_CONNECT_ATTEMPT = now
     _CONNECT_IN_FLIGHT = True
-    threading.Thread(
-        target=_connect_async,
-        args=(env_key, _CONNECT_GENERATION),
-        name="dcc-buddy-core-connect",
-        daemon=True,
-    ).start()
+    try:
+        threading.Thread(
+            target=_connect_async,
+            args=(env_key, _CONNECT_GENERATION),
+            name="dcc-buddy-core-connect",
+            daemon=True,
+        ).start()
+    except Exception:
+        # Container pids.max exhaustion must not permanently wedge reconnect
+        # nor escape from a public get_buddy_client() call.
+        _CONNECT_IN_FLIGHT = False
 
 
 def get_buddy_client() -> Any:
@@ -535,9 +586,18 @@ def get_buddy_client() -> Any:
 
 def _flush_cached_client_on_exit() -> None:
     """Best-effort bounded flush of queued events on orderly interpreter exit."""
-    with _CLIENT_LOCK:
+    # A daemon connect thread may hold the lock while retiring a client; never
+    # block shutdown indefinitely on it.
+    if not _CLIENT_LOCK.acquire(timeout=_FLUSH_TIMEOUT_SECS):
+        return
+    try:
         client = _CACHED_CLIENT
+        forced = _FORCED_CLIENT
+    finally:
+        _CLIENT_LOCK.release()
     _close_client(client)
+    if forced is not None and forced is not client:
+        _close_client(forced)
 
 
 atexit.register(_flush_cached_client_on_exit)
@@ -545,9 +605,11 @@ atexit.register(_flush_cached_client_on_exit)
 
 def reset_buddy_client_for_tests() -> None:
     """Reset the cached singleton buddy client (for unit tests)."""
-    global _CACHED_CLIENT, _CACHED_ENV_KEY, _FORCED_CLIENT, _HAS_FORCED_CLIENT, _CONNECT_GENERATION
+    global _CACHED_CLIENT, _CACHED_ENV_KEY, _FORCED_CLIENT, _HAS_FORCED_CLIENT, _CONNECT_GENERATION, _CONNECT_IN_FLIGHT
     with _CLIENT_LOCK:
         _CONNECT_GENERATION += 1
+        _CONNECT_IN_FLIGHT = False
+        _PENDING_EVENTS.clear()
         client = _CACHED_CLIENT
         if client is not None and client is not _NOOP_CLIENT:
             _close_client(client)
@@ -565,6 +627,7 @@ def set_buddy_client_for_tests(client: Any) -> None:
     global _FORCED_CLIENT, _HAS_FORCED_CLIENT, _CONNECT_GENERATION
     with _CLIENT_LOCK:
         _CONNECT_GENERATION += 1
+        _PENDING_EVENTS.clear()
         _FORCED_CLIENT = client
         _HAS_FORCED_CLIENT = True
 
@@ -586,21 +649,27 @@ def connect_buddy_client_for_tests() -> Any:
         _CACHED_ENV_KEY = env_key
         _CONNECT_IN_FLIGHT = False
         _CONNECT_GENERATION += 1
+        _PENDING_EVENTS.clear()
         if previous is not None and previous is not client:
             _close_client(previous)
         return client
 
 
 def _safe_emit(build_event: Callable[[], dict[str, Any]]) -> bool:
-    """Fast-short-circuit emit that never builds payloads when disconnected/disabled."""
+    """Emit an event, buffering it while a background connect is in flight."""
     try:
         if is_disabled_by_env():
             return False
         client = get_buddy_client()
-        if client is None or not getattr(client, "is_connected", False):
+        if client is None:
             return False
-        event = build_event()
-        return bool(client.emit(event))
+        if not getattr(client, "is_connected", False):
+            # Preserve the first session_start/status events until the daemon
+            # connects; _connect_async replays this bounded buffer.
+            with _CLIENT_LOCK:
+                _PENDING_EVENTS.append(build_event())
+            return False
+        return bool(client.emit(build_event()))
     except Exception:
         return False
 
