@@ -21,6 +21,16 @@ challenger 会以 `gateway_role=challenger` 写入同类标签，因此排障时
 dcc-mcp-server gateway --port 9765 --name studio-gateway
 ```
 
+CLI 清单、gateway runner、sidecar 和 Python 安装生命周期助手共用默认的
+`~/.dcc-mcp/registry-live`（Windows 上为 `%USERPROFILE%\.dcc-mcp\registry-live`）。
+显式 registry 选项优先于 `DCC_MCP_REGISTRY_DIR`，后者优先于这个用户默认值。
+重定向 `TEMP`、`TMP` 或 `TMPDIR` 不会改变 registry；无法解析用户主目录时，
+请显式设置 `DCC_MCP_REGISTRY_DIR`，不会回退到临时目录。磁盘上的既有 registry
+不会被移动或合并。使用共享用户 registry 时，gateway 还会提供内嵌
+Core < 0.20.54 的宿主写入旧版 `<temp>/dcc-mcp-registry` 的在线行：只读、
+从不清理，并以 `source_meta.registry: "legacy"` 标记；升级这些适配器即可
+不再依赖该回退。自定义的 `DCC_MCP_REGISTRY_DIR` 是精确固定，会关闭这一回退。
+
 Per-DCC server 和 sidecar 现在会在 `GET /health` 不可达时自动拉起这个
 进程。它们会在 registry 目录里使用单飞 `gateway-launch.lock`，因此三个
 DCC 同时启动也最多只会 spawn 一个 gateway。如果持有启动锁的进程在释放
@@ -70,7 +80,7 @@ detached child PID；如果 child 无法启动或 pidfile 无法写入，会在�
 | `--name` | `DCC_MCP_GATEWAY_NAME` | `gateway-<host>-pid<n>` |
 | `--remote-host` | `DCC_MCP_GATEWAY_REMOTE_HOST` | `127.0.0.1` |
 | `--remote-port` | `DCC_MCP_GATEWAY_REMOTE_PORT` | `59765`（`0` 关闭） |
-| `--registry-dir` | `DCC_MCP_REGISTRY_DIR` | OS 默认 |
+| `--registry-dir` | `DCC_MCP_REGISTRY_DIR` | `~/.dcc-mcp/registry-live` |
 | `--no-admin` | `DCC_MCP_NO_ADMIN` | admin 默认开启 |
 | `--admin-path` | `DCC_MCP_ADMIN_PATH` | `/admin` |
 | `--stale-timeout-secs` | `DCC_MCP_STALE_TIMEOUT` | `30` |

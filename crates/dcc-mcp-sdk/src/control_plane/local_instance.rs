@@ -1,11 +1,13 @@
 //! Shared local `FileRegistry` instance helpers for the control plane.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Context;
 use dcc_mcp_transport::discovery::file_registry::FileRegistry;
 use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry, ServiceStatus};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 const DISPATCH_STATUS_METADATA_KEY: &str = "dispatch_status";
 const DISPATCH_STATUS_READY: &str = "ready";
@@ -24,6 +26,8 @@ const GATEWAY_GUARDIAN_ACTIVE_METADATA_KEY: &str = "gateway_guardian_active";
 const GATEWAY_GUARDIAN_FAILURES_METADATA_KEY: &str = "gateway_guardian_failures";
 const GATEWAY_GUARDIAN_RESTARTS_METADATA_KEY: &str = "gateway_guardian_restarts";
 
+/// Live DCC rows from `registry_dir` plus, for the shared user registry, the
+/// read-only legacy registry used by hosts that embed Core < 0.20.54.
 pub fn live_dcc_entries(registry_dir: &Path) -> anyhow::Result<(Vec<ServiceEntry>, usize)> {
     let registry = FileRegistry::new(registry_dir.to_path_buf()).with_context(|| {
         format!(
@@ -38,6 +42,12 @@ pub fn live_dcc_entries(registry_dir: &Path) -> anyhow::Result<(Vec<ServiceEntry
         .into_iter()
         .filter(|entry| entry.dcc_type != GATEWAY_SENTINEL_DCC_TYPE)
         .collect();
+    let mut known: HashSet<Uuid> = entries.iter().map(|entry| entry.instance_id).collect();
+    entries.extend(
+        FileRegistry::read_alive_legacy(&dcc_mcp_paths::legacy_registry_dirs_for(registry_dir))
+            .into_iter()
+            .filter(|entry| known.insert(entry.instance_id)),
+    );
     entries.sort_by(|left, right| {
         (left.dcc_type.as_str(), left.instance_id)
             .cmp(&(right.dcc_type.as_str(), right.instance_id))
@@ -152,6 +162,9 @@ pub fn instance_to_value(entry: ServiceEntry) -> anyhow::Result<Value> {
         Value::String(instance_short(&entry)),
     );
     obj.insert("source".to_string(), Value::String("file".to_string()));
+    if let Some(source_meta) = entry.extras.get("source_meta") {
+        obj.insert("source_meta".to_string(), source_meta.clone());
+    }
     obj.insert("display_id".to_string(), Value::String(entry.display_id()));
     if !obj.contains_key("mcp_url") {
         obj.insert("mcp_url".to_string(), Value::String(mcp_url(&entry)));
@@ -391,5 +404,41 @@ mod tests {
         assert_eq!(evicted, 0);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].dcc_type, "maya");
+    }
+
+    #[test]
+    fn live_dcc_entries_include_live_hosts_from_the_legacy_registry() {
+        let home = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _guard = dcc_mcp_test_utils::EnvVarsGuard::set(&[
+            ("DCC_MCP_REGISTRY_DIR", None),
+            (
+                if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+                home.path().to_str(),
+            ),
+            ("TEMP", temp.path().to_str()),
+            ("TMP", temp.path().to_str()),
+            ("TMPDIR", temp.path().to_str()),
+        ]);
+        let shared = dcc_mcp_paths::default_registry_dir().unwrap();
+        let shared_registry = FileRegistry::new(&shared).unwrap();
+        shared_registry
+            .register(ServiceEntry::new("maya", "127.0.0.1", 18081))
+            .unwrap();
+        // A Nuke host on Core < 0.20.54 still registers in the temp registry.
+        let legacy_host = FileRegistry::new(std::env::temp_dir().join("dcc-mcp-registry")).unwrap();
+        legacy_host
+            .register(ServiceEntry::new("nuke", "127.0.0.1", 18082))
+            .unwrap();
+
+        let (entries, _) = live_dcc_entries(&shared).unwrap();
+
+        let dcc_types: Vec<_> = entries
+            .iter()
+            .map(|entry| entry.dcc_type.as_str())
+            .collect();
+        assert_eq!(dcc_types, ["maya", "nuke"]);
+        let nuke = instance_to_value(entries[1].clone()).unwrap();
+        assert_eq!(nuke["source_meta"]["registry"], "legacy");
     }
 }

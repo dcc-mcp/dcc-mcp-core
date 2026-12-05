@@ -348,6 +348,16 @@ impl FileRegistry {
         file_registry_read_only::read_alive_read_only(registry_dir)
     }
 
+    /// Read live rows from read-only legacy registries.
+    ///
+    /// Hosts that embed an older Core register in these directories. Each row
+    /// is tagged with `extras["source_meta"]` (`registry: "legacy"` and its
+    /// `registry_dir`); unreadable directories are skipped.
+    #[must_use]
+    pub fn read_alive_legacy(registry_dirs: &[PathBuf]) -> Vec<ServiceEntry> {
+        file_registry_read_only::read_alive_legacy(registry_dirs)
+    }
+
     /// Create a new file registry at the given directory.
     pub fn new(registry_dir: impl Into<PathBuf>) -> TransportResult<Self> {
         Self::new_with_lock_policy(

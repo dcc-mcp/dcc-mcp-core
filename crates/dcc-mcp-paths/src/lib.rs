@@ -10,9 +10,13 @@
 //! * [`get_data_dir`] — `$XDG_DATA_HOME/dcc-mcp` etc.
 //! * [`get_log_dir`] — local data dir + `log/`
 //! * [`get_tools_dir`] — DCC-scoped action storage under data dir
+//! * [`default_registry_dir`] — shared `FileRegistry` location
+//!   (`DCC_MCP_REGISTRY_DIR`, else `~/.dcc-mcp/registry-live`), plus
+//!   [`legacy_registry_dirs_for`] for hosts that embed an older Core
 //!
 //! All helpers are infallible from the API perspective (return
 //! [`FilesystemError`]) and create the directory as a side-effect.
+//! The registry helpers only resolve paths; `FileRegistry` creates them.
 //!
 //! Skill-domain path resolution (search-path env vars, scope-aware
 //! discovery, `copy_skill_to_*_dir`) lives in
@@ -20,6 +24,12 @@
 //! intentionally restricted to the platform-dir building blocks.
 
 use std::path::{Path, PathBuf};
+
+mod registry;
+
+pub use registry::{
+    REGISTRY_DIR_ENV, default_registry_dir, legacy_registry_dirs_for, user_registry_dir,
+};
 
 /// Application name used for platform-specific directory resolution.
 pub const APP_NAME: &str = "dcc-mcp";
@@ -34,6 +44,8 @@ pub enum FilesystemError {
     UnknownDirType(String),
     /// The platform-specific base directory could not be determined.
     PlatformDirNotFound(String),
+    /// The shared registry directory cannot be derived from the user home.
+    RegistryDirUnavailable(&'static str),
     /// An I/O error occurred (e.g. directory creation failed).
     Io(std::io::Error),
 }
@@ -43,6 +55,9 @@ impl std::fmt::Display for FilesystemError {
         match self {
             Self::UnknownDirType(t) => write!(f, "Unknown directory type: {t}"),
             Self::PlatformDirNotFound(t) => write!(f, "Cannot determine {t} directory"),
+            Self::RegistryDirUnavailable(reason) => {
+                write!(f, "{reason}; set {REGISTRY_DIR_ENV} explicitly")
+            }
             Self::Io(e) => write!(f, "Filesystem I/O error: {e}"),
         }
     }
@@ -76,9 +91,9 @@ impl From<FilesystemError> for pyo3::PyErr {
             FilesystemError::UnknownDirType(_) => {
                 pyo3::exceptions::PyValueError::new_err(err.to_string())
             }
-            FilesystemError::PlatformDirNotFound(_) | FilesystemError::Io(_) => {
-                pyo3::exceptions::PyOSError::new_err(err.to_string())
-            }
+            FilesystemError::PlatformDirNotFound(_)
+            | FilesystemError::RegistryDirUnavailable(_)
+            | FilesystemError::Io(_) => pyo3::exceptions::PyOSError::new_err(err.to_string()),
         }
     }
 }

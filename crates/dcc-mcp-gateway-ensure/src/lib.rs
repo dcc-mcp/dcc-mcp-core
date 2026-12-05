@@ -720,22 +720,14 @@ pub fn stop_process(pid: u32) -> anyhow::Result<()> {
 
 // ── Default registry dir ───────────────────────────────────────────────────
 
+pub use dcc_mcp_paths::legacy_registry_dirs_for;
+
 /// Shared user registry; explicit overrides may still select a temporary directory.
+///
+/// Delegates to [`dcc_mcp_paths::default_registry_dir`], the single owner of
+/// the registry location contract.
 pub fn default_registry_dir() -> anyhow::Result<PathBuf> {
-    if let Ok(dir) = std::env::var("DCC_MCP_REGISTRY_DIR") {
-        return Ok(PathBuf::from(dir));
-    }
-    let home_env = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let home = std::env::var_os(home_env)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::home_dir)
-        .context("cannot resolve user home; set DCC_MCP_REGISTRY_DIR explicitly")?;
-    anyhow::ensure!(
-        home.is_absolute(),
-        "cannot resolve absolute user home; set DCC_MCP_REGISTRY_DIR explicitly"
-    );
-    Ok(home.join(".dcc-mcp").join("registry-live"))
+    Ok(dcc_mcp_paths::default_registry_dir()?)
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
@@ -1218,6 +1210,51 @@ mod tests {
             error
                 .to_string()
                 .contains("set DCC_MCP_REGISTRY_DIR explicitly")
+        );
+    }
+
+    #[test]
+    fn test_default_registry_dir_treats_empty_override_as_unset() {
+        let home = TempDir::new().unwrap();
+        let _guard = dcc_mcp_test_utils::EnvVarsGuard::set(&[
+            ("DCC_MCP_REGISTRY_DIR", Some("")),
+            (
+                if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+                home.path().to_str(),
+            ),
+        ]);
+
+        assert_eq!(
+            default_registry_dir().unwrap(),
+            home.path().join(".dcc-mcp").join("registry-live")
+        );
+    }
+
+    #[test]
+    fn test_shared_registry_readers_also_scan_the_legacy_temp_registry() {
+        let home = TempDir::new().unwrap();
+        let temp = TempDir::new().unwrap();
+        let studio = TempDir::new().unwrap();
+        let _guard = dcc_mcp_test_utils::EnvVarsGuard::set(&[
+            ("DCC_MCP_REGISTRY_DIR", None),
+            (
+                if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+                home.path().to_str(),
+            ),
+            ("TEMP", temp.path().to_str()),
+            ("TMP", temp.path().to_str()),
+            ("TMPDIR", temp.path().to_str()),
+        ]);
+
+        let shared = default_registry_dir().unwrap();
+        assert_eq!(
+            legacy_registry_dirs_for(&shared),
+            vec![std::env::temp_dir().join("dcc-mcp-registry")],
+            "hosts on Core < 0.20.54 register under the temp directory"
+        );
+        assert!(
+            legacy_registry_dirs_for(studio.path()).is_empty(),
+            "a custom registry is an exact pin"
         );
     }
 
