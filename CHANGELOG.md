@@ -5,6 +5,83 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.3](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.2...v0.22.3) (2026-12-05)
+
+
+### Features
+
+* automate adapter catalog pin discovery ([284450d](https://github.com/dcc-mcp/dcc-mcp-core/commit/284450d4d79dccec32f0c4083a7a57251c4a697a))
+* **bench:** add skill task-chain benchmark and CI evidence gate ([#2991](https://github.com/dcc-mcp/dcc-mcp-core/issues/2991)) ([0cbe9a2](https://github.com/dcc-mcp/dcc-mcp-core/commit/0cbe9a25a297b65dacabbe8c0fd84febd9ccbf50))
+* **buddy:** integrate dcc-buddy v2 status hooks into gateway and Python shared runtime ([#3021](https://github.com/dcc-mcp/dcc-mcp-core/issues/3021)) ([d439111](https://github.com/dcc-mcp/dcc-mcp-core/commit/d439111c557a2d2f03c97d4c16c43a4bc63bb983))
+* **gateway:** add NodeStateStore SSOT, SQLite rollups, workflow DAG, and read-only capability endpoints ([#2984](https://github.com/dcc-mcp/dcc-mcp-core/issues/2984)) ([40d6b12](https://github.com/dcc-mcp/dcc-mcp-core/commit/40d6b12ac6ca131d678670accc6d83746164fb82))
+* **observability:** add /v1/observability API, SSE replay, realtime UI wiring, SDK, and panel registry ([#2985](https://github.com/dcc-mcp/dcc-mcp-core/issues/2985)) ([6ff1519](https://github.com/dcc-mcp/dcc-mcp-core/commit/6ff1519323f4267d9325f02711957bfd7b797fb1))
+* refresh the admin dashboard ([#2973](https://github.com/dcc-mcp/dcc-mcp-core/issues/2973)) ([fc963c7](https://github.com/dcc-mcp/dcc-mcp-core/commit/fc963c743a396cf44aab7d74190706549be9ee57))
+* **sdk:** add pure-Rust SDK, C ABI FFI, and Node-API native bindings ([#3000](https://github.com/dcc-mcp/dcc-mcp-core/issues/3000)) ([9187e16](https://github.com/dcc-mcp/dcc-mcp-core/commit/9187e16b44f3195d47ed694cec90946c764ee60d))
+
+
+### Bug Fixes
+
+* **actions,skill-rest:** rebase perf changes and harden concurrent registry mutations ([#3013](https://github.com/dcc-mcp/dcc-mcp-core/issues/3013)) ([8820a80](https://github.com/dcc-mcp/dcc-mcp-core/commit/8820a80bf064aa38cfef2e9e99b587b46320271f))
+* **artefact,capture,marketplace,host-rpc:** fix leaf I/O scaling, DXGI caching, async marketplace, and HostRpcClient timeouts ([#3011](https://github.com/dcc-mcp/dcc-mcp-core/issues/3011)) ([eac251c](https://github.com/dcc-mcp/dcc-mcp-core/commit/eac251cb13cebf74056d914e525ada26c888661b))
+* avoid writes before asset sync locking ([354f6fb](https://github.com/dcc-mcp/dcc-mcp-core/commit/354f6fb3d2afc7b88e86d30457ccdef9c1870b04))
+* close adapter catalog review gaps ([64d45a3](https://github.com/dcc-mcp/dcc-mcp-core/commit/64d45a37318e16b424d325fe0a7b6f260026cf9a))
+* constrain catalog automation credentials ([676ab10](https://github.com/dcc-mcp/dcc-mcp-core/commit/676ab10314b9ec3b6df9f17016fac88c88dfa606))
+* declare adapter catalog automation scope ([5852065](https://github.com/dcc-mcp/dcc-mcp-core/commit/5852065a0bd881000371cad945def9fbf06470d0))
+* distinguish setup consent from continuation ([f5e1236](https://github.com/dcc-mcp/dcc-mcp-core/commit/f5e1236ed56d8ca2f5609332d2761bc0257dd02e))
+* **gateway,cli:** disable secondary remote listener by default in serve and McpHttpConfig ([#3051](https://github.com/dcc-mcp/dcc-mcp-core/issues/3051)) ([8aea2d8](https://github.com/dcc-mcp/dcc-mcp-core/commit/8aea2d83c77909dc95ed6641e10c5218802d8e46))
+* handle catalog validation failures ([8337e75](https://github.com/dcc-mcp/dcc-mcp-core/commit/8337e7518fc74b88dff4f7208d438f56f7683e29))
+* **host,http,http-server:** bound host queues, parallelize bridge, and harden HTTP scaling ([#3010](https://github.com/dcc-mcp/dcc-mcp-core/issues/3010)) ([a4b5199](https://github.com/dcc-mcp/dcc-mcp-core/commit/a4b5199e8eda5cc87bfaa34d1c19645c908e557f))
+* **http:** eliminate Tokio runtime starvation and Python GIL deadlocks ([#3004](https://github.com/dcc-mcp/dcc-mcp-core/issues/3004)) ([5bf511c](https://github.com/dcc-mcp/dcc-mcp-core/commit/5bf511c6b2265b0eab569c483d4c553f5a7c410e))
+* **http:** enforce RequestBodyLimitLayer on standalone Axum routers ([#3008](https://github.com/dcc-mcp/dcc-mcp-core/issues/3008)) ([55978c8](https://github.com/dcc-mcp/dcc-mcp-core/commit/55978c892e62e015e035739b1b8f6fe7dea1e308))
+* **job,http:** eliminate JobManager lock/emit deadlocks, share Arc&lt;Value&gt; results, and add auto-GC ([#3006](https://github.com/dcc-mcp/dcc-mcp-core/issues/3006)) ([f78d9d6](https://github.com/dcc-mcp/dcc-mcp-core/commit/f78d9d64901b050b0d9889013f7263bded90fdc6))
+* **node:** make addon test registry cleanup deterministic ([#3019](https://github.com/dcc-mcp/dcc-mcp-core/issues/3019)) ([dd161d5](https://github.com/dcc-mcp/dcc-mcp-core/commit/dd161d55afee0567c6d0f0face7ea62411733fa9))
+* preserve blocked adapter catalog receipts ([1438347](https://github.com/dcc-mcp/dcc-mcp-core/commit/1438347a4dfc496b8f254433d07f7f51b0edfa3f))
+* preserve borrowed skill handlers on unload ([2446c1a](https://github.com/dcc-mcp/dcc-mcp-core/commit/2446c1a03c2ed0f2e56bd294cc624d96f4f3a5a4))
+* preserve Python 3.8 catalog discovery compatibility ([5f14525](https://github.com/dcc-mcp/dcc-mcp-core/commit/5f14525b20f7a2623085335c6646641c635abbd6))
+* **process,transport:** release GIL in process/DccLink bindings, intern named affinity, fix connector timeout ([#3003](https://github.com/dcc-mcp/dcc-mcp-core/issues/3003)) ([f9adcb0](https://github.com/dcc-mcp/dcc-mcp-core/commit/f9adcb0447fc973c7b0b36eba562aa6fc4cb0805))
+* **process,transport:** restore IPC wire and endpoint compatibility, harden launcher ([#3018](https://github.com/dcc-mcp/dcc-mcp-core/issues/3018)) ([550f196](https://github.com/dcc-mcp/dcc-mcp-core/commit/550f196115090e99eb751d082f2c8c4a76d36d3b))
+* promote the verified Maya 0.9.46 in the install feed ([#2987](https://github.com/dcc-mcp/dcc-mcp-core/issues/2987)) ([1312a6a](https://github.com/dcc-mcp/dcc-mcp-core/commit/1312a6aa9de15daabcebdacb85a36c9d558592f5))
+* protect release branch from stale lock refresh ([e212d51](https://github.com/dcc-mcp/dcc-mcp-core/commit/e212d51b4b90474cdd7523126f2f958f47c04b7b))
+* **python:** close host lifecycle, Qt timer, and dispatcher review findings ([#3017](https://github.com/dcc-mcp/dcc-mcp-core/issues/3017)) ([d96733f](https://github.com/dcc-mcp/dcc-mcp-core/commit/d96733fbe1bf6a2e170f40a2863bc450556b03c0))
+* **python:** resolve P0/P1/Low runtime, lifecycle, Qt timer, and SQLite defects ([#3002](https://github.com/dcc-mcp/dcc-mcp-core/issues/3002)) ([cc81b0d](https://github.com/dcc-mcp/dcc-mcp-core/commit/cc81b0d94107379e76cc2de9bc312f621a14a518))
+* reconcile adapter catalog automation ([8645f9e](https://github.com/dcc-mcp/dcc-mcp-core/commit/8645f9e0ad4cbf73713dd1f00524102ac4461840))
+* register the sidecar host application version ([#2976](https://github.com/dcc-mcp/dcc-mcp-core/issues/2976)) ([8bf8e1d](https://github.com/dcc-mcp/dcc-mcp-core/commit/8bf8e1dc0079154162c957b6f3f160fbc4bc9477))
+* **registry:** centralize registry dir and read legacy registry ([#3054](https://github.com/dcc-mcp/dcc-mcp-core/issues/3054)) ([680bf91](https://github.com/dcc-mcp/dcc-mcp-core/commit/680bf91d6651fada778f0728447d8514b9e56986))
+* **release:** bundle LICENSE and NOTICE in py37-lite wheel ([#3023](https://github.com/dcc-mcp/dcc-mcp-core/issues/3023)) ([cf72d97](https://github.com/dcc-mcp/dcc-mcp-core/commit/cf72d97e78ca535cf2c30a638bddfab3407996fa))
+* **shm:** add cross-process seqlock to SharedBuffer and zero-copy/bounded-LZ4 to SharedSceneBuffer ([#3001](https://github.com/dcc-mcp/dcc-mcp-core/issues/3001)) ([7d49d86](https://github.com/dcc-mcp/dcc-mcp-core/commit/7d49d8646b24ffba82c9b3e9a1a360565d6530b9))
+* **shm:** make cross-user shared-memory permissions portable ([#3020](https://github.com/dcc-mcp/dcc-mcp-core/issues/3020)) ([92b78ab](https://github.com/dcc-mcp/dcc-mcp-core/commit/92b78abd1801e7e6adb03c537fd2b7d1d5674721))
+* **sidecar:** wrap tools/call responses as MCP CallToolResult ([8d5195c](https://github.com/dcc-mcp/dcc-mcp-core/commit/8d5195c81976f0d34c96d762bb11041849322232))
+* **skills,models:** resolve SkillCatalog deadlocks, execute_script timeouts, GIL holds, and watcher leaks ([#3005](https://github.com/dcc-mcp/dcc-mcp-core/issues/3005)) ([8a49f67](https://github.com/dcc-mcp/dcc-mcp-core/commit/8a49f67ce7c660342a1ddce76284c50b1819e7c4))
+* **skills:** close audit findings and add unified report ([#2999](https://github.com/dcc-mcp/dcc-mcp-core/issues/2999)) ([6332f84](https://github.com/dcc-mcp/dcc-mcp-core/commit/6332f84899e8614e29a8d33228f496ed0c87a007))
+* **transport,sidecar,gateway:** harden FileRegistry heartbeats, LaunchLock, and cancellation cleanup ([#3012](https://github.com/dcc-mcp/dcc-mcp-core/issues/3012)) ([0c67dfc](https://github.com/dcc-mcp/dcc-mcp-core/commit/0c67dfc0d3c181ebb3c3ba7cc4db1410b33aac89))
+* **tunnel:** emit heartbeats, isolate HoL blocking, fix eviction/chunking, add timeouts/jitter, use serde_bytes ([#3007](https://github.com/dcc-mcp/dcc-mcp-core/issues/3007)) ([1d668a5](https://github.com/dcc-mcp/dcc-mcp-core/commit/1d668a5da3c9c9bc61dda79064bdea20cbb72644))
+* update Houdini catalog to 0.45.0 ([22a6210](https://github.com/dcc-mcp/dcc-mcp-core/commit/22a621063b2f210a46dabf7787dd7113e3c3de95))
+* use Core discovery tags for DCC instance types ([#2972](https://github.com/dcc-mcp/dcc-mcp-core/issues/2972)) ([81711b6](https://github.com/dcc-mcp/dcc-mcp-core/commit/81711b69b1f510a32d5005808193f165c117089c))
+* version the adapter release receipt schema ([5f6d288](https://github.com/dcc-mcp/dcc-mcp-core/commit/5f6d288e0c3fdec2fe61e0d72a0c2a209926b024))
+* **workflow,sandbox,telemetry,server:** bound registries/logs/webhooks, fix sandbox re-entrancy, and shard telemetry ([#3009](https://github.com/dcc-mcp/dcc-mcp-core/issues/3009)) ([f45626d](https://github.com/dcc-mcp/dcc-mcp-core/commit/f45626daa685d6ef2c439946e410c7a248ecbae0))
+
+
+### Performance Improvements
+
+* **admin:** harden sqlite pool, metrics sampler, token accounting, and dashboard polling ([#2983](https://github.com/dcc-mcp/dcc-mcp-core/issues/2983)) ([4619036](https://github.com/dcc-mcp/dcc-mcp-core/commit/46190366bd078fa7696a77eb11030b7ff61d50c1))
+* **gateway:** improve gateway scaling, concurrency, cancellation, and resilience ([#3014](https://github.com/dcc-mcp/dcc-mcp-core/issues/3014)) ([74ddcc9](https://github.com/dcc-mcp/dcc-mcp-core/commit/74ddcc9d464013297ff8a37ca66ace846351fd94))
+
+
+### Documentation
+
+* address Skills over MCP review feedback ([ac86aff](https://github.com/dcc-mcp/dcc-mcp-core/commit/ac86affa0e7dfe50cc249555370ca37d28f4d998))
+* align agent API indexes with implementation ([2285b5e](https://github.com/dcc-mcp/dcc-mcp-core/commit/2285b5ed758fc52dac48b72cd6e377205c340dcf))
+* align gateway, adapter and skill guidance ([#2993](https://github.com/dcc-mcp/dcc-mcp-core/issues/2993)) ([9722848](https://github.com/dcc-mcp/dcc-mcp-core/commit/9722848a2cfe0545d39d8d5f725300448f4c226a))
+* clarify bundled skill contracts ([#2995](https://github.com/dcc-mcp/dcc-mcp-core/issues/2995)) ([cd357c1](https://github.com/dcc-mcp/dcc-mcp-core/commit/cd357c15c6f6d7254e1798d551983b6bb514f56d))
+* clarify example and regression boundaries ([#2996](https://github.com/dcc-mcp/dcc-mcp-core/issues/2996)) ([df74702](https://github.com/dcc-mcp/dcc-mcp-core/commit/df74702d68871cc4e3667dd449b09bcce78e9935))
+* correct API behavior and skill contracts ([#2994](https://github.com/dcc-mcp/dcc-mcp-core/issues/2994)) ([90475e6](https://github.com/dcc-mcp/dcc-mcp-core/commit/90475e6a69213704e03449a219c46877599b2af4))
+* correct gateway discovery guidance ([23fd894](https://github.com/dcc-mcp/dcc-mcp-core/commit/23fd89481706a8cfad3488adf3c13516a1453252))
+* describe guarded DCC-CUA workflows ([12f4866](https://github.com/dcc-mcp/dcc-mcp-core/commit/12f4866c58a6b713cd71d5ab6663ae318f584b67))
+* highlight Skills over MCP support ([00f138d](https://github.com/dcc-mcp/dcc-mcp-core/commit/00f138df3eef1239ee91de706aaf472b4f700463))
+* preserve exact targets across DCC continuations ([#2977](https://github.com/dcc-mcp/dcc-mcp-core/issues/2977)) ([4ec5501](https://github.com/dcc-mcp/dcc-mcp-core/commit/4ec550100b85d018e6cec8ea7c3cb9042a13e989))
+* refresh README install floor and Python 3.7 note ([6f7f583](https://github.com/dcc-mcp/dcc-mcp-core/commit/6f7f5838b53f58fe444a7de5a35bf3b72e724ebb))
+* route backpack modeling to the public skill ([2db1c51](https://github.com/dcc-mcp/dcc-mcp-core/commit/2db1c518222a9ff590e6b0b08180b99c85d28573))
+
 ## [0.22.2](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.1...v0.22.2) (2026-11-28)
 
 
