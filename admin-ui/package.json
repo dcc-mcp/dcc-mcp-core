@@ -35,7 +35,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
-    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.2",
     "@types/node": "latest",
     "@types/react": "latest",
