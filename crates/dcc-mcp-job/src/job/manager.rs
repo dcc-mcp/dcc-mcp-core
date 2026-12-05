@@ -505,11 +505,17 @@ impl JobManager {
         job.updated_at = now;
         let event = job.to_event();
         let persist_job = self.snapshot_for_persistence(&job);
-        let terminal_count = self.record_terminal_transition();
-        drop(job);
+        // Enqueue the terminal Put before releasing the job write lock. The
+        // GC worker discovers eviction candidates through this lock, so once
+        // it can observe the terminal state the Put must already be queued on
+        // the shared FIFO persistence channel. Otherwise a GC delete can be
+        // enqueued first and a later Put resurrects the row in durable storage
+        // (an evicted job reappearing after restart).
         if let Some(snap) = persist_job {
             self.persist_put_owned(snap);
         }
+        let terminal_count = self.record_terminal_transition();
+        drop(job);
         self.emit_event(event);
         self.maybe_start_and_notify_gc(terminal_count);
         Some(())
@@ -535,11 +541,14 @@ impl JobManager {
         job.updated_at = now;
         let event = job.to_event();
         let persist_job = self.snapshot_for_persistence(&job);
-        let terminal_count = self.record_terminal_transition();
-        drop(job);
+        // Queue the terminal Put before the job becomes visible as terminal
+        // to GC (see the matching comment in `complete`). FIFO ordering on the
+        // persistence channel then guarantees the Put precedes any GC delete.
         if let Some(snap) = persist_job {
             self.persist_put_owned(snap);
         }
+        let terminal_count = self.record_terminal_transition();
+        drop(job);
         self.emit_event(event);
         self.maybe_start_and_notify_gc(terminal_count);
         Some(())
@@ -588,11 +597,13 @@ impl JobManager {
                 job.updated_at = now;
                 let event = job.to_event();
                 let persist_job = self.snapshot_for_persistence(&job);
-                let terminal_count = self.record_terminal_transition();
-                drop(job);
+                // FIFO ordering guarantee: see `complete`. Queue the terminal
+                // Put before GC can observe this terminal state.
                 if let Some(snap) = persist_job {
                     self.persist_put_owned(snap);
                 }
+                let terminal_count = self.record_terminal_transition();
+                drop(job);
                 self.emit_event(event);
                 self.maybe_start_and_notify_gc(terminal_count);
                 Some(())

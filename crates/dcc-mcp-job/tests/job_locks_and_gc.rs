@@ -967,3 +967,107 @@ fn auto_gc_bounds_in_memory_jobs_when_persistence_disabled() {
     assert_eq!(qf_jobs.cleanup_older_than_hours(0), 0);
     assert_eq!(qf_deletes.load(Ordering::SeqCst), 0);
 }
+
+/// A terminal Put must be enqueued on the shared persistence channel before
+/// GC can observe the terminal job. Otherwise the GC worker can enqueue
+/// `delete_terminal_by_ids` first; FIFO processing then applies the delete and
+/// the later Put re-inserts the row, so an evicted job reappears after restart.
+#[test]
+fn concurrent_terminal_completion_never_lets_gc_delete_precede_put() {
+    #[derive(Debug, Default)]
+    struct OrderObservingStorage {
+        terminal_puts: std::sync::Mutex<std::collections::HashSet<String>>,
+        violations: AtomicUsize,
+    }
+
+    impl JobStorage for OrderObservingStorage {
+        fn put(&self, job: &dcc_mcp_job::job::Job) -> Result<(), JobStorageError> {
+            if job.status.is_terminal() {
+                self.terminal_puts.lock().unwrap().insert(job.id.clone());
+            }
+            Ok(())
+        }
+        fn get(&self, _job_id: &str) -> Result<Option<dcc_mcp_job::job::Job>, JobStorageError> {
+            Ok(None)
+        }
+        fn list(&self, _filter: JobFilter) -> Result<Vec<dcc_mcp_job::job::Job>, JobStorageError> {
+            Ok(Vec::new())
+        }
+        fn update_status(
+            &self,
+            _job_id: &str,
+            _status: JobStatus,
+            _at: chrono::DateTime<chrono::Utc>,
+        ) -> Result<(), JobStorageError> {
+            Ok(())
+        }
+        fn delete_older_than(
+            &self,
+            _cutoff: chrono::DateTime<chrono::Utc>,
+        ) -> Result<u64, JobStorageError> {
+            Ok(0)
+        }
+        fn delete_terminal_by_ids(&self, job_ids: &[String]) -> Result<u64, JobStorageError> {
+            let seen = self.terminal_puts.lock().unwrap();
+            for id in job_ids {
+                if !seen.contains(id) {
+                    self.violations.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            Ok(job_ids.len() as u64)
+        }
+    }
+
+    let storage = Arc::new(OrderObservingStorage::default());
+    let gc_cfg = JobGcConfig {
+        terminal_ttl: Some(Duration::from_secs(3600)),
+        max_terminal_jobs: Some(4),
+        gc_interval: Duration::from_millis(1),
+    };
+    let jobs = Arc::new(JobManager::with_storage_and_gc_config(
+        Arc::clone(&storage) as Arc<dyn JobStorage>,
+        false,
+        gc_cfg,
+    ));
+
+    let barrier = Arc::new(Barrier::new(8));
+    let mut workers = Vec::new();
+    for thread_idx in 0..8usize {
+        let jobs = Arc::clone(&jobs);
+        let barrier = Arc::clone(&barrier);
+        workers.push(thread::spawn(move || {
+            barrier.wait();
+            for idx in 0..40usize {
+                let handle = jobs.create(format!("maya__order_{thread_idx}_{idx}"));
+                let id = handle.read().id.clone();
+                jobs.start(&id).unwrap();
+                jobs.complete(&id, json!({"thread": thread_idx, "idx": idx}))
+                    .unwrap();
+            }
+        }));
+    }
+    for worker in workers {
+        worker.join().unwrap();
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if jobs
+            .list()
+            .iter()
+            .filter(|h| h.read().status.is_terminal())
+            .count()
+            <= 4
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(Duration::from_millis(100));
+
+    assert_eq!(
+        storage.violations.load(Ordering::SeqCst),
+        0,
+        "GC enqueued a terminal delete before the job's completion Put was persisted"
+    );
+}
