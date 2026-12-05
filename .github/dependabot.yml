@@ -3,70 +3,134 @@ updates:
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "weekly"
-    ignore:
-      - dependency-name: "workspace-hack"
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
     groups:
       ecosystem-priority:
         patterns:
           - "ipckit"
           - "dcc-buddy*"
           - "dcc-cua*"
+          - "dcc-mcp-*"
       rust-minor-patch:
+        patterns:
+          - "*"
         exclude-patterns:
           - "ipckit"
           - "dcc-buddy*"
           - "dcc-cua*"
+          - "dcc-mcp-*"
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "workspace-hack"
+      - dependency-name: "pyo3"
+        versions:
+          - ">= 0.29.0"
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
     groups:
       python-minor-patch:
+        patterns:
+          - "*"
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "npm"
     directory: "/admin-ui"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
     groups:
       admin-ui-minor-patch:
+        patterns:
+          - "*"
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "npm"
     directory: "/docs"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
     groups:
       docs-minor-patch:
+        patterns:
+          - "*"
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "npm"
     directory: "/packages/dcc-mcp-node"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
     groups:
       node-sdk-minor-patch:
+        patterns:
+          - "*"
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
     groups:
       github-actions-minor-patch:
+        patterns:
+          - "*"
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
