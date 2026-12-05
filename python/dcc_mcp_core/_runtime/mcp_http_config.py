@@ -4,7 +4,29 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
+import os
 from typing import Any
+
+from dcc_mcp_core.constants import ENV_GATEWAY_REMOTE_HOST
+from dcc_mcp_core.constants import ENV_GATEWAY_REMOTE_PORT
+
+
+def _remote_host_from_env() -> str:
+    raw = os.environ.get(ENV_GATEWAY_REMOTE_HOST)
+    if raw is None or not raw.strip():
+        return "127.0.0.1"
+    return raw.strip()
+
+
+def _remote_port_from_env() -> int:
+    raw = os.environ.get(ENV_GATEWAY_REMOTE_PORT)
+    if raw is None:
+        return 0
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return 0
+    return value if 0 <= value <= 65535 else 0
 
 
 def _default_server_version() -> str:
@@ -36,6 +58,8 @@ class McpHttpConfig:
     enable_tool_cache: bool = False
     enable_prometheus: bool = False
     gateway_port: int = 9765
+    gateway_remote_host: str | None = "127.0.0.1"
+    gateway_remote_port: int = 0
     registry_dir: str | None = None
     dcc_version: str = ""
     scene: str = ""
@@ -69,6 +93,14 @@ class McpHttpConfig:
         self.enable_tool_cache = bool(kwargs.pop("enable_tool_cache", False))
         self.enable_prometheus = bool(kwargs.pop("enable_prometheus", False))
         self.gateway_port = int(kwargs.pop("gateway_port", 9765))
+        if "gateway_remote_host" in kwargs:
+            self.gateway_remote_host = kwargs.pop("gateway_remote_host")
+        else:
+            self.gateway_remote_host = _remote_host_from_env()
+        if "gateway_remote_port" in kwargs:
+            self.gateway_remote_port = int(kwargs.pop("gateway_remote_port"))
+        else:
+            self.gateway_remote_port = _remote_port_from_env()
         self.registry_dir = kwargs.pop("registry_dir", None)
         self.dcc_version = str(kwargs.pop("dcc_version", ""))
         self.scene = str(kwargs.pop("scene", ""))

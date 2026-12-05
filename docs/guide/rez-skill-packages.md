@@ -105,7 +105,10 @@ rez-env dcc_mcp_core -- dcc-mcp-core serve --dcc maya
 `--port` defaults to `0`, which asks the OS for a free port; the resolved URL is
 printed on stdout so scripts can capture it. Add `--json` for one parseable
 object, and `--skill-path <dir>` (repeatable) for skill directories the Rez
-package does not already contribute through `DCC_MCP_<DCC>_SKILL_PATHS`.
+package does not already contribute through `DCC_MCP_<DCC>_SKILL_PATHS`. The
+secondary remote gateway listener is off by default (`127.0.0.1:0`); opt in
+only when needed via `--remote-host` / `--remote-port` or
+`DCC_MCP_GATEWAY_REMOTE_HOST` / `DCC_MCP_GATEWAY_REMOTE_PORT`.
 
 | Command | Use |
 |---|---|

@@ -82,6 +82,21 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Skip gateway election for this server (gateway_port=0).",
     )
     serve.add_argument(
+        "--remote-host",
+        "--gateway-remote-host",
+        dest="remote_host",
+        default=None,
+        help="Secondary gateway bind address (default: DCC_MCP_GATEWAY_REMOTE_HOST or 127.0.0.1).",
+    )
+    serve.add_argument(
+        "--remote-port",
+        "--gateway-remote-port",
+        dest="remote_port",
+        type=int,
+        default=None,
+        help="Secondary gateway port; 0 disables it (default: DCC_MCP_GATEWAY_REMOTE_PORT or 0).",
+    )
+    serve.add_argument(
         "--max-run-secs",
         type=float,
         default=None,
@@ -94,16 +109,29 @@ def _build_parser() -> argparse.ArgumentParser:
 def _build_config(args: argparse.Namespace) -> Any:
     """Build an ``McpHttpConfig`` for the ``serve`` command.
 
-    ``host`` and ``gateway_port`` are assigned after construction because the
-    PyO3 ``McpHttpConfig.__new__`` signature does not expose them as keyword
-    arguments, while the pure-Python fallback accepts both.
+    ``host``, ``gateway_port``, ``gateway_remote_host``, and
+    ``gateway_remote_port`` are assigned after construction because the PyO3
+    ``McpHttpConfig.__new__`` signature does not expose them as keyword
+    arguments, while the pure-Python fallback accepts them.
     """
+    from dcc_mcp_core._server.options import GatewayOptions
     from dcc_mcp_core.runtime import McpHttpConfig
 
+    gateway_opts = GatewayOptions.from_env(
+        port=0 if args.no_gateway else None,
+        remote_host=getattr(args, "remote_host", None),
+        remote_port=getattr(args, "remote_port", None),
+    )
     config = McpHttpConfig(port=args.port)
     config.host = args.host
     if args.no_gateway:
         config.gateway_port = 0
+    elif gateway_opts.port is not None:
+        config.gateway_port = gateway_opts.port
+    config.gateway_remote_host = (
+        gateway_opts.remote_host.strip() if gateway_opts.remote_host is not None else "127.0.0.1"
+    )
+    config.gateway_remote_port = gateway_opts.remote_port if gateway_opts.remote_port is not None else 0
     return config
 
 
