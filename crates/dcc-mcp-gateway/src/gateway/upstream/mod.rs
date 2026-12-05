@@ -27,6 +27,9 @@ pub(crate) mod config;
 pub(crate) mod federation;
 pub(crate) mod import;
 pub(crate) mod registry;
+#[allow(clippy::result_large_err)]
+// ServiceError carries disambiguation candidates, like `capability_service`.
+pub(crate) mod service;
 
 #[cfg(test)]
 pub(crate) mod mock_bridge;
@@ -53,3 +56,7 @@ mod federation_tests;
 #[cfg(test)]
 #[path = "upstream_gateway_route_tests.rs"]
 mod gateway_route_tests;
+
+#[cfg(test)]
+#[path = "upstream_review_tests.rs"]
+mod review_tests;

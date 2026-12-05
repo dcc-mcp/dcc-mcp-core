@@ -82,6 +82,11 @@ impl UpstreamEntry {
                 "upstream name {name:?} must be 1-64 ASCII letters, digits, '_' or '-'"
             ));
         }
+        if name.contains("__") {
+            return Err(format!(
+                "upstream name {name:?} must not contain \"__\"; it is the tool namespace separator"
+            ));
+        }
         let dcc = self.dcc_type.trim();
         if !dcc_mcp_gateway_core::capability::is_valid_dcc_bucket(dcc) {
             return Err(format!(
@@ -95,6 +100,12 @@ impl UpstreamEntry {
         }
         if url.username() != "" || url.password().is_some() {
             return Err("url must not embed credentials; use headers instead".to_string());
+        }
+        if url.scheme() == "http" && !is_loopback_host(&url) {
+            return Err(
+                "url must use https unless it targets a loopback host (127.0.0.1, ::1, localhost)"
+                    .to_string(),
+            );
         }
         Ok(())
     }
@@ -120,6 +131,20 @@ impl UpstreamEntry {
         value["headers"] = serde_json::json!(redact_headers(&self.headers));
         value
     }
+}
+
+/// Whether `url` addresses the local machine, the only place plain HTTP may
+/// carry upstream credentials.
+fn is_loopback_host(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
 /// Whole on-disk file.
@@ -211,7 +236,11 @@ pub fn write_config(path: &Path, config: &UpstreamConfigFile) -> Result<(), Stri
 
 fn temp_sibling(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
     path.with_file_name(name)
 }
 
@@ -289,6 +318,33 @@ pub fn redact_secrets(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Redact every configured header value of `entry` from `text`, then apply
+/// [`redact_secrets`].
+///
+/// Upstreams may echo any credential, not only `Bearer` tokens (for example an
+/// `X-Api-Key`), so each non-empty configured value — and the token part of
+/// `Bearer <token>` values — is masked wherever it appears.
+#[must_use]
+pub fn redact_entry_secrets(entry: &UpstreamEntry, text: &str) -> String {
+    let mut out = text.to_string();
+    for value in entry.headers.values() {
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        out = out.replace(value, REDACTED);
+        if let Some(token) = value
+            .strip_prefix("Bearer ")
+            .or_else(|| value.strip_prefix("bearer "))
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+        {
+            out = out.replace(token, REDACTED);
+        }
+    }
+    redact_secrets(&out)
 }
 
 /// Result of a one-shot connectivity probe.

@@ -1309,7 +1309,7 @@ page, `POST /v1/upstreams/import` stores the entry and the gateway runs
 capability index:
 
 ```json
-// POST /v1/upstreams/import  (loopback listener only)
+// POST /v1/upstreams/import  (loopback peers only)
 {"config": "{\"mcpServers\":{\"maya\":{\"url\":\"http://127.0.0.1:27210/mcp\",\"headers\":{\"Authorization\":\"Bearer …\"}}}}",
  "name": "maya-2027", "dcc_type": "maya"}
 ```
@@ -1324,10 +1324,20 @@ Contract highlights:
   shape is unchanged.
 - Vendor bridges are stateless and emit no `listChanged`, so snapshots are
   TTL-cached (default 300 s) and refreshed manually via
-  `POST /v1/upstreams/{name}/refresh`.
-- `Authorization` headers are secrets: every API/CLI/log surface masks values,
-  `upstreams.json` is written atomically (`0600` file, `0700` dir on Unix), and
-  error text passes through a `Bearer` redactor.
+  `POST /v1/upstreams/{name}/refresh`. Search never waits on an upstream that
+  has a snapshot (stale ones refresh in the background); cold upstreams are
+  discovered concurrently with a 5 s bound, only when the DCC filter matches,
+  and failed ones back off for 30 s.
+- Headers are secrets: every API/CLI/log/error surface masks each configured
+  header value and any `Bearer` token, `upstreams.json` is written atomically
+  (`0600` file, `0700` dir on Unix), plain `http://` is accepted only for
+  loopback hosts, and a stored credential is never reused after a URL change.
+- Names are `[A-Za-z0-9_-]{1,64}` without `__`. Imports are atomic per snippet;
+  a `name` override needs a single-server snippet. `enabled: false` drops the
+  index slice and returns `upstream-disabled`. Config changes or removal
+  invalidate snapshots and discard in-flight refreshes.
+- Calls re-apply gateway policy and the linked DCC instance's lease to the
+  exact tool definition that is dispatched.
 - Errors: `upstream-unavailable` (bridge off), `upstream-auth-expired`
   (`401`/`403`; message says to reopen the app's MCP page and re-import the
   copied config), `upstream-tool-error` (user-consent/approval failures passed
@@ -1339,7 +1349,8 @@ Contract highlights:
   only links/hints — it never creates a callable upstream without a token.
 
 Management routes (`GET/POST /v1/upstreams`, `/import`, `DELETE /{name}`,
-`/{name}/test`, `/{name}/refresh`) are mounted on the loopback listener only.
+`/{name}/test`, `/{name}/refresh`) reject non-loopback peers with
+`403 upstream-loopback-only` and are never mounted on the remote listener.
 The `dccmcp` CLI lives in the separate `dcc-mcp/dcc-mcp-cli` repository.
 
 ### PromptHandle — Registering Prompts from Python (issue #792)

@@ -14,7 +14,7 @@ use super::mock_bridge::{MockBridge, MockToolLevel, spawn_mock_bridge};
 use super::registry::UpstreamHandle;
 use crate::gateway::state::GatewayState;
 
-fn state_with_upstreams(config_dir: &std::path::Path) -> GatewayState {
+pub(super) fn state_with_upstreams(config_dir: &std::path::Path) -> GatewayState {
     let mut state = crate::gateway::handlers::test_gateway_state("0.0.0");
     let handle = Arc::new(UpstreamHandle::new(
         config_dir.join("upstreams.json"),
@@ -25,7 +25,7 @@ fn state_with_upstreams(config_dir: &std::path::Path) -> GatewayState {
     state
 }
 
-fn entry_for(mock: &MockBridge) -> UpstreamEntry {
+pub(super) fn entry_for(mock: &MockBridge) -> UpstreamEntry {
     let mut headers = std::collections::BTreeMap::new();
     headers.insert("Authorization".to_string(), mock.authorization());
     UpstreamEntry {
@@ -40,7 +40,17 @@ fn entry_for(mock: &MockBridge) -> UpstreamEntry {
     }
 }
 
-async fn post_json(app: axum::Router, path: &str, body: Value) -> (StatusCode, Value) {
+/// Upstream admin router as seen by a loopback client.
+pub(super) fn local_admin_router(state: &GatewayState) -> axum::Router {
+    crate::gateway::handlers::build_upstream_admin_router(state.clone()).layer(
+        axum::extract::connect_info::MockConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))),
+    )
+}
+
+pub(super) async fn post_json(app: axum::Router, path: &str, body: Value) -> (StatusCode, Value) {
     let request = Request::builder()
         .method("POST")
         .uri(path)
@@ -72,9 +82,8 @@ async fn import_search_describe_and_call_a_native_bridge() {
     let state = state_with_upstreams(dir.path());
     state.upstreams.upsert(entry_for(&mock)).unwrap();
 
-    let app = crate::gateway::router::build_gateway_router(state.clone()).merge(
-        crate::gateway::handlers::build_upstream_admin_router(state.clone()),
-    );
+    let app = crate::gateway::router::build_gateway_router(state.clone())
+        .merge(local_admin_router(&state));
 
     // Search warms the upstream and returns namespaced, provenance-tagged tools.
     let (status, body) = post_json(
@@ -133,9 +142,8 @@ async fn stale_token_surfaces_actionable_error_through_v1_call() {
         .insert("Authorization".to_string(), "Bearer stale".to_string());
     state.upstreams.upsert(entry).unwrap();
 
-    let app = crate::gateway::router::build_gateway_router(state.clone()).merge(
-        crate::gateway::handlers::build_upstream_admin_router(state.clone()),
-    );
+    let app = crate::gateway::router::build_gateway_router(state.clone())
+        .merge(local_admin_router(&state));
     let (status, body) = post_json(
         app,
         "/v1/search",
@@ -162,9 +170,8 @@ async fn upstream_test_endpoint_explains_expired_token() {
     );
     state.upstreams.upsert(entry).unwrap();
 
-    let app = crate::gateway::router::build_gateway_router(state.clone()).merge(
-        crate::gateway::handlers::build_upstream_admin_router(state.clone()),
-    );
+    let app = crate::gateway::router::build_gateway_router(state.clone())
+        .merge(local_admin_router(&state));
     let (status, body) = post_json(app, "/v1/upstreams/maya-2027/test", json!({})).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["probe"]["kind"], json!("upstream-auth-expired"));

@@ -1,14 +1,17 @@
 //! `/v1/upstreams*` REST surface.
 //!
-//! Mutating routes are mounted on the loopback listener only: the upstream
-//! file holds credentials, so a LAN client must never be able to add one.
-//! This mirrors the trust model of the local configuration directory rather
-//! than papering over it with a network auth scheme the rest of `/v1` does not
-//! have.
+//! The upstream file holds credentials, so every route here is guarded by
+//! [`require_loopback_peer`]: the request must come from a loopback peer
+//! address. The guard does not rely on which listener the router is merged
+//! into, because the primary listener itself may be bound to a non-loopback
+//! host. This mirrors the trust model of the local configuration directory.
+
+use std::net::SocketAddr;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::StatusCode;
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
@@ -62,24 +65,38 @@ pub async fn handle_v1_upstreams_import(
         }
     };
 
-    let mut saved = Vec::new();
-    for item in imported {
-        let mut entry = item.entry;
-        // Imported entries are vendor-native by definition: the snippet came
-        // from the host application's own client-config builder.
-        entry.native = true;
-        match gs.upstreams.upsert(entry) {
-            Ok(entry) => saved.push(json!({
-                "name": entry.name,
-                "dcc_type": entry.dcc_type,
-                "url": entry.url,
-                "has_credentials": item.has_credentials,
-                "instance_id": crate::gateway::upstream::upstream_instance_id(&entry.name).to_string(),
-            })),
-            Err(err) => return upstream_registry_error(err),
+    let credentials: Vec<bool> = imported.iter().map(|item| item.has_credentials).collect();
+    let entries = imported
+        .into_iter()
+        .map(|item| {
+            // Imported entries are vendor-native by definition: the snippet
+            // came from the host application's own client-config builder.
+            UpstreamEntry {
+                native: true,
+                ..item.entry
+            }
+        })
+        .collect();
+    // One atomic write: either every server in the snippet is saved or none.
+    match gs.upstreams.upsert_many(entries) {
+        Ok(saved) => {
+            let saved: Vec<_> = saved
+                .into_iter()
+                .zip(credentials)
+                .map(|(entry, has_credentials)| {
+                    json!({
+                        "name": entry.name,
+                        "dcc_type": entry.dcc_type,
+                        "url": entry.url,
+                        "has_credentials": has_credentials,
+                        "instance_id": crate::gateway::upstream::upstream_instance_id(&entry.name).to_string(),
+                    })
+                })
+                .collect();
+            Json(json!({ "ok": true, "imported": saved })).into_response()
         }
+        Err(err) => upstream_registry_error(err),
     }
-    Json(json!({ "ok": true, "imported": saved })).into_response()
 }
 
 /// `POST /v1/upstreams` — add or replace one entry explicitly.
@@ -177,12 +194,9 @@ pub async fn handle_v1_upstreams_refresh(
     State(gs): State<GatewayState>,
     Path(name): Path<String>,
 ) -> Response {
-    let Some(entry) = gs.upstreams.entries().into_iter().find(|e| e.name == name) else {
-        return upstream_error_response(
-            StatusCode::NOT_FOUND,
-            "upstream-not-found",
-            &format!("no upstream named {name:?}"),
-        );
+    let entry = match gs.upstreams.routable_entry(&name) {
+        Ok(entry) => entry,
+        Err(err) => return upstream_registry_error(err),
     };
     let instances = gs.live_instances_async().await;
     let linked = linked_instance_for(&entry, &instances);
@@ -207,6 +221,7 @@ pub async fn handle_v1_upstreams_refresh(
 fn upstream_registry_error(err: UpstreamError) -> Response {
     let status = match err {
         UpstreamError::NotFound(_) => StatusCode::NOT_FOUND,
+        UpstreamError::Disabled(_) => StatusCode::CONFLICT,
         UpstreamError::Invalid(_) | UpstreamError::Config(_) => StatusCode::BAD_REQUEST,
         UpstreamError::UnknownTool { .. } => StatusCode::NOT_FOUND,
         UpstreamError::Probe(_) => StatusCode::BAD_GATEWAY,
@@ -226,11 +241,38 @@ fn upstream_error_response(status: StatusCode, kind: &str, message: &str) -> Res
         .into_response()
 }
 
-/// Build the loopback-only upstream management router.
+/// Reject any request whose peer address is not loopback.
 ///
-/// These routes write a credential-bearing config file, so the gateway
-/// merges them into the local listener only; the remote listener never
-/// exposes `/v1/upstreams*`.
+/// Fails closed: a request without connection info (a router served without
+/// `into_make_service_with_connect_info`) is rejected too.
+pub async fn require_loopback_peer(request: Request, next: Next) -> Response {
+    // Same resolution order as the `ConnectInfo` extractor: real connection
+    // info first, then the `MockConnectInfo` used by in-process callers.
+    let extensions = request.extensions();
+    let peer = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| *addr)
+        .or_else(|| {
+            extensions
+                .get::<axum::extract::connect_info::MockConnectInfo<SocketAddr>>()
+                .map(|mock| mock.0)
+        });
+    let peer_is_loopback = peer.is_some_and(|addr| addr.ip().to_canonical().is_loopback());
+    if !peer_is_loopback {
+        return upstream_error_response(
+            StatusCode::FORBIDDEN,
+            "upstream-loopback-only",
+            "upstream management is only available from the local machine",
+        );
+    }
+    next.run(request).await
+}
+
+/// Build the upstream management router.
+///
+/// These routes write a credential-bearing config file. Every route is
+/// guarded by [`require_loopback_peer`]; in addition the gateway merges the
+/// router into its primary listener only, never the remote listener.
 pub fn build_upstream_admin_router(state: GatewayState) -> axum::Router {
     use axum::routing::{delete, get, post};
     axum::Router::new()
@@ -245,5 +287,6 @@ pub fn build_upstream_admin_router(state: GatewayState) -> axum::Router {
             "/v1/upstreams/{name}/refresh",
             post(handle_v1_upstreams_refresh),
         )
+        .route_layer(axum::middleware::from_fn(require_loopback_peer))
         .with_state(state)
 }

@@ -990,9 +990,15 @@ Headers are treated as secrets everywhere:
 
 - `GET /v1/upstreams`, admin views, and CLI output print header **names** with
   masked values.
-- Error bodies, probe results, and log lines are passed through a `Bearer`
-  redactor before they leave the process.
+- Error bodies, JSON-RPC error messages, probe results, and log lines have
+  every configured header value (any header, not only `Authorization`) and
+  every `Bearer <token>` masked before they leave the process.
 - Import never echoes the pasted JSON back.
+- Plain `http://` is accepted only for loopback hosts (`127.0.0.1`, `::1`,
+  `localhost`); any other upstream must use `https://` so credentials never
+  cross the network in clear text.
+- Upstream names are 1–64 of `[A-Za-z0-9_-]` and must not contain `__`, the
+  tool namespace separator.
 
 Never paste a token into an issue, a PR, or a shared log. The bridge token is
 per-open by default in Maya, so the stale-token path below is the normal case,
@@ -1000,9 +1006,12 @@ not an error condition to hide.
 
 #### Import and management
 
-Mutating routes are mounted on the **loopback listener only**; the LAN listener
-does not expose them. There is no CLI in this repository — `dccmcp` lives in
-`dcc-mcp/dcc-mcp-cli`, so the commands below are the REST surface it will wrap.
+Every `/v1/upstreams*` route rejects requests whose peer address is not
+loopback (`403 upstream-loopback-only`, fail-closed when the peer is unknown),
+even when the primary listener is bound to `0.0.0.0`; the remote listener
+never mounts them at all. There is no CLI in this repository — `dccmcp` lives
+in `dcc-mcp/dcc-mcp-cli`, so the commands below are the REST surface it will
+wrap.
 
 ```bash
 # 1. User copies the client configuration JSON from the application's MCP page,
@@ -1021,8 +1030,17 @@ curl -sS -X DELETE http://127.0.0.1:9765/v1/upstreams/maya-2027
 
 Import accepts `mcpServers`, `servers`, `mcp.servers`, a `{"server": {…}}`
 wrapper, a bare single entry, `url`/`endpoint`/`baseUrl`, and ignores `type`.
-Re-importing the same name **keeps the previous headers when the new entry has
-none**, so a template-shaped paste cannot silently erase a token.
+One import is one atomic write: every server in the snippet is saved or none
+is. A `name` override is only accepted for a single-server snippet, and two
+entries resolving to the same name reject the whole batch. Re-importing the
+same name **keeps the previous headers when the new entry has none and the URL
+is unchanged**; when the URL changes the old credential is never carried over.
+
+Setting `"enabled": false` (via `POST /v1/upstreams`) removes the upstream's
+tools from the index immediately and makes describe/call return
+`upstream-disabled` without contacting it. Any config change or removal
+invalidates the cached snapshot, and a refresh that was in flight when the
+upstream changed is discarded instead of restoring old tools.
 
 #### Namespacing and discovery
 
@@ -1054,10 +1072,19 @@ either the owning or the linked instance.
 
 Vendor bridges document no SSE stream and no `listChanged` notifications, so
 there is nothing to subscribe to. Tool lists are snapshot-cached per upstream
-with a TTL (default 300 s, `tool_ttl_secs` per entry); a stale snapshot is
-refetched on the next search/describe/call, and `POST /v1/upstreams/{name}/refresh`
-forces one immediately, which is what to use after enabling new tools in the
-application.
+with a TTL (default 300 s, `tool_ttl_secs` per entry). Search never waits on an
+upstream that already has a snapshot: a stale one is served and refreshed in
+the background. Upstreams without a snapshot are discovered concurrently with
+a 5 s bound, only when the search's DCC filter can match them, and a failed
+discovery is retried at most every 30 s, so a switched-off bridge does not slow
+every search. Describe and call refetch a stale snapshot before use.
+`POST /v1/upstreams/{name}/refresh` forces a refetch immediately, which is what
+to use after enabling new tools in the application.
+
+Call dispatch applies gateway policy (for example `read_only`) and the linked
+DCC instance's lease to the **same** tool definition that is dispatched, so a
+vendor flipping a tool from read-only to mutating between indexing and the
+call cannot bypass a read-only gateway.
 
 #### Error mapping
 

@@ -45,6 +45,11 @@ pub enum UpstreamImportError {
         /// Validation message.
         message: String,
     },
+    /// Two imported entries resolve to the same upstream name. Rejected as a
+    /// whole so an import never silently overwrites part of itself.
+    DuplicateName(String),
+    /// A `name` override was given for a snippet with several servers.
+    AmbiguousNameOverride(usize),
 }
 
 impl std::fmt::Display for UpstreamImportError {
@@ -61,6 +66,15 @@ impl std::fmt::Display for UpstreamImportError {
             Self::InvalidEntry { name, message } => {
                 write!(f, "entry {name:?} is invalid: {message}")
             }
+            Self::DuplicateName(name) => write!(
+                f,
+                "the snippet yields more than one upstream named {name:?}; nothing was imported"
+            ),
+            Self::AmbiguousNameOverride(count) => write!(
+                f,
+                "a name override applies to a single server, but the snippet has {count}; \
+                 import without \"name\" or paste one server at a time"
+            ),
         }
     }
 }
@@ -82,10 +96,17 @@ pub fn import_mcp_client_config(
     let value: Value = serde_json::from_str(raw)
         .map_err(|err| UpstreamImportError::InvalidJson(err.to_string()))?;
     let map = server_map(&value).ok_or(UpstreamImportError::NoServerEntries)?;
+    if name_override.is_some_and(|name| !name.trim().is_empty()) && map.len() > 1 {
+        return Err(UpstreamImportError::AmbiguousNameOverride(map.len()));
+    }
 
     let mut out = Vec::with_capacity(map.len());
+    let mut names = std::collections::HashSet::new();
     for (key, raw_entry) in map {
         let entry = import_entry(&key, raw_entry, name_override, dcc_type_override)?;
+        if !names.insert(entry.entry.name.clone()) {
+            return Err(UpstreamImportError::DuplicateName(entry.entry.name));
+        }
         out.push(entry);
     }
     if out.is_empty() {

@@ -43,6 +43,12 @@ struct MockState {
     tools_calls: Arc<parking_lot::Mutex<Vec<Value>>>,
     initialize_count: Arc<std::sync::atomic::AtomicUsize>,
     tools_list_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// Every POST, including ones rejected by the auth/Origin/version guard.
+    request_count: Arc<std::sync::atomic::AtomicUsize>,
+    /// `readOnlyHint` advertised for `list_scene_objects`.
+    scene_list_read_only: Arc<std::sync::atomic::AtomicBool>,
+    /// Artificial delay applied to `tools/list`, in milliseconds.
+    tools_list_delay_ms: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Running mock bridge.
@@ -78,10 +84,34 @@ impl MockBridge {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Number of POSTs received, including rejected ones.
+    #[must_use]
+    pub fn request_count(&self) -> usize {
+        self.state
+            .request_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Raw `tools/call` params captured by the mock.
     #[must_use]
     pub fn calls(&self) -> Vec<Value> {
         self.state.tools_calls.lock().clone()
+    }
+
+    /// Change the `readOnlyHint` the bridge advertises for `list_scene_objects`,
+    /// as a vendor update or a user tool-level change would.
+    pub fn set_scene_list_read_only(&self, read_only: bool) {
+        self.state
+            .scene_list_read_only
+            .store(read_only, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Delay every subsequent `tools/list` response.
+    pub fn set_tools_list_delay(&self, delay: std::time::Duration) {
+        self.state.tools_list_delay_ms.store(
+            u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::SeqCst,
+        );
     }
 }
 
@@ -101,6 +131,9 @@ pub async fn spawn_mock_bridge(token: &str, level: MockToolLevel) -> MockBridge 
         tools_calls: Arc::new(parking_lot::Mutex::new(Vec::new())),
         initialize_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         tools_list_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        request_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        scene_list_read_only: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        tools_list_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
     let app = Router::new()
         .route("/mcp", post(handle_post).get(handle_get))
@@ -139,6 +172,9 @@ async fn handle_get() -> Response {
 }
 
 async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: String) -> Response {
+    state
+        .request_count
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Err(response) = guard(&state, &headers) {
         return response;
     }
@@ -182,7 +218,19 @@ async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: S
             state
                 .tools_list_count
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            json_rpc_result(id, json!({ "tools": tool_definitions(state.level) }))
+            let delay = state
+                .tools_list_delay_ms
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            let scene_list_read_only = state
+                .scene_list_read_only
+                .load(std::sync::atomic::Ordering::SeqCst);
+            json_rpc_result(
+                id,
+                json!({ "tools": tool_definitions(state.level, scene_list_read_only) }),
+            )
         }
         "tools/call" => handle_tool_call(&state, id, &request),
         other => json_rpc_error(id, -32601, &format!("Method not found: {other}")),
@@ -216,9 +264,14 @@ fn guard(state: &MockState, headers: &HeaderMap) -> Result<(), Response> {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     if presented != expected {
+        // Some bridges echo the rejected credential; the gateway must mask it.
+        let api_key = headers
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
         let mut response = (
             StatusCode::UNAUTHORIZED,
-            "Unauthorized: invalid bearer token",
+            format!("Unauthorized: rejected '{presented}' x-api-key={api_key}"),
         )
             .into_response();
         response.headers_mut().insert(
@@ -241,7 +294,7 @@ fn guard(state: &MockState, headers: &HeaderMap) -> Result<(), Response> {
     Ok(())
 }
 
-fn tool_definitions(level: MockToolLevel) -> Vec<Value> {
+fn tool_definitions(level: MockToolLevel, scene_list_read_only: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "list_scene_objects",
@@ -251,7 +304,7 @@ fn tool_definitions(level: MockToolLevel) -> Vec<Value> {
                 "properties": {"filter": {"type": "string"}},
                 "additionalProperties": false
             },
-            "annotations": {"title": "List Scene Objects", "readOnlyHint": true},
+            "annotations": {"title": "List Scene Objects", "readOnlyHint": scene_list_read_only},
             "_meta": {"io.modelcontextprotocol/ui": {"resourceUri": "ui://maya/scene-list"}}
         }),
         json!({

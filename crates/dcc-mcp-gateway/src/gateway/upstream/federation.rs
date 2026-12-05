@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use dcc_mcp_gateway_core::capability::CapabilityRecord;
 
-use super::config::{UpstreamEntry, redact_secrets};
+use super::config::{UpstreamEntry, redact_entry_secrets};
 
 /// One tool as advertised by an upstream, plus its namespaced gateway name.
 #[derive(Debug, Clone)]
@@ -92,19 +92,33 @@ pub fn upstream_instance_id(name: &str) -> Uuid {
 }
 
 /// Namespaced gateway tool name for one upstream tool.
+///
+/// Names that fit the adapter tool-name ceiling are `<upstream>__<native>`.
+/// Longer names keep a readable prefix of the native name and end with an
+/// 8-hex-digit FNV-1a hash of the full native name, so two native names that
+/// share a long prefix still map to distinct gateway names. The hash is
+/// stable across builds, which keeps cached slugs valid across restarts.
 #[must_use]
 pub fn namespaced_tool_name(upstream: &str, native_name: &str) -> String {
     let name = format!("{upstream}__{native_name}");
-    // Adapter tool names are capped; keep the upstream namespace under the
-    // same ceiling so slugs stay client-safe.
     if name.len() <= dcc_mcp_naming::MAX_TOOL_NAME_LEN {
         return name;
     }
-    let suffix: String = native_name
-        .chars()
-        .take(dcc_mcp_naming::MAX_TOOL_NAME_LEN.saturating_sub(upstream.len() + 2))
-        .collect();
-    format!("{upstream}__{suffix}")
+    let hash = format!("{:08x}", fnv1a_32(native_name.as_bytes()));
+    // `<upstream>__<prefix>_<hash>`
+    let budget =
+        dcc_mcp_naming::MAX_TOOL_NAME_LEN.saturating_sub(upstream.len() + 2 + 1 + hash.len());
+    let prefix: String = native_name.chars().take(budget).collect();
+    format!("{upstream}__{prefix}_{hash}")
+}
+
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in bytes {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 /// Failure classes surfaced to agents.
@@ -215,7 +229,7 @@ pub fn build_client(
 
     let mut client = McpHttpClient::with_timeout(entry.url.trim(), timeout)
         .map_err(|err| UpstreamCallError::Protocol {
-            message: redact_secrets(&err.to_string()),
+            message: redact_entry_secrets(entry, &err.to_string()),
         })?
         .with_headers(headers);
     if let Some(protocol_version) = entry.protocol_version.as_deref() {
@@ -244,6 +258,7 @@ pub async fn fetch_snapshot(
         .map_err(|err| map_client_error(entry, err))?;
 
     let mut namespaced = Vec::with_capacity(tools.len());
+    let mut seen = std::collections::HashSet::new();
     for mut tool in tools {
         let native_name = tool.name.clone();
         let gateway_name = namespaced_tool_name(&entry.name, &native_name);
@@ -253,6 +268,16 @@ pub async fn fetch_snapshot(
                 upstream = %entry.name,
                 tool = %native_name,
                 "skipping upstream tool whose namespaced name is not slug-safe"
+            );
+            continue;
+        }
+        if !seen.insert(gateway_name.clone()) {
+            // Never let two native tools share one gateway name: lookups would
+            // silently route both to whichever was listed first.
+            tracing::warn!(
+                upstream = %entry.name,
+                tool = %native_name,
+                "skipping upstream tool whose namespaced name collides with another tool"
             );
             continue;
         }
@@ -321,10 +346,16 @@ pub async fn call_upstream_tool(
     Ok(value)
 }
 
-fn map_client_error(_entry: &UpstreamEntry, err: McpClientError) -> UpstreamCallError {
+/// Map a transport/protocol failure to an agent-facing error.
+///
+/// Every free-form string is passed through [`redact_entry_secrets`] so neither
+/// `Bearer` tokens nor any other configured header value can leak through an
+/// upstream that echoes credentials back in error bodies or JSON-RPC messages.
+fn map_client_error(entry: &UpstreamEntry, err: McpClientError) -> UpstreamCallError {
+    let redact = |text: &str| redact_entry_secrets(entry, text);
     match err {
         McpClientError::HttpStatus { status, body } => {
-            let body = redact_secrets(&body);
+            let body = redact(&body);
             if status == reqwest::StatusCode::UNAUTHORIZED
                 || status == reqwest::StatusCode::FORBIDDEN
             {
@@ -339,20 +370,18 @@ fn map_client_error(_entry: &UpstreamEntry, err: McpClientError) -> UpstreamCall
             }
         }
         McpClientError::Request(err) => UpstreamCallError::Unreachable {
-            message: redact_secrets(&err.to_string()),
+            message: redact(&err.to_string()),
         },
         McpClientError::JsonRpc {
             code,
             message,
             data,
         } => {
-            let detail = match data {
-                Some(data) => format!(
-                    "code {code}: {message} ({})",
-                    truncate(&redact_secrets(&data.to_string()))
-                ),
+            let raw = match data {
+                Some(data) => format!("code {code}: {message} ({data})"),
                 None => format!("code {code}: {message}"),
             };
+            let detail = truncate(&redact(&raw));
             let lower = detail.to_ascii_lowercase();
             if lower.contains("unauthorized")
                 || lower.contains("401")
@@ -365,7 +394,7 @@ fn map_client_error(_entry: &UpstreamEntry, err: McpClientError) -> UpstreamCall
             }
         }
         other => UpstreamCallError::Protocol {
-            message: redact_secrets(&other.to_string()),
+            message: redact(&other.to_string()),
         },
     }
 }

@@ -90,9 +90,12 @@ pub(crate) async fn reconcile_search_instances(
         .collect();
     remove_missing_capability_instances(gs, &live_ids).await;
     // Federated upstreams are not registry rows, so they need their own
-    // warm-up. Fresh snapshots come from the TTL cache; a cold or stale one is
-    // fetched here, before the search snapshot is taken.
-    gs.upstreams.warm_all(&reachable_instances).await;
+    // warm-up. Existing snapshots are served immediately (stale ones refresh
+    // in the background); only cold upstreams the query can match are fetched
+    // here, concurrently and with a bounded timeout.
+    gs.upstreams
+        .warm_matching(&reachable_instances, |dcc| query_matches_dcc(query, dcc))
+        .await;
     reachable_instances
         .into_iter()
         .filter(|entry| search_query_matches_instance(query, entry))
@@ -449,18 +452,23 @@ fn search_query_matches_instance(
     {
         return false;
     }
+    query_matches_dcc(query, &entry.dcc_type)
+}
+
+/// Whether a search with this DCC filter can return rows from `dcc_type`.
+fn query_matches_dcc(query: &super::capability::SearchQuery, dcc_type: &str) -> bool {
     let dcc_matches = query
         .dcc_type
         .as_deref()
         .map(str::trim)
         .filter(|dcc| !dcc.is_empty())
-        .is_some_and(|dcc| entry.dcc_type.eq_ignore_ascii_case(dcc))
+        .is_some_and(|dcc| dcc_type.eq_ignore_ascii_case(dcc))
         || query
             .dcc_types
             .iter()
             .map(|dcc| dcc.trim())
             .filter(|dcc| !dcc.is_empty())
-            .any(|dcc| entry.dcc_type.eq_ignore_ascii_case(dcc));
+            .any(|dcc| dcc_type.eq_ignore_ascii_case(dcc));
     let has_dcc_filter = query
         .dcc_type
         .as_deref()
