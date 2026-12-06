@@ -1334,3 +1334,75 @@ async fn describe_action_honors_dcc_scope_for_same_name_tool() {
         "Blender shared op"
     );
 }
+
+/// A standard MCP `tools/list` + `tools/call` (no `_meta.dcc.scope`) must keep
+/// the same same-name variant. `tools/list` uses the configured host DCC, so
+/// an unscoped `tools/call` must default to that host instead of the global
+/// last-registered entry. Lists, describes and calls must agree.
+#[tokio::test]
+async fn unscoped_call_defaults_to_host_dcc_for_same_name_tool() {
+    let registry = Arc::new(ToolRegistry::new());
+    registry.register_action(ToolMeta {
+        name: "shared_op".to_string(),
+        description: "Maya shared op".to_string(),
+        dcc: "maya".to_string(),
+        input_schema: json!({"type": "object", "properties": {"radius": {"type": "number"}}}),
+        ..Default::default()
+    });
+    registry.register_action(ToolMeta {
+        name: "shared_op".to_string(),
+        description: "Blender shared op".to_string(),
+        dcc: "blender".to_string(),
+        input_schema: json!({"type": "object", "properties": {"subdivisions": {"type": "integer"}}}),
+        ..Default::default()
+    });
+    let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+    // The global handler is the Blender one (registered last).
+    dispatcher.register_handler("shared_op", |_| Ok(json!({"handler": "blender"})));
+    dispatcher.register_handler_for_dcc("maya", "shared_op", |_| Ok(json!({"handler": "maya"})));
+    let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+        Arc::clone(&registry),
+        Arc::clone(&dispatcher),
+    ));
+    let state = ServerState::builder(registry, dispatcher, catalog)
+        .with_host_dcc_type("maya")
+        .with_lazy_actions(true)
+        .build();
+
+    // 1. The listed tool is the Maya variant (host scoped).
+    let listed = assemble_full_tool_list(&state, false, None)
+        .into_iter()
+        .find(|tool| tool.name == "shared_op")
+        .expect("shared_op listed");
+    assert_eq!(listed.description, "Maya shared op");
+
+    // 2. A standard tools/call with no DCC metadata runs the Maya handler and
+    //    validates the Maya schema, matching what was listed.
+    let called = dispatch_rmcp_tool_call(
+        &state,
+        &ready_context(),
+        None,
+        "shared_op",
+        Some(json!({"radius": 2.0})),
+        None,
+    )
+    .await
+    .expect("unscoped call should succeed");
+    assert_eq!(result_text_json(&called)["handler"], "maya");
+
+    // 3. describe_action with no DCC metadata also matches the listed tool.
+    let described = dispatch_rmcp_tool_call(
+        &state,
+        &ready_context(),
+        None,
+        "describe_action",
+        Some(json!({"id": "shared_op"})),
+        None,
+    )
+    .await
+    .expect("describe_action should succeed");
+    assert_eq!(
+        result_text_json(&described)["description"],
+        "Maya shared op"
+    );
+}
