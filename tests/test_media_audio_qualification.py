@@ -208,5 +208,39 @@ class QualificationPlatformSimulationTests(unittest.TestCase):
                 setattr(module, name, value)
 
 
+class QualificationVxInstallRetryTests(unittest.TestCase):
+    def test_retries_transient_network_error_and_succeeds(self):
+        err = RuntimeError(
+            (["vx", "install", "ffmpeg@8.1"], 1, "Failed to install ffmpeg@8.1: error decoding response body")
+        )
+        with mock.patch.object(qualification, "run", side_effect=[err, "installed\n"]) as run_mock, mock.patch.object(
+            qualification.time, "sleep"
+        ) as sleep_mock:
+            out = qualification.install_vx_tool(Path("vx"), "ffmpeg@8.1", Path(), {}, attempts=3, backoff_seconds=1.5)
+        self.assertEqual(out, "installed\n")
+        self.assertEqual(run_mock.call_count, 2)
+        sleep_mock.assert_called_once_with(1.5)
+
+    def test_does_not_retry_non_transient_error(self):
+        err = RuntimeError((["vx", "install", "ffmpeg@8.1"], 1, "unknown tool version"))
+        with mock.patch.object(qualification, "run", side_effect=err) as run_mock, mock.patch.object(
+            qualification.time, "sleep"
+        ) as sleep_mock:
+            with self.assertRaises(RuntimeError):
+                qualification.install_vx_tool(Path("vx"), "ffmpeg@8.1", Path(), {}, attempts=3)
+        self.assertEqual(run_mock.call_count, 1)
+        sleep_mock.assert_not_called()
+
+    def test_raises_after_exhausting_transient_retries(self):
+        err = RuntimeError((["vx", "install", "ffmpeg@8.1"], 1, "error decoding response body"))
+        with mock.patch.object(qualification, "run", side_effect=[err, err]) as run_mock, mock.patch.object(
+            qualification.time, "sleep"
+        ) as sleep_mock:
+            with self.assertRaises(RuntimeError):
+                qualification.install_vx_tool(Path("vx"), "ffmpeg@8.1", Path(), {}, attempts=2, backoff_seconds=1.0)
+        self.assertEqual(run_mock.call_count, 2)
+        sleep_mock.assert_called_once_with(1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

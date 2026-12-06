@@ -26,6 +26,33 @@ FF_URL = "https://github.com/vx-org/mirrors/releases/download/ffmpeg-8.1/ffmpeg-
 FF_SIZE = 127584512
 FF_SHA = "dd03558b41409d111784bfe5da9bce4ddf8dae92871ede3b34acb3ad0f0889b0"
 FLOOR = 2 * 1024**3
+TRANSIENT_VX_INSTALL_ERRORS = (
+    "error decoding response body",
+    "error sending request",
+    "connection reset",
+    "connection aborted",
+    "timed out",
+    "unexpected eof",
+    "dns error",
+)
+
+
+def _is_transient_vx_install_error(exc):
+    if not exc.args or not isinstance(exc.args[0], tuple) or len(exc.args[0]) < 3:
+        return False
+    stderr_tail = str(exc.args[0][2]).lower()
+    return any(marker in stderr_tail for marker in TRANSIENT_VX_INSTALL_ERRORS)
+
+
+def install_vx_tool(vx, tool, root, env, *, attempts=3, timeout=240, backoff_seconds=2.0):
+    """Install a pinned vx tool with bounded retries on transient network errors."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return run([str(vx), "install", tool], root, env, timeout=timeout)
+        except RuntimeError as exc:
+            if attempt >= attempts or not _is_transient_vx_install_error(exc):
+                raise
+            time.sleep(backoff_seconds * attempt)
 
 
 def digest(path):
@@ -248,7 +275,7 @@ def main():
     # hard byte-limited by this script. Its wall time/log/disk growth are bounded.
     vx_version = run([str(vx), "--version"], root, env).strip()
     assert vx_version == "vx 0.9.37", vx_version
-    run([str(vx), "install", "ffmpeg@8.1"], root, env, timeout=240)
+    install_vx_tool(vx, "ffmpeg@8.1", root, env, timeout=240)
     resolution = json.loads(run([str(vx), "--output-format", "json", "where", "ffmpeg@8.1"], root, env))
     assert resolution["source"] == "vx"
     ffmpeg = Path(resolution["path"]).resolve()
