@@ -30,9 +30,11 @@ import time
 from typing import Any
 from typing import Mapping
 
+from dcc_mcp_core.constants import ENV_SIDECAR_METADATA_FILE
+
 SIDECAR_METADATA_SCHEMA = 1
 SIDECAR_METADATA_FLAG = "--metadata-file"
-SIDECAR_METADATA_FILE_ENV = "DCC_MCP_SIDECAR_METADATA_FILE"
+SIDECAR_METADATA_FILE_ENV = ENV_SIDECAR_METADATA_FILE
 
 # Windows refuses to replace a file while another process briefly holds it
 # without delete sharing (for example an antivirus scan); retry a few times.
