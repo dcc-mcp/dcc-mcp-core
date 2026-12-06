@@ -175,21 +175,21 @@ entries:
       instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/93e632349d11678dc131411f1ea87e178c4b6fb5/install.md"
 
   - name: "dcc-mcp-nuke"
-    core_requirement: ">=0.20.14,<0.21.0"
+    core_requirement: ">=0.22.2,<0.23.0"
     description: "Foundry Nuke adapter for DCC-MCP"
     dcc: ["nuke"]
     url: "https://github.com/dcc-mcp/dcc-mcp-nuke"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-nuke/issues"
     tags: ["adapter", "nuke", "official", "pip", "compositing"]
-    version: "0.21.0"
-    min_core_version: "0.20.14"
+    version: "0.21.1"
+    min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-nuke"
-      url: "https://files.pythonhosted.org/packages/9e/65/3a40d57da6f86a70097632e7c814218c97151749df835ccf54397087ef3f/dcc_mcp_nuke-0.21.0-py3-none-any.whl"
-      sha256: "2a21b1c0a83e37e8bcaf66eb2b85f07ab66237a3371490bbd74f23a1f4a7ef50"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-nuke/563e6ebea102d7f623f035a3545a8b8a3952478f/install.md"
+      url: "https://files.pythonhosted.org/packages/9f/10/4e611cc77c909e7d81b11085776e4abf8218e2bd7ab2ccccde5c3925f9fa/dcc_mcp_nuke-0.21.1-py3-none-any.whl"
+      sha256: "8de29447e6f027fbd01c95942ca4b3c539950cefc9c14da1b413442be77571b0"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-nuke/4d379877772cadb3e3350b0a0cc78e1e1b9aa337/install.md"
 
   - name: "dcc-mcp-unreal"
     core_requirement: ">=0.20.13,<0.21.0"
