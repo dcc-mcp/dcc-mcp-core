@@ -8,6 +8,7 @@ pub(super) mod fixtures;
 mod happy_path;
 mod search;
 mod serialization;
+mod unload_scope;
 
 // ── Registry<ToolMeta> contract test ───────────────────────────────────────
 

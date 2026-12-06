@@ -947,35 +947,24 @@ impl SkillCatalog {
             .map(|entry| (Some(entry.metadata.clone()), entry.registered_tools.clone()))
             .unwrap_or((None, Vec::new()));
 
-        if let Some(dispatcher) = &self.dispatcher {
-            for name in &action_names {
-                // Only remove handlers this skill actually installed. An action
-                // whose registry entry belongs to another owner (e.g. an inline
-                // builtin diagnostic handler registered by
-                // register_diagnostic_mcp_tools, GH-1696) was merely borrowed on
-                // load — the registration guard skipped installing a handler —
-                // so removing it here would leave the action visible in
-                // tools/list but not callable, and reload would not restore it.
-                // Match the ownership rule used by ToolRegistry::unregister_skill.
-                let owned_by_this_skill = self
-                    .registry
-                    .get_action(name, None)
-                    .and_then(|meta| meta.skill_name)
-                    .as_deref()
-                    == Some(skill_name);
-                if owned_by_this_skill {
-                    let action_dcc = self
-                        .registry
-                        .get_action(name, None)
-                        .map(|meta| meta.dcc)
-                        .unwrap_or_default();
-                    if !action_dcc.is_empty() {
-                        dispatcher.remove_handler_for_dcc(&action_dcc, name);
-                    }
-                    dispatcher.remove_handler(name);
-                }
-            }
-        }
+        // Snapshot the DCC scopes this skill owns before unregistering. A
+        // same-name action may be registered by several skills for different
+        // hosts; the global entry can belong to another skill, so it is not
+        // an ownership signal. An action whose registry entry belongs to
+        // another owner (for example an inline builtin diagnostic handler
+        // registered by register_diagnostic_mcp_tools, GH-1696) was merely
+        // borrowed on load — the registration guard skipped installing a
+        // handler — so removing it here would leave the action visible in
+        // tools/list but not callable, and reload would not restore it.
+        let owned_scopes: Vec<(String, Vec<String>)> = action_names
+            .iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    self.registry.dccs_owned_by_skill(name, skill_name),
+                )
+            })
+            .collect();
 
         let scoped_prefix = format!("{skill_name}:");
         let scoped_groups: Vec<_> = self
@@ -990,6 +979,26 @@ impl SkillCatalog {
         }
 
         let count = self.registry.unregister_skill(skill_name);
+
+        if let Some(dispatcher) = &self.dispatcher {
+            for (name, dccs) in &owned_scopes {
+                if dccs.is_empty() {
+                    continue;
+                }
+                for dcc in dccs {
+                    if !dcc.is_empty() {
+                        dispatcher.remove_handler_for_dcc(dcc, name);
+                    }
+                }
+                // Drop the global fallback only when no scoped entry survives.
+                // Otherwise it must stay paired with the surviving host's
+                // metadata so an unscoped list/call keeps agreeing.
+                if !self.registry.has_scoped_action(name) {
+                    dispatcher.remove_handler(name);
+                }
+            }
+        }
+
         self.loaded.remove(skill_name);
         self.bump_generation();
 

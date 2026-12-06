@@ -174,3 +174,58 @@ fn test_load_skill_registers_scoped_handler_from_catalog_loading() {
     catalog.unload_skill("scoped-skill").unwrap();
     assert!(!dispatcher.has_handler_for_dcc("maya", "scoped_skill__scoped"));
 }
+
+/// When two skills own the same action name under different DCC hosts,
+/// unloading one must remove only that skill's scoped binding. The surviving
+/// host's metadata and handler stay paired, including the global fallback.
+#[test]
+fn unload_shadowed_same_name_skill_keeps_surviving_host_binding() {
+    let (catalog, dispatcher) = make_catalog_with_dispatcher();
+
+    // The Maya skill owns the tool through a normal load, so the catalog
+    // records it in `registered_tools` and installs its scoped handler.
+    let mut maya_skill = make_test_skill("maya-scene", "maya", &[]);
+    maya_skill.tools = vec![dcc_mcp_models::ToolDeclaration {
+        name: "scene_tool__inspect".to_string(),
+        source_file: "/fake/maya_inspect.py".to_string(),
+        ..Default::default()
+    }];
+    catalog.add_skill(maya_skill);
+    catalog.load_skill("maya-scene").unwrap();
+    assert!(dispatcher.has_handler_for_dcc("maya", "scene_tool__inspect"));
+
+    // A mixed-host registry can hold the same action name for several hosts.
+    // Simulate a second host registering its variant afterwards; Blender owns
+    // the global slot.
+    dispatcher.registry().register_action(ToolMeta {
+        name: "scene_tool__inspect".to_string(),
+        dcc: "blender".to_string(),
+        skill_name: Some("blender-scene".to_string()),
+        ..Default::default()
+    });
+    dispatcher.register_handler("scene_tool__inspect", |_| {
+        Ok(serde_json::json!({"host": "blender"}))
+    });
+    dispatcher.register_handler_for_dcc("blender", "scene_tool__inspect", |_| {
+        Ok(serde_json::json!({"host": "blender"}))
+    });
+
+    catalog.unload_skill("maya-scene").unwrap();
+    assert!(
+        !dispatcher.has_handler_for_dcc("maya", "scene_tool__inspect"),
+        "unloaded Maya handler is still installed"
+    );
+    assert!(
+        dispatcher
+            .registry()
+            .get_action("scene_tool__inspect", Some("maya"))
+            .is_none(),
+        "unloaded Maya metadata is still discoverable"
+    );
+    assert!(dispatcher.has_handler_for_dcc("blender", "scene_tool__inspect"));
+    let global = dispatcher
+        .registry()
+        .get_action("scene_tool__inspect", None)
+        .unwrap();
+    assert_eq!(global.dcc, "blender");
+}
