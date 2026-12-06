@@ -1406,3 +1406,79 @@ async fn unscoped_call_defaults_to_host_dcc_for_same_name_tool() {
         "Maya shared op"
     );
 }
+
+/// After a scoped entry is unloaded, a cached discovery result carrying that
+/// scope must not fall back to another host's surviving global same-name tool
+/// in `describe_action` or `tools/call`. The stale name now reports not found
+/// for that scope instead of describing/calling the incompatible survivor.
+#[tokio::test]
+async fn scoped_describe_and_call_after_unload_ignore_global_from_another_host() {
+    let registry = Arc::new(ToolRegistry::new());
+    registry.register_action(ToolMeta {
+        name: "shared_op".to_string(),
+        description: "Maya shared op".to_string(),
+        dcc: "maya".to_string(),
+        input_schema: json!({"type": "object"}),
+        ..Default::default()
+    });
+    registry.register_action(ToolMeta {
+        name: "shared_op".to_string(),
+        description: "Blender shared op".to_string(),
+        dcc: "blender".to_string(),
+        input_schema: json!({"type": "object"}),
+        ..Default::default()
+    });
+    let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+    dispatcher.register_handler_for_dcc("maya", "shared_op", |_| Ok(json!({"handler": "maya"})));
+    dispatcher.register_handler_for_dcc("blender", "shared_op", |_| {
+        Ok(json!({"handler": "blender"}))
+    });
+    let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+        Arc::clone(&registry),
+        Arc::clone(&dispatcher),
+    ));
+    let state = ServerState::builder(registry.clone(), dispatcher, catalog)
+        .with_host_dcc_type("maya")
+        .with_lazy_actions(true)
+        .build();
+    let meta = dcc_mcp_jsonrpc::CallToolMeta {
+        dcc: Some(dcc_mcp_jsonrpc::CallToolMetaDcc {
+            scope: Some("maya".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    // Unload Maya's scoped entry; the global slot now holds Blender's tool.
+    assert!(registry.unregister("shared_op", Some("maya")));
+
+    // describe_action with the stale Maya scope must not return Blender's tool.
+    let described = dispatch_rmcp_tool_call(
+        &state,
+        &ready_context(),
+        None,
+        "describe_action",
+        Some(json!({"id": "shared_op"})),
+        Some(&meta),
+    )
+    .await
+    .expect("describe_action should dispatch");
+    assert!(described.is_error, "stale scoped describe must not succeed");
+    let described_payload = result_text_json(&described);
+    assert_eq!(described_payload["code"], "ACTION_NOT_FOUND");
+
+    // tools/call with the stale Maya scope must not run Blender's handler.
+    let called = dispatch_rmcp_tool_call(
+        &state,
+        &ready_context(),
+        None,
+        "shared_op",
+        Some(json!({})),
+        Some(&meta),
+    )
+    .await
+    .expect("tools/call should dispatch");
+    assert!(called.is_error, "stale scoped call must not succeed");
+    let called_payload = result_text_json(&called);
+    assert_eq!(called_payload["code"], "ACTION_NOT_FOUND");
+}

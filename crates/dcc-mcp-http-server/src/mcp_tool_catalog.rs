@@ -472,12 +472,15 @@ pub fn resolve_action_by_id(
     id: &str,
     dcc_scope: Option<&str>,
 ) -> Option<ToolMeta> {
-    if let Some(scope) = dcc_scope
-        && let Some(m) = registry.get_action(id, Some(scope))
-    {
-        return Some(m);
-    }
-    if let Some(m) = registry.get_action(id, None) {
+    // A scoped lookup already covers exact host, `any` and untyped entries.
+    // It must NOT fall back to the global name map: after a skill is unloaded
+    // that slot can hold a different host's surviving same-name tool that is
+    // no longer discoverable under this scope.
+    if let Some(scope) = dcc_scope {
+        if let Some(m) = registry.get_action(id, Some(scope)) {
+            return Some(m);
+        }
+    } else if let Some(m) = registry.get_action(id, None) {
         return Some(m);
     }
     if let Some((skill_part, bare_tool)) = decode_skill_tool_name(id) {

@@ -209,3 +209,41 @@ async fn runtime_restarts_after_shutdown_and_wait_ready_polls_delayed_registrati
     pump_handle.join().unwrap();
     second.shutdown().await;
 }
+
+/// The SDK registers metadata under the runtime's DCC scope; its handler must
+/// be scoped the same way. Otherwise a scoped call can fall through to the
+/// last globally registered same-name handler from a different host.
+#[test]
+fn register_tool_scopes_handler_to_its_dcc() {
+    let runtime = EmbeddedDccRuntime::new(EmbeddedDccConfig::new("maya")).unwrap();
+    runtime
+        .register_tool(
+            ToolRegistrationSpec::new("shared_op", "Maya shared op"),
+            |_| Ok(json!({"handler": "maya"})),
+        )
+        .unwrap();
+
+    // The SDK must install a handler bound to the runtime's DCC scope, not a
+    // name-only global handler shared with other hosts.
+    assert!(
+        runtime
+            .tool_dispatcher()
+            .has_handler_for_dcc("maya", "shared_op"),
+        "SDK tool handler was not registered under the runtime DCC scope"
+    );
+
+    // Simulate another host having registered a global same-name handler later.
+    // A Maya-scoped call must still run Maya's own handler.
+    runtime
+        .tool_dispatcher()
+        .register_handler("shared_op", |_| Ok(json!({"handler": "blender"})));
+    let result = runtime
+        .tool_dispatcher()
+        .dispatch(
+            "shared_op",
+            json!({}),
+            Some(json!({"dcc": {"scope": "maya"}})),
+        )
+        .unwrap();
+    assert_eq!(result.output["handler"], "maya");
+}

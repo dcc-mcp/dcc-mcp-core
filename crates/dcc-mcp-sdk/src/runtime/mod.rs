@@ -355,7 +355,12 @@ impl EmbeddedDccRuntime {
         };
 
         self.registry.register_action(meta);
-        self.dispatcher.register_handler(&spec.name, handler);
+        // The metadata is registered under this runtime's DCC scope, so the
+        // handler must be scoped the same way. A name-only handler would be
+        // shared with other hosts and a scoped call could run the last
+        // registered same-name tool from a different DCC.
+        self.dispatcher
+            .register_handler_for_dcc(&self.dcc_name, &spec.name, handler);
         Ok(())
     }
 
@@ -367,6 +372,10 @@ impl EmbeddedDccRuntime {
     pub fn clear_handlers(&self) -> usize {
         let mut removed = 0;
         for name in self.dispatcher.handler_names() {
+            // Drop the scoped binding too so a cleared runtime never leaves a
+            // handler that a later scoped call could resolve.
+            self.dispatcher
+                .remove_handler_for_dcc(&self.dcc_name, &name);
             if self.dispatcher.remove_handler(&name) {
                 removed += 1;
             }
