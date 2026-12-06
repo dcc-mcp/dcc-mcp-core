@@ -520,34 +520,81 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// Return `true` when the named action has at least one DCC-scoped or
+    /// `any`-scoped registration. Empty-DCC (untyped) registrations do not
+    /// count as scoped because they are the legacy global fallback.
+    #[must_use]
+    pub fn has_scoped_action(&self, name: &str) -> bool {
+        self.dcc_actions
+            .iter()
+            .any(|entry| !entry.key().is_empty() && entry.value().contains_key(name))
+    }
+
+    /// DCC scopes for which the named skill currently owns an action
+    /// registration. Empty-DCC (untyped) registrations are included as `""`.
+    ///
+    /// The per-DCC map is authoritative: a skill may own a non-global variant
+    /// even when another skill owns the global slot for the same name.
+    #[must_use]
+    pub fn dccs_owned_by_skill(&self, name: &str, skill_name: &str) -> Vec<String> {
+        self.dcc_actions
+            .iter()
+            .filter(|entry| {
+                entry
+                    .value()
+                    .get(name)
+                    .is_some_and(|meta| meta.value().skill_name.as_deref() == Some(skill_name))
+            })
+            .map(|entry| entry.key().clone())
+            .collect()
+    }
+
     /// Unregister all actions belonging to a specific skill.
     ///
-    /// Returns the number of actions removed. A stale skill-index entry whose
-    /// global owner now belongs to another skill is pruned without removing
-    /// that other skill's action.
+    /// Returns the number of DCC-scoped registrations removed. Only the
+    /// variants owned by this skill are removed; same-name variants owned by
+    /// other skills survive, and the global slot is promoted to a surviving
+    /// entry when the removed variant was the global owner. Stale skill-index
+    /// entries (whose registration now belongs to another skill) are pruned.
     pub fn unregister_skill(&self, skill_name: &str) -> usize {
         let _guard = self.mutation.lock();
-        let action_names: Vec<String> = self
+        let skill_names: Vec<String> = self
             .skill_actions
             .get(skill_name)
             .map(|skill_map| skill_map.iter().map(|entry| entry.key().clone()).collect())
             .unwrap_or_default();
-        let mut count = 0;
-        let mut pruned_stale = false;
-        for name in action_names {
-            // Only unregister the action when the current global owner is
-            // still this skill. A concurrent registration may have replaced
-            // it; in that case just drop the stale index entry below.
-            let owned = self
-                .actions
-                .get(&name)
-                .is_some_and(|entry| entry.value().skill_name.as_deref() == Some(skill_name));
-            if owned {
-                if self.unregister_inner(&name, None) {
-                    count += 1;
+
+        // Collect (name, dcc) pairs this skill actually owns by scanning the
+        // per-DCC map directly — it stays authoritative even when the skill
+        // index is stale.
+        let mut owned: Vec<(String, String)> = Vec::new();
+        for dcc_entry in self.dcc_actions.iter() {
+            let dcc = dcc_entry.key();
+            for entry in dcc_entry.value().iter() {
+                if entry.value().skill_name.as_deref() == Some(skill_name) {
+                    owned.push((entry.key().clone(), dcc.clone()));
                 }
-            } else if let Some(skill_map) = self.skill_actions.get(skill_name) {
-                pruned_stale |= skill_map.remove(&name).is_some();
+            }
+        }
+        // Names present only in the skill index (no owned DCC entry) are stale
+        // and pruned at the end of this function.
+        let mut count = 0;
+        for (name, dcc) in owned {
+            if self.unregister_inner(&name, Some(&dcc)) {
+                count += 1;
+            }
+        }
+        // Prune only stale index entries: names this skill no longer owns in
+        // any DCC map. An entry still owned by this skill under another DCC
+        // must stay, and an entry owned by another skill is never pruned here
+        // (unregister_inner already moved it to the new owner).
+        let mut pruned_stale = false;
+        if let Some(skill_map) = self.skill_actions.get(skill_name) {
+            for name in skill_names {
+                let still_owned = !self.dccs_owned_by_skill(&name, skill_name).is_empty();
+                if !still_owned {
+                    pruned_stale |= skill_map.remove(&name).is_some();
+                }
             }
         }
         self.skill_actions

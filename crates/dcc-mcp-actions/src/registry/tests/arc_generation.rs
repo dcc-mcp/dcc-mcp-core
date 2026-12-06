@@ -108,11 +108,17 @@ fn generation_tracks_every_mutation_and_skips_noops() {
     assert!(!reg.unregister("does_not_exist", None));
     assert_eq!(reg.generation(), g5);
 
-    // unregister_skill bumps generation.
+    // unregister_skill removes only the owned DCC variant and bumps
+    // generation. The `any` variant still owned by core-a survives and
+    // becomes the global entry.
     assert_eq!(reg.unregister_skill("core-b"), 1);
     let g6 = reg.generation();
     assert!(g6 > g5);
-    assert!(!reg.contains_action("universal_ping"));
+    assert!(reg.contains_action("universal_ping"));
+    assert_eq!(
+        reg.get_action_arc("universal_ping", None).unwrap().dcc,
+        "any"
+    );
 
     // reset bumps generation.
     reg.reset();
