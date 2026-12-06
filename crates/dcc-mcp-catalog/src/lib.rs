@@ -1335,16 +1335,19 @@ entries:
                 "compatibility matrix row for {} has stale version: {row}",
                 entry.name
             );
-            // Photoshop's released wheel now bounds the supported Core minor.
-            let upper_core = if entry.name == "dcc-mcp-photoshop" {
-                "0.21.0"
+            // The matrix records the range each released wheel actually
+            // declares. The catalog's `core_requirement` is an install-time
+            // constraint and may be intentionally narrower. GIMP 0.6.1 is the
+            // one verified release publishing `dcc-mcp-core>=0.22.2,<1.0.0`;
+            // scope the exception to it so later releases follow the updater.
+            let released_core_pin = if entry.name == "dcc-mcp-gimp" && version == "0.6.1" {
+                Some(format!(">={min_core},<1.0.0"))
             } else {
-                "1.0.0"
+                None
             };
-            let core_pin = entry
-                .core_requirement
-                .clone()
-                .unwrap_or_else(|| format!(">={min_core},<{upper_core}"));
+            let core_pin = released_core_pin
+                .or_else(|| entry.core_requirement.clone())
+                .unwrap_or_else(|| format!(">={min_core},<1.0.0"));
             assert!(
                 row.contains(&format!("| {core_pin} |")),
                 "compatibility matrix row for {} has stale core pin: {row}",
