@@ -1604,6 +1604,46 @@ async fn zip_install_rejects_hash_mismatch_and_cleans_staging() {
     }
 }
 
+#[tokio::test]
+async fn zip_install_from_local_path_verifies_sha256_and_flattens_archive_root() {
+    let zip_bytes = build_test_zip(&[
+        ("local-pkg-main/SKILL.md", b"# Local Zip Skill\n"),
+        ("local-pkg-main/tools.yaml", b"tools: []\n"),
+    ]);
+    let sha = service_internals::sha256_hex(&zip_bytes);
+
+    let temp = tempfile::tempdir().unwrap();
+    let zip_path = temp.path().join("local-pkg.zip");
+    fs::write(&zip_path, &zip_bytes).unwrap();
+    let catalog_path = temp.path().join("marketplace.json");
+    write_zip_catalog(
+        &catalog_path,
+        "maya-local-zip",
+        &["maya"],
+        &zip_path.display().to_string(),
+        &sha,
+    );
+
+    let root = temp.path().join("root");
+    let service = MarketplaceService::new(root.clone());
+    let installed = service
+        .install(
+            "maya-local-zip".into(),
+            None,
+            vec![catalog_path.display().to_string()],
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+
+    let package_dir = root.join("maya").join("maya-local-zip");
+    assert!(package_dir.join("SKILL.md").is_file());
+    assert!(package_dir.join("tools.yaml").is_file());
+    assert_eq!(installed.name, "maya-local-zip");
+    assert_eq!(service.list_installed(None).unwrap().count, 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_marketplace_installs_do_not_corrupt_installed_json() {
     let temp = tempfile::tempdir().unwrap();

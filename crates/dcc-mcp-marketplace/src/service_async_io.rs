@@ -353,6 +353,8 @@ pub(crate) async fn download_and_extract_zip(
             ));
         }
         let file = snapshot.as_file_mut();
+        file.seek(SeekFrom::Start(0))
+            .map_err(|err| MarketplaceError::Read(url.clone(), err))?;
         verify_reader_sha256(file, &expected_sha256, &url)?;
         file.seek(SeekFrom::Start(0))
             .map_err(|err| MarketplaceError::Read(url.clone(), err))?;
