@@ -119,10 +119,12 @@ def test_sign_wheel_updates_record_and_verifies_pes(tmp_path: Path, monkeypatch:
         expected_publisher: str | None = None,
         expected_thumbprint: str | None = None,
         require_timestamp: bool = True,
+        require_identity: bool = False,
     ) -> auth.PeSignatureStatus:
         assert b"-signed-authenticode" in path.read_bytes()
         assert expected_publisher == "CN=DCC-MCP"
         assert require_timestamp is True
+        assert require_identity is False
         return auth.PeSignatureStatus(
             path=str(path),
             status="Valid",
@@ -130,6 +132,7 @@ def test_sign_wheel_updates_record_and_verifies_pes(tmp_path: Path, monkeypatch:
             signer_subject="CN=DCC-MCP, O=DCC-MCP",
             signer_thumbprint="AABBCCDD",
             has_timestamp=True,
+            has_rfc3161_timestamp=True,
         )
 
     monkeypatch.setattr(auth, "sign_pe_files", fake_sign)
@@ -155,16 +158,19 @@ def test_verify_wheel_rejects_tampered_record(tmp_path: Path) -> None:
         auth.verify_wheel(tampered, require_signing=False)
 
 
+def _fake_powershell(monkeypatch: pytest.MonkeyPatch, payload: dict[str, object]) -> None:
+    monkeypatch.setattr(auth, "_run_powershell_json", lambda _s: payload)
+
+
 def test_verify_pe_signature_rejects_unsigned_untrusted_and_untimestamped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pe_path = tmp_path / "_core.pyd"
     pe_path.write_bytes(b"MZ")
 
-    monkeypatch.setattr(
-        auth,
-        "_run_powershell_json",
-        lambda _s: {
+    _fake_powershell(
+        monkeypatch,
+        {
             "Status": "NotSigned",
             "StatusMessage": "The file is not signed.",
             "SignerSubject": None,
@@ -175,10 +181,9 @@ def test_verify_pe_signature_rejects_unsigned_untrusted_and_untimestamped(
     with pytest.raises(auth.SignatureVerificationError, match="NotSigned"):
         auth.verify_pe_signature(pe_path)
 
-    monkeypatch.setattr(
-        auth,
-        "_run_powershell_json",
-        lambda _s: {
+    _fake_powershell(
+        monkeypatch,
+        {
             "Status": "Valid",
             "StatusMessage": "Signature verified.",
             "SignerSubject": "CN=DCC-MCP",
@@ -189,19 +194,141 @@ def test_verify_pe_signature_rejects_unsigned_untrusted_and_untimestamped(
     with pytest.raises(auth.SignatureVerificationError, match="timestamp"):
         auth.verify_pe_signature(pe_path, require_timestamp=True)
 
-    monkeypatch.setattr(
-        auth,
-        "_run_powershell_json",
-        lambda _s: {
+    _fake_powershell(
+        monkeypatch,
+        {
             "Status": "Valid",
             "StatusMessage": "Signature verified.",
             "SignerSubject": "CN=Other",
             "SignerThumbprint": "AABBCC",
             "HasTimestamp": True,
+            "HasRfc3161Timestamp": True,
         },
     )
     with pytest.raises(auth.SignatureVerificationError, match="signer subject"):
         auth.verify_pe_signature(pe_path, expected_publisher="CN=DCC-MCP")
+
+
+def test_release_verification_requires_publisher_and_thumbprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pe_path = tmp_path / "_core.pyd"
+    pe_path.write_bytes(b"MZ")
+    _fake_powershell(
+        monkeypatch,
+        {
+            "Status": "Valid",
+            "StatusMessage": "Signature verified.",
+            "SignerSubject": "CN=DCC-MCP, O=DCC-MCP",
+            "SignerThumbprint": "AA BB CC DD",
+            "HasTimestamp": True,
+            "HasRfc3161Timestamp": True,
+        },
+    )
+    # require_identity fails closed unless both anchors are configured.
+    with pytest.raises(auth.SignatureVerificationError, match="requires an exact publisher"):
+        auth.verify_pe_signature(pe_path, require_identity=True)
+    with pytest.raises(auth.SignatureVerificationError, match="requires an exact publisher"):
+        auth.verify_pe_signature(pe_path, expected_publisher="CN=DCC-MCP", require_identity=True)
+
+    status = auth.verify_pe_signature(
+        pe_path,
+        expected_publisher="cn=dcc-mcp, o=dcc-mcp",
+        expected_thumbprint="aabbccdd",
+        require_identity=True,
+    )
+    assert status.has_rfc3161_timestamp is True
+
+
+def test_release_verification_rejects_substring_publisher_and_wrong_thumbprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pe_path = tmp_path / "_core.pyd"
+    pe_path.write_bytes(b"MZ")
+    _fake_powershell(
+        monkeypatch,
+        {
+            "Status": "Valid",
+            "StatusMessage": "Signature verified.",
+            "SignerSubject": "CN=DCC-MCP-Evil, O=Attacker",
+            "SignerThumbprint": "AABBCCDD",
+            "HasTimestamp": True,
+            "HasRfc3161Timestamp": True,
+        },
+    )
+    # A substring of the signer subject must not pass as an exact match.
+    with pytest.raises(auth.SignatureVerificationError, match="exactly match"):
+        auth.verify_pe_signature(
+            pe_path,
+            expected_publisher="CN=DCC-MCP",
+            expected_thumbprint="AABBCCDD",
+            require_identity=True,
+        )
+    with pytest.raises(auth.SignatureVerificationError, match="thumbprint"):
+        auth.verify_pe_signature(
+            pe_path,
+            expected_publisher="CN=DCC-MCP-Evil, O=Attacker",
+            expected_thumbprint="FFFFFFFF",
+            require_identity=True,
+        )
+
+
+def test_release_verification_requires_rfc3161_counter_signature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pe_path = tmp_path / "_core.pyd"
+    pe_path.write_bytes(b"MZ")
+    # A legacy Authenticode timestamp still sets HasTimestamp, but the
+    # release gate must reject it because the counter-signature EKU is absent.
+    _fake_powershell(
+        monkeypatch,
+        {
+            "Status": "Valid",
+            "StatusMessage": "Signature verified.",
+            "SignerSubject": "CN=DCC-MCP",
+            "SignerThumbprint": "AABBCCDD",
+            "HasTimestamp": True,
+            "HasRfc3161Timestamp": False,
+        },
+    )
+    with pytest.raises(auth.SignatureVerificationError, match="RFC 3161"):
+        auth.verify_pe_signature(
+            pe_path,
+            expected_publisher="CN=DCC-MCP",
+            expected_thumbprint="AABBCCDD",
+            require_identity=True,
+        )
+
+
+def test_rfc3161_check_uses_id_kp_time_stamping_eku(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pe_path = tmp_path / "_core.pyd"
+    pe_path.write_bytes(b"MZ")
+    seen: list[str] = []
+
+    def capture_script(script: str) -> dict[str, object]:
+        seen.append(script)
+        return {
+            "Status": "Valid",
+            "StatusMessage": "Signature verified.",
+            "SignerSubject": "CN=DCC-MCP",
+            "SignerThumbprint": "AABBCCDD",
+            "HasTimestamp": True,
+            "HasRfc3161Timestamp": True,
+        }
+
+    monkeypatch.setattr(auth, "_run_powershell_json", capture_script)
+    auth.verify_pe_signature(
+        pe_path,
+        expected_publisher="CN=DCC-MCP",
+        expected_thumbprint="AABBCCDD",
+        require_identity=True,
+    )
+    assert seen
+    assert auth.RFC3161_TIMESTAMP_EKU in seen[0]
+    # The legacy Microsoft time-stamping OID must not be accepted as proof.
+    assert "1.3.6.1.4.1.311.10.3.2" not in seen[0]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Authenticode API is Windows-only")
@@ -212,23 +339,81 @@ def test_windows_native_get_authenticodesignature_rejects_unsigned_file(tmp_path
         auth.verify_pe_signature(unsigned_pe)
 
 
+def _signing_env_names(job: dict[str, object]) -> set[str]:
+    env = job.get("env", {})
+    assert isinstance(env, dict)
+    return set(env)
+
+
+EXPECTED_SIGNING_ENV = {
+    "WINDOWS_SIGNING_PROVIDER",
+    "WINDOWS_SIGNING_PUBLISHER",
+    "WINDOWS_SIGNING_THUMBPRINT",
+    "WINDOWS_SIGNING_TIMESTAMP_URL",
+    "WINDOWS_SIGNING_CERT_THUMBPRINT",
+    "WINDOWS_SIGNING_MACHINE_STORE",
+    "WINDOWS_SIGNING_PFX_BASE64",
+    "WINDOWS_SIGNING_PFX_PASSWORD",
+    "AZURE_SIGNING_ENDPOINT",
+    "AZURE_SIGNING_ACCOUNT",
+    "AZURE_SIGNING_PROFILE",
+    "AZURE_SIGNING_DLIB",
+    "SIGNPATH_API_TOKEN",
+    "SIGNPATH_ORGANIZATION_ID",
+    "SIGNPATH_PROJECT_SLUG",
+    "SIGNPATH_SIGNING_POLICY_SLUG",
+}
+
+
 def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     yaml = pytest.importorskip("yaml")
     build_wheels = yaml.safe_load(
         (REPO_ROOT / ".github" / "workflows" / "build-wheels.yml").read_text(encoding="utf-8")
     )
     for job_name in ("windows", "windows-py37"):
-        step = next(
-            s for s in build_wheels["jobs"][job_name]["steps"] if s.get("uses") == "./.github/actions/build-wheel"
-        )
-        assert step["with"]["require-windows-signing"] == "${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}"
+        job = build_wheels["jobs"][job_name]
+        assert EXPECTED_SIGNING_ENV <= _signing_env_names(job)
+        steps = job["steps"]
+        sign_steps = [s for s in steps if s.get("name") == "Sign and verify Windows wheel PEs"]
+        assert len(sign_steps) == 1
+        assert sign_steps[0]["if"] == "env.SIGN_RELEASE_WHEELS == 'true'"
+        # The gate script is fetched from the workflow commit so old-tag
+        # backfills cannot silently skip signing.
+        tooling = [s for s in steps if s.get("name") == "Checkout workflow compatibility tooling"]
+        assert tooling and tooling[0]["with"]["ref"] == "${{ github.workflow_sha }}"
+        assert "scripts/release" in tooling[0]["with"]["sparse-checkout"]
+
+    # Reusable workflow forwards the credential set from the caller. PyYAML
+    # 1.1 parses the unquoted `on:` key as boolean True.
+    triggers = build_wheels.get("on", build_wheels.get(True, {}))
+    called_secrets = triggers.get("workflow_call", {}).get("secrets", {})
+    assert EXPECTED_SIGNING_ENV <= set(called_secrets)
 
     release = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+    for job_name in ("build-binaries", "build-semantic-wheels"):
+        assert EXPECTED_SIGNING_ENV <= _signing_env_names(release["jobs"][job_name])
+
+    # The reusable caller forwards the signing secrets as well.
+    caller_secrets = release["jobs"]["build-wheels"]["secrets"]
+    assert EXPECTED_SIGNING_ENV <= set(caller_secrets)
+
     bin_steps = "\n".join(s.get("run", "") for s in release["jobs"]["build-binaries"]["steps"])
-    assert "windows_authenticode.py" in bin_steps
+    assert ".workflow-tools/scripts/release/windows_authenticode.py" in bin_steps
     assert "sign-pe target/x86_64-pc-windows-msvc/release/dcc-mcp-server.exe" in bin_steps
     assert "verify-zip" in bin_steps
     assert "verify-wheel pkg/dcc-mcp-server-bin/wheels/*.whl" in bin_steps
 
     sem_steps = "\n".join(s.get("run", "") for s in release["jobs"]["build-semantic-wheels"]["steps"])
     assert "sign-wheel pkg/dcc-mcp-core-semantic/wheels/*.whl --require-signing" in sem_steps
+
+    # All release signing invocations use the workflow-owned script copy.
+    for job_name in ("build-binaries", "build-semantic-wheels"):
+        for step in release["jobs"][job_name]["steps"]:
+            run = step.get("run", "")
+            if "windows_authenticode.py" in run:
+                assert ".workflow-tools/scripts/release/windows_authenticode.py" in run
+
+    # The composite action must not own signing: it is resolved from the
+    # checked-out tag, which for a backfill predates the signing gate.
+    action = (REPO_ROOT / ".github" / "actions" / "build-wheel" / "action.yml").read_text(encoding="utf-8")
+    assert "windows_authenticode.py" not in action

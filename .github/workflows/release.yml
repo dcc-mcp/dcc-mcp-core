@@ -242,6 +242,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
+    env:
+      # Windows Authenticode credentials are available to public release jobs
+      # only. Ordinary PR CI never sets these variables, so signing stays
+      # opt-in and cannot leak into untrusted builds.
+      WINDOWS_SIGNING_PROVIDER: ${{ secrets.WINDOWS_SIGNING_PROVIDER }}
+      WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+      WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+      WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
+      WINDOWS_SIGNING_CERT_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_CERT_THUMBPRINT }}
+      WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
+      WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+      WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+      AZURE_SIGNING_DLIB: ${{ secrets.AZURE_SIGNING_DLIB }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -316,12 +336,25 @@ jobs:
           vx just build-server
         shell: bash
 
+      - name: Checkout workflow signing tooling
+        # The gate follows the executing workflow revision, not the release
+        # tag: backfilled old tags predate this script and must still pass the
+        # current release contract.
+        if: matrix.os == 'windows-latest'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            scripts/release
+          persist-credentials: false
+
       - name: Sign standalone Windows server binary
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/release/windows_authenticode.py \
+          python .workflow-tools/scripts/release/windows_authenticode.py \
             sign-pe target/x86_64-pc-windows-msvc/release/dcc-mcp-server.exe \
             --require-signing
 
@@ -427,9 +460,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/release/windows_authenticode.py verify-pe "${{ matrix.artifact_name }}" --require-signing
-          python scripts/release/windows_authenticode.py verify-zip "${{ steps.server-bundle.outputs.bundle_path }}" --require-signing
-          python scripts/release/windows_authenticode.py verify-wheel pkg/dcc-mcp-server-bin/wheels/*.whl --require-signing
+          python .workflow-tools/scripts/release/windows_authenticode.py verify-pe "${{ matrix.artifact_name }}" --require-signing
+          python .workflow-tools/scripts/release/windows_authenticode.py verify-zip "${{ steps.server-bundle.outputs.bundle_path }}" --require-signing
+          python .workflow-tools/scripts/release/windows_authenticode.py verify-wheel pkg/dcc-mcp-server-bin/wheels/*.whl --require-signing
 
       - name: Upload raw binary artefact (for cross-job collection)
         uses: actions/upload-artifact@v4
@@ -508,6 +541,23 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
+    env:
+      WINDOWS_SIGNING_PROVIDER: ${{ secrets.WINDOWS_SIGNING_PROVIDER }}
+      WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+      WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+      WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
+      WINDOWS_SIGNING_CERT_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_CERT_THUMBPRINT }}
+      WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
+      WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+      WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+      AZURE_SIGNING_DLIB: ${{ secrets.AZURE_SIGNING_DLIB }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -615,17 +665,9 @@ jobs:
             -i python3.7 \
             --out wheels
 
-      - name: Sign and verify Windows semantic wheel PEs
-        if: startsWith(matrix.target, 'windows-')
-        shell: bash
-        run: |
-          set -euo pipefail
-          python scripts/release/windows_authenticode.py \
-            sign-wheel pkg/dcc-mcp-core-semantic/wheels/*.whl --require-signing
-
       # Backfills intentionally build the tagged source, but compatibility
-      # policy belongs to the workflow revision being executed. Fetch only
-      # the current validator and contract so old tags do not need to contain
+      # policy and the signing gate belong to the workflow revision being
+      # executed. Fetch the current tooling so old tags do not need to contain
       # scripts introduced by a later workflow.
       - name: Checkout workflow compatibility tooling
         uses: actions/checkout@v6
@@ -635,7 +677,16 @@ jobs:
           sparse-checkout: |
             compatibility
             scripts/ci
+            scripts/release
           persist-credentials: false
+
+      - name: Sign and verify Windows semantic wheel PEs
+        if: startsWith(matrix.target, 'windows-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .workflow-tools/scripts/release/windows_authenticode.py \
+            sign-wheel pkg/dcc-mcp-core-semantic/wheels/*.whl --require-signing
 
       - name: Validate semantic wheel contract
         shell: bash
@@ -770,6 +821,22 @@ jobs:
       overwrite-release-assets: ${{ github.event_name == 'workflow_dispatch' && inputs.backfill_assets == true }}
     secrets:
       RELEASE_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
+      WINDOWS_SIGNING_PROVIDER: ${{ secrets.WINDOWS_SIGNING_PROVIDER }}
+      WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+      WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+      WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
+      WINDOWS_SIGNING_CERT_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_CERT_THUMBPRINT }}
+      WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
+      WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+      WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+      AZURE_SIGNING_DLIB: ${{ secrets.AZURE_SIGNING_DLIB }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
 
   # ── Guard against a silently absent wheel chain ───────────────────────
   #
