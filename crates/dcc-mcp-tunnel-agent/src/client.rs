@@ -195,6 +195,7 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
     let _writer_guard = {
         let mut writer_abort_rx = tunnel_abort_rx.clone();
         let writer_abort_tx = tunnel_abort_tx.clone();
+        let data_write_timeout = config.backend_write_timeout;
         let handle = tokio::spawn(async move {
             let mut writer_err_tx = Some(writer_err_tx);
             loop {
@@ -206,10 +207,17 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                 let Some(frame) = maybe_frame else {
                     break;
                 };
+                let frame_write_timeout = match &frame {
+                    Frame::Data { .. } => data_write_timeout,
+                    _ => HEARTBEAT_WRITE_TIMEOUT,
+                };
                 let write_res = tokio::select! {
                     biased;
                     _ = wait_aborted(&mut writer_abort_rx) => break,
-                    res = tokio::time::timeout(HEARTBEAT_WRITE_TIMEOUT, write_frame(&mut writer, &frame)) => res,
+                    res = run_with_optional_timeout(
+                        frame_write_timeout,
+                        write_frame(&mut writer, &frame),
+                    ) => res,
                 };
                 match write_res {
                     Ok(Ok(())) => {}
