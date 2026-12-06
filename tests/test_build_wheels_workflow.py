@@ -24,7 +24,9 @@ BUILD_JOB_IDS = {
 # macOS 10.12+ (pip compares the wheel tag against the running OS version, not
 # the interpreter's MACOSX_DEPLOYMENT_TARGET). Promoting it to a release
 # artefact is a product decision, not a bug fix.
-PUBLISH_JOB_IDS = BUILD_JOB_IDS - {"macos-py37"}
+# The Windows signature verifier re-downloads the build artifacts and gates
+# publication, so it is a publisher prerequisite too.
+PUBLISH_JOB_IDS = (BUILD_JOB_IDS - {"macos-py37"}) | {"verify-signed-wheels"}
 PUBLISH_ARTIFACT_NAMES = {
     "wheels-linux-x86_64",
     "wheels-windows-x64",
@@ -329,7 +331,11 @@ def test_abi3_backfill_uses_workflow_smoke_without_changing_tag_source() -> None
         smoke_index = next(
             i for i, step in enumerate(steps) if step.get("name") == "Test wheel with workflow import smoke"
         )
-        assert build_index < tooling_index < smoke_index
+        # On Windows the workflow tooling is checked out before the build so
+        # the action can use the workflow-owned signing script; on other
+        # platforms it remains between build and smoke. Either way both must
+        # precede the smoke test.
+        assert max(build_index, tooling_index) < smoke_index
         smoke = steps[smoke_index]["run"]
         assert "python -m venv test-env" in smoke
         assert "python -m pip install --force-reinstall dist/*.whl" in smoke
@@ -361,7 +367,9 @@ def test_native_py37_backfill_uses_workflow_owned_clean_venv() -> None:
         smoke_index = next(
             i for i, step in enumerate(steps) if step.get("name") == "Test native Python 3.7 wheel with workflow smoke"
         )
-        assert build_index < tooling_index < smoke_index
+        # Windows checks out workflow tooling before the build so the action
+        # can use the workflow-owned signing script; Linux keeps it after.
+        assert max(build_index, tooling_index) < smoke_index
         smoke = steps[smoke_index]
         assert "if" not in smoke
         run = smoke["run"]

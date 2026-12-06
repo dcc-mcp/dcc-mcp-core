@@ -23,6 +23,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -51,15 +52,21 @@ class SignatureVerificationError(AuthenticodeError):
     """Raised when a PE signature, timestamp, or archive RECORD check fails."""
 
 
-# Windows exposes both legacy Authenticode timestamps and RFC 3161
-# counter-signatures through ``Get-AuthenticodeSignature``'s
-# ``TimeStamperCertificate``, so the presence of that certificate alone cannot
-# prove RFC 3161. An RFC 3161 time-stamping authority is required to carry the
-# id-kp-timeStamping EKU; legacy Authenticode timestamps instead use the
-# Microsoft private OID. Requiring this EKU therefore rejects a legacy
-# timestamp even when it produces a valid-looking TimeStamperCertificate. See:
-# https://learn.microsoft.com/en-us/windows/win32/seccrypto/time-stamping-authenticode-signatures
-RFC3161_TIMESTAMP_EKU = "1.3.6.1.5.5.7.3.8"  # id-kp-timeStamping
+# ``Get-AuthenticodeSignature.TimeStamperCertificate`` only proves that a
+# timestamp token exists; it is populated for BOTH legacy Authenticode and
+# RFC 3161 timestamps, and both timestamp certificates can carry the same
+# Enhanced Key Usage. The authoritative distinction is the counter-signature
+# OID embedded in the PKCS#7 blob. See the Authenticode PE specification,
+# "Timestamped Signatures" / RFC 3161 counter-signatures.
+RFC3161_PROTOCOL = "RFC3161"
+LEGACY_TIMESTAMP_PROTOCOL = "Authenticode"
+UNKNOWN_TIMESTAMP_PROTOCOL = "unknown"
+NO_TIMESTAMP_PROTOCOL = "none"
+# DER-encoded OID contents (the leading OID tag/length are omitted):
+#   1.3.6.1.4.1.311.3.3.1  szOID_RFC3161_counterSign (Microsoft RFC 3161)
+#   1.3.6.1.4.1.311.3.2.1  szOID_NT5_CERT / legacy Authenticode timestamp
+_RFC3161_OID = bytes.fromhex("2b060104018237030301")
+_LEGACY_TIMESTAMP_OID = bytes.fromhex("2b060104018237030201")
 
 
 @dataclass(frozen=True)
@@ -83,7 +90,7 @@ class PeSignatureStatus:
     signer_subject: str | None
     signer_thumbprint: str | None
     has_timestamp: bool
-    has_rfc3161_timestamp: bool
+    timestamp_protocol: str
 
 
 def _is_pe_filename(name: str) -> bool:
@@ -130,6 +137,66 @@ def _require_release_identity(
             f"missing: {', '.join(missing)}"
         )
     return expected_publisher.strip(), expected_thumbprint.strip()
+
+
+def authenticode_blob(path: Path) -> bytes:
+    """Return the PKCS#7 WIN_CERTIFICATE payload embedded in a signed PE.
+
+    The certificate table is data directory index 4 of the PE optional header.
+    Returns an empty blob for an unsigned, non-PE, or malformed file; callers
+    treat that as an unknown protocol rather than as proof of RFC 3161.
+    """
+    try:
+        data = path.read_bytes()
+        if data[:2] != b"MZ":
+            return b""
+        pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[pe_offset : pe_offset + 4] != b"PE\0\0":
+            return b""
+        coff = pe_offset + 4
+        magic = struct.unpack_from("<H", data, coff + 20)[0]
+        optional = coff + 24
+        # PE32+ has 16 more bytes of optional header before NumberOfRvaAndSizes.
+        count_offset = optional + (108 if magic == 0x20B else 92)
+        directory_count = struct.unpack_from("<I", data, count_offset)[0]
+        if directory_count < 5:
+            return b""
+        security = count_offset + 4 + 4 * 8  # IMAGE_DIRECTORY_ENTRY_SECURITY = 4
+        table_offset, table_size = struct.unpack_from("<II", data, security)
+        if not table_offset or not table_size or table_offset + 8 > len(data):
+            return b""
+        length, revision, cert_type = struct.unpack_from("<IHH", data, table_offset)
+        if revision not in (0x0100, 0x0200) or cert_type != 0x0002:  # WIN_CERT_TYPE_PKCS_SIGNED_DATA
+            return b""
+        end = min(table_offset + length, table_offset + table_size, len(data))
+        if end <= table_offset + 8:
+            return b""
+        return data[table_offset + 8 : end]
+    except (OSError, struct.error, ValueError):
+        return b""
+
+
+def classify_timestamp_protocol(blob: bytes) -> str:
+    """Classify the timestamp protocol from an embedded PKCS#7 blob."""
+    if not blob:
+        return UNKNOWN_TIMESTAMP_PROTOCOL
+    if _RFC3161_OID in blob:
+        return RFC3161_PROTOCOL
+    if _LEGACY_TIMESTAMP_OID in blob:
+        return LEGACY_TIMESTAMP_PROTOCOL
+    # A parsed blob with no recognized counter-signature OID cannot claim
+    # RFC 3161, even if it is otherwise structurally valid.
+    return UNKNOWN_TIMESTAMP_PROTOCOL
+
+
+def pe_timestamp_protocol(path: Path) -> str:
+    """Determine the timestamp protocol from a signed PE's signature blob."""
+    blob = authenticode_blob(path)
+    if blob:
+        return classify_timestamp_protocol(blob)
+    # No parsable WIN_CERTIFICATE table: not timestamped by any protocol that
+    # this gate recognizes.
+    return NO_TIMESTAMP_PROTOCOL
 
 
 def discover_pe_files(root: Path) -> list[Path]:
@@ -291,8 +358,8 @@ def verify_pe_signature(
 
     ``require_identity`` is the release gate: it pins the signer subject and
     certificate thumbprint to the values configured for the release and
-    requires an explicit RFC 3161 counter-signature. Ordinary verification
-    keeps the historical lenient behavior.
+    requires an RFC 3161 counter-signature. Ordinary verification keeps the
+    historical lenient behavior.
     """
     if not path.is_file():
         raise FileNotFoundError(f"PE file not found: {path}")
@@ -305,34 +372,31 @@ def verify_pe_signature(
     escaped = str(path.resolve()).replace("'", "''")
     ps_script = (
         f"$sig = Get-AuthenticodeSignature -LiteralPath '{escaped}'; "
-        f"$tsEku = '{RFC3161_TIMESTAMP_EKU}'; "
-        "$hasRfc3161 = $false; "
-        "if ($null -ne $sig.TimeStamperCertificate) { "
-        "  foreach ($usage in $sig.TimeStamperCertificate.EnhancedKeyUsages) { "
-        "    if ([string]$usage.Value -eq $tsEku) { $hasRfc3161 = $true; break } "
-        "  } "
-        "}; "
         "[PSCustomObject]@{"
         "Status = [string]$sig.Status; "
         "StatusMessage = [string]$sig.StatusMessage; "
         "SignerSubject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { $null }; "
         "SignerThumbprint = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { $null }; "
-        "HasTimestamp = ($null -ne $sig.TimeStamperCertificate); "
-        "HasRfc3161Timestamp = $hasRfc3161"
+        "HasTimestamp = ($null -ne $sig.TimeStamperCertificate)"
         "} | ConvertTo-Json -Compress"
     )
     data = _run_powershell_json(ps_script)
     if not isinstance(data, dict):
         raise SignatureVerificationError(f"Unexpected verification payload for {path}")
 
+    has_timestamp = bool(data.get("HasTimestamp"))
+    # The certificate EKU cannot distinguish RFC 3161 from a legacy timestamp;
+    # both use the same time-stamping EKU. Read the counter-signature OID from
+    # the embedded PKCS#7 blob instead.
+    protocol = pe_timestamp_protocol(path) if has_timestamp else NO_TIMESTAMP_PROTOCOL
     status = PeSignatureStatus(
         path=str(path),
         status=str(data.get("Status") or ""),
         status_message=str(data.get("StatusMessage") or ""),
         signer_subject=data.get("SignerSubject"),
         signer_thumbprint=data.get("SignerThumbprint"),
-        has_timestamp=bool(data.get("HasTimestamp")),
-        has_rfc3161_timestamp=bool(data.get("HasRfc3161Timestamp")),
+        has_timestamp=has_timestamp,
+        timestamp_protocol=protocol,
     )
     if status.status != "Valid":
         raise SignatureVerificationError(
@@ -340,10 +404,9 @@ def verify_pe_signature(
         )
     if require_timestamp and not status.has_timestamp:
         raise SignatureVerificationError(f"{path.name}: Authenticode signature is missing a timestamp")
-    if require_identity and not status.has_rfc3161_timestamp:
+    if require_timestamp and require_identity and status.timestamp_protocol != RFC3161_PROTOCOL:
         raise SignatureVerificationError(
-            f"{path.name}: Authenticode timestamp is not an RFC 3161 counter-signature "
-            f"(expected a time stamper certificate with EKU {RFC3161_TIMESTAMP_EKU})"
+            f"{path.name}: timestamp protocol is {status.timestamp_protocol!r}, RFC 3161 is required"
         )
     if expected_publisher and not _subject_matches(status.signer_subject, expected_publisher):
         raise SignatureVerificationError(
@@ -654,7 +717,7 @@ def verify_wheel(
                         "signer_subject": status.signer_subject,
                         "signer_thumbprint": status.signer_thumbprint,
                         "has_timestamp": status.has_timestamp,
-                        "has_rfc3161_timestamp": status.has_rfc3161_timestamp,
+                        "timestamp_protocol": status.timestamp_protocol,
                     }
                 )
     return {
@@ -696,7 +759,7 @@ def sign_and_verify_pe(
         "signer_subject": status.signer_subject,
         "signer_thumbprint": status.signer_thumbprint,
         "has_timestamp": status.has_timestamp,
-        "has_rfc3161_timestamp": status.has_rfc3161_timestamp,
+        "timestamp_protocol": status.timestamp_protocol,
     }
 
 
@@ -816,7 +879,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             "artifact": target.name,
                             "status": status.status,
                             "has_timestamp": status.has_timestamp,
-                            "has_rfc3161_timestamp": status.has_rfc3161_timestamp,
+                            "timestamp_protocol": status.timestamp_protocol,
                         }
                     )
                 else:
