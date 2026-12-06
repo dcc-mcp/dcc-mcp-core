@@ -244,20 +244,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
-      - uses: ./.github/actions/build-wheel
-        with:
-          # Use the native MSVC Rust target explicitly. Leaving this as the
-          # maturin shorthand can select a GNU linker on a reused runner.
-          target: x86_64-pc-windows-msvc
-          python-version: '3.11'
-          # Verification tooling follows the workflow; package source stays on the tag.
-          test-wheel: 'false'
-          # --find-interpreter can pick up a non-abi3 Python on Windows,
-          # silently downgrading the wheel tag from cp38-abi3 to cp37.
-          # Build without it so the abi3-py38 feature in WHEEL_FEATURES
-          # (justfile) produces the correct tag.
-          maturin-extra-args: ''
-          artifact-name: wheels-windows-x64
       - name: Checkout workflow compatibility tooling
         # Verification and the signing gate follow the executing workflow
         # revision, not the tag being rebuilt: old tags have neither the
@@ -272,13 +258,23 @@ jobs:
             scripts/release
             tests/test_imports.py
           persist-credentials: false
-      - name: Sign and verify Windows wheel PEs
-        if: env.SIGN_RELEASE_WHEELS == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          python .workflow-tools/scripts/release/windows_authenticode.py \
-            sign-wheel dist/*.whl --require-signing
+      - uses: ./.github/actions/build-wheel
+        with:
+          # Use the native MSVC Rust target explicitly. Leaving this as the
+          # maturin shorthand can select a GNU linker on a reused runner.
+          target: x86_64-pc-windows-msvc
+          python-version: '3.11'
+          # Verification tooling follows the workflow; package source stays on the tag.
+          test-wheel: 'false'
+          # --find-interpreter can pick up a non-abi3 Python on Windows,
+          # silently downgrading the wheel tag from cp38-abi3 to cp37.
+          # Build without it so the abi3-py38 feature in WHEEL_FEATURES
+          # (justfile) produces the correct tag.
+          maturin-extra-args: ''
+          artifact-name: wheels-windows-x64
+          # Sign before the action's upload step so published bytes are signed.
+          sign-windows-wheel: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
+          authenticode-script: .workflow-tools/scripts/release/windows_authenticode.py
       - name: Test wheel with workflow import smoke
         shell: bash
         run: |
@@ -442,17 +438,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
-      - uses: ./.github/actions/build-wheel
-        with:
-          # Python 3.7 native wheels use the same MSVC target as current
-          # Windows wheels so the extension never falls back to dlltool.
-          target: x86_64-pc-windows-msvc
-          python-version: '3.7'
-          maturin-extra-args: '-i python3.7'
-          artifact-name: wheels-windows-x64-py37
-          # A release tag can retain the renamed-interpreter venv regression.
-          # Use the workflow-owned clean-venv smoke below instead.
-          test-wheel: 'false'
       - name: Checkout workflow compatibility tooling
         # Verification and the signing gate follow the executing workflow
         # revision, not the tag being rebuilt: old tags have neither the
@@ -466,13 +451,20 @@ jobs:
             scripts/ci
             scripts/release
           persist-credentials: false
-      - name: Sign and verify Windows wheel PEs
-        if: env.SIGN_RELEASE_WHEELS == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          python .workflow-tools/scripts/release/windows_authenticode.py \
-            sign-wheel dist/*.whl --require-signing
+      - uses: ./.github/actions/build-wheel
+        with:
+          # Python 3.7 native wheels use the same MSVC target as current
+          # Windows wheels so the extension never falls back to dlltool.
+          target: x86_64-pc-windows-msvc
+          python-version: '3.7'
+          maturin-extra-args: '-i python3.7'
+          artifact-name: wheels-windows-x64-py37
+          # A release tag can retain the renamed-interpreter venv regression.
+          # Use the workflow-owned clean-venv smoke below instead.
+          test-wheel: 'false'
+          # Sign before the action's upload step so published bytes are signed.
+          sign-windows-wheel: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
+          authenticode-script: .workflow-tools/scripts/release/windows_authenticode.py
       - name: Check native Python 3.7 wheel contract
         shell: bash
         run: >-
@@ -650,9 +642,17 @@ jobs:
   reuse-release-assets:
     needs: [classify-release-assets]
     if: needs.classify-release-assets.outputs.mode == 'reuse'
-    runs-on: ubuntu-latest
+    # Runs on Windows so the reused Windows wheels can be signature-verified
+    # with the Authenticode API before they are republished to PyPI.
+    runs-on: windows-latest
     permissions:
       contents: read
+    # Verification only needs the identity anchors passed explicitly below;
+    # no provider config is loaded, so an incomplete provider secret cannot
+    # fail an otherwise valid signed wheel.
+    env:
+      WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+      WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
     steps:
       - name: Checkout immutable distribution verification tooling
         uses: actions/checkout@v6
@@ -662,6 +662,7 @@ jobs:
           sparse-checkout: |
             compatibility
             scripts/ci
+            scripts/release
           persist-credentials: false
 
       - name: Download dcc-mcp-core distributions from GitHub Release
@@ -700,12 +701,62 @@ jobs:
             --dist-dir dist \
             --version "$RELEASE_VERSION"
 
+      - name: Verify reused Windows wheels are signed
+        # Digests prove the bytes match the GitHub Release, but not that the
+        # archived Windows wheels passed the Authenticode gate. Fail closed
+        # before these artefacts can be republished to PyPI.
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          windows_wheels=(dist/*win_amd64*.whl)
+          if [ ${#windows_wheels[@]} -eq 0 ]; then
+            echo "::error::no Windows wheels found in reused release assets"
+            exit 1
+          fi
+          python .workflow-tools/scripts/release/windows_authenticode.py \
+            verify-wheel "${windows_wheels[@]}" --require-signing \
+            --publisher "$WINDOWS_SIGNING_PUBLISHER" --thumbprint "$WINDOWS_SIGNING_THUMBPRINT"
+
       - name: Upload verified release distributions for PyPI backfill
         uses: actions/upload-artifact@v7
         with:
           name: wheels-release-backfill
           path: dist/
           retention-days: 30
+
+  # Verify the bytes that are actually downloaded from the build artifacts —
+  # not just the local copy the build job signed — before any publication.
+  verify-signed-wheels:
+    needs: [windows, windows-py37]
+    if: inputs['release-tag-name'] != ''
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+      WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-windows-x64*
+          path: dist
+          merge-multiple: true
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: |
+            scripts/release
+          persist-credentials: false
+      - name: Verify downloaded Windows wheels are signed
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .workflow-tools/scripts/release/windows_authenticode.py \
+            verify-wheel dist/*.whl --require-signing \
+            --publisher "$WINDOWS_SIGNING_PUBLISHER" --thumbprint "$WINDOWS_SIGNING_THUMBPRINT"
 
   publish-release:
     needs:
@@ -715,6 +766,7 @@ jobs:
       - linux-py37
       - windows-py37
       - macos
+      - verify-signed-wheels
     if: inputs['release-tag-name'] != ''
     runs-on: ubuntu-latest
     permissions:

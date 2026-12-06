@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import struct
 import sys
 import zipfile
 
@@ -19,6 +20,45 @@ assert _SPEC is not None and _SPEC.loader is not None
 auth = importlib.util.module_from_spec(_SPEC)
 sys.modules["windows_authenticode"] = auth
 _SPEC.loader.exec_module(auth)
+
+
+def _build_signed_pe(path: Path, *, timestamp_oid: bytes | None) -> Path:
+    """Build a minimal PE with a WIN_CERTIFICATE table for protocol tests.
+
+    The counter-signature OID is placed in the PKCS#7 payload so that
+    :func:`pe_timestamp_protocol` can classify it without a real signer.
+    ``timestamp_oid=None`` produces a blob with no timestamp token.
+    """
+    # DOS header with e_lfanew at 0x3C pointing to the PE header.
+    data = bytearray(b"MZ" + b"\x00" * 0x3E)
+    pe_offset = 0x80
+    struct.pack_into("<I", data, 0x3C, pe_offset)
+    data.extend(b"\x00" * (pe_offset - len(data)))
+    data.extend(b"PE\x00\x00")  # signature
+    coff = pe_offset + 4
+    data.extend(struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 0, 0))  # COFF header (20 bytes)
+    magic_offset = coff + 20
+    data.extend(b"\x00" * 2)  # make room for the optional header magic
+    struct.pack_into("<H", data, magic_offset, 0x20B)  # PE32+ optional header magic
+    optional = coff + 24
+    # NumberOfRvaAndSizes lives at optional+108 for PE32+.
+    count_offset = optional + 108
+    data.extend(b"\x00" * (count_offset + 4 - len(data)))
+    struct.pack_into("<I", data, count_offset, 16)
+    security = count_offset + 4 + 4 * 8  # directory index 4
+    data.extend(b"\x00" * (security + 8 - len(data)))
+
+    payload = b"\x30\x82\x01\x00"  # arbitrary PKCS#7-ish content
+    if timestamp_oid is not None:
+        payload += b"\x06" + bytes([len(timestamp_oid)]) + timestamp_oid
+    cert_length = 8 + len(payload)
+    table_offset = len(data)
+    struct.pack_into("<II", data, security, table_offset, cert_length)
+    # WIN_CERTIFICATE: dwLength, wRevision=0x0200, wCertificateType=0x0002.
+    data.extend(struct.pack("<IHH", cert_length, 0x0200, 0x0002))
+    data.extend(payload)
+    path.write_bytes(bytes(data))
+    return path
 
 
 def _record_line(member: str, data: bytes) -> str:
@@ -132,7 +172,7 @@ def test_sign_wheel_updates_record_and_verifies_pes(tmp_path: Path, monkeypatch:
             signer_subject="CN=DCC-MCP, O=DCC-MCP",
             signer_thumbprint="AABBCCDD",
             has_timestamp=True,
-            has_rfc3161_timestamp=True,
+            timestamp_protocol=auth.RFC3161_PROTOCOL,
         )
 
     monkeypatch.setattr(auth, "sign_pe_files", fake_sign)
@@ -202,18 +242,40 @@ def test_verify_pe_signature_rejects_unsigned_untrusted_and_untimestamped(
             "SignerSubject": "CN=Other",
             "SignerThumbprint": "AABBCC",
             "HasTimestamp": True,
-            "HasRfc3161Timestamp": True,
         },
     )
     with pytest.raises(auth.SignatureVerificationError, match="signer subject"):
         auth.verify_pe_signature(pe_path, expected_publisher="CN=DCC-MCP")
 
 
+def test_timestamp_protocol_classification_from_blob() -> None:
+    """The gate reads the counter-signature OID from the embedded PKCS#7 blob."""
+    rfc3161_oid = bytes.fromhex("2b060104018237030301")
+    legacy_oid = bytes.fromhex("2b060104018237030201")
+    assert auth.classify_timestamp_protocol(b"prefix" + b"\x06\x09" + rfc3161_oid + b"tail") == auth.RFC3161_PROTOCOL
+    assert auth.classify_timestamp_protocol(b"prefix" + b"\x06\x09" + legacy_oid + b"tail") == auth.LEGACY_TIMESTAMP_PROTOCOL
+    assert auth.classify_timestamp_protocol(b"no timestamp token here") == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+    assert auth.classify_timestamp_protocol(b"") == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+
+
+def test_pe_timestamp_protocol_reads_signed_pe_structure(tmp_path: Path) -> None:
+    """Regression: both timestamp formats must be distinguishable from a real PE layout."""
+    rfc3161_oid = bytes.fromhex("2b060104018237030301")
+    legacy_oid = bytes.fromhex("2b060104018237030201")
+    rfc = _build_signed_pe(tmp_path / "rfc3161.pyd", timestamp_oid=rfc3161_oid)
+    legacy = _build_signed_pe(tmp_path / "legacy.pyd", timestamp_oid=legacy_oid)
+    no_ts = _build_signed_pe(tmp_path / "untimestamped.pyd", timestamp_oid=None)
+    assert auth.pe_timestamp_protocol(rfc) == auth.RFC3161_PROTOCOL
+    assert auth.pe_timestamp_protocol(legacy) == auth.LEGACY_TIMESTAMP_PROTOCOL
+    assert auth.pe_timestamp_protocol(no_ts) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+
+
 def test_release_verification_requires_publisher_and_thumbprint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pe_path = tmp_path / "_core.pyd"
-    pe_path.write_bytes(b"MZ")
+    pe_path = _build_signed_pe(
+        tmp_path / "_core.pyd", timestamp_oid=bytes.fromhex("2b060104018237030301")
+    )
     _fake_powershell(
         monkeypatch,
         {
@@ -222,7 +284,6 @@ def test_release_verification_requires_publisher_and_thumbprint(
             "SignerSubject": "CN=DCC-MCP, O=DCC-MCP",
             "SignerThumbprint": "AA BB CC DD",
             "HasTimestamp": True,
-            "HasRfc3161Timestamp": True,
         },
     )
     # require_identity fails closed unless both anchors are configured.
@@ -237,14 +298,15 @@ def test_release_verification_requires_publisher_and_thumbprint(
         expected_thumbprint="aabbccdd",
         require_identity=True,
     )
-    assert status.has_rfc3161_timestamp is True
+    assert status.timestamp_protocol == auth.RFC3161_PROTOCOL
 
 
 def test_release_verification_rejects_substring_publisher_and_wrong_thumbprint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pe_path = tmp_path / "_core.pyd"
-    pe_path.write_bytes(b"MZ")
+    pe_path = _build_signed_pe(
+        tmp_path / "_core.pyd", timestamp_oid=bytes.fromhex("2b060104018237030301")
+    )
     _fake_powershell(
         monkeypatch,
         {
@@ -253,7 +315,6 @@ def test_release_verification_rejects_substring_publisher_and_wrong_thumbprint(
             "SignerSubject": "CN=DCC-MCP-Evil, O=Attacker",
             "SignerThumbprint": "AABBCCDD",
             "HasTimestamp": True,
-            "HasRfc3161Timestamp": True,
         },
     )
     # A substring of the signer subject must not pass as an exact match.
@@ -276,59 +337,31 @@ def test_release_verification_rejects_substring_publisher_and_wrong_thumbprint(
 def test_release_verification_requires_rfc3161_counter_signature(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pe_path = tmp_path / "_core.pyd"
-    pe_path.write_bytes(b"MZ")
-    # A legacy Authenticode timestamp still sets HasTimestamp, but the
-    # release gate must reject it because the counter-signature EKU is absent.
-    _fake_powershell(
-        monkeypatch,
-        {
-            "Status": "Valid",
-            "StatusMessage": "Signature verified.",
-            "SignerSubject": "CN=DCC-MCP",
-            "SignerThumbprint": "AABBCCDD",
-            "HasTimestamp": True,
-            "HasRfc3161Timestamp": False,
-        },
+    # Both timestamp certificates carry the same EKU, so only the embedded
+    # counter-signature OID can prove RFC 3161. A legacy Authenticode
+    # timestamp must be rejected by the release gate.
+    legacy = _build_signed_pe(
+        tmp_path / "legacy.pyd", timestamp_oid=bytes.fromhex("2b060104018237030201")
     )
-    with pytest.raises(auth.SignatureVerificationError, match="RFC 3161"):
-        auth.verify_pe_signature(
-            pe_path,
-            expected_publisher="CN=DCC-MCP",
-            expected_thumbprint="AABBCCDD",
-            require_identity=True,
+    unknown = _build_signed_pe(tmp_path / "unknown.pyd", timestamp_oid=None)
+    for pe_path in (legacy, unknown):
+        _fake_powershell(
+            monkeypatch,
+            {
+                "Status": "Valid",
+                "StatusMessage": "Signature verified.",
+                "SignerSubject": "CN=DCC-MCP",
+                "SignerThumbprint": "AABBCCDD",
+                "HasTimestamp": True,
+            },
         )
-
-
-def test_rfc3161_check_uses_id_kp_time_stamping_eku(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pe_path = tmp_path / "_core.pyd"
-    pe_path.write_bytes(b"MZ")
-    seen: list[str] = []
-
-    def capture_script(script: str) -> dict[str, object]:
-        seen.append(script)
-        return {
-            "Status": "Valid",
-            "StatusMessage": "Signature verified.",
-            "SignerSubject": "CN=DCC-MCP",
-            "SignerThumbprint": "AABBCCDD",
-            "HasTimestamp": True,
-            "HasRfc3161Timestamp": True,
-        }
-
-    monkeypatch.setattr(auth, "_run_powershell_json", capture_script)
-    auth.verify_pe_signature(
-        pe_path,
-        expected_publisher="CN=DCC-MCP",
-        expected_thumbprint="AABBCCDD",
-        require_identity=True,
-    )
-    assert seen
-    assert auth.RFC3161_TIMESTAMP_EKU in seen[0]
-    # The legacy Microsoft time-stamping OID must not be accepted as proof.
-    assert "1.3.6.1.4.1.311.10.3.2" not in seen[0]
+        with pytest.raises(auth.SignatureVerificationError, match="RFC 3161"):
+            auth.verify_pe_signature(
+                pe_path,
+                expected_publisher="CN=DCC-MCP",
+                expected_thumbprint="AABBCCDD",
+                require_identity=True,
+            )
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Authenticode API is Windows-only")
@@ -374,14 +407,38 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
         job = build_wheels["jobs"][job_name]
         assert EXPECTED_SIGNING_ENV <= _signing_env_names(job)
         steps = job["steps"]
-        sign_steps = [s for s in steps if s.get("name") == "Sign and verify Windows wheel PEs"]
-        assert len(sign_steps) == 1
-        assert sign_steps[0]["if"] == "env.SIGN_RELEASE_WHEELS == 'true'"
+        build_step = next(s for s in steps if s.get("uses") == "./.github/actions/build-wheel")
+        # Signing happens inside the action BEFORE its upload step, so the
+        # published artifact is the signed wheel rather than a local copy.
+        assert build_step["with"]["sign-windows-wheel"] == "${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}"
+        assert build_step["with"]["authenticode-script"] == ".workflow-tools/scripts/release/windows_authenticode.py"
         # The gate script is fetched from the workflow commit so old-tag
         # backfills cannot silently skip signing.
         tooling = [s for s in steps if s.get("name") == "Checkout workflow compatibility tooling"]
         assert tooling and tooling[0]["with"]["ref"] == "${{ github.workflow_sha }}"
         assert "scripts/release" in tooling[0]["with"]["sparse-checkout"]
+        tooling_index = steps.index(tooling[0])
+        assert tooling_index < steps.index(build_step)
+
+    # The action signs in place before its own upload step.
+    action = (REPO_ROOT / ".github" / "actions" / "build-wheel" / "action.yml").read_text(encoding="utf-8")
+    sign_marker = "Sign Windows wheel PEs before upload"
+    upload_marker = "name: Upload wheel"
+    assert sign_marker in action and upload_marker in action
+    assert action.index(sign_marker) < action.index(upload_marker)
+
+    # Downloaded Windows wheels are verified before publication.
+    verifier = build_wheels["jobs"]["verify-signed-wheels"]
+    assert verifier["runs-on"] == "windows-latest"
+    assert "verify-signed-wheels" in build_wheels["jobs"]["publish-release"]["needs"]
+    verify_run = "\n".join(s.get("run", "") for s in verifier["steps"])
+    assert "verify-wheel" in verify_run and "--require-signing" in verify_run
+
+    # Old-tag reuse verifies signatures before republishing to PyPI.
+    reuse = build_wheels["jobs"]["reuse-release-assets"]
+    assert reuse["runs-on"] == "windows-latest"
+    reuse_run = "\n".join(s.get("run", "") for s in reuse["steps"])
+    assert "verify-wheel" in reuse_run and "--require-signing" in reuse_run
 
     # Reusable workflow forwards the credential set from the caller. PyYAML
     # 1.1 parses the unquoted `on:` key as boolean True.
@@ -413,7 +470,6 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
             if "windows_authenticode.py" in run:
                 assert ".workflow-tools/scripts/release/windows_authenticode.py" in run
 
-    # The composite action must not own signing: it is resolved from the
-    # checked-out tag, which for a backfill predates the signing gate.
-    action = (REPO_ROOT / ".github" / "actions" / "build-wheel" / "action.yml").read_text(encoding="utf-8")
-    assert "windows_authenticode.py" not in action
+    # The action uses the caller-supplied workflow script path, so a backfill
+    # of an old tag cannot silently use a pre-gate signing implementation.
+    assert "AUTHENTICODE_SCRIPT" in action
