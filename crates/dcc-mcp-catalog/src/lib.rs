@@ -1337,10 +1337,10 @@ entries:
             );
             // The matrix records the range each released wheel actually
             // declares. The catalog's `core_requirement` is an install-time
-            // constraint and may be intentionally narrower. GIMP 0.6.1
-            // publishes `dcc-mcp-core>=0.22.2,<1.0.0`, wider than the catalog
-            // constraint, so the matrix must reflect the release declaration.
-            let released_core_pin = if entry.name == "dcc-mcp-gimp" {
+            // constraint and may be intentionally narrower. GIMP 0.6.1 is the
+            // one verified release publishing `dcc-mcp-core>=0.22.2,<1.0.0`;
+            // scope the exception to it so later releases follow the updater.
+            let released_core_pin = if entry.name == "dcc-mcp-gimp" && version == "0.6.1" {
                 Some(format!(">={min_core},<1.0.0"))
             } else {
                 None
