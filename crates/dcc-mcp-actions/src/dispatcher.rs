@@ -399,11 +399,16 @@ impl ToolDispatcher {
 
         // 1. Resolve metadata first. The resolved entry decides both the
         //    validation schema and which registration the call belongs to.
-        //    A scoped entry wins; without a scope the global lookup is unchanged.
-        let meta_opt: Option<Arc<ToolMeta>> = self
-            .registry
-            .get_action_arc(action_name, dcc_scope.as_deref())
-            .or_else(|| self.registry.get_action_arc(action_name, None));
+        //    A scoped lookup already covers exact host, `any`, and untyped
+        //    entries. It must NOT fall back to the global name map: after a
+        //    skill is unloaded that slot can hold a different host's surviving
+        //    same-name tool, which discovery no longer advertises for this
+        //    scope. Only genuinely unscoped calls use the global lookup.
+        let meta_opt: Option<Arc<ToolMeta>> = if let Some(ref scope) = dcc_scope {
+            self.registry.get_action_arc(action_name, Some(scope))
+        } else {
+            self.registry.get_action_arc(action_name, None)
+        };
 
         // 2. Look up the handler belonging to the resolved entry. A scoped
         //    request may resolve to an `any`/untyped action when the host has no
@@ -1389,5 +1394,52 @@ mod tests {
             matches!(err, DispatchError::HandlerNotFound(_)),
             "expected HandlerNotFound, got {err:?}"
         );
+    }
+
+    /// After a scoped entry is unloaded, a call still carrying that scope must
+    /// not silently validate against and run the surviving global same-name
+    /// entry from a different host. A scoped metadata lookup does not fall back
+    /// to the global name map, so the call fails instead.
+    #[test]
+    fn scoped_call_after_unload_does_not_fall_back_to_global_from_another_host() {
+        let registry = ToolRegistry::new();
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "maya".into(),
+            description: "Maya variant".into(),
+            ..Default::default()
+        });
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "blender".into(),
+            description: "Blender variant".into(),
+            ..Default::default()
+        });
+        let dispatcher = ToolDispatcher::new(registry.clone());
+        dispatcher
+            .register_handler_for_dcc("maya", "shared_op", |_| Ok(json!({"handler": "maya"})));
+        dispatcher.register_handler_for_dcc("blender", "shared_op", |_| {
+            Ok(json!({"handler": "blender"}))
+        });
+
+        // Unload the Maya skill; the global slot now holds Blender's entry.
+        assert!(registry.unregister("shared_op", Some("maya")));
+
+        // A Maya-scoped call must not run Blender's surviving global tool.
+        let err = dispatcher
+            .dispatch(
+                "shared_op",
+                json!({}),
+                Some(json!({"dcc": {"scope": "maya"}})),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, DispatchError::HandlerNotFound(_)),
+            "expected HandlerNotFound, got {err:?}"
+        );
+
+        // An unscoped call keeps working against the surviving Blender entry.
+        let result = dispatcher.dispatch("shared_op", json!({}), None).unwrap();
+        assert_eq!(result.output["handler"], "blender");
     }
 }

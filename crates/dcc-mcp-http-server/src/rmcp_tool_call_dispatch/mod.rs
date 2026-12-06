@@ -211,11 +211,15 @@ async fn dispatch_registry_tool(
     // resolution. This keeps list → describe → call on the same entry.
     let dcc_scope =
         call_dcc_scope(call_meta, Some(&call_params)).or_else(|| state.host_dcc_type.clone());
-    let action_meta = match state
-        .registry
-        .get_action(&resolved_name, dcc_scope.as_deref())
-        .or_else(|| state.registry.get_action(&resolved_name, None))
-    {
+    // A scoped lookup already covers exact host, `any` and untyped entries.
+    // Never fall back to the global name map for a scoped call: after a skill
+    // is unloaded the global slot may hold a different host's same-name tool
+    // that is no longer discoverable under this scope.
+    let action_meta = match if let Some(ref scope) = dcc_scope {
+        state.registry.get_action(&resolved_name, Some(scope))
+    } else {
+        state.registry.get_action(&resolved_name, None)
+    } {
         Some(meta) => meta,
         None => {
             let envelope = ToolCallErrorEnvelope::new(
