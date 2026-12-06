@@ -318,17 +318,25 @@ pub fn build_tool_meta(
     let missing = missing_capabilities(&meta.required_capabilities, declared_capabilities);
     let has_required_caps = !meta.required_capabilities.is_empty();
     let has_search_aliases = !meta.search_aliases.is_empty();
+    // DCC scope is always emitted so clients can tell a tool bound to one host
+    // from a tool available on every host. Discovery and execution must agree
+    // on the same scoped action when several hosts register the same name.
+    let dcc_scope = meta.dcc.trim();
     if !has_timeout
         && !deferred
         && !has_required_caps
         && !schema_is_incomplete
         && !has_search_aliases
         && !has_job_strategy
+        && dcc_scope.is_empty()
     {
         return None;
     }
 
     let mut dcc_meta = serde_json::Map::new();
+    if !dcc_scope.is_empty() {
+        dcc_meta.insert("scope".to_string(), serde_json::json!(dcc_scope));
+    }
     if let Some(t) = meta.timeout_hint_secs {
         dcc_meta.insert("timeoutHintSecs".to_string(), serde_json::json!(t));
     }
@@ -455,8 +463,20 @@ pub fn parse_scope_label(s: &str) -> Result<SkillScope, String> {
 }
 
 /// Look up an action by an id compatible with `list_actions` / bare names.
+///
+/// When a DCC scope is provided, the scoped variant wins so describe/dispatch
+/// resolve the same action that discovery returned for that host.
 #[must_use]
-pub fn resolve_action_by_id(registry: &ToolRegistry, id: &str) -> Option<ToolMeta> {
+pub fn resolve_action_by_id(
+    registry: &ToolRegistry,
+    id: &str,
+    dcc_scope: Option<&str>,
+) -> Option<ToolMeta> {
+    if let Some(scope) = dcc_scope
+        && let Some(m) = registry.get_action(id, Some(scope))
+    {
+        return Some(m);
+    }
     if let Some(m) = registry.get_action(id, None) {
         return Some(m);
     }

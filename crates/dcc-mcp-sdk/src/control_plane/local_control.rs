@@ -139,7 +139,7 @@ async fn search_entry_with_query(
                 return Ok(payload);
             }
             if let Ok(tools) = list_mcp_tools(&discovery_url).await {
-                let matched = filter_mcp_tools_by_query(tools, query, limit);
+                let matched = filter_mcp_tools_by_query(tools, query, limit, &entry.dcc_type);
                 if is_error {
                     return Ok(json!({ "tools": matched }));
                 }
@@ -189,7 +189,7 @@ async fn search_entry_with_query(
             if is_method_not_found_mcp_error(&err)
                 && let Ok(tools) = list_mcp_tools(&discovery_url).await
             {
-                let matched = filter_mcp_tools_by_query(tools, query, limit);
+                let matched = filter_mcp_tools_by_query(tools, query, limit, &entry.dcc_type);
                 return Ok(json!({ "tools": matched }));
             }
             Err(err).with_context(|| {
@@ -203,12 +203,55 @@ async fn search_entry_with_query(
     }
 }
 
+/// Set `_meta.dcc.scope` on a `tools/call` meta object without dropping any
+/// caller-provided fields (progress token, async opt-in, parent job id).
+fn with_dcc_scope(mut meta: Value, dcc_type: &str) -> Value {
+    if !meta.is_object() {
+        meta = json!({});
+    }
+    {
+        let dcc = meta
+            .as_object_mut()
+            .expect("meta is an object")
+            .entry("dcc")
+            .or_insert_with(|| json!({}));
+        if !dcc.is_object() {
+            *dcc = json!({});
+        }
+        dcc.as_object_mut()
+            .expect("dcc meta is an object")
+            .insert("scope".to_string(), Value::String(dcc_type.to_string()));
+    }
+    meta
+}
+
 fn is_method_not_found_mcp_error(err: &anyhow::Error) -> bool {
     err.downcast_ref::<McpClientError>()
         .is_some_and(|mcp_err| matches!(mcp_err, McpClientError::JsonRpc { code: -32601, .. }))
 }
 
-fn filter_mcp_tools_by_query(tools: Vec<Value>, query: &str, limit: usize) -> Vec<Value> {
+/// Return whether a listed tool is usable on `dcc_type`.
+///
+/// A DCC scope of `""`, `"any"`, or a missing `_meta.dcc.scope` means the tool
+/// is universal and stays discoverable on every host. A scope naming another
+/// host is filtered out so a sidecar cannot report another host's tool as a
+/// hit on the selected instance.
+fn tool_matches_dcc_scope(tool: &Value, dcc_type: &str) -> bool {
+    let scope = tool
+        .pointer("/_meta/dcc/scope")
+        .or_else(|| tool.pointer("/_meta/dcc/scopeType"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    scope.is_empty() || scope.eq_ignore_ascii_case("any") || scope.eq_ignore_ascii_case(dcc_type)
+}
+
+fn filter_mcp_tools_by_query(
+    tools: Vec<Value>,
+    query: &str,
+    limit: usize,
+    dcc_type: &str,
+) -> Vec<Value> {
     let q_lower = query.trim().to_ascii_lowercase();
     if q_lower.is_empty() {
         return Vec::new();
@@ -229,6 +272,9 @@ fn filter_mcp_tools_by_query(tools: Vec<Value>, query: &str, limit: usize) -> Ve
                 || name.starts_with("__skill__")
                 || name.starts_with("__group__")
             {
+                return false;
+            }
+            if !tool_matches_dcc_scope(tool, dcc_type) {
                 return false;
             }
             let description = tool
@@ -355,6 +401,13 @@ pub async fn call_local(
         dcc_type.as_deref(),
         instance_id.as_deref(),
     )?;
+    // Echo the selected host as the DCC resolution scope so the server picks
+    // the same scoped action that `search_tools` returned. Without it, a
+    // same-name tool registered later under another DCC would win at call time.
+    let meta = Some(with_dcc_scope(
+        meta.unwrap_or_else(|| json!({})),
+        &route.entry.dcc_type,
+    ));
     let result = mcp_call_tool(
         &local_instance::mcp_url(&route.entry),
         &route.backend_tool,
@@ -950,7 +1003,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_search_merges_tools_list_when_old_server_returns_partial_hits() {
+    async fn local_search_merges_tools_list_without_cross_dcc_tools_on_partial_hits() {
         use axum::Json;
         use axum::Router;
         use axum::http::{HeaderMap, StatusCode, header};
@@ -988,7 +1041,8 @@ mod tests {
                     "id": id,
                     "result": {
                         "tools": [
-                            {"name": "maya_scene__get_scene_info", "description": "Maya scene info", "inputSchema": {"type": "object"}},
+                            {"name": "maya_scene__get_scene_info", "description": "Maya scene info", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "maya"}}},
+                            {"name": "blender_scene__render_preview", "description": "Blender-only scene tool", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "blender"}}},
                             {"name": "shared_scene__inspect", "description": "Untyped loaded scene inspect", "inputSchema": {"type": "object"}}
                         ]
                     }
@@ -1052,6 +1106,9 @@ mod tests {
             .iter()
             .filter_map(|h| h.get("backend_tool").and_then(Value::as_str))
             .collect();
+        // The Blender-only tool is present in tools/list and matches "scene",
+        // but must not be merged into a Maya instance's hits. The universal
+        // (no scope) tool is still recovered.
         assert_eq!(
             names,
             vec!["maya_scene__get_scene_info", "shared_scene__inspect"]
