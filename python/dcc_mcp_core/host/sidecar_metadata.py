@@ -42,6 +42,14 @@ from dcc_mcp_core.constants import ENV_SIDECAR_METADATA_FILE
 SIDECAR_METADATA_SCHEMA = 1
 SIDECAR_METADATA_FLAG = "--metadata-file"
 SIDECAR_METADATA_FILE_ENV = ENV_SIDECAR_METADATA_FILE
+# Opt-in advertised through the metadata file: the adapter's in-process server
+# serves POST /v1/call, so the gateway may route calls to its discovery URL.
+SIDECAR_METADATA_CALL_CAPABLE_KEY = "native_mcp_call_capable"
+
+# Match the Rust reader's integer widths so a sample the sidecar would reject
+# never replaces a valid one on disk.
+_MAX_U32 = 0xFFFFFFFF
+_MAX_U64 = 0xFFFFFFFFFFFFFFFF
 
 # Match the entry rules in the sidecar's native_metadata module.
 _METADATA_KEY = re.compile(r"native_mcp_[a-z0-9_]{1,48}")
@@ -69,14 +77,14 @@ def build_sidecar_metadata_sample(
     key from the registry row. ``seq`` must increase for every new sample
     written by the same process.
     """
-    if isinstance(seq, bool) or int(seq) < 0:
-        raise ValueError("seq must be a non-negative integer")
+    if isinstance(seq, bool) or int(seq) < 0 or int(seq) > _MAX_U64:
+        raise ValueError("seq must be a non-negative integer within the u64 range")
     pid = os.getpid() if writer_pid is None else int(writer_pid)
-    if pid <= 0:
-        raise ValueError("writer_pid must be a positive integer")
+    if pid <= 0 or pid > _MAX_U32:
+        raise ValueError("writer_pid must be a positive integer within the u32 range")
     probed = int(time.time()) if probed_at_unix is None else int(probed_at_unix)
-    if probed < 0:
-        raise ValueError("probed_at_unix must be a non-negative integer")
+    if probed < 0 or probed > _MAX_U64:
+        raise ValueError("probed_at_unix must be a non-negative integer within the u64 range")
     return {
         "schema": SIDECAR_METADATA_SCHEMA,
         "writer_pid": pid,
@@ -118,6 +126,11 @@ def write_sidecar_metadata_file(
         raise ValueError("invalid sidecar metadata key or value")
     previous = _previous_metadata(target, sample["writer_pid"])
     cumulative = {**previous, **update}
+    # Validate the whole file, not just the new entries: the sidecar accepts or
+    # rejects a sample as a whole, so one invalid carried-over entry would make
+    # it discard this sample and lose the valid update with it.
+    if any(not _valid_metadata_entry(key, value) for key, value in cumulative.items()):
+        raise ValueError("invalid sidecar metadata key or value")
     if len(cumulative) > _MAX_METADATA_KEYS:
         raise ValueError("sidecar metadata supports at most 16 keys, including deletion markers")
     sample["metadata"] = cumulative
@@ -149,7 +162,8 @@ def _previous_metadata(target: Path, writer_pid: int) -> dict[str, str]:
     if not isinstance(metadata, dict):
         return {}
     # A file from an older writer may contain entries the sidecar would reject.
-    # Keep the valid entries, including deletion markers, so the next write can recover.
+    # Carrying those into a new cumulative sample would make the sidecar reject
+    # the whole sample, so drop them and let the next write recover.
     return {key: value for key, value in metadata.items() if _valid_metadata_entry(key, value)}
 
 
@@ -179,6 +193,7 @@ def _replace(source: Path, target: Path) -> None:
 
 
 __all__ = [
+    "SIDECAR_METADATA_CALL_CAPABLE_KEY",
     "SIDECAR_METADATA_FILE_ENV",
     "SIDECAR_METADATA_FLAG",
     "SIDECAR_METADATA_SCHEMA",

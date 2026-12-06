@@ -87,8 +87,11 @@ def test_writer_coerces_values_and_accepts_an_explicit_writer(tmp_path: Path) ->
     [
         ({"seq": -1}, "seq"),
         ({"seq": True}, "seq"),
+        ({"seq": 2**64}, "seq"),
         ({"seq": 1, "writer_pid": 0}, "writer_pid"),
+        ({"seq": 1, "writer_pid": 2**32}, "writer_pid"),
         ({"seq": 1, "probed_at_unix": -5}, "probed_at_unix"),
+        ({"seq": 1, "probed_at_unix": 2**64}, "probed_at_unix"),
     ],
 )
 def test_invalid_envelopes_are_rejected_before_writing(tmp_path: Path, kwargs, message) -> None:
@@ -97,6 +100,43 @@ def test_invalid_envelopes_are_rejected_before_writing(tmp_path: Path, kwargs, m
         sidecar_metadata.write_sidecar_metadata_file(target, {"native_mcp_bridge": "serving"}, **kwargs)
     assert not target.exists()
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "overflow",
+    [
+        {"seq": 1, "writer_pid": 2**32},
+        {"seq": 2**64, "writer_pid": 4242},
+        {"seq": 1, "writer_pid": 4242, "probed_at_unix": 2**64},
+    ],
+)
+def test_out_of_range_envelope_keeps_an_unpolled_valid_file(tmp_path: Path, overflow) -> None:
+    target = tmp_path / "native-mcp.json"
+    write = sidecar_metadata.write_sidecar_metadata_file
+    valid = write(target, {"native_mcp_bridge": "serving"}, seq=1, writer_pid=4242)
+    last_usable = target.read_bytes()
+
+    # The Rust reader requires a positive u32 PID and u64 seq/timestamp. A
+    # Python int beyond those limits must never replace a valid sample that
+    # the sidecar has not polled yet.
+    with pytest.raises(ValueError):
+        write(target, {"native_mcp_bridge": "stopped"}, **overflow)
+
+    assert target.read_bytes() == last_usable
+    assert json.loads(target.read_text(encoding="ascii")) == valid
+
+
+def test_call_capability_key_is_writable(tmp_path: Path) -> None:
+    target = tmp_path / "native-mcp.json"
+    sample = sidecar_metadata.write_sidecar_metadata_file(
+        target,
+        {
+            sidecar_metadata.SIDECAR_METADATA_CALL_CAPABLE_KEY: "true",
+            "native_mcp_bridge_url": BRIDGE_URL,
+        },
+        seq=1,
+    )
+    assert sample["metadata"][sidecar_metadata.SIDECAR_METADATA_CALL_CAPABLE_KEY] == "true"
 
 
 def test_launcher_passes_the_metadata_file_only_when_requested(tmp_path: Path) -> None:

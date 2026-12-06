@@ -368,15 +368,38 @@ The sidecar applies a sample only when all of these hold:
 Every call routed to a sidecar travels over one host RPC channel. For
 `qtserver://` hosts that channel executes on the DCC main thread, so a call
 routed there waits for any main-thread work already running. When a sidecar
-row also publishes the in-process adapter server as `--discovery-mcp-url`, the
-gateway sends synchronous tools that declare `affinity: any` (and UI Control
-tools) to that server, bypassing the sidecar's host RPC queue. They then run
-off the main thread as long as the adapter's in-process executor honors
-`affinity: any`; an executor that posts every call to a main-thread queue
-still serializes them there. Tools with
+row publishes the in-process adapter server as `--discovery-mcp-url` **and**
+that adapter publishes `native_mcp_call_capable=true` through the metadata
+file, the gateway sends synchronous tools that declare `affinity: any` to that
+server, bypassing the sidecar's host RPC queue. They then run off the main
+thread as long as the adapter's in-process executor honors `affinity: any`; an
+executor that posts every call to a main-thread queue still serializes them
+there. The explicit opt-in matters: a `discovery_mcp_url` on its own only
+promises the read-only discovery surface and older in-process adapters do not
+serve `POST /v1/call`, so `affinity: any` calls keep using the sidecar until
+the adapter declares the capability. UI Control tools have their own
+long-standing discovery dispatch and are unaffected by this flag. Tools with
 `affinity: main` and async tools keep the sidecar route, and so do all calls
 on rows without a discovery endpoint. `load_skill` and the other skill
 lifecycle calls already use the discovery endpoint and are unchanged.
+
+```python
+from dcc_mcp_core.host.sidecar_metadata import (
+    SIDECAR_METADATA_CALL_CAPABLE_KEY,
+    write_sidecar_metadata_file,
+)
+
+# Only after confirming the in-process server serves POST /v1/call:
+write_sidecar_metadata_file(
+    metadata_path,
+    {
+        SIDECAR_METADATA_CALL_CAPABLE_KEY: "true",
+        "native_mcp_bridge_url": "http://127.0.0.1:27210/mcp",
+    },
+    seq=probe_seq,
+)
+# To opt out later, set the key to "" so the sidecar deletes it.
+```
 
 ## Import-Light Preflight
 

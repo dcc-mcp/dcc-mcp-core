@@ -192,9 +192,14 @@ fn record(instance_id: Uuid, tool: &str, affinity: &str, execution: &str) -> Cap
 
 /// A sidecar row whose in-process server is published as `discovery_mcp_url`,
 /// with the tool slice already indexed.
+///
+/// `call_capable` models the adapter's explicit opt-in: without it the
+/// discovery endpoint only promises read-only discovery and tool calls must
+/// keep using the sidecar.
 async fn sidecar_gateway(
     backends: &Backends,
     discovery: bool,
+    call_capable: bool,
 ) -> (crate::gateway::GatewayState, tempfile::TempDir, Uuid) {
     let dir = tempfile::tempdir().unwrap();
     let registry = Arc::new(
@@ -213,6 +218,12 @@ async fn sidecar_gateway(
         entry.metadata.insert(
             crate::gateway::http_registration::DISCOVERY_MCP_URL_METADATA_KEY.into(),
             backends.in_process_url.clone(),
+        );
+    }
+    if call_capable {
+        entry.metadata.insert(
+            crate::gateway::http_registration::DISCOVERY_CALL_CAPABLE_METADATA_KEY.into(),
+            "true".into(),
         );
     }
     entry.metadata.insert(
@@ -252,7 +263,7 @@ async fn call(gs: &crate::gateway::GatewayState, instance_id: Uuid, tool: &str) 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn any_affinity_calls_do_not_queue_behind_a_main_thread_call() {
     let backends = spawn_backends().await;
-    let (gs, _dir, instance_id) = sidecar_gateway(&backends, true).await;
+    let (gs, _dir, instance_id) = sidecar_gateway(&backends, true, true).await;
     let gs = Arc::new(gs);
 
     let slow = {
@@ -317,7 +328,7 @@ async fn any_affinity_calls_do_not_queue_behind_a_main_thread_call() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_main_affinity_calls_all_run_on_the_main_thread() {
     let backends = spawn_backends().await;
-    let (gs, _dir, instance_id) = sidecar_gateway(&backends, true).await;
+    let (gs, _dir, instance_id) = sidecar_gateway(&backends, true, true).await;
     let gs = Arc::new(gs);
 
     let calls: Vec<_> = (0..12)
@@ -345,12 +356,32 @@ async fn concurrent_main_affinity_calls_all_run_on_the_main_thread() {
 #[tokio::test]
 async fn async_any_tools_and_rows_without_a_discovery_endpoint_keep_the_sidecar_route() {
     let backends = spawn_backends().await;
-    let (gs, _dir, instance_id) = sidecar_gateway(&backends, true).await;
+    let (gs, _dir, instance_id) = sidecar_gateway(&backends, true, true).await;
     let text = call(&gs, instance_id, ASYNC_ANY_TOOL).await;
     assert!(text.contains(&format!("ran on {MAIN_THREAD}")), "{text}");
 
-    let (gs, _dir, instance_id) = sidecar_gateway(&backends, false).await;
+    let (gs, _dir, instance_id) = sidecar_gateway(&backends, false, false).await;
     let text = call(&gs, instance_id, ANY_TOOL).await;
     assert!(text.contains(&format!("ran on {MAIN_THREAD}")), "{text}");
     assert!(backends.in_process_calls.lock().unwrap().is_empty());
+}
+
+/// A discovery URL on its own is a read-only surface. Legacy adapters (and
+/// the Maya supervisor contract) expose tools/list and describe there but do
+/// not implement `POST /v1/call`. Until the adapter explicitly publishes
+/// `native_mcp_call_capable`, `affinity: any` tools must keep using the
+/// sidecar so an upgrade cannot turn a working call into a 404.
+#[tokio::test]
+async fn affinity_any_without_call_capability_keeps_the_sidecar_route() {
+    let backends = spawn_backends().await;
+    let (gs, _dir, instance_id) = sidecar_gateway(&backends, true, false).await;
+
+    for tool in [ANY_TOOL, MAIN_TOOL, ASYNC_ANY_TOOL] {
+        let text = call(&gs, instance_id, tool).await;
+        assert!(text.contains(&format!("ran on {MAIN_THREAD}")), "{text}");
+    }
+    assert!(
+        backends.in_process_calls.lock().unwrap().is_empty(),
+        "a read-only discovery endpoint must never receive tool calls"
+    );
 }
