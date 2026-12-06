@@ -316,11 +316,35 @@ fn filter_mcp_tools_by_query(
 pub async fn describe_local(registry_dir: PathBuf, tool_slug: String) -> anyhow::Result<Value> {
     let route = resolve_tool_route(&registry_dir, &tool_slug, None, None)?;
     let tools = list_mcp_tools(&local_instance::discovery_mcp_url(&route.entry)).await?;
-    let Some(tool) = tools.into_iter().find(|tool| {
+    // Same-name tools from several hosts appear once each in `tools/list`.
+    // Pick the variant scoped to this instance's DCC so describe returns the
+    // schema discovery selected, not a later host's entry. Fall back to any
+    // universal (untyped/`any`) variant, then to the plain first match.
+    let named = |tool: &Value| {
         tool.get("name")
             .and_then(Value::as_str)
             .is_some_and(|name| name == route.backend_tool)
-    }) else {
+    };
+    let scope_of = |tool: &Value| {
+        tool.pointer("/_meta/dcc/scope")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let tool = tools
+        .iter()
+        .find(|tool| named(tool) && scope_of(tool).eq_ignore_ascii_case(&route.entry.dcc_type))
+        .or_else(|| {
+            tools.iter().find(|tool| {
+                named(tool) && {
+                    let scope = scope_of(tool);
+                    scope.is_empty() || scope.eq_ignore_ascii_case("any")
+                }
+            })
+        })
+        .or_else(|| tools.iter().find(|tool| named(tool)));
+    let Some(tool) = tool.cloned() else {
         anyhow::bail!(
             "tool '{}' was not found on local {} instance {}",
             route.backend_tool,
@@ -1113,6 +1137,78 @@ mod tests {
             names,
             vec!["maya_scene__get_scene_info", "shared_scene__inspect"]
         );
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn describe_local_prefers_the_instance_dcc_scope_for_same_name_tool() {
+        use axum::Json;
+        use axum::Router;
+        use axum::http::{HeaderMap, StatusCode, header};
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::post;
+        use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+        use tempfile::TempDir;
+
+        async fn mcp_handler(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+            let accept = headers
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
+                return StatusCode::NOT_ACCEPTABLE.into_response();
+            }
+            let method = body["method"].as_str().unwrap_or_default();
+            let id = body["id"].clone();
+            match method {
+                "initialize" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "scoped-maya", "version": "0.1.0"}
+                    }
+                }))
+                .into_response(),
+                "notifications/initialized" => {
+                    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+                }
+                "tools/list" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [
+                            {"name": "shared_op", "description": "Blender variant", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "blender"}}},
+                            {"name": "shared_op", "description": "Maya variant", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "maya"}}}
+                        ]
+                    }
+                }))
+                .into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/mcp", post(mcp_handler)))
+                .await
+                .unwrap()
+        });
+
+        let reg_dir = TempDir::new().unwrap();
+        let fr = FileRegistry::new(reg_dir.path()).unwrap();
+        let mut entry = ServiceEntry::new("maya", "127.0.0.1", addr.port());
+        entry
+            .metadata
+            .insert("mcp_url".to_string(), format!("http://{addr}/mcp"));
+        fr.register(entry).unwrap();
+
+        let described = describe_local(reg_dir.path().to_path_buf(), "shared_op".to_string())
+            .await
+            .expect("describe succeeds");
+        assert_eq!(described["tool"]["description"], "Maya variant");
         srv.abort();
     }
 }
