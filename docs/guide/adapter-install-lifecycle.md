@@ -308,6 +308,61 @@ from "the adapter dispatcher and at least one skill path can execute". Probe
 failures are reported as `status="probe_failed"` and keep polling until the
 bounded timeout in `wait_for_sidecar_ready()`.
 
+### Adapter Metadata Through The Sidecar
+
+The sidecar owns the per-DCC registry row, so an in-process adapter cannot add
+keys to it directly, and pulling them over host RPC would run on the DCC main
+thread. Instead the adapter publishes facts that only it can observe, such as
+whether the host's own MCP bridge is serving, through a small JSON file that
+the sidecar merges into its row on every heartbeat (every 5 seconds, plus once
+at startup).
+
+Pass the file with `--metadata-file <PATH>` (or
+`DCC_MCP_SIDECAR_METADATA_FILE`), or `metadata_file=` on
+`build_sidecar_command()` / `launch_sidecar()`. Older `dcc-mcp-server` builds
+do not have the flag; detect it with `dcc-mcp-server sidecar --help` before
+passing it. Write the file with
+`dcc_mcp_core.host.sidecar_metadata.write_sidecar_metadata_file()`, which
+writes a temporary file and renames it into place:
+
+```python
+from dcc_mcp_core.host.sidecar_metadata import write_sidecar_metadata_file
+
+write_sidecar_metadata_file(
+    metadata_path,
+    {
+        "native_mcp_bridge": "serving",
+        "native_mcp_bridge_url": "http://127.0.0.1:27210/mcp",
+        "native_mcp_bridge_tool_level": "read_only",
+    },
+    seq=probe_seq,
+)
+```
+
+The file is
+`{"schema":1,"writer_pid":N,"seq":N,"probed_at_unix":N,"metadata":{...}}`.
+The sidecar applies a sample only when all of these hold:
+
+| Rule | Contract |
+|------|----------|
+| Keys | `native_mcp_[a-z0-9_]{1,48}`, at most 16 per sample and 16 merged. Core keys never use this prefix, so an adapter cannot overwrite them. Credential-like keys (`token`, `secret`, `password`, `authorization`, `credential`, `cookie`) are refused, except a `_token_mode` suffix. |
+| Values | Printable ASCII up to 256 bytes, never containing `Bearer`. A `*_url` value must be exactly `http://127.0.0.1:<port>/mcp`; `?`, `#`, `@`, other hosts and paths are refused. Never write tokens or values derived from them. |
+| Deletion | An empty value removes that key; keys absent from a sample keep their value. |
+| Ordering | `seq` must be strictly greater than the last accepted sample from the same `writer_pid`; a new `writer_pid` starts a new sequence. |
+| Failures | A sample is accepted or rejected as a whole. A missing, partial, oversized, or invalid file keeps the last accepted values, is logged at debug level only, and never affects the heartbeat or registration. |
+
+### Thread Affinity On Sidecar Rows
+
+Every call routed to a sidecar travels over one host RPC channel. For
+`qtserver://` hosts that channel executes on the DCC main thread, so a call
+routed there waits for any main-thread work already running. When a sidecar
+row also publishes the in-process adapter server as `--discovery-mcp-url`, the
+gateway sends synchronous tools that declare `affinity: any` (and UI Control
+tools) to that server, which runs them on worker threads. Tools with
+`affinity: main` and async tools keep the sidecar route, and so do all calls
+on rows without a discovery endpoint. `load_skill` and the other skill
+lifecycle calls already use the discovery endpoint and are unchanged.
+
 ## Import-Light Preflight
 
 ```python

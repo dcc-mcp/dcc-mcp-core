@@ -7,6 +7,7 @@ use tokio::sync::watch;
 
 use crate::is_process_alive;
 
+use super::native_metadata::NativeMetadataFeed;
 use super::registry::mark_sidecar_dispatch_ready_async;
 #[cfg(feature = "gateway-daemon")]
 use super::registry::publish_guardian_status_async;
@@ -46,13 +47,35 @@ pub(crate) fn spawn_ppid_watcher(
     });
 }
 
+/// Keep the row fresh and, when an adapter metadata file is configured, merge
+/// its validated keys into the row on every tick (the first merge runs
+/// immediately). File and registry I/O run on the blocking pool so a slow disk
+/// never stalls the runtime.
 pub(crate) fn spawn_sidecar_heartbeat(
     registry: Arc<FileRegistry>,
     key: ServiceKey,
     interval: Duration,
+    mut metadata_feed: Option<NativeMetadataFeed>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
+            if let Some(feed) = metadata_feed.take() {
+                let registry = Arc::clone(&registry);
+                let key = key.clone();
+                let synced = tokio::task::spawn_blocking(move || {
+                    let mut feed = feed;
+                    feed.sync(&registry, &key);
+                    feed
+                })
+                .await;
+                match synced {
+                    Ok(feed) => metadata_feed = Some(feed),
+                    Err(err) => tracing::warn!(
+                        error = %err,
+                        "sidecar metadata sync task failed; adapter metadata disabled"
+                    ),
+                }
+            }
             tokio::time::sleep(interval).await;
             match registry.heartbeat_async(key.clone()).await {
                 Ok(true) => {}

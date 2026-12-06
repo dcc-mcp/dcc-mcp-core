@@ -44,6 +44,7 @@
 mod args;
 mod gateway;
 mod lifecycle;
+mod native_metadata;
 mod registry;
 
 use std::sync::Arc;
@@ -249,8 +250,14 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
     #[cfg(not(feature = "gateway-daemon"))]
     let gateway_guardian_watchdog: Option<tokio::task::JoinHandle<()>> = None;
 
-    let heartbeat_handle =
-        spawn_sidecar_heartbeat(registry.clone(), key.clone(), SIDECAR_HEARTBEAT_INTERVAL);
+    let heartbeat_handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        SIDECAR_HEARTBEAT_INTERVAL,
+        args.metadata_file
+            .clone()
+            .map(native_metadata::NativeMetadataFeed::new),
+    );
 
     #[cfg(feature = "gateway-daemon")]
     let gateway_guardian_publisher_handle: Option<tokio::task::JoinHandle<()>> = {

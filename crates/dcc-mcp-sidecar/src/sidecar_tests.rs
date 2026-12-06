@@ -30,6 +30,7 @@ fn guardian_test_args() -> SidecarArgs {
         app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
+        metadata_file: None,
         connect_timeout_secs: 2,
         allow_stub_dispatch_ready: false,
         ppid_poll_ms: Some(50),
@@ -132,6 +133,7 @@ fn sidecar_service_entry_preserves_discovery_endpoint_metadata() {
         app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: Some("http://127.0.0.1:8765/mcp".to_string()),
+        metadata_file: None,
         connect_timeout_secs: 2,
         allow_stub_dispatch_ready: false,
         ppid_poll_ms: Some(50),
@@ -685,8 +687,12 @@ async fn sidecar_heartbeat_keeps_runtime_responsive() {
     let key = entry.key();
     registry.register_async(entry).await.expect("register");
 
-    let hb_handle =
-        spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
+    let hb_handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        Duration::from_millis(10),
+        None,
+    );
     let before = registry
         .get_async(key.clone())
         .await
@@ -721,7 +727,12 @@ async fn sidecar_heartbeat_keeps_registry_row_fresh() {
     registry.register(entry).expect("register sidecar row");
     let before = registry.get(&key).expect("registered row").last_heartbeat;
 
-    let handle = spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
+    let handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        Duration::from_millis(10),
+        None,
+    );
     tokio::time::sleep(Duration::from_millis(40)).await;
     handle.abort();
 
@@ -767,6 +778,7 @@ async fn ppid_watch_exits_on_parent_death() {
         app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
+        metadata_file: None,
         connect_timeout_secs: 2,
         allow_stub_dispatch_ready: false,
         ppid_poll_ms: Some(50),
@@ -853,6 +865,7 @@ async fn stub_host_rpc_is_unavailable_without_test_opt_in() {
         app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
+        metadata_file: None,
         connect_timeout_secs: 1,
         allow_stub_dispatch_ready: false,
         ppid_poll_ms: Some(50),
@@ -1024,6 +1037,7 @@ async fn commandport_connects_to_fake_server() {
         app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
+        metadata_file: None,
         connect_timeout_secs: 2,
         allow_stub_dispatch_ready: false,
         ppid_poll_ms: Some(50),
@@ -1164,6 +1178,7 @@ async fn commandport_sidecar_dispatches_tools_call_to_fake_server() {
         app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
+        metadata_file: None,
         connect_timeout_secs: 2,
         allow_stub_dispatch_ready: false,
         ppid_poll_ms: Some(50),
@@ -1296,6 +1311,7 @@ async fn sidecar_survives_failed_initial_connect() {
         app_version: None,
         adapter_version: None,
         discovery_mcp_url: None,
+        metadata_file: None,
         // 300ms is plenty for ECONNREFUSED on Windows; bumps any
         // slow CI well above the noise floor while keeping the
         // test snappy in the common case.
@@ -1442,6 +1458,7 @@ async fn sidecar_reconnects_when_host_rpc_appears_after_startup() {
         app_version: None,
         adapter_version: Some("0.0.0-test".to_string()),
         discovery_mcp_url: None,
+        metadata_file: None,
         connect_timeout_secs: 1,
         allow_stub_dispatch_ready: false,
         ppid_poll_ms: Some(50),
