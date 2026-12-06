@@ -114,15 +114,25 @@ fn handle_search_tools_sync(state: &ServerState, arguments: &Value) -> CallToolR
         })
         .collect();
 
-    let mut tool_hits: Vec<Value> = Vec::new();
-    for meta in state.registry.list_actions(None) {
-        if let Some(filter) = dcc
-            && !meta.dcc.is_empty()
-            && !meta.dcc.eq_ignore_ascii_case("any")
-            && !meta.dcc.eq_ignore_ascii_case(filter)
-        {
-            continue;
+    let actions = if let Some(filter) = dcc {
+        let mut by_name = std::collections::HashMap::new();
+        for meta in state.registry.list_actions(Some("")) {
+            if meta.dcc.is_empty() || meta.dcc.eq_ignore_ascii_case("any") {
+                by_name.insert(meta.name.clone(), meta);
+            }
         }
+        for meta in state.registry.list_actions(Some(filter)) {
+            by_name.insert(meta.name.clone(), meta);
+        }
+        let mut list: Vec<_> = by_name.into_values().collect();
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        list
+    } else {
+        state.registry.list_actions(None)
+    };
+
+    let mut tool_hits: Vec<Value> = Vec::new();
+    for meta in actions {
         if !include_disabled && !meta.enabled {
             continue;
         }
@@ -586,5 +596,40 @@ mod tests {
             "properties": {},
             "additionalProperties": false
         })));
+    }
+
+    #[tokio::test]
+    async fn search_tools_preserves_dcc_tool_when_same_name_registered_later_for_other_dcc() {
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register_action(ToolMeta {
+            name: "shared_op".to_string(),
+            dcc: "maya".to_string(),
+            description: "Maya shared op".to_string(),
+            ..Default::default()
+        });
+        registry.register_action(ToolMeta {
+            name: "shared_op".to_string(),
+            dcc: "blender".to_string(),
+            description: "Blender shared op".to_string(),
+            ..Default::default()
+        });
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(registry, dispatcher, catalog).build();
+
+        let result = handle_search_tools(
+            &state,
+            &json!({ "query": "shared_op", "dcc": "maya", "limit": 5 }),
+        )
+        .await;
+        let payload = result_text_json(&result);
+        let tools = payload["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "shared_op");
+        assert_eq!(tools[0]["dcc"], "maya");
+        assert_eq!(tools[0]["description"], "Maya shared op");
     }
 }
