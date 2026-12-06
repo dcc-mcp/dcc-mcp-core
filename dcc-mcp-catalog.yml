@@ -101,6 +101,7 @@ entries:
       url: "https://files.pythonhosted.org/packages/09/75/1654d7d6ace81a47800e586184e948cb5f6032cced11b08419521c4dcd38/dcc_mcp_maya-0.9.46-py3-none-any.whl"
       sha256: "588a14f195567791db8e5a770d1d71394c72ed78e148dc384a97a5655d64ea14"
       instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/9ace85097517d4442893c12264f767bcaca18388/install.md"
+      sop_version: 1
       sop_schema_digest: "2b3a8a101384a5163c7569c4a2b0de6586c672c5ee291735f94334a33b7d37a0"
 
   - name: "dcc-mcp-blender"
