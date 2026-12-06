@@ -628,6 +628,16 @@ impl UpstreamHandle {
         instances: &[ServiceEntry],
         select: impl Fn(&UpstreamEntry, Option<uuid::Uuid>) -> bool,
     ) {
+        self.warm_matching_with_timeout(instances, COLD_DISCOVERY_TIMEOUT, select)
+            .await;
+    }
+
+    pub(crate) async fn warm_matching_with_timeout(
+        &self,
+        instances: &[ServiceEntry],
+        cold_timeout: Duration,
+        select: impl Fn(&UpstreamEntry, Option<uuid::Uuid>) -> bool,
+    ) {
         let mut cold = Vec::new();
         for entry in self.entries().into_iter().filter(|entry| entry.enabled) {
             let linked = linked_instance_for(&entry, instances);
@@ -647,7 +657,7 @@ impl UpstreamHandle {
         }
         let discoveries = cold.into_iter().map(|(entry, linked, ticket)| async move {
             let discovery = self.refresh_attempt(&entry, linked, ticket);
-            match tokio::time::timeout(COLD_DISCOVERY_TIMEOUT, discovery).await {
+            match tokio::time::timeout(cold_timeout, discovery).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(err)) => tracing::warn!(
                     upstream = %entry.name,

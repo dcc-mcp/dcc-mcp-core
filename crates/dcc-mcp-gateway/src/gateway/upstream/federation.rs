@@ -242,28 +242,27 @@ pub fn build_client(
     Ok(client)
 }
 
-/// Run `initialize` + `tools/list` and build a snapshot, closing any server
-/// session created for this short-lived discovery.
+/// Run `initialize` + `tools/list` and build a snapshot.
+///
+/// Any server session created during `initialize` is terminated in a detached
+/// bounded task via [`SessionCleanupGuard`], so a slow `DELETE` never causes a
+/// discovery timeout to discard valid fetched tools and a cancelled discovery
+/// still cleans up its session.
 pub async fn fetch_snapshot(
     entry: &UpstreamEntry,
     timeout: Duration,
 ) -> Result<UpstreamSnapshot, UpstreamCallError> {
-    let mut client = build_client(entry, timeout)?;
-    let initialized = match client.initialize().await {
-        Ok(init) => init,
-        Err(err) => {
-            close_best_effort(&mut client, entry).await;
-            return Err(map_client_error(entry, err));
-        }
-    };
-    let tools = match client.tools_list_all().await {
-        Ok(tools) => tools,
-        Err(err) => {
-            close_best_effort(&mut client, entry).await;
-            return Err(map_client_error(entry, err));
-        }
-    };
-    close_best_effort(&mut client, entry).await;
+    let mut guard = SessionCleanupGuard::new(build_client(entry, timeout)?, entry);
+    let initialized = guard
+        .client_mut()
+        .initialize()
+        .await
+        .map_err(|err| map_client_error(entry, err))?;
+    let tools = guard
+        .client_mut()
+        .tools_list_all()
+        .await
+        .map_err(|err| map_client_error(entry, err))?;
 
     Ok(UpstreamSnapshot {
         tools: namespace_tools(&entry.name, tools),
@@ -349,16 +348,17 @@ pub async fn call_upstream_tool(
             message: format!("tool {gateway_name:?} is no longer advertised by the upstream"),
         })?;
 
-    let mut client = build_client(entry, timeout)?;
-    if let Err(err) = client.initialize().await {
-        close_best_effort(&mut client, entry).await;
-        return Err(map_client_error(entry, err));
-    }
-    let call_result = client
+    let mut guard = SessionCleanupGuard::new(build_client(entry, timeout)?, entry);
+    guard
+        .client_mut()
+        .initialize()
+        .await
+        .map_err(|err| map_client_error(entry, err))?;
+    let result = guard
+        .client_mut()
         .tools_call(tool.native_name.clone(), arguments, meta)
-        .await;
-    close_best_effort(&mut client, entry).await;
-    let result = call_result.map_err(|err| map_client_error(entry, err))?;
+        .await
+        .map_err(|err| map_client_error(entry, err))?;
 
     let value = serde_json::to_value(&result).unwrap_or(Value::Null);
     if result.is_error {
@@ -367,13 +367,58 @@ pub async fn call_upstream_tool(
     Ok(value)
 }
 
-async fn close_best_effort(client: &mut McpHttpClient, entry: &UpstreamEntry) {
-    if let Err(err) = client.close().await {
-        tracing::debug!(
-            upstream = %entry.name,
-            error = %redact_entry_secrets(entry, &err.to_string()),
-            "failed to terminate short-lived upstream MCP session"
-        );
+const SESSION_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Ensures any stateful `Mcp-Session-Id` acquired by a short-lived client is
+/// terminated in a detached bounded task when the operation finishes or is
+/// cancelled (e.g. by a cold-discovery timeout).
+struct SessionCleanupGuard {
+    client: Option<McpHttpClient>,
+    entry: UpstreamEntry,
+}
+
+impl SessionCleanupGuard {
+    fn new(client: McpHttpClient, entry: &UpstreamEntry) -> Self {
+        Self {
+            client: Some(client),
+            entry: entry.clone(),
+        }
+    }
+
+    fn client_mut(&mut self) -> &mut McpHttpClient {
+        self.client.as_mut().expect("client present until drop")
+    }
+}
+
+impl Drop for SessionCleanupGuard {
+    fn drop(&mut self) {
+        let Some(mut client) = self.client.take() else {
+            return;
+        };
+        if client.session_id().is_none() {
+            return;
+        }
+        let entry = self.entry.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                match tokio::time::timeout(SESSION_CLOSE_TIMEOUT, client.close()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        tracing::debug!(
+                            upstream = %entry.name,
+                            error = %redact_entry_secrets(&entry, &err.to_string()),
+                            "failed to terminate short-lived upstream MCP session"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::debug!(
+                            upstream = %entry.name,
+                            "timed out terminating short-lived upstream MCP session"
+                        );
+                    }
+                }
+            });
+        }
     }
 }
 

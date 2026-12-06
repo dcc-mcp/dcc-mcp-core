@@ -60,6 +60,9 @@ struct MockState {
     active_sessions: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
     next_session_seq: Arc<std::sync::atomic::AtomicUsize>,
     delete_count: Arc<std::sync::atomic::AtomicUsize>,
+    hold_next_delete: Arc<std::sync::atomic::AtomicBool>,
+    delete_started: Arc<tokio::sync::Notify>,
+    delete_release: Arc<tokio::sync::Notify>,
 }
 
 /// Running mock bridge.
@@ -155,6 +158,23 @@ impl MockBridge {
             .delete_count
             .load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// Hold the next `DELETE /mcp` response until [`Self::release_delete`].
+    pub fn hold_next_delete(&self) {
+        self.state
+            .hold_next_delete
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Wait until a held `DELETE /mcp` request has been received.
+    pub async fn delete_held(&self) {
+        self.state.delete_started.notified().await;
+    }
+
+    /// Release the held `DELETE /mcp` response.
+    pub fn release_delete(&self) {
+        self.state.delete_release.notify_one();
+    }
 }
 
 impl Drop for MockBridge {
@@ -193,6 +213,9 @@ async fn spawn_mock_bridge_inner(token: &str, level: MockToolLevel, stateful: bo
         active_sessions: Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new())),
         next_session_seq: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
         delete_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        hold_next_delete: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        delete_started: Arc::new(tokio::sync::Notify::new()),
+        delete_release: Arc::new(tokio::sync::Notify::new()),
     };
     let app = Router::new()
         .route(
@@ -243,6 +266,13 @@ async fn handle_delete(State(state): State<MockState>, headers: HeaderMap) -> Re
     state
         .delete_count
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if state
+        .hold_next_delete
+        .swap(false, std::sync::atomic::Ordering::SeqCst)
+    {
+        state.delete_started.notify_one();
+        state.delete_release.notified().await;
+    }
     let Some(sid) = headers
         .get("Mcp-Session-Id")
         .and_then(|value| value.to_str().ok())

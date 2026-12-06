@@ -882,6 +882,18 @@ async fn dispatch_validates_current_association_when_link_appears_or_changes() {
     assert!(mock.calls().is_empty());
 }
 
+async fn wait_for_sessions_drained(mock: &super::mock_bridge::MockBridge, expected_deletes: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if mock.active_session_count() == 0 && mock.delete_count() >= expected_deletes {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(mock.active_session_count(), 0);
+    assert_eq!(mock.delete_count(), expected_deletes);
+}
+
 #[tokio::test]
 async fn stateful_upstream_sessions_are_terminated_after_discovery_and_calls() {
     let mock = super::mock_bridge::spawn_stateful_mock_bridge("t", MockToolLevel::ReadWrite).await;
@@ -898,8 +910,7 @@ async fn stateful_upstream_sessions_are_terminated_after_discovery_and_calls() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(mock.active_session_count(), 0);
-    assert_eq!(mock.delete_count(), 1);
+    wait_for_sessions_drained(&mock, 1).await;
 
     let slug = crate::gateway::capability::tool_slug(
         "maya",
@@ -913,8 +924,7 @@ async fn stateful_upstream_sessions_are_terminated_after_discovery_and_calls() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(mock.active_session_count(), 0);
-    assert_eq!(mock.delete_count(), 2);
+    wait_for_sessions_drained(&mock, 2).await;
 
     // Tool-level error must also terminate the short-lived session.
     let script_slug = crate::gateway::capability::tool_slug(
@@ -930,6 +940,58 @@ async fn stateful_upstream_sessions_are_terminated_after_discovery_and_calls() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["isError"], true, "{body}");
-    assert_eq!(mock.active_session_count(), 0);
-    assert_eq!(mock.delete_count(), 3);
+    wait_for_sessions_drained(&mock, 3).await;
+}
+
+#[tokio::test]
+async fn cold_discovery_timeout_still_terminates_stateful_session() {
+    let mock = super::mock_bridge::spawn_stateful_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_upstreams(dir.path());
+    let entry = entry_for(&mock);
+    state.upstreams.upsert(entry).unwrap();
+
+    mock.hold_next_tools_list();
+    state
+        .upstreams
+        .warm_matching_with_timeout(&[], Duration::from_millis(80), |_, _| true)
+        .await;
+
+    assert_eq!(mock.initialize_count(), 1);
+    assert_eq!(mock.tools_list_count(), 1);
+    wait_for_sessions_drained(&mock, 1).await;
+    mock.release_tools_list();
+}
+
+#[tokio::test]
+async fn slow_session_cleanup_does_not_discard_fetched_tools() {
+    let mock = super::mock_bridge::spawn_stateful_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_upstreams(dir.path());
+    let entry = entry_for(&mock);
+    state.upstreams.upsert(entry).unwrap();
+
+    mock.hold_next_delete();
+    state
+        .upstreams
+        .warm_matching_with_timeout(&[], Duration::from_millis(100), |_, _| true)
+        .await;
+
+    // Tools must be indexed and searchable even before DELETE finishes.
+    let app = crate::gateway::router::build_gateway_router(state);
+    let (status, body) = post_json(
+        app,
+        "/v1/search",
+        json!({"query": "scene", "dcc_type": "maya"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.to_string().contains("maya-2027__list_scene_objects"),
+        "fetched tools must not be discarded while DELETE is pending: {body}"
+    );
+
+    mock.delete_held().await;
+    mock.release_delete();
+    wait_for_sessions_drained(&mock, 1).await;
 }
