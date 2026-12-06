@@ -138,6 +138,75 @@ def test_samples_are_cumulative_so_a_skipped_replacement_loses_nothing(tmp_path:
     assert json.loads(target.read_text(encoding="ascii")) == latest
 
 
+def test_over_limit_cumulative_sample_keeps_the_last_usable_file(tmp_path: Path) -> None:
+    target = tmp_path / "blender.json"
+    write = sidecar_metadata.write_sidecar_metadata_file
+    keys = {f"native_mcp_capability_{index}": "enabled" for index in range(16)}
+    write(target, keys, seq=1)
+    write(target, dict.fromkeys(keys, ""), seq=2)
+    last_usable = target.read_bytes()
+
+    with pytest.raises(ValueError, match="at most 16"):
+        write(target, {"native_mcp_extra": "enabled"}, seq=3)
+
+    assert target.read_bytes() == last_usable
+    updated = write(target, {"native_mcp_capability_0": "enabled"}, seq=3)
+    assert updated["metadata"] == {**dict.fromkeys(keys, ""), "native_mcp_capability_0": "enabled"}
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"native_mcp_Bridge": "serving"},
+        {"native_mcp_secret_token_mode": "per_open"},
+        {"native_mcp_token_status_token_mode": "per_open"},
+        {"native_mcp_bad_url": "http://127.0.0.1:65536/mcp"},
+        {"native_mcp_bad_url": "http://127.0.0.1:27210/mcp?invalid"},
+        {"native_mcp_bad_value": "a\n"},
+        {"native_mcp_bad_value": "é"},
+        {"native_mcp_bad_value": "x" * 257},
+        {"native_mcp_bad_value": "bearer"},
+    ],
+)
+def test_invalid_update_keeps_the_last_usable_file(tmp_path: Path, invalid: dict[str, str]) -> None:
+    target = tmp_path / "houdini.json"
+    write = sidecar_metadata.write_sidecar_metadata_file
+    write(target, {"native_mcp_bridge": "stopped", "native_mcp_bridge_url": ""}, seq=1)
+    last_usable = target.read_bytes()
+
+    with pytest.raises(ValueError, match="invalid sidecar metadata"):
+        write(target, invalid, seq=2)
+
+    assert target.read_bytes() == last_usable
+    corrected = write(target, {"native_mcp_assistant": "enabled"}, seq=2)
+    assert corrected["metadata"] == {
+        "native_mcp_bridge": "stopped",
+        "native_mcp_bridge_url": "",
+        "native_mcp_assistant": "enabled",
+    }
+
+
+def test_writer_recovers_from_invalid_legacy_base_entries(tmp_path: Path) -> None:
+    target = tmp_path / "native-mcp.json"
+    legacy = sidecar_metadata.build_sidecar_metadata_sample(
+        {
+            "native_mcp_Bridge": "stopped",
+            "native_mcp_bad_url": "http://example.invalid/mcp",
+            "native_mcp_assistant": "disabled",
+            "native_mcp_bridge_url": "",
+        },
+        seq=1,
+    )
+    target.write_text(json.dumps(legacy), encoding="ascii")
+
+    corrected = sidecar_metadata.write_sidecar_metadata_file(target, {"native_mcp_bridge": "stopped"}, seq=2)
+    assert corrected["metadata"] == {
+        "native_mcp_assistant": "disabled",
+        "native_mcp_bridge_url": "",
+        "native_mcp_bridge": "stopped",
+    }
+
+
 def test_a_different_writer_starts_from_an_empty_sample(tmp_path: Path) -> None:
     target = tmp_path / "native-mcp.json"
     sidecar_metadata.write_sidecar_metadata_file(

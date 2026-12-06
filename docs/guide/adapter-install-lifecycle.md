@@ -340,14 +340,16 @@ write_sidecar_metadata_file(
 )
 ```
 
-The helper performs blocking file I/O on its caller's thread; sidecar
-ingestion never needs the DCC main thread, but call the helper from a
-background thread or deferred callback when the adapter must not block its UI.
+The helper performs blocking file I/O on its caller's thread. Publish from a
+background worker when the UI must stay responsive. A host deferred callback
+may enqueue publication on that worker.
 It resolves the path exactly like `build_sidecar_command(metadata_file=...)`
 and writes *cumulative* samples: values merge over the previous sample from
 the same process and `""` deletion markers are kept, so the newest file always
 describes the complete intended state even when an intermediate sample is
-replaced before the sidecar reads it. Use one writer per file.
+replaced before the sidecar reads it. Use one writer per file. An invalid
+update or a cumulative sample with more than 16 keys, including deletion
+markers, raises `ValueError` and preserves the current file.
 
 The file is
 `{"schema":1,"writer_pid":N,"seq":N,"probed_at_unix":N,"metadata":{...}}`.
@@ -355,7 +357,7 @@ The sidecar applies a sample only when all of these hold:
 
 | Rule | Contract |
 |------|----------|
-| Keys | `native_mcp_[a-z0-9_]{1,48}`, at most 16 per sample and 16 merged. Core keys never use this prefix, so an adapter cannot overwrite them. Credential-like keys (`token`, `secret`, `password`, `authorization`, `credential`, `cookie`) are refused, except a `_token_mode` suffix. |
+| Keys | `native_mcp_[a-z0-9_]{1,48}`, at most 16 per sample and 16 merged. Core keys never use this prefix, so an adapter cannot overwrite them. The markers `secret`, `password`, `authorization`, `credential`, and `cookie` are always refused. The `_token_mode` suffix permits only its own `token` marker. |
 | Values | Printable ASCII up to 256 bytes, never containing `Bearer`. A `*_url` value must be exactly `http://127.0.0.1:<port>/mcp`; `?`, `#`, `@`, other hosts and paths are refused. Never write tokens or values derived from them. |
 | Deletion | An empty value removes that key; keys absent from a sample keep their value. |
 | Ordering | `seq` must be strictly greater than the last accepted sample from the same `writer_pid`; a new `writer_pid` starts a new sequence. |

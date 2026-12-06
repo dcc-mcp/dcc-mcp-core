@@ -3,27 +3,21 @@
 In GUI hosts the registry row is owned by the ``dcc-mcp-server sidecar``
 process. An in-process adapter publishes facts only it can observe (for
 example ``native_mcp_bridge*`` keys describing the host's own MCP bridge) by
-replacing one JSON file; the sidecar re-reads it on every heartbeat and merges
-the validated keys into its row. Nothing here runs on, or waits for, the DCC
-main thread.
-
-The sidecar is the single authority for validation (key whitelist
-``native_mcp_[a-z0-9_]{1,48}``, at most 16 keys, printable ASCII values up to
-256 bytes, ``*_url`` values of the form ``http://127.0.0.1:<port>/mcp``, no
-credentials, strictly increasing ``seq`` per ``writer_pid``). A rejected
-sample leaves the last accepted values in place. Never write tokens or values
-derived from tokens into this file.
+replacing one JSON file. The sidecar polls the file independently of its
+heartbeat and applies the schema and sequence rules before merging keys into
+its row. The writer checks key and value rules before replacing the file to
+keep rejected updates out of the cumulative base. Never write tokens or
+values derived from tokens into this file.
 
 Each file replacement overwrites the previous sample, and the sidecar reads
-the file only once per heartbeat, so an intermediate sample can be replaced
+the file periodically, so an intermediate sample can be replaced
 before it is read. :func:`write_sidecar_metadata_file` therefore writes
 *cumulative* samples: values are merged over the previous sample written by
 the same process, and deletion markers (``""``) are kept, so the newest file
 always describes the complete intended state. Use one writer per file.
 
-The helper performs blocking file I/O on its caller's thread. Sidecar
-ingestion never needs the DCC main thread, but an adapter that must not block
-its UI should call the helper from a background thread or a deferred callback.
+The helper performs blocking file I/O on its caller's thread. Use a
+background worker for publication when the UI must stay responsive.
 
 Detect support before passing the flag: older ``dcc-mcp-server`` builds do not
 list ``--metadata-file`` in ``dcc-mcp-server sidecar --help``.
@@ -35,6 +29,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -47,6 +42,14 @@ from dcc_mcp_core.constants import ENV_SIDECAR_METADATA_FILE
 SIDECAR_METADATA_SCHEMA = 1
 SIDECAR_METADATA_FLAG = "--metadata-file"
 SIDECAR_METADATA_FILE_ENV = ENV_SIDECAR_METADATA_FILE
+
+# Match the entry rules in the sidecar's native_metadata module.
+_METADATA_KEY = re.compile(r"native_mcp_[a-z0-9_]{1,48}")
+_CREDENTIAL_KEY_MARKERS = ("secret", "password", "authorization", "credential", "cookie")
+_TOKEN_MODE_SUFFIX = "_token_mode"
+_METADATA_VALUE = re.compile(r"[ -~]{0,256}")
+_LOOPBACK_MCP_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})/mcp")
+_MAX_METADATA_KEYS = 16
 
 # Windows refuses to replace a file while another process briefly holds it
 # without delete sharing (for example an antivirus scan); retry a few times.
@@ -94,7 +97,9 @@ def write_sidecar_metadata_file(
 
     ``metadata`` is merged over the previous sample at ``path`` when that
     sample was written by the same ``writer_pid``; keys set to ``""`` stay in
-    the file as deletion markers. The path is resolved exactly like
+    the file as deletion markers. Invalid new entries and cumulative samples
+    over 16 keys raise ``ValueError`` before replacing the file.
+    The path is resolved exactly like
     ``build_sidecar_command(metadata_file=...)`` resolves it. The file is
     written to a temporary sibling, flushed to disk, then renamed over the
     target, so the sidecar never observes a partially written file.
@@ -108,9 +113,14 @@ def write_sidecar_metadata_file(
         writer_pid=writer_pid,
         probed_at_unix=probed_at_unix,
     )
+    update = sample["metadata"]
+    if any(not _valid_metadata_entry(key, value) for key, value in update.items()):
+        raise ValueError("invalid sidecar metadata key or value")
     previous = _previous_metadata(target, sample["writer_pid"])
-    if previous:
-        sample["metadata"] = {**previous, **sample["metadata"]}
+    cumulative = {**previous, **update}
+    if len(cumulative) > _MAX_METADATA_KEYS:
+        raise ValueError("sidecar metadata supports at most 16 keys, including deletion markers")
+    sample["metadata"] = cumulative
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_name = tempfile.mkstemp(prefix=".sidecar-metadata-", suffix=".tmp", dir=str(target.parent))
     temporary = Path(temporary_name)
@@ -138,7 +148,23 @@ def _previous_metadata(target: Path, writer_pid: int) -> dict[str, str]:
     metadata = existing.get("metadata")
     if not isinstance(metadata, dict):
         return {}
-    return {str(key): str(value) for key, value in metadata.items() if isinstance(value, str)}
+    # A file from an older writer may contain entries the sidecar would reject.
+    # Keep the valid entries, including deletion markers, so the next write can recover.
+    return {key: value for key, value in metadata.items() if _valid_metadata_entry(key, value)}
+
+
+def _valid_metadata_entry(key: str, value: Any) -> bool:
+    if not _METADATA_KEY.fullmatch(key) or any(marker in key for marker in _CREDENTIAL_KEY_MARKERS):
+        return False
+    token_part = key[: -len(_TOKEN_MODE_SUFFIX)] if key.endswith(_TOKEN_MODE_SUFFIX) else key
+    if "token" in token_part or not isinstance(value, str) or not _METADATA_VALUE.fullmatch(value):
+        return False
+    if "bearer" in value.lower():
+        return False
+    if value and key.endswith("_url"):
+        match = _LOOPBACK_MCP_URL.fullmatch(value)
+        return match is not None and 1 <= int(match.group(1)) <= 65535
+    return True
 
 
 def _replace(source: Path, target: Path) -> None:
