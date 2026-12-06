@@ -33,7 +33,6 @@ import zipfile
 
 PE_EXTENSIONS = (".exe", ".dll", ".pyd")
 DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com"
-AZURE_TIMESTAMP_URL = "http://timestamp.acs.microsoft.com"
 
 
 class AuthenticodeError(RuntimeError):
@@ -333,12 +332,7 @@ def resolve_provider_config(env: Mapping[str, str] | None = None) -> SigningProv
     thumbprint = source.get("WINDOWS_SIGNING_THUMBPRINT", "").strip() or None
 
     if provider in ("", "auto"):
-        if all(
-            source.get(key, "").strip()
-            for key in ("AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT", "AZURE_SIGNING_PROFILE")
-        ):
-            provider = "azure-trusted-signing"
-        elif source.get("WINDOWS_SIGNING_PFX_BASE64", "").strip():
+        if source.get("WINDOWS_SIGNING_PFX_BASE64", "").strip():
             provider = "pfx"
         elif source.get("WINDOWS_SIGNING_CERT_THUMBPRINT", "").strip():
             provider = "cert-thumbprint"
@@ -348,24 +342,15 @@ def resolve_provider_config(env: Mapping[str, str] | None = None) -> SigningProv
             return None
 
     if provider == "azure-trusted-signing":
-        required = ("AZURE_SIGNING_ENDPOINT", "AZURE_SIGNING_ACCOUNT", "AZURE_SIGNING_PROFILE")
-        missing = [key for key in required if not source.get(key, "").strip()]
-        if missing:
-            raise SigningConfigurationError(
-                f"azure-trusted-signing provider missing required variables: {', '.join(missing)}"
-            )
-        ts_url = source.get("WINDOWS_SIGNING_TIMESTAMP_URL", "").strip() or AZURE_TIMESTAMP_URL
-        return SigningProviderConfig(
-            provider="azure-trusted-signing",
-            timestamp_url=ts_url,
-            publisher=publisher,
-            thumbprint=thumbprint,
-            settings={
-                "endpoint": source["AZURE_SIGNING_ENDPOINT"].strip(),
-                "account": source["AZURE_SIGNING_ACCOUNT"].strip(),
-                "profile": source["AZURE_SIGNING_PROFILE"].strip(),
-                "dlib_path": source.get("AZURE_SIGNING_DLIB", "").strip(),
-            },
+        # Azure Artifact Signing renews its leaf certificate daily, so the
+        # strict release verifier's exact-thumbprint pin would reject valid
+        # artifacts after rotation. Without a durable identity anchor and live
+        # signing credentials in this workflow, the provider is out of scope:
+        # fail closed instead of advertising a provider that cannot publish.
+        raise SigningConfigurationError(
+            "azure-trusted-signing is not supported: it rotates its leaf certificate daily and "
+            "cannot satisfy the exact-thumbprint release gate; use the pfx, cert-thumbprint, "
+            "or signpath provider instead"
         )
 
     if provider in ("pfx", "pkcs12"):
@@ -599,66 +584,6 @@ def sign_pe_files(paths: Sequence[Path], config: SigningProviderConfig) -> None:
             )
         return
 
-    if config.provider == "azure-trusted-signing":
-        settings = config.settings or {}
-        dlib = settings.get("dlib_path") or os.environ.get("AZURE_SIGNING_DLIB", "")
-        if dlib:
-            signtool = find_signtool()
-            with tempfile.TemporaryDirectory() as tmp:
-                meta_path = Path(tmp) / "metadata.json"
-                meta_path.write_text(
-                    json.dumps(
-                        {
-                            "Endpoint": settings["endpoint"],
-                            "CodeSigningAccountName": settings["account"],
-                            "CertificateProfileName": settings["profile"],
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-                cmd = [
-                    str(signtool),
-                    "sign",
-                    "/v",
-                    "/fd",
-                    "SHA256",
-                    "/tr",
-                    config.timestamp_url,
-                    "/td",
-                    "SHA256",
-                    "/dlib",
-                    dlib,
-                    "/dmdf",
-                    str(meta_path),
-                ] + [str(p) for p in pe_paths]
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-                if proc.returncode != 0:
-                    raise AuthenticodeError(
-                        f"Azure Trusted Signing signtool failed ({proc.returncode}): "
-                        f"{proc.stderr.strip() or proc.stdout.strip()}"
-                    )
-            return
-        pwsh = shutil.which("pwsh") or shutil.which("powershell")
-        if not pwsh:
-            raise AuthenticodeError("PowerShell is required for Invoke-TrustedSigning")
-        files_literal = ", ".join("'" + str(p.resolve()).replace("'", "''") + "'" for p in pe_paths)
-        ps_script = (
-            "Import-Module TrustedSigning -ErrorAction Stop; "
-            f"Invoke-TrustedSigning -Endpoint '{settings['endpoint']}' "
-            f"-CodeSigningAccountName '{settings['account']}' "
-            f"-CertificateProfileName '{settings['profile']}' "
-            f"-TimestampRfc3161 '{config.timestamp_url}' "
-            f"-Files @({files_literal})"
-        )
-        proc = subprocess.run(
-            [pwsh, "-NoProfile", "-NonInteractive", "-Command", ps_script], capture_output=True, text=True, check=False
-        )
-        if proc.returncode != 0:
-            raise AuthenticodeError(
-                f"Invoke-TrustedSigning failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
-            )
-        return
-
     if config.provider == "signpath":
         raise AuthenticodeError(
             "SignPath signing must run in an isolated SignPath submit-signing-request job; "
@@ -751,7 +676,7 @@ def _missing_identity_message(artifact: str) -> str:
     return (
         f"Windows Authenticode signing is required for public release artifact {artifact}, "
         "but no approved Windows publisher identity or signing provider credentials are configured "
-        "(expected WINDOWS_SIGNING_PROVIDER with AZURE_SIGNING_*, WINDOWS_SIGNING_PFX_BASE64, "
+        "(expected WINDOWS_SIGNING_PROVIDER with WINDOWS_SIGNING_PFX_BASE64, "
         "WINDOWS_SIGNING_CERT_THUMBPRINT, or SIGNPATH_API_TOKEN)."
     )
 

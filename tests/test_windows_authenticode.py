@@ -98,20 +98,22 @@ def test_resolve_provider_config_none_when_unconfigured() -> None:
     assert auth.resolve_provider_config({}) is None
 
 
-def test_resolve_provider_config_detects_azure_and_pfx() -> None:
-    az = auth.resolve_provider_config(
-        {
-            "AZURE_SIGNING_ENDPOINT": "https://eus.codesigning.azure.net",
-            "AZURE_SIGNING_ACCOUNT": "dcc-mcp-signing",
-            "AZURE_SIGNING_PROFILE": "public-trust",
-            "WINDOWS_SIGNING_PUBLISHER": "CN=DCC-MCP",
-        }
-    )
-    assert az is not None
-    assert az.provider == "azure-trusted-signing"
-    assert az.publisher == "CN=DCC-MCP"
-    assert az.timestamp_url == auth.AZURE_TIMESTAMP_URL
+def test_resolve_provider_config_rejects_azure_out_of_scope() -> None:
+    # Azure Artifact Signing rotates its leaf certificate daily, so it cannot
+    # satisfy the exact-thumbprint release gate. Explicit selection fails closed;
+    # in auto mode Azure variables alone no longer detect a provider (skip).
+    azure_vars = {
+        "AZURE_SIGNING_ENDPOINT": "https://eus.codesigning.azure.net",
+        "AZURE_SIGNING_ACCOUNT": "dcc-mcp-signing",
+        "AZURE_SIGNING_PROFILE": "public-trust",
+        "WINDOWS_SIGNING_PUBLISHER": "CN=DCC-MCP",
+    }
+    assert auth.resolve_provider_config(azure_vars) is None
+    with pytest.raises(auth.SigningConfigurationError, match="azure-trusted-signing is not supported"):
+        auth.resolve_provider_config({**azure_vars, "WINDOWS_SIGNING_PROVIDER": "azure-trusted-signing"})
 
+
+def test_resolve_provider_config_detects_pfx() -> None:
     pfx = auth.resolve_provider_config(
         {
             "WINDOWS_SIGNING_PFX_BASE64": "AQID",
@@ -152,8 +154,8 @@ def test_no_secret_path_skips_in_pr_ci_and_fails_closed_in_release(tmp_path: Pat
 def test_sign_wheel_updates_record_and_verifies_pes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     wheel_path = _build_synthetic_wheel(tmp_path)
     config = auth.SigningProviderConfig(
-        provider="azure-trusted-signing",
-        timestamp_url=auth.AZURE_TIMESTAMP_URL,
+        provider="pfx",
+        timestamp_url=auth.DEFAULT_TIMESTAMP_URL,
         publisher="CN=DCC-MCP",
     )
 
@@ -536,15 +538,38 @@ EXPECTED_SIGNING_ENV = {
     "WINDOWS_SIGNING_MACHINE_STORE",
     "WINDOWS_SIGNING_PFX_BASE64",
     "WINDOWS_SIGNING_PFX_PASSWORD",
-    "AZURE_SIGNING_ENDPOINT",
-    "AZURE_SIGNING_ACCOUNT",
-    "AZURE_SIGNING_PROFILE",
-    "AZURE_SIGNING_DLIB",
     "SIGNPATH_API_TOKEN",
     "SIGNPATH_ORGANIZATION_ID",
     "SIGNPATH_PROJECT_SLUG",
     "SIGNPATH_SIGNING_POLICY_SLUG",
 }
+
+
+def test_release_workflows_do_not_wire_azure_signing_secrets() -> None:
+    # Azure Artifact Signing is out of scope: its daily leaf rotation cannot
+    # satisfy the exact-thumbprint release gate. Ensure no workflow still
+    # advertises or forwards those credentials.
+    yaml = pytest.importorskip("yaml")
+    azure_keys = {
+        "AZURE_SIGNING_ENDPOINT",
+        "AZURE_SIGNING_ACCOUNT",
+        "AZURE_SIGNING_PROFILE",
+        "AZURE_SIGNING_DLIB",
+    }
+    release_text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    build_text = (REPO_ROOT / ".github" / "workflows" / "build-wheels.yml").read_text(encoding="utf-8")
+    for key in azure_keys:
+        assert key not in release_text
+        assert key not in build_text
+    release = yaml.safe_load(release_text)
+    build = yaml.safe_load(build_text)
+    for job in ("build-binaries", "build-semantic-wheels"):
+        assert azure_keys.isdisjoint(_signing_env_names(release["jobs"][job]))
+    for job in ("windows", "windows-py37"):
+        assert azure_keys.isdisjoint(_signing_env_names(build["jobs"][job]))
+    triggers = build.get("on", build.get(True, {}))
+    assert azure_keys.isdisjoint(set(triggers.get("workflow_call", {}).get("secrets", {})))
+    assert azure_keys.isdisjoint(set(release["jobs"]["build-wheels"]["secrets"]))
 
 
 def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
