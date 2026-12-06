@@ -39,6 +39,7 @@ pub mod audit;
 pub mod context;
 pub mod error;
 pub mod policy;
+pub mod user_policy;
 pub mod validator;
 
 #[cfg(feature = "python-bindings")]
@@ -50,6 +51,11 @@ pub use audit::{AuditEntry, AuditLog, AuditOutcome};
 pub use context::{ActionHandler, ExecutionResult, SandboxContext};
 pub use error::SandboxError;
 pub use policy::{ExecutionMode, SandboxPolicy, SandboxPolicyBuilder};
+pub use user_policy::{
+    ENV_CUEMESH_POLICY_ENFORCEMENT, ENV_DCC_MCP_POLICY_ENFORCEMENT, POLICY_SCHEMA_V1,
+    PolicyDecision, PolicyEnforcementMode, PolicyEvaluation, PolicyRequest, UserPolicyConfig,
+    UserPolicyEngine, UserPolicyMatch, UserPolicyRule,
+};
 pub use validator::{FieldSchema, InputValidator, ValidationRule};
 
 // ── Integration tests ─────────────────────────────────────────────────────────
