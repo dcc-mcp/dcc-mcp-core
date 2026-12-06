@@ -271,6 +271,8 @@ pub const TOOLS_LIST_PAGE_SIZE: usize = 32;
 /// Returns [`ServerDiscoverResult`] as the `result` field.
 pub const SERVER_DISCOVER_METHOD: &str = "server/discover";
 
+pub use inbound::modern_tool_call_parameter_error;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,5 +379,3 @@ mod tests {
         );
     }
 }
-
-pub use inbound::modern_tool_call_parameter_error;

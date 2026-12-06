@@ -85,9 +85,7 @@ impl DccMcpHandler {
             .filter(|_| self.state.features.enable_resources)
     }
 
-    fn resources_provider_arc(
-        &self,
-    ) -> Option<Arc<dyn crate::rmcp_providers::ResourceProvider>> {
+    fn resources_provider_arc(&self) -> Option<Arc<dyn crate::rmcp_providers::ResourceProvider>> {
         self.registry_context
             .resource_provider
             .clone()
@@ -301,7 +299,7 @@ impl ServerHandler for DccMcpHandler {
                 &self.state,
                 sid.as_deref(),
                 &request,
-                self.registry_context.skill_provider.is_some(),
+                false,
             ))
         }
     }
@@ -512,16 +510,17 @@ impl ServerHandler for DccMcpHandler {
             };
             let catalog = self.state.catalog.clone();
             let uri = request.uri;
-            let mut result = tokio::task::spawn_blocking(move || provider.get_skill(&uri, &catalog))
-                .await
-                .map_err(|error| {
-                    McpError::internal_error(format!("get_skill task failed: {error}"), None)
-                })?
-                .map_err(|error| provider_error_to_mcp(&error, is_modern(&context)))
-                .and_then(|result| {
-                    rmcp_adapter::get_skill_result_to_rmcp(&result)
-                        .map_err(|error| McpError::internal_error(error, None))
-                })?;
+            let mut result =
+                tokio::task::spawn_blocking(move || provider.get_skill(&uri, &catalog))
+                    .await
+                    .map_err(|error| {
+                        McpError::internal_error(format!("get_skill task failed: {error}"), None)
+                    })?
+                    .map_err(|error| provider_error_to_mcp(&error, is_modern(&context)))
+                    .and_then(|result| {
+                        rmcp_adapter::get_skill_result_to_rmcp(&result)
+                            .map_err(|error| McpError::internal_error(error, None))
+                    })?;
             self.server_info(&mut result.meta, &context);
             Ok(result)
         }
