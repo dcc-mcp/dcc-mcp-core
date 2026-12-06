@@ -651,4 +651,184 @@ mod tests {
             .unwrap();
         assert_eq!(remote_hits["source"], "gateway");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_search_omits_dcc_filter_so_untyped_loaded_skills_are_found() {
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::tempdir().unwrap();
+        let captured_args: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_clone = Arc::clone(&captured_args);
+
+        let app = Router::new().route(
+            "/mcp",
+            post(move |Json(req): Json<Value>| {
+                let captured = Arc::clone(&captured_clone);
+                async move {
+                    let id = req.get("id").cloned().unwrap_or(Value::Null);
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    match method {
+                        "initialize" => Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": "2025-03-26",
+                                "capabilities": { "tools": { "listChanged": true } },
+                                "serverInfo": { "name": "mock-dcc", "version": "0.22.5" }
+                            }
+                        })),
+                        "tools/call" => {
+                            let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+                            captured.lock().unwrap().push(args.clone());
+                            // Simulate backend ToolRegistry::list_actions(dcc):
+                            // untyped/cross-DCC skills are dropped when `dcc` filter is passed.
+                            let has_dcc = args
+                                .get("dcc")
+                                .and_then(Value::as_str)
+                                .is_some_and(|d| !d.is_empty());
+                            let tools = if has_dcc {
+                                vec![]
+                            } else {
+                                vec![json!({
+                                    "name": "shared_asset__publish",
+                                    "description": "Publish asset across hosts"
+                                })]
+                            };
+                            let payload = json!({ "tools": tools, "skill_candidates": [] });
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": payload.to_string() }],
+                                    "isError": false
+                                }
+                            }))
+                        }
+                        _ => Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "not found" }
+                        })),
+                    }
+                }
+            }),
+        );
+
+        let (base, _h) = spawn_axum(app).await;
+        let (_reg, _entry) = register_sidecar(dir.path(), "maya", &base, Some(&base));
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+        let hits = cp
+            .search(SearchRequest {
+                query: Some("publish".into()),
+                dcc_type: Some("maya".into()),
+                instance_id: None,
+                limit: Some(5),
+            })
+            .await
+            .unwrap();
+
+        let recorded = captured_args.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(
+            recorded[0].get("dcc").is_none(),
+            "search_tools on a selected instance must omit redundant dcc filter: {}",
+            recorded[0]
+        );
+        assert_eq!(hits["total"], 1);
+        assert_eq!(hits["hits"][0]["backend_tool"], "shared_asset__publish");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_search_falls_back_to_tools_list_when_search_tools_is_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Router::new().route(
+            "/mcp",
+            post(|Json(req): Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "initialize" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": { "listChanged": true } },
+                            "serverInfo": { "name": "minimal-mcp", "version": "0.22.5" }
+                        }
+                    })),
+                    "tools/list" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [
+                                {
+                                    "name": "load_skill",
+                                    "description": "Load a skill",
+                                    "inputSchema": { "type": "object" }
+                                },
+                                {
+                                    "name": "__skill__hidden",
+                                    "description": "Stub",
+                                    "inputSchema": { "type": "object" }
+                                },
+                                {
+                                    "name": "houdini_sop__scatter_points",
+                                    "description": "Scatter points on geometry",
+                                    "inputSchema": { "type": "object", "properties": { "count": { "type": "integer" } } }
+                                }
+                            ]
+                        }
+                    })),
+                    "tools/call" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "search_tools not supported" }
+                    })),
+                    _ => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "not found" }
+                    })),
+                }
+            }),
+        );
+
+        let (base, _h) = spawn_axum(app).await;
+        let (_reg, _entry) = register_sidecar(dir.path(), "houdini", &base, Some(&base));
+
+        // No gateway running; must succeed via tools/list fallback.
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+        let hits = cp
+            .search(SearchRequest {
+                query: Some("scatter".into()),
+                dcc_type: Some("houdini".into()),
+                instance_id: None,
+                limit: Some(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(hits["total"], 1);
+        assert_eq!(hits["hits"][0]["backend_tool"], "houdini_sop__scatter_points");
+
+        // Core meta-tools must be excluded from tools/list fallback matches.
+        let meta_hits = cp
+            .search(SearchRequest {
+                query: Some("load_skill".into()),
+                dcc_type: Some("houdini".into()),
+                instance_id: None,
+                limit: Some(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(meta_hits["total"], 0);
+    }
 }
