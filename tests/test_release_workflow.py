@@ -106,7 +106,29 @@ def test_release_workflow_manual_backfill_reuses_core_release_assets() -> None:
         build_wheels["with"]["release-tag-name"] == "${{ inputs.release_tag || needs.release-please.outputs.tag_name }}"
     )
     assert build_wheels["with"]["reuse-release-assets"] == REUSE_RELEASE_ASSETS_EXPRESSION
-    assert build_wheels["secrets"] == {"RELEASE_TOKEN": "${{ secrets.PERSONAL_ACCESS_TOKEN }}"}
+    # Windows signing secrets are forwarded to the reusable build so public
+    # release wheels are signed and verified fail-closed. Keep this as a dict
+    # literal: the workflow-expression sync gate reads the pinned RELEASE_TOKEN
+    # expression from this assertion via AST.
+    assert build_wheels["secrets"] == {
+        "RELEASE_TOKEN": "${{ secrets.PERSONAL_ACCESS_TOKEN }}",
+        "WINDOWS_SIGNING_PROVIDER": "${{ secrets.WINDOWS_SIGNING_PROVIDER }}",
+        "WINDOWS_SIGNING_PUBLISHER": "${{ secrets.WINDOWS_SIGNING_PUBLISHER }}",
+        "WINDOWS_SIGNING_THUMBPRINT": "${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}",
+        "WINDOWS_SIGNING_TIMESTAMP_URL": "${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}",
+        "WINDOWS_SIGNING_CERT_THUMBPRINT": "${{ secrets.WINDOWS_SIGNING_CERT_THUMBPRINT }}",
+        "WINDOWS_SIGNING_MACHINE_STORE": "${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}",
+        "WINDOWS_SIGNING_PFX_BASE64": "${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}",
+        "WINDOWS_SIGNING_PFX_PASSWORD": "${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}",
+        "AZURE_SIGNING_ENDPOINT": "${{ secrets.AZURE_SIGNING_ENDPOINT }}",
+        "AZURE_SIGNING_ACCOUNT": "${{ secrets.AZURE_SIGNING_ACCOUNT }}",
+        "AZURE_SIGNING_PROFILE": "${{ secrets.AZURE_SIGNING_PROFILE }}",
+        "AZURE_SIGNING_DLIB": "${{ secrets.AZURE_SIGNING_DLIB }}",
+        "SIGNPATH_API_TOKEN": "${{ secrets.SIGNPATH_API_TOKEN }}",
+        "SIGNPATH_ORGANIZATION_ID": "${{ secrets.SIGNPATH_ORGANIZATION_ID }}",
+        "SIGNPATH_PROJECT_SLUG": "${{ secrets.SIGNPATH_PROJECT_SLUG }}",
+        "SIGNPATH_SIGNING_POLICY_SLUG": "${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}",
+    }
 
 
 def test_asset_backfill_builds_from_current_workflow_source() -> None:

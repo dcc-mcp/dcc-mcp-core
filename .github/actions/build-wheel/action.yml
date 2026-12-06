@@ -39,6 +39,14 @@ inputs:
     description: 'Use sccache'
     required: false
     default: 'true'
+  sign-windows-wheel:
+    description: 'Sign and verify Windows wheel PEs before upload (public release jobs only)'
+    required: false
+    default: 'false'
+  authenticode-script:
+    description: 'Path to windows_authenticode.py for release signing. Callers on a release tag pass the workflow-ref copy so the gate follows the executing workflow, not the tag.'
+    required: false
+    default: 'scripts/release/windows_authenticode.py'
 
 runs:
   using: 'composite'
@@ -224,6 +232,18 @@ runs:
         # of allowing the runner image to select a newer platform tag.
         manylinux: ${{ runner.os == 'Linux' && '2014' || 'auto' }}
         docker-options: -e DCC_MCP_ADMIN_UI_PREBUILT=1
+
+    - name: Sign Windows wheel PEs before upload
+      # Sign the wheel in place BEFORE the upload step below so the published
+      # artifact is the signed one. Verification runs on the same bytes that
+      # are later uploaded and downloaded by release jobs.
+      if: runner.os == 'Windows' && inputs.sign-windows-wheel == 'true'
+      shell: bash
+      env:
+        AUTHENTICODE_SCRIPT: ${{ inputs.authenticode-script }}
+      run: |
+        set -euo pipefail
+        python "$AUTHENTICODE_SCRIPT" sign-wheel dist/*.whl --require-signing
 
     - name: Check wheel contents
       shell: bash
