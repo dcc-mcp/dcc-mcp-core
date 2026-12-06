@@ -39,6 +39,10 @@ inputs:
     description: 'Use sccache'
     required: false
     default: 'true'
+  require-windows-signing:
+    description: 'Require Windows Authenticode signing and verification (public release jobs only)'
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -224,6 +228,14 @@ runs:
         # of allowing the runner image to select a newer platform tag.
         manylinux: ${{ runner.os == 'Linux' && '2014' || 'auto' }}
         docker-options: -e DCC_MCP_ADMIN_UI_PREBUILT=1
+
+    - name: Sign and verify Windows wheel PEs
+      if: runner.os == 'Windows' && inputs.require-windows-signing == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python scripts/release/windows_authenticode.py \
+          sign-wheel dist/*.whl --require-signing
 
     - name: Check wheel contents
       shell: bash
