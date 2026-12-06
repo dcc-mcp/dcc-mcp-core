@@ -316,6 +316,15 @@ jobs:
           vx just build-server
         shell: bash
 
+      - name: Sign standalone Windows server binary
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/release/windows_authenticode.py \
+            sign-pe target/x86_64-pc-windows-msvc/release/dcc-mcp-server.exe \
+            --require-signing
+
       - name: Stage raw binary (Linux / Windows)
         if: matrix.os != 'macos-latest'
         env:
@@ -412,6 +421,15 @@ jobs:
       - name: Check server wheel Python compatibility metadata
         shell: bash
         run: python scripts/release/server_wheel_tags.py validate
+
+      - name: Verify signed Windows server artifacts
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/release/windows_authenticode.py verify-pe "${{ matrix.artifact_name }}" --require-signing
+          python scripts/release/windows_authenticode.py verify-zip "${{ steps.server-bundle.outputs.bundle_path }}" --require-signing
+          python scripts/release/windows_authenticode.py verify-wheel pkg/dcc-mcp-server-bin/wheels/*.whl --require-signing
 
       - name: Upload raw binary artefact (for cross-job collection)
         uses: actions/upload-artifact@v4
@@ -596,6 +614,14 @@ jobs:
             --features python-bindings,ext-module \
             -i python3.7 \
             --out wheels
+
+      - name: Sign and verify Windows semantic wheel PEs
+        if: startsWith(matrix.target, 'windows-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/release/windows_authenticode.py \
+            sign-wheel pkg/dcc-mcp-core-semantic/wheels/*.whl --require-signing
 
       # Backfills intentionally build the tagged source, but compatibility
       # policy belongs to the workflow revision being executed. Fetch only

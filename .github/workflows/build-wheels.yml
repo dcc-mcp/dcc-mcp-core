@@ -189,6 +189,7 @@ jobs:
           # (justfile) produces the correct tag.
           maturin-extra-args: ''
           artifact-name: wheels-windows-x64
+          require-windows-signing: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
       - name: Checkout workflow compatibility tooling
         uses: actions/checkout@v6
         with:
@@ -352,6 +353,7 @@ jobs:
           python-version: '3.7'
           maturin-extra-args: '-i python3.7'
           artifact-name: wheels-windows-x64-py37
+          require-windows-signing: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
           # A release tag can retain the renamed-interpreter venv regression.
           # Use the workflow-owned clean-venv smoke below instead.
           test-wheel: 'false'
