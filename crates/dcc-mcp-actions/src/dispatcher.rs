@@ -253,7 +253,9 @@ impl ToolDispatcher {
     /// with scoping during discovery and validation.
     ///
     /// The global handler is registered as a fallback so unscoped calls and
-    /// hosts without a scoped handler keep working unchanged.
+    /// hosts without a scoped handler keep working unchanged. Dispatch only
+    /// uses that fallback for genuinely unscoped entries, never for a
+    /// DCC-scoped entry whose own handler is missing.
     pub fn register_handler_for_dcc<F>(&self, dcc: &str, action_name: &str, f: F)
     where
         F: Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
@@ -278,6 +280,15 @@ impl ToolDispatcher {
     pub fn has_handler_for_dcc(&self, dcc: &str, action_name: &str) -> bool {
         self.scoped_handlers
             .contains_key(&(dcc.to_string(), action_name.to_string()))
+    }
+
+    /// Return `true` when any DCC has a scoped handler for `action_name`.
+    /// Used to avoid borrowing a different host's global same-name handler
+    /// for a scoped call whose exact handler is missing.
+    fn has_scoped_handlers_for(&self, action_name: &str) -> bool {
+        self.scoped_handlers
+            .iter()
+            .any(|entry| entry.key().1 == action_name)
     }
 
     /// Register multiple handlers at once from an iterator.
@@ -406,9 +417,20 @@ impl ToolDispatcher {
                     .map(|r| Arc::clone(r.value()))
             })
             .or_else(|| {
-                self.handlers
-                    .get(action_name)
-                    .map(|r| Arc::clone(r.value()))
+                // Scoped calls must not silently borrow a different host's
+                // global same-name handler. Legacy actions register their
+                // handler only in the global map (no scoped handlers exist),
+                // so the fallback stays available for those. Once any host
+                // registers a scoped handler, a scoped call whose exact
+                // handler is missing fails instead.
+                let scoped_request = dcc_scope.is_some();
+                if scoped_request && self.has_scoped_handlers_for(action_name) {
+                    None
+                } else {
+                    self.handlers
+                        .get(action_name)
+                        .map(|r| Arc::clone(r.value()))
+                }
             });
         let Some(handler) = handler else {
             let err = DispatchError::HandlerNotFound(action_name.to_string());
@@ -1327,5 +1349,45 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result.output["handler"], "any");
+    }
+
+    /// A resolved entry without a matching scoped handler must fail rather
+    /// than silently run another host's global same-name handler. This covers
+    /// the runtime SDK path, which registers metadata for a DCC but installs
+    /// the handler only into the global map.
+    #[test]
+    fn scoped_call_without_matching_handler_does_not_use_another_host_handler() {
+        let registry = ToolRegistry::new();
+        // Blender owns the global handler and a scoped handler for its host.
+        // Maya resolves its own metadata but has no handler at its key.
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "maya".into(),
+            description: "Maya variant".into(),
+            ..Default::default()
+        });
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "blender".into(),
+            description: "Blender variant".into(),
+            ..Default::default()
+        });
+        let dispatcher = ToolDispatcher::new(registry);
+        dispatcher.register_handler("shared_op", |_| Ok(json!({"handler": "blender"})));
+        dispatcher.register_handler_for_dcc("blender", "shared_op", |_| {
+            Ok(json!({"handler": "blender"}))
+        });
+
+        let err = dispatcher
+            .dispatch(
+                "shared_op",
+                json!({}),
+                Some(json!({"dcc": {"scope": "maya"}})),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, DispatchError::HandlerNotFound(_)),
+            "expected HandlerNotFound, got {err:?}"
+        );
     }
 }
