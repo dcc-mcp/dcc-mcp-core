@@ -53,7 +53,7 @@ Documentation contract:
 | Document | Purpose |
 |----------|---------|
 | [remote-server.md](remote-server.md) | Cloud-hosted MCP agents: auth, batch, elicitation, rich content |
-| [gateway.md](gateway.md) | Multi-DCC gateway: aggregation, tool routing |
+| [gateway.md](gateway.md) | Multi-DCC gateway: aggregation, tool routing, federated external MCP upstreams (vendor-native bridges) |
 | [gateway-election.md](gateway-election.md) | `DccGatewayElection` — automatic failover |
 | [dcc-rest-skill-api.md](dcc-rest-skill-api.md) | Per-DCC REST skill API surface (#658 / #660) |
 | [tunnel-relay.md](tunnel-relay.md) | Zero-config remote MCP relay (`RelayServer` + tunnel agent) |

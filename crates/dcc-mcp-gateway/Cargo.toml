@@ -22,7 +22,9 @@ dcc-mcp-gateway-admin = { workspace = true }
 # challenger loop when a resident gateway stays alive but stops serving
 # (issue #2405).
 dcc-mcp-gateway-ensure = { workspace = true }
+dcc-mcp-paths = { workspace = true }
 dcc-mcp-jsonrpc = { workspace = true }
+dcc-mcp-client = { workspace = true }
 dcc-mcp-naming = { workspace = true }
 dcc-mcp-transport = { workspace = true }
 dcc-mcp-telemetry = { workspace = true, optional = true }

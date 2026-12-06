@@ -375,7 +375,10 @@ fn score_candidates_counted<R: SearchRecord>(
                     .iter()
                     .any(|d| r.dcc_type().eq_ignore_ascii_case(d))
         })
-        .filter(|(_, r)| instance_filter.is_none_or(|iid| r.instance_id() == iid))
+        .filter(|(_, r)| {
+            instance_filter
+                .is_none_or(|iid| r.instance_id() == iid || r.linked_instance_id() == Some(iid))
+        })
         .filter(|(_, r)| loaded_filter != Some(true) || r.loaded())
         .filter(|(_, r)| tags_filter.iter().all(|t| record_has_tag(*r, t)))
         .filter(|(_, r)| tags_any.is_empty() || tags_any.iter().any(|t| record_has_tag(*r, t)))

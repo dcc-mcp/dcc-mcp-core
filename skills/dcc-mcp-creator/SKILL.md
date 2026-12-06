@@ -75,6 +75,22 @@ execution as the default bridge method. Register each concrete host session by
 `instance_id` so two open editors of the same DCC type remain independently
 routable.
 
+## Vendor-Native MCP Servers
+
+When the host ships its own MCP server (Maya 2027 native bridge, a Unity or
+Unreal editor MCP, a studio service), do not re-wrap its tools in the adapter.
+Keep the adapter's own skills, and let the gateway federate the vendor server
+as an external upstream (`/v1/upstreams/import` for Streamable HTTP;
+`dcc-mcp-server translate --stdio` for stdio-only servers). Both tool sets are
+then searched together, namespaced, and tagged with `origin`.
+
+If the adapter can detect the native server, publish the generic registry
+metadata keys `native_mcp_bridge` (`serving|stopped|forced_off|unsupported|unknown`),
+`native_mcp_bridge_url` (only while serving), `native_mcp_bridge_tool_level`,
+`native_mcp_bridge_token_mode`, `native_mcp_bridge_probed_at_unix`, and
+`native_mcp_assistant`. Never publish tokens or try to read them
+programmatically; the user imports the vendor's copied client configuration.
+
 ## Fast Workflow
 
 1. Run `dccmcp discover` to identify existing host installations, then

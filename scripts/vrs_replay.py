@@ -129,6 +129,12 @@ def _check_expect(
         missing = [str(needle) for needle in needles if str(needle) not in raw_body]
         if missing:
             return f"body does not contain substring(s) {missing!r}"
+    if "body_not_contains" in expect:
+        forbidden = expect["body_not_contains"]
+        needles = forbidden if isinstance(forbidden, list) else [forbidden]
+        present = [str(needle) for needle in needles if str(needle) in raw_body]
+        if present:
+            return f"body contains forbidden substring(s) {present!r}"
     if "json_subset" in expect and parsed is not None and not _json_subset_match(parsed, expect["json_subset"]):
         return f"json_subset mismatch; got {parsed!r}"
     if "headers_present" in expect:

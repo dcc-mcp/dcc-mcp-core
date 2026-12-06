@@ -11,7 +11,7 @@ use dcc_mcp_jsonrpc::{
     MCP_LEGACY_PROTOCOL_VERSION, MCP_SESSION_HEADER, McpPrompt, McpResource, McpTool,
     ReadResourceResult, SUPPORTED_PROTOCOL_VERSIONS,
 };
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use serde_json::{Value, json};
 use thiserror::Error;
 
@@ -52,6 +52,7 @@ pub struct McpHttpClient {
     session_id: Option<String>,
     initialized: bool,
     next_request_id: u64,
+    extra_headers: HeaderMap,
 }
 
 impl McpHttpClient {
@@ -79,6 +80,7 @@ impl McpHttpClient {
             session_id: None,
             initialized: false,
             next_request_id: 1,
+            extra_headers: HeaderMap::new(),
         })
     }
 
@@ -87,6 +89,41 @@ impl McpHttpClient {
         self.client_name = name.into();
         self.client_version = version.into();
         self
+    }
+
+    /// Attach headers sent with every request (for example `Authorization`
+    /// for servers that require a bearer token). Protocol headers owned by
+    /// the client (`Content-Type`, `Accept`, `MCP-Protocol-Version`,
+    /// `Mcp-Session-Id`) always take precedence over these values.
+    #[must_use]
+    pub fn with_headers(mut self, mut headers: HeaderMap) -> Self {
+        for reserved in [
+            CONTENT_TYPE.as_str(),
+            ACCEPT.as_str(),
+            "mcp-protocol-version",
+            "mcp-session-id",
+        ] {
+            headers.remove(reserved);
+        }
+        self.extra_headers = headers;
+        self
+    }
+
+    /// Request a specific protocol version during `initialize`. Versions this
+    /// client cannot speak are rejected so the handshake never advertises an
+    /// unsupported revision.
+    pub fn with_protocol_version(
+        mut self,
+        protocol_version: impl Into<String>,
+    ) -> Result<Self, McpClientError> {
+        let protocol_version = protocol_version.into();
+        if !SUPPORTED_PROTOCOL_VERSIONS.contains(&protocol_version.as_str()) {
+            return Err(McpClientError::Protocol(format!(
+                "unsupported protocol version {protocol_version}"
+            )));
+        }
+        self.protocol_version = protocol_version;
+        Ok(self)
     }
 
     #[must_use]
@@ -107,6 +144,12 @@ impl McpHttpClient {
     #[must_use]
     pub fn protocol_version(&self) -> &str {
         &self.protocol_version
+    }
+
+    /// Whether the `initialize` handshake has completed on this client.
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.initialized
     }
 
     pub async fn initialize(&mut self) -> Result<InitializeResult, McpClientError> {
@@ -141,6 +184,38 @@ impl McpHttpClient {
         self.send_notification("notifications/initialized", None)
             .await?;
         Ok(initialized)
+    }
+
+    /// Terminate the active MCP session on the server (`DELETE` with
+    /// `Mcp-Session-Id`), if the server issued one.
+    ///
+    /// Per the MCP Streamable HTTP specification, servers that do not support
+    /// client-initiated session termination may respond with `405 Method Not
+    /// Allowed` (or `404 Not Found` if already expired); both are treated as
+    /// cleanly closed. When no `Mcp-Session-Id` was issued (stateless servers),
+    /// this is a no-op.
+    pub async fn close(&mut self) -> Result<(), McpClientError> {
+        self.initialized = false;
+        let Some(session_id) = self.session_id.take() else {
+            return Ok(());
+        };
+        let response = self
+            .client
+            .delete(self.endpoint.clone())
+            .headers(self.extra_headers.clone())
+            .header("Mcp-Protocol-Version", self.protocol_version.as_str())
+            .header(MCP_SESSION_HEADER, session_id)
+            .send()
+            .await?;
+        let status = response.status();
+        if status.is_success()
+            || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+            || status == reqwest::StatusCode::NOT_FOUND
+        {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        Err(McpClientError::HttpStatus { status, body })
     }
 
     pub async fn request(
@@ -318,10 +393,11 @@ impl McpHttpClient {
         Ok(())
     }
 
-    async fn send_body(&self, body: Value) -> Result<RawResponse, McpClientError> {
+    async fn send_body(&mut self, body: Value) -> Result<RawResponse, McpClientError> {
         let mut request = self
             .client
             .post(self.endpoint.clone())
+            .headers(self.extra_headers.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, STREAMABLE_HTTP_ACCEPT)
             .header("Mcp-Protocol-Version", self.protocol_version.as_str())
@@ -332,6 +408,12 @@ impl McpHttpClient {
         let response = request.send().await?;
         let status = response.status();
         let headers = response.headers().clone();
+        // Record session/protocol headers as soon as a 2xx response arrives,
+        // before awaiting the body, so a timeout while reading the body still
+        // knows which session ID to terminate.
+        if status.is_success() {
+            self.update_session(&headers);
+        }
         let body = response.text().await?;
         if !status.is_success() {
             return Err(McpClientError::HttpStatus { status, body });
@@ -668,6 +750,61 @@ mod tests {
     }
 
     #[test]
+    fn extra_headers_cannot_override_protocol_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            "Bearer secret".parse().expect("header value"),
+        );
+        headers.insert("content-type", "text/plain".parse().unwrap());
+        headers.insert("mcp-session-id", "stale".parse().unwrap());
+        headers.insert("origin", "https://example.invalid".parse().unwrap());
+        let client = McpHttpClient::new("http://127.0.0.1:27210/mcp")
+            .unwrap()
+            .with_headers(headers);
+        assert_eq!(
+            client.extra_headers.get("authorization").unwrap(),
+            "Bearer secret"
+        );
+        assert!(client.extra_headers.get("content-type").is_none());
+        assert!(client.extra_headers.get("mcp-session-id").is_none());
+        // Origin is caller-controlled and preserved; the client never adds one.
+        assert_eq!(
+            client.extra_headers.get("origin").unwrap(),
+            "https://example.invalid"
+        );
+    }
+
+    #[test]
+    fn protocol_version_override_rejects_unsupported_versions() {
+        let client = McpHttpClient::new("http://127.0.0.1:27210/mcp")
+            .unwrap()
+            .with_protocol_version("2025-03-26")
+            .unwrap();
+        assert_eq!(client.protocol_version(), "2025-03-26");
+        let err = match client.with_protocol_version("1999-01-01") {
+            Ok(_) => panic!("unsupported protocol version must be rejected"),
+            Err(err) => err,
+        };
+        match err {
+            McpClientError::Protocol(message) => assert!(message.contains("unsupported")),
+            other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn initialize_is_idempotent_and_reports_initialized() {
+        let fixture = fixture().await;
+        let mut client = McpHttpClient::new(&fixture.url).unwrap();
+        assert!(!client.is_initialized());
+        client.initialize().await.unwrap();
+        assert!(client.is_initialized());
+        // A second initialize restarts the handshake; the client stays usable.
+        client.initialize().await.unwrap();
+        client.tools_list().await.unwrap();
+    }
+
+    #[test]
     fn parses_streamable_http_sse_response() {
         let raw = RawResponse {
             headers: HeaderMap::new(),
@@ -711,5 +848,151 @@ mod tests {
 
         // Non-envelope JSON must still fail decoding.
         assert!(decode_call_tool_result(json!({"unexpected": 123})).is_err());
+    }
+
+    #[tokio::test]
+    async fn close_sends_delete_with_session_id_and_is_idempotent() {
+        let seen_deletes = Arc::new(tokio::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let seen_ref = Arc::clone(&seen_deletes);
+        let app = Router::new().route(
+            "/mcp",
+            post(|| async {
+                let mut response = axum::response::IntoResponse::into_response(axum::Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "serverInfo": {"name": "stateful", "version": "1.0"}
+                    }
+                })));
+                response
+                    .headers_mut()
+                    .insert(MCP_SESSION_HEADER, "sess-42".parse().unwrap());
+                response
+            })
+            .delete(move |headers: HeaderMap| {
+                let seen_ref = Arc::clone(&seen_ref);
+                async move {
+                    let sid = headers
+                        .get(MCP_SESSION_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    seen_ref.lock().await.push(sid);
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut client = McpHttpClient::new(format!("http://{addr}/mcp")).unwrap();
+        // Stateless / pre-init close is a no-op.
+        client.close().await.unwrap();
+        assert!(seen_deletes.lock().await.is_empty());
+
+        client.initialize().await.unwrap();
+        assert_eq!(client.session_id(), Some("sess-42"));
+        client.close().await.unwrap();
+        assert_eq!(client.session_id(), None);
+        assert!(!client.is_initialized());
+        // Second close is a no-op.
+        client.close().await.unwrap();
+        assert_eq!(
+            *seen_deletes.lock().await,
+            vec![Some("sess-42".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn close_treats_405_and_404_as_ok() {
+        for status in [StatusCode::METHOD_NOT_ALLOWED, StatusCode::NOT_FOUND] {
+            let app = Router::new().route(
+                "/mcp",
+                post(|| async {
+                    let mut response =
+                        axum::response::IntoResponse::into_response(axum::Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": {
+                                "protocolVersion": "2025-11-25",
+                                "capabilities": {},
+                                "serverInfo": {"name": "s", "version": "1.0"}
+                            }
+                        })));
+                    response
+                        .headers_mut()
+                        .insert(MCP_SESSION_HEADER, "sess-99".parse().unwrap());
+                    response
+                })
+                .delete(move || async move { status }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let mut client = McpHttpClient::new(format!("http://{addr}/mcp")).unwrap();
+            client.initialize().await.unwrap();
+            client.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn send_body_records_session_id_before_body_completes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_deletes = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let seen_ref = Arc::clone(&seen_deletes);
+        let release = Arc::new(tokio::sync::Notify::new());
+        let release_ref = Arc::clone(&release);
+
+        tokio::spawn(async move {
+            // Connection 1: POST /mcp -> send 200 OK headers with Mcp-Session-Id, stall body.
+            let (mut post_stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = post_stream.read(&mut buf).await;
+            post_stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-early\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .await
+                .unwrap();
+
+            // Connection 2: DELETE /mcp -> record header and return 204 No Content.
+            let (mut del_stream, _) = listener.accept().await.unwrap();
+            let n = del_stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            seen_ref.lock().await.push(req);
+            del_stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            release_ref.notified().await;
+            drop(post_stream);
+        });
+
+        let mut client = McpHttpClient::new(format!("http://{addr}/mcp")).unwrap();
+        let res = tokio::time::timeout(Duration::from_millis(80), client.initialize()).await;
+        assert!(res.is_err(), "initialize should time out while body stalls");
+        assert_eq!(client.session_id(), Some("sess-early"));
+        client.close().await.unwrap();
+        release.notify_waiters();
+        let deletes = seen_deletes.lock().await;
+        assert_eq!(deletes.len(), 1);
+        assert!(deletes[0].starts_with("DELETE /mcp "), "{}", deletes[0]);
+        assert!(
+            deletes[0]
+                .to_ascii_lowercase()
+                .contains("mcp-session-id: sess-early"),
+            "{}",
+            deletes[0]
+        );
     }
 }

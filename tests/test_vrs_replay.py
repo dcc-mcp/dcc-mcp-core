@@ -76,6 +76,17 @@ def test_check_expect_body_contains_all():
     assert err is None
 
 
+def test_check_expect_body_not_contains():
+    vr = _load_replay_module()
+    raw = '{"headers":{"Authorization":"<redacted>"}}'
+    parsed = json.loads(raw)
+    assert vr._check_expect(200, raw, parsed, {}, {"body_not_contains": "Bearer "}) is None
+    assert vr._check_expect(200, raw, parsed, {}, {"body_not_contains": ["Bearer ", "secret"]}) is None
+    err = vr._check_expect(200, raw, parsed, {}, {"body_not_contains": ["Bearer ", "redacted"]})
+    assert err is not None
+    assert "redacted" in err
+
+
 def _write_trace(tmp_path, steps):
     path = tmp_path / "trace.jsonl"
     path.write_text("\n".join(json.dumps(step) for step in steps), encoding="utf-8")

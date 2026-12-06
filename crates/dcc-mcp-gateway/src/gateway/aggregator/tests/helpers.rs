@@ -135,6 +135,7 @@ pub(crate) async fn make_gateway_state(
         #[cfg(feature = "admin-persist-sqlite")]
         admin_sqlite_lane: None,
         buddy: dcc_buddy_client::BuddyClient::noop(),
+        upstreams: std::sync::Arc::new(crate::gateway::upstream::UpstreamHandle::empty()),
     }
 }
 
@@ -479,6 +480,7 @@ pub(crate) async fn gateway_state_with_instances(
         #[cfg(feature = "admin-persist-sqlite")]
         admin_sqlite_lane: None,
         buddy: dcc_buddy_client::BuddyClient::noop(),
+        upstreams: std::sync::Arc::new(crate::gateway::upstream::UpstreamHandle::empty()),
     };
     (state, dir, ids)
 }

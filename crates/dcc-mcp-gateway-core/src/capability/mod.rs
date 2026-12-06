@@ -36,16 +36,17 @@ pub mod search_ranking;
 // facade so historical paths (`dcc_mcp_gateway_core::capability::
 // CapabilityRecord` etc.) keep working verbatim.
 pub use builder::{
-    BuildInput, BuildOutcome, backend_job_status_tool, build_records_from_backend,
-    is_backend_job_tool,
+    BuildInput, BuildOutcome, ExternalUpstreamRef, backend_job_status_tool,
+    build_records_from_backend, build_records_from_external_upstream, is_backend_job_tool,
 };
 pub use index::{
     CapabilityIndexState, IndexSnapshot, InstanceFingerprint, InstanceTombstone,
     compute_fingerprint,
 };
 pub use record::{
-    CapabilityAnnotations, CapabilityGroupInfo, CapabilityMetadata, CapabilityRecord,
-    SCHEMA_AVAILABLE, is_valid_dcc_bucket, parse_slug, tool_slug,
+    CapabilityAnnotations, CapabilityGroupInfo, CapabilityMetadata, CapabilityOrigin,
+    CapabilityRecord, ORIGIN_KIND_EXTERNAL_MCP, SCHEMA_AVAILABLE, is_valid_dcc_bucket, parse_slug,
+    tool_slug,
 };
 pub use refresh::{
     RefreshBuildOutcome, RefreshReason, UnloadedCapabilityHint, build_refresh_records,

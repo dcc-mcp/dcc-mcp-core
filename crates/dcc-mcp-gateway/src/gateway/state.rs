@@ -343,6 +343,11 @@ pub struct GatewayState {
 
     /// Optional non-blocking `dcc-buddy` companion IPC client (`< 2 ns` no-op when absent).
     pub buddy: dcc_buddy_client::BuddyClient,
+
+    /// Federated external MCP upstreams (vendor-native bridges such as the
+    /// Maya 2027 MCP bridge). Empty by default: no upstream is contacted and
+    /// no behaviour changes until an operator imports one.
+    pub upstreams: Arc<super::upstream::UpstreamHandle>,
 }
 
 impl GatewayState {
@@ -350,6 +355,13 @@ impl GatewayState {
     #[must_use]
     pub fn with_buddy_client(mut self, buddy: dcc_buddy_client::BuddyClient) -> Self {
         self.buddy = buddy;
+        self
+    }
+
+    /// Attach a pre-built upstream registry (tests use this to point at a mock).
+    #[must_use]
+    pub fn with_upstreams(mut self, upstreams: Arc<super::upstream::UpstreamHandle>) -> Self {
+        self.upstreams = upstreams;
         self
     }
     // ── Sub-state accessors (issue #839) ───────────────────────────────────

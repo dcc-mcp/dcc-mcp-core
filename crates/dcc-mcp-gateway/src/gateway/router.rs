@@ -58,21 +58,31 @@ use super::state::GatewayState;
 pub fn build_gateway_router(mut state: GatewayState) -> Router {
     state.debug_routes_enabled = false;
     let ingress = state.ingress.clone();
-    let body_max_bytes = ingress.limits().body_max_bytes;
-    let rate_limit_enabled = ingress.limits().rate_limit_per_minute_per_ip > 0;
-    let mut r = build_base_router(state);
-    r = r.layer(RequestBodyLimitLayer::new(body_max_bytes));
-    r = r.layer(middleware::from_fn_with_state(
+    with_ingress_layers(build_base_router(state), &ingress)
+}
+
+/// Apply the gateway's shared ingress stack (body limit, caller attribution,
+/// optional rate limit, tracing, CORS) to `router`.
+///
+/// Axum layers only wrap routes that already exist, so every router that is
+/// merged in separately — such as the loopback-only upstream management
+/// router — must get the same stack through this one definition.
+pub fn with_ingress_layers(
+    router: Router,
+    ingress: &std::sync::Arc<super::http_limits::GatewayIngressState>,
+) -> Router {
+    let mut router = router.layer(RequestBodyLimitLayer::new(ingress.limits().body_max_bytes));
+    router = router.layer(middleware::from_fn_with_state(
         ingress.clone(),
         caller_attribution_middleware,
     ));
-    if rate_limit_enabled {
-        r = r.layer(middleware::from_fn_with_state(
-            ingress,
+    if ingress.limits().rate_limit_per_minute_per_ip > 0 {
+        router = router.layer(middleware::from_fn_with_state(
+            ingress.clone(),
             rate_limit_middleware,
         ));
     }
-    r.layer(TraceLayer::new_for_http()).layer(
+    router.layer(TraceLayer::new_for_http()).layer(
         CorsLayer::new()
             .allow_origin(Any)
             .allow_methods(Any)
@@ -97,15 +107,13 @@ pub fn build_gateway_router_with_admin(
         state.debug_routes_enabled = admin_state.is_some();
     }
     let ingress = state.ingress.clone();
-    let body_max_bytes = ingress.limits().body_max_bytes;
-    let rate_limit_enabled = ingress.limits().rate_limit_per_minute_per_ip > 0;
     let router = build_base_router(state);
 
     // ── #772 admin UI (opt-in feature + runtime flag) ─────────────────────
     // Mount admin/debug routes BEFORE ingress body-limit, attribution, and
     // rate-limit layers so admin endpoints follow the same ingress controls.
     #[cfg(feature = "admin")]
-    let mut router = if let Some(admin_st) = admin_state {
+    let router = if let Some(admin_st) = admin_state {
         let debug_router = super::admin::build_v1_debug_router(admin_st.clone());
         let admin_router = super::admin::build_admin_router(admin_st.clone());
         // nest adds the prefix; requests to e.g. `/admin/api/health` are
@@ -119,26 +127,9 @@ pub fn build_gateway_router_with_admin(
         router
     };
     #[cfg(not(feature = "admin"))]
-    let mut router = router;
+    let router = router;
 
-    router = router.layer(RequestBodyLimitLayer::new(body_max_bytes));
-    router = router.layer(middleware::from_fn_with_state(
-        ingress.clone(),
-        caller_attribution_middleware,
-    ));
-    if rate_limit_enabled {
-        router = router.layer(middleware::from_fn_with_state(
-            ingress,
-            rate_limit_middleware,
-        ));
-    }
-
-    router.layer(TraceLayer::new_for_http()).layer(
-        CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods(Any)
-            .allow_headers(Any),
-    )
+    with_ingress_layers(router, &ingress)
 }
 
 fn build_base_router(state: GatewayState) -> Router {

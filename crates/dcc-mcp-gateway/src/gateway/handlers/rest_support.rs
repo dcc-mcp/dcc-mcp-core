@@ -376,7 +376,11 @@ pub(super) fn now_ns() -> u64 {
 pub(super) fn service_error_status(err: &ServiceError) -> StatusCode {
     match err.kind.as_str() {
         "unknown-slug" => StatusCode::NOT_FOUND,
-        "ambiguous" | "instance-leased" | "lease-owner-mismatch" => StatusCode::CONFLICT,
+        "ambiguous"
+        | "instance-leased"
+        | "lease-owner-mismatch"
+        | "upstream-ambiguous-link"
+        | "upstream-link-changed" => StatusCode::CONFLICT,
         "instance-offline" => match err.previous_status.as_deref() {
             Some("exited" | "deregistered" | "host-died" | "heartbeat-timeout") => StatusCode::GONE,
             Some("never-registered") => StatusCode::NOT_FOUND,
