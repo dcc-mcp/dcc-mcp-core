@@ -123,6 +123,10 @@ pub struct ServerState {
     pub dispatcher: Arc<ToolDispatcher>,
     /// Skill catalogue used by discovery and progressive loading tools.
     pub catalog: Arc<SkillCatalog>,
+    /// Host DCC type of this embedded sidecar, when configured. Used to keep
+    /// `tools/list`, discovery, describe and dispatch on the same same-name
+    /// action variant for this host.
+    pub host_dcc_type: Option<String>,
     /// MCP session store.
     pub sessions: SessionManager,
     /// Optional DCC main-thread executor.
@@ -183,6 +187,7 @@ impl ServerState {
                 registry,
                 dispatcher,
                 catalog,
+                host_dcc_type: None,
                 sessions: sessions.clone(),
                 executor: None,
                 server_name: "dcc-mcp-http".to_owned(),
@@ -247,6 +252,13 @@ pub struct ServerStateBuilder {
 }
 
 impl ServerStateBuilder {
+    /// Set the hosting DCC type for same-name action resolution.
+    #[must_use]
+    pub fn with_host_dcc_type(mut self, dcc_type: impl Into<String>) -> Self {
+        self.state.host_dcc_type = Some(dcc_type.into());
+        self
+    }
+
     /// Use an existing session manager.
     #[must_use]
     pub fn with_sessions(mut self, sessions: SessionManager) -> Self {

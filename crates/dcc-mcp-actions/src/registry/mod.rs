@@ -148,7 +148,10 @@ impl ToolRegistry {
 
     /// Get shared action metadata by name without cloning `ToolMeta`.
     ///
-    /// A DCC-specific action wins over an action registered for `any`.
+    /// A DCC-specific action wins, followed by `any` and the empty-DCC
+    /// (untyped) bucket. Discovery, describe and dispatch all use this same
+    /// precedence so a scoped lookup cannot silently fall back to a different
+    /// host's same-name action.
     #[must_use]
     pub fn get_action_arc(&self, name: &str, dcc_name: Option<&str>) -> Option<Arc<ToolMeta>> {
         if let Some(dcc) = dcc_name {
@@ -162,7 +165,12 @@ impl ToolRegistry {
             return self
                 .dcc_actions
                 .get(ANY_DCC)
-                .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())));
+                .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())))
+                .or_else(|| {
+                    self.dcc_actions
+                        .get("")
+                        .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())))
+                });
         }
         self.actions.get(name).map(|r| Arc::clone(r.value()))
     }
@@ -199,12 +207,16 @@ impl ToolRegistry {
     pub fn list_actions_arc(&self, dcc_name: Option<&str>) -> Vec<Arc<ToolMeta>> {
         if let Some(dcc) = dcc_name {
             let mut actions = HashMap::new();
-            if let Some(any_map) = self.dcc_actions.get(ANY_DCC) {
-                actions.extend(
-                    any_map
-                        .iter()
-                        .map(|entry| (entry.key().clone(), Arc::clone(entry.value()))),
-                );
+            // Lowest precedence first: untyped actions are universal, then
+            // `any`, then the exact DCC host overrides both.
+            for bucket in ["", ANY_DCC] {
+                if let Some(dcc_map) = self.dcc_actions.get(bucket) {
+                    actions.extend(
+                        dcc_map
+                            .iter()
+                            .map(|entry| (entry.key().clone(), Arc::clone(entry.value()))),
+                    );
+                }
             }
             if dcc != ANY_DCC
                 && let Some(dcc_map) = self.dcc_actions.get(dcc)

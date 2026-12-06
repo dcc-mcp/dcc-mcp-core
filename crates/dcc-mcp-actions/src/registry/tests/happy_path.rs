@@ -197,3 +197,64 @@ fn test_registry_source_file_optional() {
     let meta2 = reg.get_action("with_source", None).unwrap();
     assert_eq!(meta2.source_file.as_deref(), Some("/path/to/action.py"));
 }
+
+#[test]
+fn scoped_lookup_prefers_exact_then_any_then_untyped() {
+    let reg = ToolRegistry::new();
+    reg.register_action(ToolMeta {
+        name: "shared_op".into(),
+        dcc: "".into(),
+        description: "untyped variant".into(),
+        ..Default::default()
+    });
+    reg.register_action(ToolMeta {
+        name: "shared_with_any".into(),
+        dcc: "any".into(),
+        description: "any variant".into(),
+        ..Default::default()
+    });
+
+    // With no exact-host variant, `any` and untyped entries stay discoverable.
+    assert_eq!(
+        reg.get_action("shared_op", Some("maya"))
+            .unwrap()
+            .description,
+        "untyped variant"
+    );
+    assert_eq!(
+        reg.get_action("shared_with_any", Some("maya"))
+            .unwrap()
+            .description,
+        "any variant"
+    );
+
+    // An exact-host registration wins over both.
+    reg.register_action(ToolMeta {
+        name: "shared_op".into(),
+        dcc: "maya".into(),
+        description: "maya variant".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        reg.get_action("shared_op", Some("maya"))
+            .unwrap()
+            .description,
+        "maya variant"
+    );
+    // Other hosts still see the universal entry, never the Maya-only one.
+    assert_eq!(
+        reg.get_action("shared_op", Some("blender"))
+            .unwrap()
+            .description,
+        "untyped variant"
+    );
+
+    // Scoped listing uses the same precedence and keeps untyped entries.
+    let names: Vec<_> = reg
+        .list_actions(Some("maya"))
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert!(names.contains(&"shared_op".to_string()));
+    assert!(names.contains(&"shared_with_any".to_string()));
+}
