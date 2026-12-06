@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.5](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.4...v0.22.5) (2026-12-06)
+
+
+### Bug Fixes
+
+* **marketplace:** rewind local zip snapshot before verifying sha256 ([#3061](https://github.com/dcc-mcp/dcc-mcp-core/issues/3061)) ([8900e6c](https://github.com/dcc-mcp/dcc-mcp-core/commit/8900e6ced3bf8dfbf8f942bace5465e29170bf29))
+
 ## [0.22.4](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.3...v0.22.4) (2026-12-05)
 
 
