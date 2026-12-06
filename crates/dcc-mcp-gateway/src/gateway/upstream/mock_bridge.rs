@@ -63,6 +63,8 @@ struct MockState {
     hold_next_delete: Arc<std::sync::atomic::AtomicBool>,
     delete_started: Arc<tokio::sync::Notify>,
     delete_release: Arc<tokio::sync::Notify>,
+    hold_next_init_body: Arc<std::sync::atomic::AtomicBool>,
+    init_body_release: Arc<tokio::sync::Notify>,
 }
 
 /// Running mock bridge.
@@ -175,6 +177,19 @@ impl MockBridge {
     pub fn release_delete(&self) {
         self.state.delete_release.notify_one();
     }
+
+    /// Hold the next `initialize` response body (after sending headers, including
+    /// `Mcp-Session-Id`) until [`Self::release_initialize_body`].
+    pub fn hold_next_initialize_body(&self) {
+        self.state
+            .hold_next_init_body
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Release the held `initialize` response body.
+    pub fn release_initialize_body(&self) {
+        self.state.init_body_release.notify_waiters();
+    }
 }
 
 impl Drop for MockBridge {
@@ -216,6 +231,8 @@ async fn spawn_mock_bridge_inner(token: &str, level: MockToolLevel, stateful: bo
         hold_next_delete: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         delete_started: Arc::new(tokio::sync::Notify::new()),
         delete_release: Arc::new(tokio::sync::Notify::new()),
+        hold_next_init_body: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        init_body_release: Arc::new(tokio::sync::Notify::new()),
     };
     let app = Router::new()
         .route(
@@ -328,17 +345,36 @@ async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: S
             } else {
                 "2025-03-26"
             };
-            let mut response = json_rpc_result(
-                id,
-                json!({
+            let payload = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
                     "protocolVersion": version,
                     "capabilities": {
                         "tools": {"listChanged": false},
                         "experimental": {"io.modelcontextprotocol/ui": {}}
                     },
                     "serverInfo": {"name": "Maya MCP", "version": "2027.3"}
-                }),
-            );
+                }
+            });
+            let mut response = if state
+                .hold_next_init_body
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                let release = Arc::clone(&state.init_body_release);
+                let bytes = serde_json::to_vec(&payload).expect("serialize init payload");
+                let stream = futures::stream::once(async move {
+                    release.notified().await;
+                    Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(bytes))
+                });
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    axum::body::Body::from_stream(stream),
+                )
+                    .into_response()
+            } else {
+                ([(header::CONTENT_TYPE, "application/json")], Json(payload)).into_response()
+            };
             if state.stateful {
                 let seq = state
                     .next_session_seq

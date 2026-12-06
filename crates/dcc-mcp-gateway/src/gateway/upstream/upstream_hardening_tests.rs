@@ -995,3 +995,23 @@ async fn slow_session_cleanup_does_not_discard_fetched_tools() {
     mock.release_delete();
     wait_for_sessions_drained(&mock, 1).await;
 }
+
+#[tokio::test]
+async fn cold_discovery_timeout_during_initialize_body_still_terminates_stateful_session() {
+    let mock = super::mock_bridge::spawn_stateful_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_upstreams(dir.path());
+    let entry = entry_for(&mock);
+    state.upstreams.upsert(entry).unwrap();
+
+    mock.hold_next_initialize_body();
+    state
+        .upstreams
+        .warm_matching_with_timeout(&[], Duration::from_millis(80), |_, _| true)
+        .await;
+
+    assert_eq!(mock.initialize_count(), 1);
+    assert_eq!(mock.tools_list_count(), 0);
+    wait_for_sessions_drained(&mock, 1).await;
+    mock.release_initialize_body();
+}

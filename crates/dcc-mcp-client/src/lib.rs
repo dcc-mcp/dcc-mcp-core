@@ -393,7 +393,7 @@ impl McpHttpClient {
         Ok(())
     }
 
-    async fn send_body(&self, body: Value) -> Result<RawResponse, McpClientError> {
+    async fn send_body(&mut self, body: Value) -> Result<RawResponse, McpClientError> {
         let mut request = self
             .client
             .post(self.endpoint.clone())
@@ -408,6 +408,12 @@ impl McpHttpClient {
         let response = request.send().await?;
         let status = response.status();
         let headers = response.headers().clone();
+        // Record session/protocol headers as soon as a 2xx response arrives,
+        // before awaiting the body, so a timeout while reading the body still
+        // knows which session ID to terminate.
+        if status.is_success() {
+            self.update_session(&headers);
+        }
         let body = response.text().await?;
         if !status.is_success() {
             return Err(McpClientError::HttpStatus { status, body });
@@ -934,5 +940,59 @@ mod tests {
             client.initialize().await.unwrap();
             client.close().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn send_body_records_session_id_before_body_completes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_deletes = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let seen_ref = Arc::clone(&seen_deletes);
+        let release = Arc::new(tokio::sync::Notify::new());
+        let release_ref = Arc::clone(&release);
+
+        tokio::spawn(async move {
+            // Connection 1: POST /mcp -> send 200 OK headers with Mcp-Session-Id, stall body.
+            let (mut post_stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = post_stream.read(&mut buf).await;
+            post_stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-early\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .await
+                .unwrap();
+
+            // Connection 2: DELETE /mcp -> record header and return 204 No Content.
+            let (mut del_stream, _) = listener.accept().await.unwrap();
+            let n = del_stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            seen_ref.lock().await.push(req);
+            del_stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            release_ref.notified().await;
+            drop(post_stream);
+        });
+
+        let mut client = McpHttpClient::new(format!("http://{addr}/mcp")).unwrap();
+        let res = tokio::time::timeout(Duration::from_millis(80), client.initialize()).await;
+        assert!(res.is_err(), "initialize should time out while body stalls");
+        assert_eq!(client.session_id(), Some("sess-early"));
+        client.close().await.unwrap();
+        release.notify_waiters();
+        let deletes = seen_deletes.lock().await;
+        assert_eq!(deletes.len(), 1);
+        assert!(deletes[0].starts_with("DELETE /mcp "), "{}", deletes[0]);
+        assert!(
+            deletes[0]
+                .to_ascii_lowercase()
+                .contains("mcp-session-id: sess-early"),
+            "{}",
+            deletes[0]
+        );
     }
 }
