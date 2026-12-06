@@ -208,5 +208,76 @@ class QualificationPlatformSimulationTests(unittest.TestCase):
                 setattr(module, name, value)
 
 
+class QualificationVxInstallRetryTests(unittest.TestCase):
+    def test_retries_transient_network_error_and_succeeds(self):
+        err = RuntimeError(
+            (["vx", "install", "ffmpeg@8.1"], 1, "Failed to install ffmpeg@8.1: error decoding response body")
+        )
+        with mock.patch.object(qualification, "run", side_effect=[err, "installed\n"]) as run_mock, mock.patch.object(
+            qualification.time, "sleep"
+        ) as sleep_mock:
+            out = qualification.install_vx_tool(Path("vx"), "ffmpeg@8.1", Path(), {}, attempts=3, backoff_seconds=1.5)
+        self.assertEqual(out, "installed\n")
+        self.assertEqual(run_mock.call_count, 2)
+        sleep_mock.assert_called_once_with(1.5)
+
+    def test_does_not_retry_non_transient_error(self):
+        err = RuntimeError((["vx", "install", "ffmpeg@8.1"], 1, "unknown tool version"))
+        with mock.patch.object(qualification, "run", side_effect=err) as run_mock, mock.patch.object(
+            qualification.time, "sleep"
+        ) as sleep_mock:
+            with self.assertRaises(RuntimeError):
+                qualification.install_vx_tool(Path("vx"), "ffmpeg@8.1", Path(), {}, attempts=3)
+        self.assertEqual(run_mock.call_count, 1)
+        sleep_mock.assert_not_called()
+
+    def test_raises_after_exhausting_transient_retries(self):
+        err = RuntimeError((["vx", "install", "ffmpeg@8.1"], 1, "error decoding response body"))
+        with mock.patch.object(qualification, "run", side_effect=[err, err]) as run_mock, mock.patch.object(
+            qualification.time, "sleep"
+        ) as sleep_mock:
+            with self.assertRaises(RuntimeError):
+                qualification.install_vx_tool(Path("vx"), "ffmpeg@8.1", Path(), {}, attempts=2, backoff_seconds=1.0)
+        self.assertEqual(run_mock.call_count, 2)
+        sleep_mock.assert_called_once_with(1.0)
+
+    def test_retries_share_remaining_timeout_budget_after_slow_failure(self):
+        err = RuntimeError((["vx", "install", "ffmpeg@8.1"], 1, "error decoding response body"))
+        with mock.patch.object(
+            qualification.time, "monotonic", side_effect=[100.0, 100.0, 310.0, 312.0]
+        ), mock.patch.object(qualification, "run", side_effect=[err, "installed\n"]) as run_mock, mock.patch.object(
+            qualification.time, "sleep"
+        ) as sleep_mock:
+            out = qualification.install_vx_tool(
+                Path("vx"), "ffmpeg@8.1", Path(), {}, attempts=3, timeout=240.0, backoff_seconds=2.0
+            )
+        self.assertEqual(out, "installed\n")
+        self.assertEqual(run_mock.call_count, 2)
+        self.assertEqual(run_mock.call_args_list[0].kwargs["timeout"], 240.0)
+        self.assertEqual(run_mock.call_args_list[1].kwargs["timeout"], 28.0)
+        sleep_mock.assert_called_once_with(2.0)
+
+    def test_slow_failure_aborts_before_sleep_when_backoff_exhausts_budget(self):
+        err = RuntimeError((["vx", "install", "ffmpeg@8.1"], 1, "error decoding response body"))
+        with mock.patch.object(qualification.time, "monotonic", side_effect=[100.0, 100.0, 339.0]), mock.patch.object(
+            qualification, "run", side_effect=[err]
+        ) as run_mock, mock.patch.object(qualification.time, "sleep") as sleep_mock:
+            with self.assertRaises(RuntimeError):
+                qualification.install_vx_tool(
+                    Path("vx"), "ffmpeg@8.1", Path(), {}, attempts=3, timeout=240.0, backoff_seconds=2.0
+                )
+        self.assertEqual(run_mock.call_count, 1)
+        sleep_mock.assert_not_called()
+
+    def test_install_budget_reserves_post_install_cleanup_and_verification_time(self):
+        step_deadline = 100.0 + qualification.STEP_TIMEOUT_SECONDS
+        with mock.patch.object(qualification.time, "monotonic", return_value=130.0):
+            budget = qualification._install_budget(step_deadline)
+        self.assertEqual(budget, qualification.STEP_TIMEOUT_SECONDS - 30.0 - qualification.POST_INSTALL_RESERVE_SECONDS)
+        with mock.patch.object(qualification.time, "monotonic", return_value=step_deadline - 30.0):
+            with self.assertRaisesRegex(RuntimeError, "Step time budget exhausted"):
+                qualification._install_budget(step_deadline)
+
+
 if __name__ == "__main__":
     unittest.main()

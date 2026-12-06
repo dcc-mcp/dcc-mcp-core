@@ -26,6 +26,49 @@ FF_URL = "https://github.com/vx-org/mirrors/releases/download/ffmpeg-8.1/ffmpeg-
 FF_SIZE = 127584512
 FF_SHA = "dd03558b41409d111784bfe5da9bce4ddf8dae92871ede3b34acb3ad0f0889b0"
 FLOOR = 2 * 1024**3
+STEP_TIMEOUT_SECONDS = 7 * 60
+POST_INSTALL_RESERVE_SECONDS = 60
+TRANSIENT_VX_INSTALL_ERRORS = (
+    "error decoding response body",
+    "error sending request",
+    "connection reset",
+    "connection aborted",
+    "timed out",
+    "unexpected eof",
+    "dns error",
+)
+
+
+def _is_transient_vx_install_error(exc):
+    if not exc.args or not isinstance(exc.args[0], tuple) or len(exc.args[0]) < 3:
+        return False
+    stderr_tail = str(exc.args[0][2]).lower()
+    return any(marker in stderr_tail for marker in TRANSIENT_VX_INSTALL_ERRORS)
+
+
+def _install_budget(step_deadline, reserve_seconds=POST_INSTALL_RESERVE_SECONDS):
+    remaining = step_deadline - reserve_seconds - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("Step time budget exhausted before vx install")
+    return remaining
+
+
+def install_vx_tool(vx, tool, root, env, *, attempts=3, timeout=240, backoff_seconds=2.0):
+    """Install a pinned vx tool while sharing one total timeout budget across retries."""
+    deadline = time.monotonic() + timeout
+    for attempt in range(1, attempts + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"Timed out before starting vx install attempt {attempt} for {tool}")
+        try:
+            return run([str(vx), "install", tool], root, env, timeout=remaining)
+        except RuntimeError as exc:
+            if attempt >= attempts or not _is_transient_vx_install_error(exc):
+                raise
+            delay = backoff_seconds * attempt
+            if deadline - time.monotonic() <= delay:
+                raise
+            time.sleep(delay)
 
 
 def digest(path):
@@ -221,6 +264,7 @@ def native_tests():
 def main():
     """Qualify official hosted media tools before exporting test configuration."""
     assert os.environ.get("GITHUB_ACTIONS") == "true", "Hosted CI only"
+    step_deadline = time.monotonic() + STEP_TIMEOUT_SECONDS
     root = Path(os.environ["MEDIA_AUDIO_EVIDENCE"]).resolve()
     root.mkdir(parents=True, exist_ok=True)
     assert shutil.disk_usage(root).free >= 5 * 1024**3, "Need 5 GiB free before qualification"
@@ -248,7 +292,7 @@ def main():
     # hard byte-limited by this script. Its wall time/log/disk growth are bounded.
     vx_version = run([str(vx), "--version"], root, env).strip()
     assert vx_version == "vx 0.9.37", vx_version
-    run([str(vx), "install", "ffmpeg@8.1"], root, env, timeout=240)
+    install_vx_tool(vx, "ffmpeg@8.1", root, env, timeout=_install_budget(step_deadline))
     resolution = json.loads(run([str(vx), "--output-format", "json", "where", "ffmpeg@8.1"], root, env))
     assert resolution["source"] == "vx"
     ffmpeg = Path(resolution["path"]).resolve()
