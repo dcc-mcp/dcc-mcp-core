@@ -186,6 +186,38 @@ impl McpHttpClient {
         Ok(initialized)
     }
 
+    /// Terminate the active MCP session on the server (`DELETE` with
+    /// `Mcp-Session-Id`), if the server issued one.
+    ///
+    /// Per the MCP Streamable HTTP specification, servers that do not support
+    /// client-initiated session termination may respond with `405 Method Not
+    /// Allowed` (or `404 Not Found` if already expired); both are treated as
+    /// cleanly closed. When no `Mcp-Session-Id` was issued (stateless servers),
+    /// this is a no-op.
+    pub async fn close(&mut self) -> Result<(), McpClientError> {
+        self.initialized = false;
+        let Some(session_id) = self.session_id.take() else {
+            return Ok(());
+        };
+        let response = self
+            .client
+            .delete(self.endpoint.clone())
+            .headers(self.extra_headers.clone())
+            .header("Mcp-Protocol-Version", self.protocol_version.as_str())
+            .header(MCP_SESSION_HEADER, session_id)
+            .send()
+            .await?;
+        let status = response.status();
+        if status.is_success()
+            || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+            || status == reqwest::StatusCode::NOT_FOUND
+        {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        Err(McpClientError::HttpStatus { status, body })
+    }
+
     pub async fn request(
         &mut self,
         method: impl Into<String>,
@@ -810,5 +842,97 @@ mod tests {
 
         // Non-envelope JSON must still fail decoding.
         assert!(decode_call_tool_result(json!({"unexpected": 123})).is_err());
+    }
+
+    #[tokio::test]
+    async fn close_sends_delete_with_session_id_and_is_idempotent() {
+        let seen_deletes = Arc::new(tokio::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let seen_ref = Arc::clone(&seen_deletes);
+        let app = Router::new().route(
+            "/mcp",
+            post(|| async {
+                let mut response = axum::response::IntoResponse::into_response(axum::Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "serverInfo": {"name": "stateful", "version": "1.0"}
+                    }
+                })));
+                response
+                    .headers_mut()
+                    .insert(MCP_SESSION_HEADER, "sess-42".parse().unwrap());
+                response
+            })
+            .delete(move |headers: HeaderMap| {
+                let seen_ref = Arc::clone(&seen_ref);
+                async move {
+                    let sid = headers
+                        .get(MCP_SESSION_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    seen_ref.lock().await.push(sid);
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut client = McpHttpClient::new(format!("http://{addr}/mcp")).unwrap();
+        // Stateless / pre-init close is a no-op.
+        client.close().await.unwrap();
+        assert!(seen_deletes.lock().await.is_empty());
+
+        client.initialize().await.unwrap();
+        assert_eq!(client.session_id(), Some("sess-42"));
+        client.close().await.unwrap();
+        assert_eq!(client.session_id(), None);
+        assert!(!client.is_initialized());
+        // Second close is a no-op.
+        client.close().await.unwrap();
+        assert_eq!(
+            *seen_deletes.lock().await,
+            vec![Some("sess-42".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn close_treats_405_and_404_as_ok() {
+        for status in [StatusCode::METHOD_NOT_ALLOWED, StatusCode::NOT_FOUND] {
+            let app = Router::new().route(
+                "/mcp",
+                post(|| async {
+                    let mut response =
+                        axum::response::IntoResponse::into_response(axum::Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": {
+                                "protocolVersion": "2025-11-25",
+                                "capabilities": {},
+                                "serverInfo": {"name": "s", "version": "1.0"}
+                            }
+                        })));
+                    response
+                        .headers_mut()
+                        .insert(MCP_SESSION_HEADER, "sess-99".parse().unwrap());
+                    response
+                })
+                .delete(move || async move { status }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let mut client = McpHttpClient::new(format!("http://{addr}/mcp")).unwrap();
+            client.initialize().await.unwrap();
+            client.close().await.unwrap();
+        }
     }
 }

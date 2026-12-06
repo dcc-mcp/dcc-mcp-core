@@ -317,7 +317,7 @@ fn native_bridge_metadata_links_matching_upstream_and_hints_when_absent() {
     );
     instance.metadata.insert(
         super::registry::META_BRIDGE_URL.to_string(),
-        "http://127.0.0.1:27210/mcp/".to_string(),
+        "HTTP://127.0.0.1:27210/mcp".to_string(),
     );
     assert_eq!(
         linked_instance_for(&entry, std::slice::from_ref(&instance)),

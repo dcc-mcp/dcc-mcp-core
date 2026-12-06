@@ -15,7 +15,12 @@ use dcc_mcp_gateway_core::policy::GatewayPolicyOperation;
 use dcc_mcp_jsonrpc::McpTool;
 use serde_json::{Value, json};
 
-use super::{UpstreamCallError, UpstreamError, UpstreamHandle, describe_upstream_tool};
+use super::config::same_endpoint;
+use super::registry::META_BRIDGE_URL;
+use super::{
+    NativeLink, UpstreamCallError, UpstreamError, UpstreamHandle, describe_upstream_tool,
+    resolve_native_link,
+};
 use crate::gateway::capability::CapabilityRecord;
 use crate::gateway::capability_service::{
     ServiceError, enforce_record_policy, inject_call_instance_meta,
@@ -105,10 +110,79 @@ pub(crate) async fn call_upstream_record(
     enforce_record_policy(&gs.policy, GatewayPolicyOperation::Call, &current)?;
 
     // A native tool acting on a linked DCC instance honours that instance's
-    // lease exactly like the adapter route does.
-    let linked_entry = match origin.linked_instance_id {
-        Some(instance_id) => gs.resolve_known_instance_async(instance_id).await,
-        None => None,
+    // lease exactly like the adapter route does. Re-validate the current
+    // endpoint association before dispatch so ambiguous or stale links cannot
+    // attribute calls or bypass leases.
+    let linked_entry = if entry.native {
+        let instances = gs.all_instances_async().await;
+        match resolve_native_link(&entry, &instances) {
+            NativeLink::Ambiguous => {
+                return Err(ServiceError::new(
+                    "upstream-ambiguous-link",
+                    format!(
+                        "native upstream {:?} matches multiple serving {} instances; \
+                         refusing dispatch to avoid ambiguous attribution or lease bypass",
+                        entry.name, entry.dcc_type
+                    ),
+                )
+                .with_actionability(
+                    true,
+                    "Ensure only one DCC instance advertises this native bridge endpoint, \
+                     then refresh the upstream and retry.",
+                ));
+            }
+            NativeLink::Linked(current_id) => {
+                if let Some(expected_id) = origin.linked_instance_id
+                    && expected_id != current_id
+                {
+                    return Err(ServiceError::new(
+                        "upstream-link-changed",
+                        format!(
+                            "native upstream {:?} is now linked to instance {} instead of {}",
+                            entry.name, current_id, expected_id
+                        ),
+                    )
+                    .with_actionability(
+                        true,
+                        "Run search again to refresh the linked instance association.",
+                    ));
+                }
+                instances
+                    .into_iter()
+                    .find(|instance| instance.instance_id == current_id)
+            }
+            NativeLink::Unlinked => match origin.linked_instance_id {
+                Some(expected_id) => {
+                    let existing = instances
+                        .into_iter()
+                        .find(|instance| instance.instance_id == expected_id);
+                    if let Some(linked) = existing.as_ref() {
+                        let dcc_matches = linked.dcc_type.eq_ignore_ascii_case(&entry.dcc_type);
+                        let url_matches = linked
+                            .metadata
+                            .get(META_BRIDGE_URL)
+                            .is_none_or(|url| same_endpoint(url, &entry.url));
+                        if !dcc_matches || !url_matches {
+                            return Err(ServiceError::new(
+                                "upstream-link-changed",
+                                format!(
+                                    "linked instance {} no longer matches native upstream {:?}",
+                                    expected_id, entry.name
+                                ),
+                            )
+                            .with_actionability(
+                                true,
+                                "Run search again to refresh the linked instance association.",
+                            ));
+                        }
+                    }
+                    existing
+                }
+                None => None,
+            },
+        }
+    } else {
+        None
     };
     if let Some(linked) = linked_entry.as_ref() {
         crate::gateway::lease_guard::check_call_owner(linked, meta.as_ref()).map_err(|error| {

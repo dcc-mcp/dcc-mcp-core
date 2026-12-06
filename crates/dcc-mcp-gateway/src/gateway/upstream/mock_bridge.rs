@@ -54,6 +54,12 @@ struct MockState {
     tools_list_release: Arc<tokio::sync::Notify>,
     /// When set, every request is answered with HTTP 503.
     reject_all: Arc<std::sync::atomic::AtomicBool>,
+    /// When true, `initialize` issues `Mcp-Session-Id`, non-init requests require
+    /// it, and `DELETE /mcp` terminates the session.
+    stateful: bool,
+    active_sessions: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
+    next_session_seq: Arc<std::sync::atomic::AtomicUsize>,
+    delete_count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Running mock bridge.
@@ -135,6 +141,20 @@ impl MockBridge {
             .reject_all
             .store(reject, std::sync::atomic::Ordering::SeqCst);
     }
+
+    /// Number of currently active stateful sessions on this mock bridge.
+    #[must_use]
+    pub fn active_session_count(&self) -> usize {
+        self.state.active_sessions.lock().len()
+    }
+
+    /// Number of `DELETE /mcp` session-termination requests observed.
+    #[must_use]
+    pub fn delete_count(&self) -> usize {
+        self.state
+            .delete_count
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl Drop for MockBridge {
@@ -145,8 +165,18 @@ impl Drop for MockBridge {
     }
 }
 
-/// Spawn a mock bridge on an ephemeral loopback port.
+/// Spawn a stateless mock bridge on an ephemeral loopback port.
 pub async fn spawn_mock_bridge(token: &str, level: MockToolLevel) -> MockBridge {
+    spawn_mock_bridge_inner(token, level, false).await
+}
+
+/// Spawn a stateful mock bridge that issues `Mcp-Session-Id` on `initialize`,
+/// requires it on subsequent requests, and deletes it on `DELETE /mcp`.
+pub async fn spawn_stateful_mock_bridge(token: &str, level: MockToolLevel) -> MockBridge {
+    spawn_mock_bridge_inner(token, level, true).await
+}
+
+async fn spawn_mock_bridge_inner(token: &str, level: MockToolLevel, stateful: bool) -> MockBridge {
     let state = MockState {
         token: token.to_string(),
         level,
@@ -159,9 +189,16 @@ pub async fn spawn_mock_bridge(token: &str, level: MockToolLevel) -> MockBridge 
         tools_list_started: Arc::new(tokio::sync::Notify::new()),
         tools_list_release: Arc::new(tokio::sync::Notify::new()),
         reject_all: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        stateful,
+        active_sessions: Arc::new(parking_lot::Mutex::new(std::collections::HashSet::new())),
+        next_session_seq: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+        delete_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
     let app = Router::new()
-        .route("/mcp", post(handle_post).get(handle_get))
+        .route(
+            "/mcp",
+            post(handle_post).get(handle_get).delete(handle_delete),
+        )
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -196,6 +233,29 @@ async fn handle_get() -> Response {
         .into_response()
 }
 
+async fn handle_delete(State(state): State<MockState>, headers: HeaderMap) -> Response {
+    if !state.stateful {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    if let Err(response) = guard_common(&state, &headers) {
+        return response;
+    }
+    state
+        .delete_count
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let Some(sid) = headers
+        .get("Mcp-Session-Id")
+        .and_then(|value| value.to_str().ok())
+    else {
+        return (StatusCode::BAD_REQUEST, "missing Mcp-Session-Id").into_response();
+    };
+    if state.active_sessions.lock().remove(sid) {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
 async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: String) -> Response {
     state
         .request_count
@@ -215,6 +275,15 @@ async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: S
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if state.stateful && method != "initialize" {
+        let valid = headers
+            .get("Mcp-Session-Id")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|sid| state.active_sessions.lock().contains(sid));
+        if !valid {
+            return (StatusCode::NOT_FOUND, "unknown or expired Mcp-Session-Id").into_response();
+        }
+    }
     match method {
         "initialize" => {
             state
@@ -229,7 +298,7 @@ async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: S
             } else {
                 "2025-03-26"
             };
-            json_rpc_result(
+            let mut response = json_rpc_result(
                 id,
                 json!({
                     "protocolVersion": version,
@@ -239,7 +308,18 @@ async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: S
                     },
                     "serverInfo": {"name": "Maya MCP", "version": "2027.3"}
                 }),
-            )
+            );
+            if state.stateful {
+                let seq = state
+                    .next_session_seq
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let sid = format!("mock-session-{seq}");
+                state.active_sessions.lock().insert(sid.clone());
+                response
+                    .headers_mut()
+                    .insert("Mcp-Session-Id", sid.parse().expect("valid session header"));
+            }
+            response
         }
         "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
         "tools/list" => {
@@ -269,6 +349,23 @@ async fn handle_post(State(state): State<MockState>, headers: HeaderMap, body: S
 
 #[allow(clippy::result_large_err)]
 fn guard(state: &MockState, headers: &HeaderMap) -> Result<(), Response> {
+    guard_common(state, headers)?;
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !content_type.starts_with("application/json") {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+fn guard_common(state: &MockState, headers: &HeaderMap) -> Result<(), Response> {
     if headers.contains_key(header::ORIGIN) {
         return Err((StatusCode::FORBIDDEN, "Origin not allowed").into_response());
     }
@@ -309,17 +406,6 @@ fn guard(state: &MockState, headers: &HeaderMap) -> Result<(), Response> {
             header::HeaderValue::from_static("Bearer realm=\"Maya MCP\""),
         );
         return Err(response);
-    }
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !content_type.starts_with("application/json") {
-        return Err((
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "Content-Type must be application/json",
-        )
-            .into_response());
     }
     Ok(())
 }

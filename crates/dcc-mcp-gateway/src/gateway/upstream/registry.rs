@@ -763,11 +763,7 @@ impl UpstreamHandle {
     /// Unconfigured native bridges currently reported as serving.
     #[must_use]
     pub fn unconfigured_native_bridges(&self, instances: &[ServiceEntry]) -> Vec<Value> {
-        let configured: Vec<String> = self
-            .entries()
-            .into_iter()
-            .map(|entry| normalize_url(&entry.url))
-            .collect();
+        let configured = self.entries();
         let mut out = Vec::new();
         for instance in instances {
             let Some(url) = instance.metadata.get(META_BRIDGE_URL) else {
@@ -778,7 +774,12 @@ impl UpstreamHandle {
                 .get(META_BRIDGE_STATE)
                 .map(String::as_str)
                 .unwrap_or("unknown");
-            if state != "serving" || configured.iter().any(|seen| seen == &normalize_url(url)) {
+            if state != "serving"
+                || configured.iter().any(|entry| {
+                    entry.dcc_type.eq_ignore_ascii_case(&instance.dcc_type)
+                        && same_endpoint(url, &entry.url)
+                })
+            {
                 continue;
             }
             out.push(json!({
@@ -975,25 +976,60 @@ enum WarmPlan {
     Cold(RefreshTicket),
 }
 
-fn normalize_url(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_ascii_lowercase()
+/// Outcome of resolving which live DCC adapter owns a native bridge endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeLink {
+    /// Not a native upstream, or no serving instance of `entry.dcc_type` claims this endpoint.
+    Unlinked,
+    /// Unambiguously linked to a single serving instance of `entry.dcc_type`.
+    Linked(uuid::Uuid),
+    /// Multiple distinct serving instances of `entry.dcc_type` claim this endpoint.
+    Ambiguous,
 }
 
-/// Find the live adapter instance that reports the same native bridge URL.
+/// Resolve the live adapter instance(s) of `entry.dcc_type` that report the
+/// same native bridge endpoint (via [`same_endpoint`], preserving path/query case
+/// and trailing slashes).
+#[must_use]
+pub fn resolve_native_link(entry: &UpstreamEntry, instances: &[ServiceEntry]) -> NativeLink {
+    if !entry.native {
+        return NativeLink::Unlinked;
+    }
+    let mut matched: Option<uuid::Uuid> = None;
+    for instance in instances {
+        if instance.metadata.get(META_BRIDGE_STATE).map(String::as_str) != Some("serving") {
+            continue;
+        }
+        if !instance.dcc_type.eq_ignore_ascii_case(&entry.dcc_type) {
+            continue;
+        }
+        let Some(url) = instance.metadata.get(META_BRIDGE_URL) else {
+            continue;
+        };
+        if !same_endpoint(url, &entry.url) {
+            continue;
+        }
+        match matched {
+            None => matched = Some(instance.instance_id),
+            Some(prev) if prev == instance.instance_id => {}
+            Some(_) => return NativeLink::Ambiguous,
+        }
+    }
+    match matched {
+        Some(id) => NativeLink::Linked(id),
+        None => NativeLink::Unlinked,
+    }
+}
+
+/// Find the unique live adapter instance that reports the same native bridge
+/// endpoint and `dcc_type`. Returns `None` when unlinked or ambiguous.
 #[must_use]
 pub fn linked_instance_for(
     entry: &UpstreamEntry,
     instances: &[ServiceEntry],
 ) -> Option<uuid::Uuid> {
-    if !entry.native {
-        return None;
+    match resolve_native_link(entry, instances) {
+        NativeLink::Linked(id) => Some(id),
+        NativeLink::Unlinked | NativeLink::Ambiguous => None,
     }
-    let target = normalize_url(&entry.url);
-    instances.iter().find_map(|instance| {
-        if instance.metadata.get(META_BRIDGE_STATE).map(String::as_str) != Some("serving") {
-            return None;
-        }
-        let url = instance.metadata.get(META_BRIDGE_URL)?;
-        (normalize_url(url) == target).then_some(instance.instance_id)
-    })
 }

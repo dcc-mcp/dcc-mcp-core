@@ -43,7 +43,9 @@ pub use federation::{
     upstream_instance_id,
 };
 pub use import::{ImportedUpstream, UpstreamImportError, import_mcp_client_config};
-pub use registry::{UpstreamError, UpstreamHandle, linked_instance_for};
+pub use registry::{
+    NativeLink, UpstreamError, UpstreamHandle, linked_instance_for, resolve_native_link,
+};
 
 #[cfg(test)]
 #[path = "upstream_store_tests.rs"]

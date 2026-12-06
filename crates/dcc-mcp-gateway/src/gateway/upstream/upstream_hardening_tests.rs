@@ -660,3 +660,276 @@ async fn the_loopback_guard_only_covers_upstream_management_routes() {
         assert_eq!(status, StatusCode::FORBIDDEN, "management fails closed");
     }
 }
+
+#[test]
+fn link_matcher_preserves_path_query_case_trailing_slash_and_dcc_type() {
+    let entry = UpstreamEntry {
+        name: "maya-2027".into(),
+        url: "http://127.0.0.1:27210/Mcp?Token=AbC".into(),
+        dcc_type: "maya".into(),
+        headers: Default::default(),
+        native: true,
+        protocol_version: None,
+        tool_ttl_secs: None,
+        enabled: true,
+    };
+
+    let make_instance = |dcc_type: &str, bridge_url: &str| {
+        let mut instance =
+            dcc_mcp_transport::discovery::types::ServiceEntry::new(dcc_type, "127.0.0.1", 18_812);
+        instance
+            .metadata
+            .insert(META_BRIDGE_STATE.into(), "serving".into());
+        instance
+            .metadata
+            .insert(META_BRIDGE_URL.into(), bridge_url.into());
+        instance
+    };
+
+    // Case-different path or query, or extra trailing slash, must NOT match.
+    assert_eq!(
+        super::registry::resolve_native_link(
+            &entry,
+            &[make_instance(
+                "maya",
+                "http://127.0.0.1:27210/mcp?Token=AbC"
+            )],
+        ),
+        super::registry::NativeLink::Unlinked
+    );
+    assert_eq!(
+        super::registry::resolve_native_link(
+            &entry,
+            &[make_instance(
+                "maya",
+                "http://127.0.0.1:27210/Mcp?token=abc"
+            )],
+        ),
+        super::registry::NativeLink::Unlinked
+    );
+    assert_eq!(
+        super::registry::resolve_native_link(
+            &entry,
+            &[make_instance(
+                "maya",
+                "http://127.0.0.1:27210/Mcp/?Token=AbC"
+            )],
+        ),
+        super::registry::NativeLink::Unlinked
+    );
+    // Different DCC type must NOT match even with an identical URL.
+    assert_eq!(
+        super::registry::resolve_native_link(
+            &entry,
+            &[make_instance(
+                "blender",
+                "http://127.0.0.1:27210/Mcp?Token=AbC"
+            )],
+        ),
+        super::registry::NativeLink::Unlinked
+    );
+    // Scheme/host case-insensitivity still matches when DCC type and path/query match.
+    let exact = make_instance("maya", "HTTP://127.0.0.1:27210/Mcp?Token=AbC");
+    assert_eq!(
+        super::registry::resolve_native_link(&entry, std::slice::from_ref(&exact)),
+        super::registry::NativeLink::Linked(exact.instance_id)
+    );
+    assert_eq!(
+        super::registry::linked_instance_for(&entry, std::slice::from_ref(&exact)),
+        Some(exact.instance_id)
+    );
+}
+
+#[tokio::test]
+async fn ambiguous_native_bridge_links_are_rejected_before_dispatch() {
+    let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let dir = tempfile::tempdir().unwrap();
+    let registry_dir = tempfile::tempdir().unwrap();
+    let state = registry_state(dir.path(), registry_dir.path());
+
+    let mut instance_a =
+        dcc_mcp_transport::discovery::types::ServiceEntry::new("maya", "127.0.0.1", 18_812);
+    instance_a.lease_owner = Some("agent-a".into());
+    instance_a.lease_expires_at = Some(SystemTime::now() + Duration::from_secs(300));
+    instance_a
+        .metadata
+        .insert(META_BRIDGE_STATE.into(), "serving".into());
+    instance_a
+        .metadata
+        .insert(META_BRIDGE_URL.into(), mock.url.clone());
+
+    let mut instance_b =
+        dcc_mcp_transport::discovery::types::ServiceEntry::new("maya", "127.0.0.1", 18_813);
+    instance_b
+        .metadata
+        .insert(META_BRIDGE_STATE.into(), "serving".into());
+    instance_b
+        .metadata
+        .insert(META_BRIDGE_URL.into(), mock.url.clone());
+
+    state.registry.register(instance_a.clone()).unwrap();
+    state.registry.register(instance_b.clone()).unwrap();
+
+    let entry = entry_for(&mock);
+    assert_eq!(
+        super::registry::resolve_native_link(&entry, &[instance_a, instance_b]),
+        super::registry::NativeLink::Ambiguous
+    );
+    assert_eq!(
+        super::registry::linked_instance_for(&entry, &state.all_instances_async().await),
+        None
+    );
+
+    state.upstreams.upsert(entry.clone()).unwrap();
+    let app = crate::gateway::router::build_gateway_router(state.clone());
+    let (status, body) = post_json(
+        app.clone(),
+        "/v1/search",
+        json!({"query": "scene", "dcc_type": "maya"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let slug = crate::gateway::capability::tool_slug(
+        "maya",
+        &upstream_instance_id(&entry.name),
+        "maya-2027__list_scene_objects",
+    );
+    let (status, body) =
+        post_json(app, "/v1/call", json!({"tool_slug": slug, "arguments": {}})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.to_string().contains("upstream-ambiguous-link"),
+        "{body}"
+    );
+    assert!(mock.calls().is_empty());
+}
+
+#[tokio::test]
+async fn dispatch_validates_current_association_when_link_appears_or_changes() {
+    let mock = spawn_mock_bridge("t", MockToolLevel::ReadOnly).await;
+    let dir = tempfile::tempdir().unwrap();
+    let registry_dir = tempfile::tempdir().unwrap();
+    let state = registry_state(dir.path(), registry_dir.path());
+
+    let entry = entry_for(&mock);
+    state.upstreams.upsert(entry.clone()).unwrap();
+    let app = crate::gateway::router::build_gateway_router(state.clone());
+
+    // Search while unlinked.
+    let (status, _) = post_json(
+        app.clone(),
+        "/v1/search",
+        json!({"query": "scene", "dcc_type": "maya"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A leased instance registers after the snapshot was indexed.
+    let mut instance_a =
+        dcc_mcp_transport::discovery::types::ServiceEntry::new("maya", "127.0.0.1", 18_812);
+    instance_a.lease_owner = Some("agent-a".into());
+    instance_a.lease_expires_at = Some(SystemTime::now() + Duration::from_secs(300));
+    instance_a
+        .metadata
+        .insert(META_BRIDGE_STATE.into(), "serving".into());
+    instance_a
+        .metadata
+        .insert(META_BRIDGE_URL.into(), mock.url.clone());
+    state.registry.register(instance_a.clone()).unwrap();
+
+    let slug = crate::gateway::capability::tool_slug(
+        "maya",
+        &upstream_instance_id(&entry.name),
+        "maya-2027__list_scene_objects",
+    );
+    // Dispatch must enforce instance_a's lease even before a new search.
+    let (status, body) = post_json(
+        app.clone(),
+        "/v1/call",
+        json!({"tool_slug": slug, "arguments": {}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("instance-leased"), "{body}");
+    assert!(mock.calls().is_empty());
+
+    // Re-index linked to instance_a, then replace instance_a with instance_b.
+    state
+        .upstreams
+        .reconcile_links(&state.all_instances_async().await)
+        .await;
+    state.registry.deregister(&instance_a.key()).unwrap();
+
+    let mut instance_b =
+        dcc_mcp_transport::discovery::types::ServiceEntry::new("maya", "127.0.0.1", 18_813);
+    instance_b
+        .metadata
+        .insert(META_BRIDGE_STATE.into(), "serving".into());
+    instance_b
+        .metadata
+        .insert(META_BRIDGE_URL.into(), mock.url.clone());
+    state.registry.register(instance_b).unwrap();
+
+    let (status, body) = post_json(
+        app,
+        "/v1/call",
+        json!({"tool_slug": slug, "arguments": {}, "meta": {"lease_owner": "agent-a"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("upstream-link-changed"), "{body}");
+    assert!(mock.calls().is_empty());
+}
+
+#[tokio::test]
+async fn stateful_upstream_sessions_are_terminated_after_discovery_and_calls() {
+    let mock = super::mock_bridge::spawn_stateful_mock_bridge("t", MockToolLevel::ReadWrite).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with_upstreams(dir.path());
+    let entry = entry_for(&mock);
+    state.upstreams.upsert(entry.clone()).unwrap();
+
+    let app = crate::gateway::router::build_gateway_router(state.clone());
+    let (status, body) = post_json(
+        app.clone(),
+        "/v1/search",
+        json!({"query": "scene", "dcc_type": "maya"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(mock.active_session_count(), 0);
+    assert_eq!(mock.delete_count(), 1);
+
+    let slug = crate::gateway::capability::tool_slug(
+        "maya",
+        &upstream_instance_id(&entry.name),
+        "maya-2027__list_scene_objects",
+    );
+    let (status, body) = post_json(
+        app.clone(),
+        "/v1/call",
+        json!({"tool_slug": slug, "arguments": {}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(mock.active_session_count(), 0);
+    assert_eq!(mock.delete_count(), 2);
+
+    // Tool-level error must also terminate the short-lived session.
+    let script_slug = crate::gateway::capability::tool_slug(
+        "maya",
+        &upstream_instance_id(&entry.name),
+        "maya-2027__execute_mel_script_maya",
+    );
+    let (status, body) = post_json(
+        app,
+        "/v1/call",
+        json!({"tool_slug": script_slug, "arguments": {"script": "print(1)"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["isError"], true, "{body}");
+    assert_eq!(mock.active_session_count(), 0);
+    assert_eq!(mock.delete_count(), 3);
+}

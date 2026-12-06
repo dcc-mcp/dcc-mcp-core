@@ -242,20 +242,28 @@ pub fn build_client(
     Ok(client)
 }
 
-/// Run `initialize` + `tools/list` and build a snapshot.
+/// Run `initialize` + `tools/list` and build a snapshot, closing any server
+/// session created for this short-lived discovery.
 pub async fn fetch_snapshot(
     entry: &UpstreamEntry,
     timeout: Duration,
 ) -> Result<UpstreamSnapshot, UpstreamCallError> {
     let mut client = build_client(entry, timeout)?;
-    let initialized = client
-        .initialize()
-        .await
-        .map_err(|err| map_client_error(entry, err))?;
-    let tools = client
-        .tools_list_all()
-        .await
-        .map_err(|err| map_client_error(entry, err))?;
+    let initialized = match client.initialize().await {
+        Ok(init) => init,
+        Err(err) => {
+            close_best_effort(&mut client, entry).await;
+            return Err(map_client_error(entry, err));
+        }
+    };
+    let tools = match client.tools_list_all().await {
+        Ok(tools) => tools,
+        Err(err) => {
+            close_best_effort(&mut client, entry).await;
+            return Err(map_client_error(entry, err));
+        }
+    };
+    close_best_effort(&mut client, entry).await;
 
     Ok(UpstreamSnapshot {
         tools: namespace_tools(&entry.name, tools),
@@ -342,20 +350,31 @@ pub async fn call_upstream_tool(
         })?;
 
     let mut client = build_client(entry, timeout)?;
-    client
-        .initialize()
-        .await
-        .map_err(|err| map_client_error(entry, err))?;
-    let result = client
+    if let Err(err) = client.initialize().await {
+        close_best_effort(&mut client, entry).await;
+        return Err(map_client_error(entry, err));
+    }
+    let call_result = client
         .tools_call(tool.native_name.clone(), arguments, meta)
-        .await
-        .map_err(|err| map_client_error(entry, err))?;
+        .await;
+    close_best_effort(&mut client, entry).await;
+    let result = call_result.map_err(|err| map_client_error(entry, err))?;
 
     let value = serde_json::to_value(&result).unwrap_or(Value::Null);
     if result.is_error {
         return Err(UpstreamCallError::ToolError { result: value });
     }
     Ok(value)
+}
+
+async fn close_best_effort(client: &mut McpHttpClient, entry: &UpstreamEntry) {
+    if let Err(err) = client.close().await {
+        tracing::debug!(
+            upstream = %entry.name,
+            error = %redact_entry_secrets(entry, &err.to_string()),
+            "failed to terminate short-lived upstream MCP session"
+        );
+    }
 }
 
 /// Map a transport/protocol failure to an agent-facing error.
