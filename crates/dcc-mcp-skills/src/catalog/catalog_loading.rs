@@ -834,23 +834,37 @@ impl SkillCatalog {
                             timeout_hint_secs: tool.timeout_hint_secs,
                             job_strategy: tool.job_strategy,
                         };
-                        dispatcher.register_handler(&action_name_clone, move |params| {
-                            executor(script_path_owned.clone(), params, context.clone())
-                        });
+                        dispatcher.register_handler_for_dcc(
+                            &dcc_owned,
+                            &action_name_clone,
+                            move |params| {
+                                executor(script_path_owned.clone(), params, context.clone())
+                            },
+                        );
                     } else if tool.use_timeout_executor {
                         let timeout_hint_secs = tool.timeout_hint_secs;
-                        dispatcher.register_handler(&action_name_clone, move |params| {
-                            execute_script_with_timeout(
-                                &script_path_owned,
-                                params,
-                                Some(dcc_owned.as_str()),
-                                timeout_hint_secs,
-                            )
-                        });
+                        let scope = dcc_owned.clone();
+                        dispatcher.register_handler_for_dcc(
+                            &scope,
+                            &action_name_clone,
+                            move |params| {
+                                execute_script_with_timeout(
+                                    &script_path_owned,
+                                    params,
+                                    Some(dcc_owned.as_str()),
+                                    timeout_hint_secs,
+                                )
+                            },
+                        );
                     } else {
-                        dispatcher.register_handler(&action_name_clone, move |params| {
-                            execute_script(&script_path_owned, params, Some(dcc_owned.as_str()))
-                        });
+                        let scope = dcc_owned.clone();
+                        dispatcher.register_handler_for_dcc(
+                            &scope,
+                            &action_name_clone,
+                            move |params| {
+                                execute_script(&script_path_owned, params, Some(dcc_owned.as_str()))
+                            },
+                        );
                     }
                 }
 
@@ -950,6 +964,14 @@ impl SkillCatalog {
                     .as_deref()
                     == Some(skill_name);
                 if owned_by_this_skill {
+                    let action_dcc = self
+                        .registry
+                        .get_action(name, None)
+                        .map(|meta| meta.dcc)
+                        .unwrap_or_default();
+                    if !action_dcc.is_empty() {
+                        dispatcher.remove_handler_for_dcc(&action_dcc, name);
+                    }
                     dispatcher.remove_handler(name);
                 }
             }

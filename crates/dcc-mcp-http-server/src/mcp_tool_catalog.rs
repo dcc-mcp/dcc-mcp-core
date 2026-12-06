@@ -481,10 +481,23 @@ pub fn resolve_action_by_id(
         return Some(m);
     }
     if let Some((skill_part, bare_tool)) = decode_skill_tool_name(id) {
+        // The public alias uses hyphens while action names use underscores.
+        // Try the canonical internal name first so the scoped lookup can find
+        // the host variant; then fall back to scanning the skill bucket while
+        // still honoring the requested DCC scope.
+        let canonical = format!("{}__{}", skill_part.replace('-', "_"), bare_tool);
+        if dcc_scope.is_some()
+            && let Some(m) = registry.get_action(&canonical, dcc_scope)
+        {
+            return Some(m);
+        }
         return registry
             .list_actions_by_skill(skill_part)
             .into_iter()
-            .find(|m| extract_bare_tool_name(skill_part, &m.name) == bare_tool);
+            .find(|m| {
+                extract_bare_tool_name(skill_part, &m.name) == bare_tool
+                    && dcc_scope.is_none_or(|scope| m.dcc.eq_ignore_ascii_case(scope))
+            });
     }
     None
 }
@@ -666,5 +679,34 @@ mod tests {
             }
         }));
         assert_eq!(union_simplified["type"], "object");
+    }
+    #[test]
+    fn resolve_action_by_id_honors_scope_for_hyphenated_alias() {
+        use dcc_mcp_actions::registry::{ToolMeta, ToolRegistry};
+        let registry = ToolRegistry::new();
+        registry.register_action(ToolMeta {
+            name: "shared_scene__inspect".into(),
+            description: "Maya inspect".into(),
+            dcc: "maya".into(),
+            skill_name: Some("shared-scene".into()),
+            ..Default::default()
+        });
+        registry.register_action(ToolMeta {
+            name: "shared_scene__inspect".into(),
+            description: "Blender inspect".into(),
+            dcc: "blender".into(),
+            skill_name: Some("shared-scene".into()),
+            ..Default::default()
+        });
+
+        // Public alias uses a hyphen; the scoped lookup must normalize to the
+        // underscore action name and pick the requested host variant.
+        let maya = resolve_action_by_id(&registry, "shared-scene__inspect", Some("maya"))
+            .expect("maya alias resolves");
+        assert_eq!(maya.description, "Maya inspect");
+
+        let blender = resolve_action_by_id(&registry, "shared-scene__inspect", Some("blender"))
+            .expect("blender alias resolves");
+        assert_eq!(blender.description, "Blender inspect");
     }
 }

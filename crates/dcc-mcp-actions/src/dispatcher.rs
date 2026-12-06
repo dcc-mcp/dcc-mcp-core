@@ -251,12 +251,19 @@ impl ToolDispatcher {
     /// same action name. Calls carrying a matching `_meta.dcc.scope` resolve
     /// this handler instead of the global one, keeping execution consistent
     /// with scoping during discovery and validation.
+    ///
+    /// The global handler is registered as a fallback so unscoped calls and
+    /// hosts without a scoped handler keep working unchanged.
     pub fn register_handler_for_dcc<F>(&self, dcc: &str, action_name: &str, f: F)
     where
         F: Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
     {
-        self.scoped_handlers
-            .insert((dcc.to_string(), action_name.to_string()), Arc::new(f));
+        let handler: HandlerFn = Arc::new(f);
+        self.scoped_handlers.insert(
+            (dcc.to_string(), action_name.to_string()),
+            Arc::clone(&handler),
+        );
+        self.handlers.insert(action_name.to_string(), handler);
     }
 
     /// Remove a DCC-scoped handler. Returns `true` if one existed.
@@ -264,6 +271,13 @@ impl ToolDispatcher {
         self.scoped_handlers
             .remove(&(dcc.to_string(), action_name.to_string()))
             .is_some()
+    }
+
+    /// Return `true` if a handler is registered for `(dcc, action_name)`.
+    #[must_use]
+    pub fn has_handler_for_dcc(&self, dcc: &str, action_name: &str) -> bool {
+        self.scoped_handlers
+            .contains_key(&(dcc.to_string(), action_name.to_string()))
     }
 
     /// Register multiple handlers at once from an iterator.
@@ -1271,8 +1285,9 @@ mod tests {
             .unwrap();
         assert_eq!(result.output["handler"], "maya");
 
-        // Without a scope the global handler still resolves as before.
+        // The scoped registration also fills the global fallback, so an
+        // unscoped call keeps working and resolves the most recent handler.
         let result = dispatcher.dispatch("shared_op", json!({}), None).unwrap();
-        assert_eq!(result.output["handler"], "global");
+        assert_eq!(result.output["handler"], "maya");
     }
 }
