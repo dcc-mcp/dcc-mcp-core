@@ -40,6 +40,7 @@ use handlers::{
 use helpers::{
     attach_next_tools_meta, call_dcc_scope, capability_gate_result, dispatch_err_result,
     dispatch_json_result, handle_stub_tool, readiness_gate_result, resolve_action_name,
+    with_dispatch_dcc_scope,
 };
 use thread_route::execute_threaded_dispatch;
 
@@ -111,7 +112,8 @@ pub async fn dispatch_rmcp_tool_call(
             state,
             &arguments_value,
             session_id,
-            call_dcc_scope(call_meta, Some(&arguments_value)),
+            call_dcc_scope(call_meta, Some(&arguments_value))
+                .or_else(|| state.host_dcc_type.clone()),
         )),
         name => {
             dispatch_non_core_tool(
@@ -203,10 +205,12 @@ async fn dispatch_registry_tool(
     call_params: Value,
 ) -> Result<CallToolResult, String> {
     let resolved_name = resolve_action_name(state, tool_name);
-    // Prefer the DCC-scoped action the caller selected during discovery. This
-    // keeps `search_tools` → `describe` → `tools/call` consistent when several
-    // hosts register the same name; without a scope, keep global resolution.
-    let dcc_scope = call_dcc_scope(call_meta, Some(&call_params));
+    // Prefer the DCC-scoped action the caller selected during discovery. A
+    // standard MCP call carries no scope, so default to the configured host
+    // DCC — the same scope `tools/list` renders. Without either, keep global
+    // resolution. This keeps list → describe → call on the same entry.
+    let dcc_scope =
+        call_dcc_scope(call_meta, Some(&call_params)).or_else(|| state.host_dcc_type.clone());
     let action_meta = match state
         .registry
         .get_action(&resolved_name, dcc_scope.as_deref())
@@ -234,22 +238,22 @@ async fn dispatch_registry_tool(
         return Ok(r);
     }
 
+    // Both paths forward the resolved DCC scope so the dispatcher validates
+    // and runs the same registration that discovery and `tools/list` selected.
+    let dispatch_meta = with_dispatch_dcc_scope(call_meta, dcc_scope.as_deref());
+
     if let Some(cfg) = async_dispatch_config(call_meta, &action_meta) {
         return Ok(dispatch_async_registry_tool(
             state,
             session_id,
             resolved_name,
             call_params,
-            call_meta.and_then(|meta| serde_json::to_value(meta).ok()),
+            dispatch_meta,
             cfg,
         )
         .await);
     }
 
-    // Forward the caller's `_meta` (including `dcc.scope`) so the dispatcher
-    // validates and runs the same scoped variant that discovery selected.
-    // The async path above already forwards this meta; keep both paths equal.
-    let dispatch_meta = call_meta.and_then(|meta| serde_json::to_value(meta).ok());
     let dispatch_out = execute_threaded_dispatch(
         state,
         &resolved_name,

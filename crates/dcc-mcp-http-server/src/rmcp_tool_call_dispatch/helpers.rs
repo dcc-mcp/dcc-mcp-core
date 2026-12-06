@@ -139,6 +139,32 @@ pub(crate) fn call_dcc_scope(
         .map(str::to_string)
 }
 
+/// Attach the resolved DCC scope to the `_meta` forwarded to the dispatcher.
+///
+/// The dispatcher selects both the validation schema and the handler from the
+/// same registration. When a call omits `_meta.dcc.scope` (a standard MCP
+/// `tools/call`), the scope resolved from the configured host must still reach
+/// it; otherwise only metadata is scoped while the handler falls back to the
+/// last globally registered same-name tool.
+pub(crate) fn with_dispatch_dcc_scope(
+    call_meta: Option<&dcc_mcp_jsonrpc::CallToolMeta>,
+    dcc_scope: Option<&str>,
+) -> Option<Value> {
+    let mut value = call_meta.and_then(|meta| serde_json::to_value(meta).ok());
+    if let Some(scope) = dcc_scope.filter(|scope| !scope.trim().is_empty()) {
+        let map = value.get_or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Value::Object(map) = map {
+            let dcc = map
+                .entry("dcc")
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if let Value::Object(dcc) = dcc {
+                dcc.insert("scope".to_string(), Value::String(scope.to_string()));
+            }
+        }
+    }
+    value
+}
+
 pub(crate) fn resolve_action_name(state: &ServerState, tool_name: &str) -> String {
     if state.registry.contains_action(tool_name) {
         return tool_name.to_string();

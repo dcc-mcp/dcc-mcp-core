@@ -386,13 +386,23 @@ impl ToolDispatcher {
             .filter(|scope| !scope.is_empty())
             .map(str::to_string);
 
-        // 1. Look up handler. Prefer the DCC-scoped variant when the caller
-        //    selected a host; fall back to the global handler as before.
-        let handler = dcc_scope
+        // 1. Resolve metadata first. The resolved entry decides both the
+        //    validation schema and which registration the call belongs to.
+        //    A scoped entry wins; without a scope the global lookup is unchanged.
+        let meta_opt: Option<Arc<ToolMeta>> = self
+            .registry
+            .get_action_arc(action_name, dcc_scope.as_deref())
+            .or_else(|| self.registry.get_action_arc(action_name, None));
+
+        // 2. Look up the handler belonging to the resolved entry. A scoped
+        //    request may resolve to an `any`/untyped action when the host has no
+        //    dedicated variant; in that case the handler must come from the
+        //    same registration, not the last globally registered same-name tool.
+        let handler = meta_opt
             .as_deref()
-            .and_then(|scope| {
+            .and_then(|meta| {
                 self.scoped_handlers
-                    .get(&(scope.to_string(), action_name.to_string()))
+                    .get(&(meta.dcc.clone(), action_name.to_string()))
                     .map(|r| Arc::clone(r.value()))
             })
             .or_else(|| {
@@ -407,13 +417,6 @@ impl ToolDispatcher {
             }
             return Err(err);
         };
-
-        // 2. Metadata + progressive-exposure gate (shared Arc, zero ToolMeta clone).
-        //    A scoped entry wins; without a scope the global lookup is unchanged.
-        let meta_opt: Option<Arc<ToolMeta>> = self
-            .registry
-            .get_action_arc(action_name, dcc_scope.as_deref())
-            .or_else(|| self.registry.get_action_arc(action_name, None));
         if let Some(meta) = meta_opt.as_deref() {
             if !meta.enabled {
                 let err = DispatchError::ActionDisabled {
@@ -1289,5 +1292,40 @@ mod tests {
         // unscoped call keeps working and resolves the most recent handler.
         let result = dispatcher.dispatch("shared_op", json!({}), None).unwrap();
         assert_eq!(result.output["handler"], "maya");
+    }
+
+    #[test]
+    fn scoped_any_action_uses_matching_handler_not_global_last_registration() {
+        let registry = ToolRegistry::new();
+        // Maya has no dedicated entry: the scoped lookup resolves `any`.
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "any".into(),
+            description: "Universal variant".into(),
+            input_schema: json!({"type": "object", "properties": {"universal": {"type": "boolean"}}}),
+            ..Default::default()
+        });
+        // Blender registered last and owns the global handler under this name.
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "blender".into(),
+            description: "Blender variant".into(),
+            input_schema: json!({"type": "object", "properties": {"blender_only": {"type": "boolean"}}}),
+            ..Default::default()
+        });
+        let dispatcher = ToolDispatcher::new(registry);
+        dispatcher.register_handler("shared_op", |_| Ok(json!({"handler": "global"})));
+        dispatcher.register_handler_for_dcc("any", "shared_op", |_| Ok(json!({"handler": "any"})));
+
+        // Resolving to `any` must run the `any` handler and validate its
+        // schema, not the last globally registered Blender handler.
+        let result = dispatcher
+            .dispatch(
+                "shared_op",
+                json!({"universal": true}),
+                Some(json!({"dcc": {"scope": "maya"}})),
+            )
+            .unwrap();
+        assert_eq!(result.output["handler"], "any");
     }
 }
