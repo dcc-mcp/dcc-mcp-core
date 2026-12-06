@@ -216,29 +216,20 @@ def classify_timestamp_evidence(evidence: Mapping[str, object]) -> str:
     return UNKNOWN_TIMESTAMP_PROTOCOL
 
 
-def _signed_cms_timestamp_evidence(
-    path: Path, signer_thumbprint: str | None, blob: bytes
-) -> dict[str, object]:
-    """Collect timestamp evidence from the verified signer via Windows SignedCms.
+def _signed_cms_timestamp_script(blob_path: str, rfc_attrs: str, expected_tp: str) -> str:
+    """Build the SignedCms inspection script with the blob read from a file.
 
-    ``blob`` is the PKCS#7 WIN_CERTIFICATE payload extracted from the PE (not
-    the whole executable), passed as base64. Only the signer whose certificate
-    thumbprint matches the one Windows validated is inspected; tokens on
-    other signers are ignored. For each primary signer we read the RFC 3161
-    signatureTimeStampToken attribute and verify the token with
-    ``Rfc3161TimestampToken.VerifySignatureForSignerInfo``, which checks both
-    the token signature and that its messageImprint digest matches this
-    signer's signature. Only a successfully bound, non-empty RFC 3161 token
-    is reported as bound.
+    The PKCS#7 WIN_CERTIFICATE payload can be tens of thousands of bytes.
+    Embedding its Base64 in the PowerShell ``-Command`` argument exceeds the
+    Windows ``CreateProcessW`` command-line limit (32,767 characters) for
+    large signatures, which surfaces as ``[WinError 206]``. Reading the blob
+    from a short-lived file keeps the command line short and constant.
     """
-    blob_b64 = base64.b64encode(blob).decode("ascii")
-    rfc_attrs = ", ".join(f"'{oid}'" for oid in RFC3161_TIMESTAMP_ATTR_OIDS)
-    expected_tp = (signer_thumbprint or "").replace(" ", "").upper()
-    ps_script = (
+    escaped_path = blob_path.replace("'", "''")
+    return (
         "$ErrorActionPreference = 'Stop'; "
         "Add-Type -AssemblyName System.Security; "
-        f"$b64 = '{blob_b64}'; "
-        "$raw = [System.Convert]::FromBase64String($b64); "
+        f"$raw = [System.IO.File]::ReadAllBytes('{escaped_path}'); "
         "$cms = New-Object System.Security.Cryptography.Pkcs.SignedCms; "
         "$cms.Decode($raw); "
         f"$expectedTp = '{expected_tp}'; "
@@ -271,7 +262,39 @@ def _signed_cms_timestamp_evidence(
         "[PSCustomObject]@{ Protocol = $protocol; TokenLength = $tokenLength; Bound = $bound } "
         "| ConvertTo-Json -Compress"
     )
-    data = _run_powershell_json(ps_script)
+
+
+def _signed_cms_timestamp_evidence(
+    path: Path, signer_thumbprint: str | None, blob: bytes
+) -> dict[str, object]:
+    """Collect timestamp evidence from the verified signer via Windows SignedCms.
+
+    ``blob`` is the PKCS#7 WIN_CERTIFICATE payload extracted from the PE (not
+    the whole executable). It is handed to PowerShell through a short-lived
+    file so the command line stays below the Windows argument limit. Only the
+    signer whose certificate thumbprint matches the one Windows validated is
+    inspected; tokens on other signers are ignored. For each primary signer
+    we read the RFC 3161 signatureTimeStampToken attribute and verify the
+    token with ``Rfc3161TimestampToken.VerifySignatureForSignerInfo``, which
+    checks both the token signature and that its messageImprint digest matches
+    this signer's signature. Only a successfully bound, non-empty RFC 3161
+    token is reported as bound.
+    """
+    rfc_attrs = ", ".join(f"'{oid}'" for oid in RFC3161_TIMESTAMP_ATTR_OIDS)
+    expected_tp = (signer_thumbprint or "").replace(" ", "").upper()
+    with tempfile.NamedTemporaryFile(
+        prefix="dcc-mcp-authenticode-", suffix=".bin", delete=False
+    ) as handle:
+        blob_path = handle.name
+        handle.write(blob)
+    try:
+        ps_script = _signed_cms_timestamp_script(blob_path, rfc_attrs, expected_tp)
+        data = _run_powershell_json(ps_script)
+    finally:
+        try:
+            os.unlink(blob_path)
+        except OSError:
+            pass
     if not isinstance(data, dict):
         raise SignatureVerificationError(f"Unexpected timestamp inspection payload for {path}")
     return data

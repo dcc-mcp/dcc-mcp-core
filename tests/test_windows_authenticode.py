@@ -313,11 +313,12 @@ def test_pe_timestamp_protocol_uses_verified_signer_evidence(
 def test_signed_cms_script_is_valid_single_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression: no '#' comment and decode the extracted PKCS#7 blob.
+    """Regression: no '#' comment and read the PKCS#7 blob from a file.
 
     A '#' comment in the single-line PowerShell command swallows the rest of
     the line (MissingEndCurlyBrace). Passing the whole PE to SignedCms.Decode
-    fails instead of decoding the WIN_CERTIFICATE payload. Cover both.
+    fails instead of decoding the WIN_CERTIFICATE payload. The blob must be
+    read from a file so large signatures do not exceed the command-line limit.
     """
     pe = _build_signed_pe(tmp_path / "signed.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
     seen: list[str] = []
@@ -331,12 +332,49 @@ def test_signed_cms_script_is_valid_single_line(
     assert seen
     script = seen[0]
     assert "#" not in script  # single-line PowerShell must not contain comments
-    assert "FromBase64String" in script  # decodes the extracted blob
-    assert "ReadAllBytes" not in script  # not the whole PE file
+    assert "ReadAllBytes" in script  # reads the extracted blob from a file
+    assert "FromBase64String" not in script  # not embedded in the command line
+    assert "System.IO.File" in script  # explicit file read, not the whole PE file
     assert "Rfc3161TimestampToken" in script  # genuine token binding check
     assert "TryDecode" in script  # .NET exposes TryDecode, not Decode
     assert "VerifySignatureForSignerInfo" in script
     assert "UnsignedAttributes" in script  # RFC 3161 token lives in unsigned attrs
+
+
+def test_large_signature_blob_is_not_embedded_in_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: a large PKCS#7 blob must stay off the PowerShell command line.
+
+    A 30,144-byte signature Base64-encodes to ~40 KB, which exceeds the
+    Windows CreateProcessW argument limit (32,767 characters) and surfaces as
+    ``[WinError 206]``. The generated script must stay short regardless of the
+    blob size, and the temporary blob file must be removed after inspection.
+    """
+    pe = _build_signed_pe(tmp_path / "signed.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
+    blob = bytes(range(256)) * 118  # 30,208 bytes, comparable to a large real signature
+    assert len(blob) > 30_000
+    seen: list[str] = []
+    blob_paths: list[Path] = []
+
+    def capture(script: str) -> dict[str, object]:
+        seen.append(script)
+        # Extract the file path from ReadAllBytes('...') to verify contents.
+        marker = "ReadAllBytes('"
+        start = script.index(marker) + len(marker)
+        end = script.index("')", start)
+        blob_path = Path(script[start:end].replace("''", "'"))
+        blob_paths.append(blob_path)
+        assert blob_path.read_bytes() == blob
+        return {"Protocol": "RFC3161", "TokenLength": 6044, "Bound": True}
+
+    monkeypatch.setattr(auth, "_run_powershell_json", capture)
+    evidence = auth._signed_cms_timestamp_evidence(pe, "AABBCCDD", blob)
+    assert evidence == {"Protocol": "RFC3161", "TokenLength": 6044, "Bound": True}
+    assert seen
+    assert len(seen[0]) < 2000  # constant-size script, independent of blob length
+    assert "FromBase64String" not in seen[0]
+    assert len(blob_paths) == 1 and not blob_paths[0].exists()  # temp file cleaned up
 
 
 def test_pe_optional_header_offset_matches_spec(tmp_path: Path) -> None:
