@@ -84,7 +84,16 @@ impl DccControlPlane {
 
     pub async fn search(&self, request: SearchRequest) -> anyhow::Result<Value> {
         if self.target.is_local() {
-            local_control::search_local(self.registry_dir.clone(), request).await
+            match local_control::search_local(self.registry_dir.clone(), request.clone()).await {
+                Ok(value) => Ok(value),
+                Err(local_err) if local_control::is_direct_discovery_unsupported(&local_err) => {
+                    match self.gateway_client().search(request).await {
+                        Ok(value) => Ok(value),
+                        Err(_) => Err(local_err),
+                    }
+                }
+                Err(local_err) => Err(local_err),
+            }
         } else {
             self.gateway_client()
                 .search(request)
@@ -95,7 +104,21 @@ impl DccControlPlane {
 
     pub async fn describe(&self, tool_slug: String) -> anyhow::Result<Value> {
         if self.target.is_local() {
-            local_control::describe_local(self.registry_dir.clone(), tool_slug).await
+            match local_control::describe_local(self.registry_dir.clone(), tool_slug.clone()).await
+            {
+                Ok(value) => Ok(value),
+                Err(local_err) if local_control::is_direct_discovery_unsupported(&local_err) => {
+                    match self
+                        .gateway_client()
+                        .describe(DescribeRequest { tool_slug })
+                        .await
+                    {
+                        Ok(value) => Ok(value),
+                        Err(_) => Err(local_err),
+                    }
+                }
+                Err(local_err) => Err(local_err),
+            }
         } else {
             self.gateway_client()
                 .describe(DescribeRequest { tool_slug })
@@ -263,4 +286,369 @@ fn select_remote_instances(
         .into());
     }
     Ok(matches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, routing::post};
+    use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+    use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceStatus};
+    use tokio::net::TcpListener;
+
+    async fn spawn_axum(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    fn dispatch_only_sidecar_app(tool_name: &'static str) -> axum::routing::MethodRouter {
+        post(move |Json(req): Json<Value>| async move {
+            let id = req.get("id").cloned().unwrap_or(Value::Null);
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+            match method {
+                "initialize" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": { "tools": { "listChanged": false } },
+                        "serverInfo": { "name": "dcc-mcp-sidecar", "version": "0.22.5" }
+                    }
+                })),
+                "tools/call" => {
+                    let name = req
+                        .pointer("/params/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if name == tool_name {
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": "{\"created\":true}" }],
+                                "isError": false
+                            }
+                        }))
+                    } else {
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }],
+                                "isError": true
+                            }
+                        }))
+                    }
+                }
+                other => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32601,
+                        "message": format!("method not found: {other:?}")
+                    }
+                })),
+            }
+        })
+    }
+
+    fn discovery_mcp_app(
+        tool_name: &'static str,
+        description: &'static str,
+    ) -> axum::routing::MethodRouter {
+        post(move |Json(req): Json<Value>| async move {
+            let id = req.get("id").cloned().unwrap_or(Value::Null);
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+            match method {
+                "initialize" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": { "tools": { "listChanged": false } },
+                        "serverInfo": { "name": "dcc-mcp-discovery", "version": "0.22.5" }
+                    }
+                })),
+                "tools/list" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": tool_name,
+                            "description": description,
+                            "inputSchema": { "type": "object", "properties": {} }
+                        }]
+                    }
+                })),
+                "tools/call" => {
+                    let name = req
+                        .pointer("/params/name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if name == "search_tools" {
+                        let payload = json!({
+                            "tools": [{
+                                "name": tool_name,
+                                "description": description
+                            }]
+                        });
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": payload.to_string() }],
+                                "isError": false
+                            }
+                        }))
+                    } else {
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "not found" }
+                        }))
+                    }
+                }
+                _ => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "not found" }
+                })),
+            }
+        })
+    }
+
+    fn register_sidecar(
+        registry_dir: &std::path::Path,
+        dcc_type: &str,
+        sidecar_base: &str,
+        discovery_base: Option<&str>,
+    ) -> (FileRegistry, ServiceEntry) {
+        let registry = FileRegistry::new(registry_dir).unwrap();
+        let port = sidecar_base
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(18080);
+        let mut entry = ServiceEntry::new(dcc_type, "127.0.0.1", port);
+        entry.status = ServiceStatus::Available;
+        entry
+            .metadata
+            .insert("dcc_mcp_role".into(), "per-dcc-sidecar".into());
+        entry
+            .metadata
+            .insert("dispatch_status".into(), "ready".into());
+        entry
+            .metadata
+            .insert("mcp_url".into(), format!("{sidecar_base}/mcp"));
+        if let Some(disc) = discovery_base {
+            entry
+                .metadata
+                .insert("discovery_mcp_url".into(), format!("{disc}/mcp"));
+        }
+        registry.register(entry.clone()).unwrap();
+        (registry, entry)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_sidecar_uses_discovery_mcp_url_for_search_and_describe_and_mcp_url_for_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sidecar_base, _h1) = spawn_axum(Router::new().route(
+            "/mcp",
+            dispatch_only_sidecar_app("maya_primitives__create_sphere"),
+        ))
+        .await;
+        let (discovery_base, _h2) = spawn_axum(Router::new().route(
+            "/mcp",
+            discovery_mcp_app("maya_primitives__create_sphere", "Create a polygon sphere"),
+        ))
+        .await;
+        let (_reg, entry) = register_sidecar(
+            dir.path(),
+            "maya",
+            &sidecar_base,
+            Some(&discovery_base),
+        );
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+
+        // 1. search with query
+        let hits = cp
+            .search(SearchRequest {
+                query: Some("sphere".into()),
+                dcc_type: Some("maya".into()),
+                instance_id: None,
+                limit: Some(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(hits["total"], 1);
+        assert_eq!(hits["source"], "local_mcp");
+        let slug = hits["hits"][0]["slug"].as_str().unwrap().to_string();
+
+        // 2. search without query (uses tools/list on discovery_mcp_url)
+        let listed = cp
+            .search(SearchRequest {
+                query: None,
+                dcc_type: Some("maya".into()),
+                instance_id: Some(crate::control_plane::local_instance::instance_short(&entry)),
+                limit: Some(10),
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed["total"], 1);
+
+        // 3. describe (uses tools/list on discovery_mcp_url, returns sidecar mcp_url)
+        let described = cp.describe(slug.clone()).await.unwrap();
+        assert_eq!(described["tool"]["name"], "maya_primitives__create_sphere");
+        assert_eq!(described["record"]["mcp_url"], format!("{sidecar_base}/mcp"));
+
+        // 4. call still routes to sidecar mcp_url
+        let called = cp.call(slug, None, None, json!({}), None).await.unwrap();
+        assert_eq!(called["success"], true);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dispatch_only_sidecar_without_gateway_errors_instead_of_returning_zero_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sidecar_base, _h1) = spawn_axum(Router::new().route(
+            "/mcp",
+            dispatch_only_sidecar_app("photoshop_layers__flatten"),
+        ))
+        .await;
+        let (_reg, entry) = register_sidecar(dir.path(), "photoshop", &sidecar_base, None);
+        let short = crate::control_plane::local_instance::instance_short(&entry);
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+
+        let search_with_query = cp
+            .search(SearchRequest {
+                query: Some("flatten".into()),
+                dcc_type: Some("photoshop".into()),
+                instance_id: None,
+                limit: Some(5),
+            })
+            .await;
+        assert!(
+            search_with_query.is_err(),
+            "direct search on dispatch-only sidecar must error instead of returning total: 0"
+        );
+
+        let search_without_query = cp
+            .search(SearchRequest {
+                query: None,
+                dcc_type: Some("photoshop".into()),
+                instance_id: Some(short.clone()),
+                limit: Some(5),
+            })
+            .await;
+        assert!(search_without_query.is_err());
+
+        let describe = cp
+            .describe(format!("photoshop.{short}.photoshop_layers__flatten"))
+            .await;
+        assert!(describe.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dispatch_only_sidecar_falls_back_to_gateway_when_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sidecar_base, _h1) = spawn_axum(Router::new().route(
+            "/mcp",
+            dispatch_only_sidecar_app("maya_primitives__create_sphere"),
+        ))
+        .await;
+        let (_reg, entry) = register_sidecar(dir.path(), "maya", &sidecar_base, None);
+        let short = crate::control_plane::local_instance::instance_short(&entry);
+
+        let gw_app = Router::new()
+            .route(
+                "/v1/search",
+                post(|| async {
+                    Json(json!({
+                        "total": 1,
+                        "hits": [{ "slug": "maya.gw.maya_primitives__create_sphere" }],
+                        "source": "gateway"
+                    }))
+                }),
+            )
+            .route(
+                "/v1/describe",
+                post(|| async {
+                    Json(json!({
+                        "tool": { "name": "maya_primitives__create_sphere" },
+                        "source": "gateway"
+                    }))
+                }),
+            );
+        let (gw_base, _h2) = spawn_axum(gw_app).await;
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new(&gw_base),
+            dir.path().to_path_buf(),
+        );
+
+        let hits = cp
+            .search(SearchRequest {
+                query: Some("sphere".into()),
+                dcc_type: Some("maya".into()),
+                instance_id: None,
+                limit: Some(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(hits["total"], 1);
+        assert_eq!(hits["source"], "gateway");
+
+        let listed = cp
+            .search(SearchRequest {
+                query: None,
+                dcc_type: Some("maya".into()),
+                instance_id: Some(short.clone()),
+                limit: Some(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed["total"], 1);
+        assert_eq!(listed["source"], "gateway");
+
+        let described = cp
+            .describe(format!("maya.{short}.maya_primitives__create_sphere"))
+            .await
+            .unwrap();
+        assert_eq!(described["source"], "gateway");
+        assert_eq!(described["tool"]["name"], "maya_primitives__create_sphere");
+
+        // GatewayTarget::Remote continues to route directly to gateway without regression.
+        let remote_cp = DccControlPlane::new(
+            GatewayTarget::Remote {
+                name: "gw".into(),
+                endpoint: Endpoint::new(&gw_base),
+            },
+            Endpoint::new(&gw_base),
+            dir.path().to_path_buf(),
+        );
+        let remote_hits = remote_cp
+            .search(SearchRequest {
+                query: Some("sphere".into()),
+                dcc_type: Some("maya".into()),
+                instance_id: None,
+                limit: Some(5),
+            })
+            .await
+            .unwrap();
+        assert_eq!(remote_hits["source"], "gateway");
+    }
 }

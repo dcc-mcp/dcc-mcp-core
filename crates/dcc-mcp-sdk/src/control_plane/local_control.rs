@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
-use dcc_mcp_client::McpHttpClient;
+use dcc_mcp_client::{McpClientError, McpHttpClient};
 use dcc_mcp_transport::discovery::types::ServiceEntry;
 use serde_json::{Value, json};
+use thiserror::Error;
 
 use crate::control_plane::http::HttpGateway;
 use crate::control_plane::local_instance;
@@ -16,6 +17,28 @@ use crate::control_plane::types::{
 
 const DEFAULT_REQUIRED_READINESS_FIELDS: &[&str] =
     &["process", "dcc", "skill_catalog", "dispatcher"];
+
+#[derive(Debug, Error)]
+enum DirectDiscoveryError {
+    #[error("searching local {dcc_type} instance {instance_short} failed: {detail}")]
+    ToolCallError {
+        dcc_type: String,
+        instance_short: String,
+        detail: String,
+    },
+}
+
+pub(crate) fn is_direct_discovery_unsupported(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        if cause.is::<DirectDiscoveryError>() {
+            return true;
+        }
+        matches!(
+            cause.downcast_ref::<McpClientError>(),
+            Some(McpClientError::JsonRpc { code: -32601, .. })
+        )
+    })
+}
 
 pub async fn search_local(registry_dir: PathBuf, request: SearchRequest) -> anyhow::Result<Value> {
     let entries = local_instance::select_routable_entries(
@@ -33,9 +56,10 @@ pub async fn search_local(registry_dir: PathBuf, request: SearchRequest) -> anyh
         .map(str::to_string);
 
     for entry in &entries {
+        let discovery_url = local_instance::discovery_mcp_url(entry);
         let payload = if let Some(query) = query.as_deref() {
             let search_result = mcp_call_tool(
-                &local_instance::mcp_url(entry),
+                &discovery_url,
                 "search_tools",
                 json!({
                     "query": query,
@@ -52,17 +76,27 @@ pub async fn search_local(registry_dir: PathBuf, request: SearchRequest) -> anyh
                     local_instance::instance_short(entry)
                 )
             })?;
+            if search_result
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return Err(DirectDiscoveryError::ToolCallError {
+                    dcc_type: entry.dcc_type.clone(),
+                    instance_short: local_instance::instance_short(entry),
+                    detail: call_result_error_message(&search_result),
+                }
+                .into());
+            }
             call_result_payload(&search_result).unwrap_or(search_result)
         } else {
-            let tools = list_mcp_tools(&local_instance::mcp_url(entry))
-                .await
-                .with_context(|| {
-                    format!(
-                        "listing local {} instance {} tools",
-                        entry.dcc_type,
-                        local_instance::instance_short(entry)
-                    )
-                })?;
+            let tools = list_mcp_tools(&discovery_url).await.with_context(|| {
+                format!(
+                    "listing local {} instance {} tools",
+                    entry.dcc_type,
+                    local_instance::instance_short(entry)
+                )
+            })?;
             json!({ "tools": tools })
         };
         extend_tool_hits(&mut hits, entry, &payload);
@@ -84,7 +118,7 @@ pub async fn search_local(registry_dir: PathBuf, request: SearchRequest) -> anyh
 
 pub async fn describe_local(registry_dir: PathBuf, tool_slug: String) -> anyhow::Result<Value> {
     let route = resolve_tool_route(&registry_dir, &tool_slug, None, None)?;
-    let tools = list_mcp_tools(&local_instance::mcp_url(&route.entry)).await?;
+    let tools = list_mcp_tools(&local_instance::discovery_mcp_url(&route.entry)).await?;
     let Some(tool) = tools.into_iter().find(|tool| {
         tool.get("name")
             .and_then(Value::as_str)
@@ -520,6 +554,31 @@ fn call_result_payload(result: &Value) -> Option<Value> {
         .flatten()
         .filter_map(|content| content.get("text").and_then(Value::as_str))
         .find_map(|text| serde_json::from_str::<Value>(text).ok())
+}
+
+fn call_result_error_message(result: &Value) -> String {
+    if let Some(payload) = call_result_payload(result)
+        && let Some(msg) = payload
+            .get("message")
+            .or_else(|| payload.get("error"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|msg| !msg.is_empty())
+    {
+        return msg.to_string();
+    }
+    if let Some(text) = result
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|content| content.get("text").and_then(Value::as_str))
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+    {
+        return text.to_string();
+    }
+    "tool call returned isError=true".to_string()
 }
 
 fn extend_tool_hits(hits: &mut Vec<Value>, entry: &ServiceEntry, payload: &Value) {
