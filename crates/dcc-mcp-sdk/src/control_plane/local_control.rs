@@ -56,40 +56,10 @@ pub async fn search_local(registry_dir: PathBuf, request: SearchRequest) -> anyh
         .map(str::to_string);
 
     for entry in &entries {
-        let discovery_url = local_instance::discovery_mcp_url(entry);
         let payload = if let Some(query) = query.as_deref() {
-            let search_result = mcp_call_tool(
-                &discovery_url,
-                "search_tools",
-                json!({
-                    "query": query,
-                    "dcc": entry.dcc_type,
-                    "limit": limit,
-                }),
-                None,
-            )
-            .await
-            .with_context(|| {
-                format!(
-                    "searching local {} instance {}",
-                    entry.dcc_type,
-                    local_instance::instance_short(entry)
-                )
-            })?;
-            if search_result
-                .get("isError")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                return Err(DirectDiscoveryError::ToolCallError {
-                    dcc_type: entry.dcc_type.clone(),
-                    instance_short: local_instance::instance_short(entry),
-                    detail: call_result_error_message(&search_result),
-                }
-                .into());
-            }
-            call_result_payload(&search_result).unwrap_or(search_result)
+            search_entry_with_query(entry, query, limit).await?
         } else {
+            let discovery_url = local_instance::discovery_mcp_url(entry);
             let tools = list_mcp_tools(&discovery_url).await.with_context(|| {
                 format!(
                     "listing local {} instance {} tools",
@@ -114,6 +84,168 @@ pub async fn search_local(registry_dir: PathBuf, request: SearchRequest) -> anyh
         "registry_dir": registry_dir,
         "query": request.query,
     }))
+}
+
+const CORE_META_TOOLS: &[&str] = &[
+    "list_roots",
+    "list_skills",
+    "get_skill_info",
+    "load_skill",
+    "unload_skill",
+    "search_skills",
+    "search_tools",
+    "activate_tool_group",
+    "deactivate_tool_group",
+    "list_tool_groups",
+    "register_tool",
+    "deregister_tool",
+    "list_dynamic_tools",
+];
+
+async fn search_entry_with_query(
+    entry: &ServiceEntry,
+    query: &str,
+    limit: usize,
+) -> anyhow::Result<Value> {
+    let discovery_url = local_instance::discovery_mcp_url(entry);
+    // Omit `dcc`: `entries` is already filtered by `request.dcc_type`, and
+    // passing `entry.dcc_type` causes `ToolRegistry::list_actions(dcc)` to
+    // drop loaded cross-DCC or untyped skills on the selected instance.
+    let search_call = mcp_call_tool(
+        &discovery_url,
+        "search_tools",
+        json!({
+            "query": query,
+            "limit": limit,
+        }),
+        None,
+    )
+    .await;
+
+    match search_call {
+        Ok(search_result) => {
+            let is_error = search_result
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut payload = call_result_payload(&search_result).unwrap_or(search_result.clone());
+            if !is_error && payload_has_tool_hits(&payload) {
+                return Ok(payload);
+            }
+            if let Ok(tools) = list_mcp_tools(&discovery_url).await {
+                let matched = filter_mcp_tools_by_query(tools, query, limit);
+                if is_error {
+                    return Ok(json!({ "tools": matched }));
+                }
+                if !matched.is_empty() {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("tools".to_string(), Value::Array(matched));
+                        return Ok(payload);
+                    }
+                    return Ok(json!({ "tools": matched }));
+                }
+            }
+            if is_error {
+                return Err(DirectDiscoveryError::ToolCallError {
+                    dcc_type: entry.dcc_type.clone(),
+                    instance_short: local_instance::instance_short(entry),
+                    detail: call_result_error_message(&search_result),
+                }
+                .into());
+            }
+            Ok(payload)
+        }
+        Err(err) => {
+            if is_method_not_found_mcp_error(&err)
+                && let Ok(tools) = list_mcp_tools(&discovery_url).await
+            {
+                let matched = filter_mcp_tools_by_query(tools, query, limit);
+                return Ok(json!({ "tools": matched }));
+            }
+            Err(err).with_context(|| {
+                format!(
+                    "searching local {} instance {}",
+                    entry.dcc_type,
+                    local_instance::instance_short(entry)
+                )
+            })
+        }
+    }
+}
+
+fn payload_has_tool_hits(payload: &Value) -> bool {
+    payload
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty())
+}
+
+fn is_method_not_found_mcp_error(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<McpClientError>().is_some_and(|mcp_err| {
+        matches!(
+            mcp_err,
+            McpClientError::JsonRpc { code: -32601, .. }
+        )
+    })
+}
+
+fn filter_mcp_tools_by_query(tools: Vec<Value>, query: &str, limit: usize) -> Vec<Value> {
+    let q_lower = query.trim().to_ascii_lowercase();
+    if q_lower.is_empty() {
+        return Vec::new();
+    }
+    let q_norm = q_lower.replace(['-', '_'], " ");
+    let words: Vec<&str> = q_norm
+        .split_whitespace()
+        .filter(|word| word.len() >= 2)
+        .collect();
+
+    let mut matched: Vec<Value> = tools
+        .into_iter()
+        .filter(|tool| {
+            let Some(name) = tool.get("name").and_then(Value::as_str) else {
+                return false;
+            };
+            if CORE_META_TOOLS.contains(&name)
+                || name.starts_with("__skill__")
+                || name.starts_with("__group__")
+            {
+                return false;
+            }
+            let description = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let skill_name = tool
+                .pointer("/_meta/dcc/skill_name")
+                .or_else(|| tool.pointer("/_meta/skill_name"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let prop_names = tool
+                .pointer("/inputSchema/properties")
+                .and_then(Value::as_object)
+                .map(|props| props.keys().cloned().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            let haystack_raw =
+                format!("{name} {description} {skill_name} {prop_names}").to_ascii_lowercase();
+            let haystack_norm = haystack_raw.replace(['-', '_'], " ");
+            if words.len() >= 2 {
+                words
+                    .iter()
+                    .all(|word| haystack_raw.contains(word) || haystack_norm.contains(word))
+            } else {
+                haystack_raw.contains(&q_lower) || haystack_norm.contains(q_norm.trim())
+            }
+        })
+        .collect();
+
+    matched.sort_by(|left, right| {
+        left.get("name")
+            .and_then(Value::as_str)
+            .cmp(&right.get("name").and_then(Value::as_str))
+    });
+    matched.truncate(limit);
+    matched
 }
 
 pub async fn describe_local(registry_dir: PathBuf, tool_slug: String) -> anyhow::Result<Value> {
