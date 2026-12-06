@@ -181,12 +181,8 @@ fn payload_has_tool_hits(payload: &Value) -> bool {
 }
 
 fn is_method_not_found_mcp_error(err: &anyhow::Error) -> bool {
-    err.downcast_ref::<McpClientError>().is_some_and(|mcp_err| {
-        matches!(
-            mcp_err,
-            McpClientError::JsonRpc { code: -32601, .. }
-        )
-    })
+    err.downcast_ref::<McpClientError>()
+        .is_some_and(|mcp_err| matches!(mcp_err, McpClientError::JsonRpc { code: -32601, .. }))
 }
 
 fn filter_mcp_tools_by_query(tools: Vec<Value>, query: &str, limit: usize) -> Vec<Value> {
@@ -747,6 +743,18 @@ fn extend_skill_hits(hits: &mut Vec<Value>, entry: &ServiceEntry, payload: &Valu
         .into_iter()
         .flatten()
     {
+        let skill_dcc = skill
+            .get("dcc")
+            .or_else(|| skill.get("dcc_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if !skill_dcc.is_empty()
+            && !skill_dcc.eq_ignore_ascii_case("any")
+            && !skill_dcc.eq_ignore_ascii_case(&entry.dcc_type)
+        {
+            continue;
+        }
         let skill_name = skill
             .get("skill_name")
             .and_then(Value::as_str)
