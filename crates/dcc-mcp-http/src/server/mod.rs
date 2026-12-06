@@ -857,7 +857,7 @@ impl McpHttpServer {
         rest_config.server_version = self.config.server.server_version.clone();
         let rest_router = dcc_mcp_skill_rest::build_skill_rest_router(rest_config);
 
-        let server_state =
+        let mut server_state_builder =
             dcc_mcp_http_server::ServerState::builder(self.registry, self.dispatcher, catalog)
                 .with_sessions(sessions)
                 .with_executor(self.executor)
@@ -865,14 +865,20 @@ impl McpHttpServer {
                 .with_server_identity(
                     self.config.server.server_name.clone(),
                     self.config.server.server_version.clone(),
-                )
-                .with_cancelled_requests(cancelled_requests)
-                .with_declared_capabilities(self.config.instance.declared_capabilities.clone())
-                .with_jobs(jobs.clone())
-                .with_job_notifier(job_notifier)
-                .with_catalog_generation(self.catalog_generation.clone())
-                .with_tool_cache_enabled(self.config.session.enable_tool_cache)
-                .with_request_timeout_ms(self.config.server.request_timeout_ms);
+                );
+        if let Some(dcc) = self.config.instance.dcc_type.as_deref()
+            && !dcc.trim().is_empty()
+        {
+            server_state_builder = server_state_builder.with_host_dcc_type(dcc);
+        }
+        let server_state = server_state_builder
+            .with_cancelled_requests(cancelled_requests)
+            .with_declared_capabilities(self.config.instance.declared_capabilities.clone())
+            .with_jobs(jobs.clone())
+            .with_job_notifier(job_notifier)
+            .with_catalog_generation(self.catalog_generation.clone())
+            .with_tool_cache_enabled(self.config.session.enable_tool_cache)
+            .with_request_timeout_ms(self.config.server.request_timeout_ms);
         #[cfg(feature = "prometheus")]
         let server_state = server_state.with_prometheus(prometheus.clone());
 

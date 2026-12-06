@@ -115,16 +115,9 @@ fn handle_search_tools_sync(state: &ServerState, arguments: &Value) -> CallToolR
         .collect();
 
     let actions = if let Some(filter) = dcc {
-        let mut by_name = std::collections::HashMap::new();
-        for meta in state.registry.list_actions(Some("")) {
-            if meta.dcc.is_empty() || meta.dcc.eq_ignore_ascii_case("any") {
-                by_name.insert(meta.name.clone(), meta);
-            }
-        }
-        for meta in state.registry.list_actions(Some(filter)) {
-            by_name.insert(meta.name.clone(), meta);
-        }
-        let mut list: Vec<_> = by_name.into_values().collect();
+        // Scoped listing already applies the same precedence used by describe
+        // and dispatch: untyped -> `any` -> exact host wins by name.
+        let mut list = state.registry.list_actions(Some(filter));
         list.sort_by(|a, b| a.name.cmp(&b.name));
         list
     } else {

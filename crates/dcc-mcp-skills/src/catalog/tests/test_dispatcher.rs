@@ -157,3 +157,20 @@ fn test_unload_reload_owned_skill_handler_lifecycle() {
             .is_some()
     );
 }
+
+/// Normal skill loading must register a scoped handler so a scoped call
+/// cannot validate one host's schema and execute another host's script.
+#[test]
+fn test_load_skill_registers_scoped_handler_from_catalog_loading() {
+    let (catalog, dispatcher) = make_catalog_with_dispatcher();
+
+    let mut skill = make_test_skill("scoped-skill", "maya", &[]);
+    skill.scripts = vec!["/fake/scoped.py".to_string()];
+    catalog.add_skill(skill);
+
+    catalog.load_skill("scoped-skill").unwrap();
+    assert!(dispatcher.has_handler_for_dcc("maya", "scoped_skill__scoped"));
+
+    catalog.unload_skill("scoped-skill").unwrap();
+    assert!(!dispatcher.has_handler_for_dcc("maya", "scoped_skill__scoped"));
+}

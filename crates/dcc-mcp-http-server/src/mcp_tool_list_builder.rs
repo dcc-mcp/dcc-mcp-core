@@ -30,7 +30,13 @@ pub fn assemble_full_tool_list(
         tools.extend(build_lazy_action_tools());
     }
 
-    let actions = state.registry.list_actions(None);
+    // In an embedded sidecar the host has one DCC type. A scoped listing keeps
+    // the host's same-name variant instead of the last global registration,
+    // so tools/list, discovery, describe and dispatch agree on tool identity.
+    let actions = match state.host_dcc_type.as_deref() {
+        Some(dcc) => state.registry.list_actions(Some(dcc)),
+        None => state.registry.list_actions(None),
+    };
 
     let bare_eligible: HashSet<(String, String)> = if state.features.bare_tool_names {
         let inputs: Vec<BareNameInput<'_>> = actions
@@ -791,5 +797,56 @@ mod tests {
             Arc::ptr_eq(&fresh, &after),
             "stale concurrent builder must not overwrite newer cached snapshot"
         );
+    }
+    #[test]
+    fn host_dcc_type_selects_same_name_variant_in_tools_list() {
+        use dcc_mcp_actions::ToolDispatcher;
+        use dcc_mcp_actions::registry::{ToolMeta, ToolRegistry};
+        use dcc_mcp_skills::SkillCatalog;
+        use std::sync::Arc;
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            description: "Maya variant".into(),
+            dcc: "maya".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        // Blender registers last, so the global name map keeps its entry.
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            description: "Blender variant".into(),
+            dcc: "blender".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+
+        let global = ServerState::builder(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+            Arc::clone(&catalog),
+        )
+        .build();
+        let global_desc = assemble_full_tool_list(&global, false, None)
+            .into_iter()
+            .find(|t| t.name == "shared_op")
+            .expect("shared_op listed")
+            .description;
+        assert_eq!(global_desc, "Blender variant");
+
+        let maya = ServerState::builder(registry, dispatcher, catalog)
+            .with_host_dcc_type("maya")
+            .build();
+        let maya_desc = assemble_full_tool_list(&maya, false, None)
+            .into_iter()
+            .find(|t| t.name == "shared_op")
+            .expect("shared_op listed")
+            .description;
+        assert_eq!(maya_desc, "Maya variant");
     }
 }
