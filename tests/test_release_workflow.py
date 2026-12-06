@@ -120,10 +120,6 @@ def test_release_workflow_manual_backfill_reuses_core_release_assets() -> None:
         "WINDOWS_SIGNING_MACHINE_STORE": "${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}",
         "WINDOWS_SIGNING_PFX_BASE64": "${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}",
         "WINDOWS_SIGNING_PFX_PASSWORD": "${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}",
-        "SIGNPATH_API_TOKEN": "${{ secrets.SIGNPATH_API_TOKEN }}",
-        "SIGNPATH_ORGANIZATION_ID": "${{ secrets.SIGNPATH_ORGANIZATION_ID }}",
-        "SIGNPATH_PROJECT_SLUG": "${{ secrets.SIGNPATH_PROJECT_SLUG }}",
-        "SIGNPATH_SIGNING_POLICY_SLUG": "${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}",
     }
 
 

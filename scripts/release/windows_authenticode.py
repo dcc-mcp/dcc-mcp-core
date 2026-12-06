@@ -336,8 +336,6 @@ def resolve_provider_config(env: Mapping[str, str] | None = None) -> SigningProv
             provider = "pfx"
         elif source.get("WINDOWS_SIGNING_CERT_THUMBPRINT", "").strip():
             provider = "cert-thumbprint"
-        elif source.get("SIGNPATH_API_TOKEN", "").strip():
-            provider = "signpath"
         else:
             return None
 
@@ -349,8 +347,21 @@ def resolve_provider_config(env: Mapping[str, str] | None = None) -> SigningProv
         # fail closed instead of advertising a provider that cannot publish.
         raise SigningConfigurationError(
             "azure-trusted-signing is not supported: it rotates its leaf certificate daily and "
-            "cannot satisfy the exact-thumbprint release gate; use the pfx, cert-thumbprint, "
-            "or signpath provider instead"
+            "cannot satisfy the exact-thumbprint release gate; use the pfx or "
+            "cert-thumbprint provider instead"
+        )
+
+    if provider == "signpath":
+        # SignPath signs through an isolated submit-signing-request job that
+        # this release workflow does not define. Auto-selecting it from an API
+        # token would make every Windows release fail at the direct local
+        # signing step. Externally signed artifacts remain verifiable through
+        # the verify-* commands with an exact publisher/thumbprint pin, but
+        # SignPath is not a supported local signing provider here.
+        raise SigningConfigurationError(
+            "signpath is not supported: no isolated SignPath submit-signing-request job exists in "
+            "the release workflow and direct local PE signing is unavailable; use the pfx or "
+            "cert-thumbprint provider instead"
         )
 
     if provider in ("pfx", "pkcs12"):
@@ -386,28 +397,6 @@ def resolve_provider_config(env: Mapping[str, str] | None = None) -> SigningProv
             settings={
                 "cert_thumbprint": cert_sha1,
                 "use_machine_store": source.get("WINDOWS_SIGNING_MACHINE_STORE", "0").strip(),
-            },
-        )
-
-    if provider == "signpath":
-        required = (
-            "SIGNPATH_API_TOKEN",
-            "SIGNPATH_ORGANIZATION_ID",
-            "SIGNPATH_PROJECT_SLUG",
-            "SIGNPATH_SIGNING_POLICY_SLUG",
-        )
-        missing = [key for key in required if not source.get(key, "").strip()]
-        if missing:
-            raise SigningConfigurationError(f"signpath provider missing required variables: {', '.join(missing)}")
-        return SigningProviderConfig(
-            provider="signpath",
-            timestamp_url=source.get("WINDOWS_SIGNING_TIMESTAMP_URL", "").strip() or DEFAULT_TIMESTAMP_URL,
-            publisher=publisher,
-            thumbprint=thumbprint,
-            settings={
-                "organization_id": source["SIGNPATH_ORGANIZATION_ID"].strip(),
-                "project_slug": source["SIGNPATH_PROJECT_SLUG"].strip(),
-                "signing_policy_slug": source["SIGNPATH_SIGNING_POLICY_SLUG"].strip(),
             },
         )
 
@@ -584,12 +573,6 @@ def sign_pe_files(paths: Sequence[Path], config: SigningProviderConfig) -> None:
             )
         return
 
-    if config.provider == "signpath":
-        raise AuthenticodeError(
-            "SignPath signing must run in an isolated SignPath submit-signing-request job; "
-            "direct local PE signing is not supported for provider='signpath'."
-        )
-
     raise SigningConfigurationError(f"Unsupported signing provider: {config.provider!r}")
 
 
@@ -676,8 +659,8 @@ def _missing_identity_message(artifact: str) -> str:
     return (
         f"Windows Authenticode signing is required for public release artifact {artifact}, "
         "but no approved Windows publisher identity or signing provider credentials are configured "
-        "(expected WINDOWS_SIGNING_PROVIDER with WINDOWS_SIGNING_PFX_BASE64, "
-        "WINDOWS_SIGNING_CERT_THUMBPRINT, or SIGNPATH_API_TOKEN)."
+        "(expected WINDOWS_SIGNING_PROVIDER with WINDOWS_SIGNING_PFX_BASE64 or "
+        "WINDOWS_SIGNING_CERT_THUMBPRINT)."
     )
 
 

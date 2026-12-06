@@ -113,6 +113,23 @@ def test_resolve_provider_config_rejects_azure_out_of_scope() -> None:
         auth.resolve_provider_config({**azure_vars, "WINDOWS_SIGNING_PROVIDER": "azure-trusted-signing"})
 
 
+def test_resolve_provider_config_rejects_signpath_out_of_scope() -> None:
+    # SignPath signs through an isolated submit-signing-request job that the
+    # release workflow does not define. Auto-detecting it from an API token
+    # alone must not select an unusable provider for a public release; explicit
+    # selection fails closed with guidance toward supported providers.
+    signpath_vars = {
+        "SIGNPATH_API_TOKEN": "unused-token",
+        "SIGNPATH_ORGANIZATION_ID": "org",
+        "SIGNPATH_PROJECT_SLUG": "project",
+        "SIGNPATH_SIGNING_POLICY_SLUG": "policy",
+        "WINDOWS_SIGNING_PUBLISHER": "CN=DCC-MCP",
+    }
+    assert auth.resolve_provider_config(signpath_vars) is None
+    with pytest.raises(auth.SigningConfigurationError, match="signpath is not supported"):
+        auth.resolve_provider_config({**signpath_vars, "WINDOWS_SIGNING_PROVIDER": "signpath"})
+
+
 def test_resolve_provider_config_detects_pfx() -> None:
     pfx = auth.resolve_provider_config(
         {
@@ -538,10 +555,6 @@ EXPECTED_SIGNING_ENV = {
     "WINDOWS_SIGNING_MACHINE_STORE",
     "WINDOWS_SIGNING_PFX_BASE64",
     "WINDOWS_SIGNING_PFX_PASSWORD",
-    "SIGNPATH_API_TOKEN",
-    "SIGNPATH_ORGANIZATION_ID",
-    "SIGNPATH_PROJECT_SLUG",
-    "SIGNPATH_SIGNING_POLICY_SLUG",
 }
 
 
@@ -570,6 +583,29 @@ def test_release_workflows_do_not_wire_azure_signing_secrets() -> None:
     triggers = build.get("on", build.get(True, {}))
     assert azure_keys.isdisjoint(set(triggers.get("workflow_call", {}).get("secrets", {})))
     assert azure_keys.isdisjoint(set(release["jobs"]["build-wheels"]["secrets"]))
+
+
+def test_release_workflows_do_not_wire_signpath_signing_secrets() -> None:
+    # SignPath signs through an isolated submit-signing-request job that is not
+    # part of this workflow. Forwarding its credentials into local sign-wheel /
+    # sign-pe jobs would make a SignPath-only release fail closed. Externally
+    # signed artifacts are still verified with the generic identity pins.
+    yaml = pytest.importorskip("yaml")
+    signpath_keys = {
+        "SIGNPATH_API_TOKEN",
+        "SIGNPATH_ORGANIZATION_ID",
+        "SIGNPATH_PROJECT_SLUG",
+        "SIGNPATH_SIGNING_POLICY_SLUG",
+    }
+    release = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+    build = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "build-wheels.yml").read_text(encoding="utf-8"))
+    for job in ("build-binaries", "build-semantic-wheels"):
+        assert signpath_keys.isdisjoint(_signing_env_names(release["jobs"][job]))
+    for job in ("windows", "windows-py37"):
+        assert signpath_keys.isdisjoint(_signing_env_names(build["jobs"][job]))
+    triggers = build.get("on", build.get(True, {}))
+    assert signpath_keys.isdisjoint(set(triggers.get("workflow_call", {}).get("secrets", {})))
+    assert signpath_keys.isdisjoint(set(release["jobs"]["build-wheels"]["secrets"]))
 
 
 def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:

@@ -72,18 +72,6 @@ on:
       WINDOWS_SIGNING_PFX_PASSWORD:
         description: "Password for the PFX certificate."
         required: false
-      SIGNPATH_API_TOKEN:
-        description: "SignPath API token."
-        required: false
-      SIGNPATH_ORGANIZATION_ID:
-        description: "SignPath organization id."
-        required: false
-      SIGNPATH_PROJECT_SLUG:
-        description: "SignPath project slug."
-        required: false
-      SIGNPATH_SIGNING_POLICY_SLUG:
-        description: "SignPath signing policy slug."
-        required: false
 
 concurrency:
   # Scope by the resolved checkout target so a release-driven build for tag
@@ -219,10 +207,6 @@ jobs:
       WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
       WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
       WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
-      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
-      SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
-      SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
       SIGN_RELEASE_WHEELS: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
@@ -420,10 +404,6 @@ jobs:
       WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
       WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
       WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
-      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
-      SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
-      SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
       SIGN_RELEASE_WHEELS: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
