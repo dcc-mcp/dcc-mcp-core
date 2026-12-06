@@ -115,6 +115,30 @@ fn should_replace_bare_name_index(observed: &BareNameIndex, candidate_gen: u64) 
     !observed.initialized || observed.generation < candidate_gen
 }
 
+/// DCC scope carried by a call request, if the caller selected one.
+///
+/// Discovery can return a host-scoped variant when several hosts register the
+/// same tool name. Execution must resolve that same variant, so the scope is
+/// read from `_meta.dcc.scope` (or a top-level `dcc` argument for describe).
+pub(crate) fn call_dcc_scope(
+    call_meta: Option<&dcc_mcp_jsonrpc::CallToolMeta>,
+    arguments: Option<&Value>,
+) -> Option<String> {
+    let from_meta = call_meta
+        .and_then(|meta| meta.dcc.as_ref())
+        .and_then(|dcc| dcc.scope.as_deref())
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty());
+    if from_meta.is_some() {
+        return from_meta.map(str::to_string);
+    }
+    arguments
+        .and_then(|args| args.get("dcc").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string)
+}
+
 pub(crate) fn resolve_action_name(state: &ServerState, tool_name: &str) -> String {
     if state.registry.contains_action(tool_name) {
         return tool_name.to_string();

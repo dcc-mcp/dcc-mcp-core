@@ -97,6 +97,9 @@ impl DccMcpHandler {
                         if pd.parent_job_id.is_none() {
                             pd.parent_job_id = fd.parent_job_id;
                         }
+                        if pd.scope.is_none() {
+                            pd.scope = fd.scope;
+                        }
                     }
                     _ => {}
                 }

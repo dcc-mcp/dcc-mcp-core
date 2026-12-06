@@ -38,8 +38,8 @@ use handlers::{
     handle_search_skills, handle_search_tools, handle_unload_skill, route_dynamic_execution,
 };
 use helpers::{
-    attach_next_tools_meta, capability_gate_result, dispatch_err_result, dispatch_json_result,
-    handle_stub_tool, readiness_gate_result, resolve_action_name,
+    attach_next_tools_meta, call_dcc_scope, capability_gate_result, dispatch_err_result,
+    dispatch_json_result, handle_stub_tool, readiness_gate_result, resolve_action_name,
 };
 use thread_route::execute_threaded_dispatch;
 
@@ -107,9 +107,12 @@ pub async fn dispatch_rmcp_tool_call(
         "list_actions" if state.features.lazy_actions => {
             Ok(handle_list_actions(state, &arguments_value))
         }
-        "describe_action" if state.features.lazy_actions => {
-            Ok(handle_describe_action(state, &arguments_value, session_id))
-        }
+        "describe_action" if state.features.lazy_actions => Ok(handle_describe_action(
+            state,
+            &arguments_value,
+            session_id,
+            call_dcc_scope(call_meta, Some(&arguments_value)),
+        )),
         name => {
             dispatch_non_core_tool(
                 state,
@@ -200,7 +203,15 @@ async fn dispatch_registry_tool(
     call_params: Value,
 ) -> Result<CallToolResult, String> {
     let resolved_name = resolve_action_name(state, tool_name);
-    let action_meta = match state.registry.get_action(&resolved_name, None) {
+    // Prefer the DCC-scoped action the caller selected during discovery. This
+    // keeps `search_tools` → `describe` → `tools/call` consistent when several
+    // hosts register the same name; without a scope, keep global resolution.
+    let dcc_scope = call_dcc_scope(call_meta, Some(&call_params));
+    let action_meta = match state
+        .registry
+        .get_action(&resolved_name, dcc_scope.as_deref())
+        .or_else(|| state.registry.get_action(&resolved_name, None))
+    {
         Some(meta) => meta,
         None => {
             let envelope = ToolCallErrorEnvelope::new(
@@ -1439,6 +1450,69 @@ mod tests {
         assert_eq!(
             handler_meta.pointer("/dcc/jobId").and_then(Value::as_str),
             Some(job_id.as_str())
+        );
+    }
+
+    /// A same-name tool registered later under another DCC must not hijack
+    /// `describe_action`: the DCC scope selected during discovery wins.
+    #[tokio::test]
+    async fn describe_action_honors_dcc_scope_for_same_name_tool() {
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register_action(ToolMeta {
+            name: "shared_op".to_string(),
+            description: "Maya shared op".to_string(),
+            dcc: "maya".to_string(),
+            ..Default::default()
+        });
+        registry.register_action(ToolMeta {
+            name: "shared_op".to_string(),
+            description: "Blender shared op".to_string(),
+            dcc: "blender".to_string(),
+            ..Default::default()
+        });
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(registry, dispatcher, catalog)
+            .with_lazy_actions(true)
+            .build();
+        let meta = dcc_mcp_jsonrpc::CallToolMeta {
+            dcc: Some(dcc_mcp_jsonrpc::CallToolMetaDcc {
+                scope: Some("maya".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let result = dispatch_rmcp_tool_call(
+            &state,
+            &ready_context(),
+            None,
+            "describe_action",
+            Some(json!({"id": "shared_op"})),
+            Some(&meta),
+        )
+        .await
+        .expect("describe_action should succeed");
+        let described = result_text_json(&result);
+        assert_eq!(described["description"], "Maya shared op");
+
+        // Without a scope the global (last-registered) entry is unchanged.
+        let result = dispatch_rmcp_tool_call(
+            &state,
+            &ready_context(),
+            None,
+            "describe_action",
+            Some(json!({"id": "shared_op"})),
+            None,
+        )
+        .await
+        .expect("describe_action should succeed");
+        assert_eq!(
+            result_text_json(&result)["description"],
+            "Blender shared op"
         );
     }
 }

@@ -78,6 +78,13 @@ pub struct CallToolMetaDcc {
     /// parent's token — cancelling the parent cancels every descendant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_job_id: Option<String>,
+    /// DCC scope selected by the caller for tool resolution.
+    ///
+    /// When several hosts register the same tool name, discovery returns the
+    /// variant scoped to this DCC. Callers echo the scope here so execution
+    /// resolves the same variant instead of the global last-registered one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
