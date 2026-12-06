@@ -131,7 +131,11 @@ async fn search_entry_with_query(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let mut payload = call_result_payload(&search_result).unwrap_or(search_result.clone());
-            if !is_error && payload_has_tool_hits(&payload) {
+            let existing_len = payload
+                .get("tools")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if !is_error && existing_len >= limit {
                 return Ok(payload);
             }
             if let Ok(tools) = list_mcp_tools(&discovery_url).await {
@@ -141,11 +145,35 @@ async fn search_entry_with_query(
                 }
                 if !matched.is_empty() {
                     if let Some(obj) = payload.as_object_mut() {
-                        obj.insert("tools".to_string(), Value::Array(matched));
+                        let mut merged = obj
+                            .get("tools")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mut seen: std::collections::HashSet<String> = merged
+                            .iter()
+                            .filter_map(|t| {
+                                t.get("name").and_then(Value::as_str).map(str::to_string)
+                            })
+                            .collect();
+                        for tool in matched {
+                            if merged.len() >= limit {
+                                break;
+                            }
+                            if let Some(name) = tool.get("name").and_then(Value::as_str)
+                                && seen.insert(name.to_string())
+                            {
+                                merged.push(tool);
+                            }
+                        }
+                        obj.insert("tools".to_string(), Value::Array(merged));
                         return Ok(payload);
                     }
                     return Ok(json!({ "tools": matched }));
                 }
+            }
+            if !is_error && existing_len > 0 {
+                return Ok(payload);
             }
             if is_error {
                 return Err(DirectDiscoveryError::ToolCallError {
@@ -173,13 +201,6 @@ async fn search_entry_with_query(
             })
         }
     }
-}
-
-fn payload_has_tool_hits(payload: &Value) -> bool {
-    payload
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_some_and(|tools| !tools.is_empty())
 }
 
 fn is_method_not_found_mcp_error(err: &anyhow::Error) -> bool {
@@ -926,5 +947,115 @@ mod tests {
                 "activate_groups": false
             })
         );
+    }
+
+    #[tokio::test]
+    async fn local_search_merges_tools_list_when_old_server_returns_partial_hits() {
+        use axum::Json;
+        use axum::Router;
+        use axum::http::{HeaderMap, StatusCode, header};
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::post;
+        use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+        use tempfile::TempDir;
+
+        async fn mcp_handler(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+            let accept = headers
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
+                return StatusCode::NOT_ACCEPTABLE.into_response();
+            }
+            let method = body["method"].as_str().unwrap_or_default();
+            let id = body["id"].clone();
+            match method {
+                "initialize" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "legacy-maya", "version": "0.1.0"}
+                    }
+                }))
+                .into_response(),
+                "notifications/initialized" => {
+                    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+                }
+                "tools/list" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [
+                            {"name": "maya_scene__get_scene_info", "description": "Maya scene info", "inputSchema": {"type": "object"}},
+                            {"name": "shared_scene__inspect", "description": "Untyped loaded scene inspect", "inputSchema": {"type": "object"}}
+                        ]
+                    }
+                }))
+                .into_response(),
+                "tools/call" => {
+                    // Legacy server returns only the Maya-typed hit and drops the untyped loaded tool.
+                    let payload = json!({
+                        "total": 1,
+                        "tools": [{
+                            "kind": "tool",
+                            "name": "maya_scene__get_scene_info",
+                            "description": "Maya scene info",
+                            "dcc": "maya"
+                        }],
+                        "skill_candidates": []
+                    });
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "isError": false,
+                            "content": [{"type": "text", "text": payload.to_string()}]
+                        }
+                    }))
+                    .into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/mcp", post(mcp_handler)))
+                .await
+                .unwrap()
+        });
+
+        let reg_dir = TempDir::new().unwrap();
+        let fr = FileRegistry::new(reg_dir.path()).unwrap();
+        let mut entry = ServiceEntry::new("maya", "127.0.0.1", addr.port());
+        entry
+            .metadata
+            .insert("mcp_url".to_string(), format!("http://{addr}/mcp"));
+        fr.register(entry).unwrap();
+
+        let result = search_local(
+            reg_dir.path().to_path_buf(),
+            SearchRequest {
+                query: Some("scene".to_string()),
+                dcc_type: Some("maya".to_string()),
+                instance_id: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .expect("partial-hit merge succeeds");
+        let hits = result["hits"].as_array().expect("hits");
+        let names: Vec<&str> = hits
+            .iter()
+            .filter_map(|h| h.get("backend_tool").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            names,
+            vec!["maya_scene__get_scene_info", "shared_scene__inspect"]
+        );
+        srv.abort();
     }
 }
