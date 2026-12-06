@@ -65,12 +65,17 @@ pub fn subscribe() -> broadcast::Receiver<String> {
     hub().subscribe()
 }
 
-/// Whether event `name` matches any pattern (`skill.*`, `tool.failed`, ...).
+/// Whether event `name` matches any pattern (`*`, `skill.*`, `tool.failed`, ...).
 pub fn matches_filter(patterns: &[String], name: &str) -> bool {
     patterns.is_empty()
-        || patterns.iter().any(|p| match p.strip_suffix(".*") {
-            Some(prefix) => name.starts_with(prefix) && name[prefix.len()..].starts_with('.'),
-            None => p == name,
+        || patterns.iter().any(|p| {
+            p == "*"
+                || match p.strip_suffix(".*") {
+                    Some(prefix) => {
+                        name.starts_with(prefix) && name[prefix.len()..].starts_with('.')
+                    }
+                    None => p == name,
+                }
         })
 }
 
@@ -153,17 +158,19 @@ pub fn tool_finished(session: Option<&str>, tool: &str, ok: bool, dcc_type: Opti
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
     fn filter_matching() {
-        let p = parse_filter(Some("skill.*, tool.failed"));
+        let p = vec!["skill.*".to_owned(), "tool.failed".to_owned()];
         assert!(matches_filter(&p, "skill.loading"));
         assert!(matches_filter(&p, "tool.failed"));
         assert!(!matches_filter(&p, "tool.completed"));
         assert!(!matches_filter(&p, "skillset.x"));
-        assert!(matches_filter(&parse_filter(None), "anything"));
-        assert!(matches_filter(&parse_filter(Some("*")), "anything"));
+        assert!(matches_filter(&[], "anything"));
+        assert!(matches_filter(&["*".to_owned()], "anything"));
     }
 
     #[tokio::test]

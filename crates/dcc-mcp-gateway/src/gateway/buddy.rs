@@ -47,8 +47,8 @@ pub(crate) fn emit_gateway_session_start(buddy: &BuddyClient) {
         GATEWAY_SESSION_ID,
         BuddyRole::Lead,
         None,
-        "dcc-mcp-gateway",
-        Some("gateway"),
+        "Voxy",
+        None,
         None,
     );
 }
