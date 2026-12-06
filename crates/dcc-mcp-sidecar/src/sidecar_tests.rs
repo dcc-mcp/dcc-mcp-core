@@ -687,12 +687,8 @@ async fn sidecar_heartbeat_keeps_runtime_responsive() {
     let key = entry.key();
     registry.register_async(entry).await.expect("register");
 
-    let hb_handle = spawn_sidecar_heartbeat(
-        registry.clone(),
-        key.clone(),
-        Duration::from_millis(10),
-        None,
-    );
+    let hb_handle =
+        spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
     let before = registry
         .get_async(key.clone())
         .await
@@ -727,12 +723,7 @@ async fn sidecar_heartbeat_keeps_registry_row_fresh() {
     registry.register(entry).expect("register sidecar row");
     let before = registry.get(&key).expect("registered row").last_heartbeat;
 
-    let handle = spawn_sidecar_heartbeat(
-        registry.clone(),
-        key.clone(),
-        Duration::from_millis(10),
-        None,
-    );
+    let handle = spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
     tokio::time::sleep(Duration::from_millis(40)).await;
     handle.abort();
 

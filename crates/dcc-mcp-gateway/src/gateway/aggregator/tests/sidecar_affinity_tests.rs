@@ -39,6 +39,8 @@ struct Backends {
     sidecar_log: SidecarLog,
     in_process_calls: Arc<Mutex<Vec<String>>>,
     release_slow_call: Arc<AtomicBool>,
+    /// Signalled once the main thread has dequeued the slow call.
+    slow_call_started: Arc<tokio::sync::Notify>,
 }
 
 async fn serve(app: axum::Router) -> (String, u16) {
@@ -67,6 +69,7 @@ fn health_route() -> axum::routing::MethodRouter {
 fn spawn_main_thread(
     log: SidecarLog,
     release: Arc<AtomicBool>,
+    slow_started: Arc<tokio::sync::Notify>,
 ) -> std::sync::mpsc::Sender<MainJob> {
     let (tx, rx) = std::sync::mpsc::channel::<MainJob>();
     std::thread::Builder::new()
@@ -74,6 +77,7 @@ fn spawn_main_thread(
         .spawn(move || {
             for (tool, reply) in rx {
                 if tool == SLOW_MAIN_TOOL {
+                    slow_started.notify_one();
                     let started = Instant::now();
                     while started.elapsed() < MAIN_CALL_DURATION && !release.load(Ordering::SeqCst)
                     {
@@ -92,9 +96,11 @@ fn spawn_main_thread(
 async fn spawn_backends() -> Backends {
     let sidecar_log = SidecarLog::default();
     let release_slow_call = Arc::new(AtomicBool::new(false));
+    let slow_call_started = Arc::new(tokio::sync::Notify::new());
     let main = Arc::new(Mutex::new(spawn_main_thread(
         sidecar_log.clone(),
         release_slow_call.clone(),
+        slow_call_started.clone(),
     )));
     let sidecar = axum::Router::new().route("/health", health_route()).route(
         "/mcp",
@@ -154,6 +160,7 @@ async fn spawn_backends() -> Backends {
         sidecar_log,
         in_process_calls,
         release_slow_call,
+        slow_call_started,
     }
 }
 
@@ -252,7 +259,13 @@ async fn any_affinity_calls_do_not_queue_behind_a_main_thread_call() {
         let gs = gs.clone();
         tokio::spawn(async move { call(&gs, instance_id, SLOW_MAIN_TOOL).await })
     };
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Measure only once the main thread is really busy with the slow call.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        backends.slow_call_started.notified(),
+    )
+    .await
+    .expect("the main thread never started the slow call");
     assert!(!slow.is_finished(), "the main-thread call is still running");
 
     let started = Instant::now();

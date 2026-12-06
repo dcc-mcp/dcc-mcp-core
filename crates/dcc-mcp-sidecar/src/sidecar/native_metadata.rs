@@ -54,17 +54,17 @@ pub(crate) const MAX_ACCEPTED_KEYS: usize = 16;
 pub(crate) const MAX_VALUE_BYTES: usize = 256;
 /// Larger files are rejected without being parsed.
 const MAX_FILE_BYTES: u64 = 16 * 1024;
-/// Key fragments that indicate a credential.
-const CREDENTIAL_KEY_MARKERS: [&str; 6] = [
-    "token",
+/// Key fragments that always indicate a credential.
+const CREDENTIAL_KEY_MARKERS: [&str; 5] = [
     "secret",
     "password",
     "authorization",
     "credential",
     "cookie",
 ];
-/// The one credential-looking key suffix the contract allows: it describes
-/// the token *policy*, never the token itself.
+/// Fragment that indicates a credential unless it is part of the one
+/// allowed `_token_mode` suffix, which describes the token *policy*.
+const TOKEN_KEY_MARKER: &str = "token";
 const ALLOWED_TOKEN_KEY_SUFFIX: &str = "_token_mode";
 
 /// One validated file sample.
@@ -179,10 +179,13 @@ fn validate_key(key: &str) -> Result<(), SampleRejection> {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
     });
+    // The suffix exemption applies to the `token` marker only: every other
+    // credential marker is rejected wherever it appears.
+    let token_part = key.strip_suffix(ALLOWED_TOKEN_KEY_SUFFIX).unwrap_or(key);
     let names_a_credential = CREDENTIAL_KEY_MARKERS
         .iter()
         .any(|marker| key.contains(marker))
-        && !key.ends_with(ALLOWED_TOKEN_KEY_SUFFIX);
+        || token_part.contains(TOKEN_KEY_MARKER);
     if suffix_ok && !names_a_credential {
         Ok(())
     } else {
@@ -351,6 +354,17 @@ impl NativeMetadataFeed {
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>, SampleRejection> {
+    // Only regular files are read: opening a FIFO or device could block
+    // indefinitely. `metadata` follows symlinks, so a link to one is
+    // rejected too.
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(SampleRejection::Unreadable("not a regular file".into())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(SampleRejection::Missing);
+        }
+        Err(err) => return Err(SampleRejection::Unreadable(err.to_string())),
+    }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {

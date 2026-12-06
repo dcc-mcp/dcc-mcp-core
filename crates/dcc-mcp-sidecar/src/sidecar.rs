@@ -77,7 +77,7 @@ type GuardianHandleInner = crate::gateway_daemon::GatewayGuardianHandle;
 type GuardianHandleInner = tokio::task::JoinHandle<()>;
 use lifecycle::{
     client_connect, should_retry_host_rpc_connect, spawn_host_rpc_reconnector, spawn_ppid_watcher,
-    spawn_sidecar_heartbeat,
+    spawn_sidecar_heartbeat, spawn_sidecar_metadata_feed,
 };
 use registry::{
     build_service_entry, default_registry_dir, mark_sidecar_boot_failure_async,
@@ -250,14 +250,16 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
     #[cfg(not(feature = "gateway-daemon"))]
     let gateway_guardian_watchdog: Option<tokio::task::JoinHandle<()>> = None;
 
-    let heartbeat_handle = spawn_sidecar_heartbeat(
-        registry.clone(),
-        key.clone(),
-        SIDECAR_HEARTBEAT_INTERVAL,
-        args.metadata_file
-            .clone()
-            .map(native_metadata::NativeMetadataFeed::new),
-    );
+    let heartbeat_handle =
+        spawn_sidecar_heartbeat(registry.clone(), key.clone(), SIDECAR_HEARTBEAT_INTERVAL);
+    let metadata_feed_handle = args.metadata_file.clone().map(|path| {
+        spawn_sidecar_metadata_feed(
+            registry.clone(),
+            key.clone(),
+            SIDECAR_HEARTBEAT_INTERVAL,
+            native_metadata::NativeMetadataFeed::new(path),
+        )
+    });
 
     #[cfg(feature = "gateway-daemon")]
     let gateway_guardian_publisher_handle: Option<tokio::task::JoinHandle<()>> = {
@@ -498,6 +500,9 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
     }
 
     heartbeat_handle.abort();
+    if let Some(handle) = metadata_feed_handle {
+        handle.abort();
+    }
 
     if let Err(err) = registry.deregister_async(key).await {
         tracing::warn!(error = %err, "FileRegistry deregister failed");

@@ -14,6 +14,17 @@ credentials, strictly increasing ``seq`` per ``writer_pid``). A rejected
 sample leaves the last accepted values in place. Never write tokens or values
 derived from tokens into this file.
 
+Each file replacement overwrites the previous sample, and the sidecar reads
+the file only once per heartbeat, so an intermediate sample can be replaced
+before it is read. :func:`write_sidecar_metadata_file` therefore writes
+*cumulative* samples: values are merged over the previous sample written by
+the same process, and deletion markers (``""``) are kept, so the newest file
+always describes the complete intended state. Use one writer per file.
+
+The helper performs blocking file I/O on its caller's thread. Sidecar
+ingestion never needs the DCC main thread, but an adapter that must not block
+its UI should call the helper from a background thread or a deferred callback.
+
 Detect support before passing the flag: older ``dcc-mcp-server`` builds do not
 list ``--metadata-file`` in ``dcc-mcp-server sidecar --help``.
 """
@@ -30,6 +41,7 @@ import time
 from typing import Any
 from typing import Mapping
 
+from dcc_mcp_core._path_util import to_resolved_path
 from dcc_mcp_core.constants import ENV_SIDECAR_METADATA_FILE
 
 SIDECAR_METADATA_SCHEMA = 1
@@ -78,19 +90,27 @@ def write_sidecar_metadata_file(
     writer_pid: int | None = None,
     probed_at_unix: int | None = None,
 ) -> dict[str, Any]:
-    """Atomically replace ``path`` with one sample and return it.
+    """Atomically replace ``path`` with one cumulative sample and return it.
 
-    Writes a temporary file in the same directory, flushes it to disk, then
-    renames it over ``path`` with :func:`os.replace`, so the sidecar never
-    observes a partially written file.
+    ``metadata`` is merged over the previous sample at ``path`` when that
+    sample was written by the same ``writer_pid``; keys set to ``""`` stay in
+    the file as deletion markers. The path is resolved exactly like
+    ``build_sidecar_command(metadata_file=...)`` resolves it. The file is
+    written to a temporary sibling, flushed to disk, then renamed over the
+    target, so the sidecar never observes a partially written file.
     """
+    target = to_resolved_path(path)
+    if target is None:
+        raise ValueError("path must not be empty")
     sample = build_sidecar_metadata_sample(
         metadata,
         seq,
         writer_pid=writer_pid,
         probed_at_unix=probed_at_unix,
     )
-    target = Path(os.fspath(path)).absolute()
+    previous = _previous_metadata(target, sample["writer_pid"])
+    if previous:
+        sample["metadata"] = {**previous, **sample["metadata"]}
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_name = tempfile.mkstemp(prefix=".sidecar-metadata-", suffix=".tmp", dir=str(target.parent))
     temporary = Path(temporary_name)
@@ -105,6 +125,20 @@ def write_sidecar_metadata_file(
             temporary.unlink()
         raise
     return sample
+
+
+def _previous_metadata(target: Path, writer_pid: int) -> dict[str, str]:
+    """Metadata of the existing sample at ``target`` from the same writer."""
+    try:
+        existing = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(existing, dict) or existing.get("writer_pid") != writer_pid:
+        return {}
+    metadata = existing.get("metadata")
+    if not isinstance(metadata, dict):
+        return {}
+    return {str(key): str(value) for key, value in metadata.items() if isinstance(value, str)}
 
 
 def _replace(source: Path, target: Path) -> None:

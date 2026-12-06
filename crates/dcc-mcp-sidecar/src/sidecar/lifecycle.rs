@@ -47,35 +47,13 @@ pub(crate) fn spawn_ppid_watcher(
     });
 }
 
-/// Keep the row fresh and, when an adapter metadata file is configured, merge
-/// its validated keys into the row on every tick (the first merge runs
-/// immediately). File and registry I/O run on the blocking pool so a slow disk
-/// never stalls the runtime.
 pub(crate) fn spawn_sidecar_heartbeat(
     registry: Arc<FileRegistry>,
     key: ServiceKey,
     interval: Duration,
-    mut metadata_feed: Option<NativeMetadataFeed>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            if let Some(feed) = metadata_feed.take() {
-                let registry = Arc::clone(&registry);
-                let key = key.clone();
-                let synced = tokio::task::spawn_blocking(move || {
-                    let mut feed = feed;
-                    feed.sync(&registry, &key);
-                    feed
-                })
-                .await;
-                match synced {
-                    Ok(feed) => metadata_feed = Some(feed),
-                    Err(err) => tracing::warn!(
-                        error = %err,
-                        "sidecar metadata sync task failed; adapter metadata disabled"
-                    ),
-                }
-            }
             tokio::time::sleep(interval).await;
             match registry.heartbeat_async(key.clone()).await {
                 Ok(true) => {}
@@ -95,6 +73,44 @@ pub(crate) fn spawn_sidecar_heartbeat(
                     );
                 }
             }
+        }
+    })
+}
+
+/// Merge an adapter metadata file into the row: once at startup, then once per
+/// `interval`.
+///
+/// This runs as its own task, independent of [`spawn_sidecar_heartbeat`], so a
+/// slow or stuck file read can never delay heartbeat renewal. Polls are
+/// sequential, so at most one is in flight; file and registry I/O run on the
+/// blocking pool.
+pub(crate) fn spawn_sidecar_metadata_feed(
+    registry: Arc<FileRegistry>,
+    key: ServiceKey,
+    interval: Duration,
+    feed: NativeMetadataFeed,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut feed = feed;
+        loop {
+            let registry = Arc::clone(&registry);
+            let key = key.clone();
+            match tokio::task::spawn_blocking(move || {
+                feed.sync(&registry, &key);
+                feed
+            })
+            .await
+            {
+                Ok(returned) => feed = returned,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "sidecar metadata sync task failed; adapter metadata disabled"
+                    );
+                    return;
+                }
+            }
+            tokio::time::sleep(interval).await;
         }
     })
 }

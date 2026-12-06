@@ -111,6 +111,70 @@ fn keys_outside_the_whitelist_are_rejected() {
 }
 
 #[test]
+fn the_token_mode_suffix_only_exempts_the_token_marker() {
+    assert!(
+        parse_sample(&sample(
+            1,
+            1,
+            json!({"native_mcp_bridge_token_mode": "per_open"})
+        ))
+        .is_ok()
+    );
+    for key in [
+        "native_mcp_password_token_mode",
+        "native_mcp_secret_token_mode",
+        "native_mcp_cookie_token_mode",
+        "native_mcp_authorization_token_mode",
+        "native_mcp_credential_token_mode",
+        "native_mcp_token_token_mode",
+        "native_mcp_token_mode_value",
+    ] {
+        let rejected = parse_sample(&sample(1, 1, json!({ key: "x" })));
+        assert!(
+            matches!(rejected, Err(SampleRejection::InvalidKey(_))),
+            "{key}: {rejected:?}"
+        );
+    }
+}
+
+#[test]
+fn non_regular_paths_are_rejected_without_being_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut feed = NativeMetadataFeed::new(dir.path().to_path_buf());
+    assert!(matches!(feed.poll(), Err(SampleRejection::Unreadable(_))));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_path_never_blocks_the_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("native.json");
+    let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    // SAFETY: `c_path` is a valid NUL-terminated path for the call's duration.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let link = dir.path().join("link.json");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let direct = NativeMetadataFeed::new(fifo).poll();
+        let linked = NativeMetadataFeed::new(link).poll();
+        let _ = tx.send((direct, linked));
+    });
+    let (direct, linked) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("polling a FIFO must not block");
+    assert!(
+        matches!(direct, Err(SampleRejection::Unreadable(_))),
+        "{direct:?}"
+    );
+    assert!(
+        matches!(linked, Err(SampleRejection::Unreadable(_))),
+        "{linked:?}"
+    );
+}
+
+#[test]
 fn more_than_sixteen_keys_are_rejected() {
     let many: serde_json::Map<String, Value> = (0..=MAX_KEYS_PER_SAMPLE)
         .map(|n| (format!("native_mcp_k{n}"), json!("v")))
@@ -408,7 +472,7 @@ fn a_rewritten_row_is_healed_and_unchanged_files_cause_no_writes() {
 }
 
 #[tokio::test]
-async fn the_heartbeat_loop_merges_adapter_metadata_into_the_row() {
+async fn the_metadata_feed_task_merges_adapter_metadata_into_the_row() {
     let (dir, registry, key) = registry_with_row("maya");
     let path = dir.path().join("native.json");
     write(
@@ -419,11 +483,11 @@ async fn the_heartbeat_loop_merges_adapter_metadata_into_the_row() {
             json!({"native_mcp_bridge": "serving", "native_mcp_bridge_url": BRIDGE_URL}),
         ),
     );
-    let handle = super::super::lifecycle::spawn_sidecar_heartbeat(
+    let handle = super::super::lifecycle::spawn_sidecar_metadata_feed(
         registry.clone(),
         key.clone(),
         Duration::from_millis(20),
-        Some(NativeMetadataFeed::new(path.clone())),
+        NativeMetadataFeed::new(path.clone()),
     );
     let wait_for = |expected: &'static str| {
         let registry = registry.clone();

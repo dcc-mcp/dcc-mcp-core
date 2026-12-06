@@ -124,3 +124,73 @@ def test_launcher_passes_the_metadata_file_only_when_requested(tmp_path: Path) -
     )
     assert sidecar_metadata.SIDECAR_METADATA_FLAG not in without["command"]
     assert without["metadata_file"] is None
+
+
+def test_samples_are_cumulative_so_a_skipped_replacement_loses_nothing(tmp_path: Path) -> None:
+    target = tmp_path / "native-mcp.json"
+    write = sidecar_metadata.write_sidecar_metadata_file
+    write(target, {"native_mcp_bridge": "serving", "native_mcp_bridge_url": BRIDGE_URL}, seq=1)
+    # seq 2 clears the URL; seq 3 replaces the file before the sidecar read seq 2.
+    write(target, {"native_mcp_bridge_url": ""}, seq=2)
+    latest = write(target, {"native_mcp_bridge": "stopped"}, seq=3)
+
+    assert latest["metadata"] == {"native_mcp_bridge": "stopped", "native_mcp_bridge_url": ""}
+    assert json.loads(target.read_text(encoding="ascii")) == latest
+
+
+def test_a_different_writer_starts_from_an_empty_sample(tmp_path: Path) -> None:
+    target = tmp_path / "native-mcp.json"
+    sidecar_metadata.write_sidecar_metadata_file(
+        target, {"native_mcp_bridge": "serving", "native_mcp_assistant": "enabled"}, seq=9, writer_pid=111
+    )
+    fresh = sidecar_metadata.write_sidecar_metadata_file(
+        target, {"native_mcp_bridge": "stopped"}, seq=1, writer_pid=222
+    )
+    assert fresh["metadata"] == {"native_mcp_bridge": "stopped"}
+
+
+def test_a_corrupt_previous_file_is_replaced_instead_of_merged(tmp_path: Path) -> None:
+    target = tmp_path / "native-mcp.json"
+    target.write_text("{ truncated", encoding="ascii")
+    sample = sidecar_metadata.write_sidecar_metadata_file(target, {"native_mcp_bridge": "serving"}, seq=1)
+    assert sample["metadata"] == {"native_mcp_bridge": "serving"}
+
+
+def test_writer_and_launcher_resolve_home_relative_paths_identically(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    workdir = tmp_path / "cwd"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    sidecar_metadata.write_sidecar_metadata_file("~/dcc/native-mcp.json", {"native_mcp_bridge": "serving"}, seq=1)
+    contract = lifecycle.build_sidecar_command(
+        dcc_type="houdini",
+        host_rpc="qtserver://127.0.0.1:7002",
+        watch_pid=12345,
+        registry_dir=tmp_path / "registry",
+        server_bin="dcc-mcp-server-test",
+        metadata_file="~/dcc/native-mcp.json",
+    )
+
+    watched = Path(contract["metadata_file"])
+    assert watched.is_file()
+    assert watched == (home / "dcc" / "native-mcp.json").resolve()
+    assert not (workdir / "~").exists()
+
+
+def test_writer_updates_the_symlink_target_the_launcher_watches(tmp_path: Path) -> None:
+    real = tmp_path / "real.json"
+    link = tmp_path / "link.json"
+    sidecar_metadata.write_sidecar_metadata_file(real, {"native_mcp_bridge": "serving"}, seq=1)
+    try:
+        link.symlink_to(real)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this host")
+
+    sidecar_metadata.write_sidecar_metadata_file(link, {"native_mcp_bridge": "stopped"}, seq=2)
+
+    assert link.is_symlink()
+    assert json.loads(real.read_text(encoding="ascii"))["metadata"]["native_mcp_bridge"] == "stopped"

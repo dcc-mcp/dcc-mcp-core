@@ -314,8 +314,9 @@ The sidecar owns the per-DCC registry row, so an in-process adapter cannot add
 keys to it directly, and pulling them over host RPC would run on the DCC main
 thread. Instead the adapter publishes facts that only it can observe, such as
 whether the host's own MCP bridge is serving, through a small JSON file that
-the sidecar merges into its row on every heartbeat (every 5 seconds, plus once
-at startup).
+the sidecar merges into its row every 5 seconds (plus once at startup). The
+sidecar reads the file in a task of its own, so a slow or stuck read can never
+delay heartbeat renewal, and it only reads regular files.
 
 Pass the file with `--metadata-file <PATH>` (or
 `DCC_MCP_SIDECAR_METADATA_FILE`), or `metadata_file=` on
@@ -339,6 +340,15 @@ write_sidecar_metadata_file(
 )
 ```
 
+The helper performs blocking file I/O on its caller's thread; sidecar
+ingestion never needs the DCC main thread, but call the helper from a
+background thread or deferred callback when the adapter must not block its UI.
+It resolves the path exactly like `build_sidecar_command(metadata_file=...)`
+and writes *cumulative* samples: values merge over the previous sample from
+the same process and `""` deletion markers are kept, so the newest file always
+describes the complete intended state even when an intermediate sample is
+replaced before the sidecar reads it. Use one writer per file.
+
 The file is
 `{"schema":1,"writer_pid":N,"seq":N,"probed_at_unix":N,"metadata":{...}}`.
 The sidecar applies a sample only when all of these hold:
@@ -358,7 +368,10 @@ Every call routed to a sidecar travels over one host RPC channel. For
 routed there waits for any main-thread work already running. When a sidecar
 row also publishes the in-process adapter server as `--discovery-mcp-url`, the
 gateway sends synchronous tools that declare `affinity: any` (and UI Control
-tools) to that server, which runs them on worker threads. Tools with
+tools) to that server, bypassing the sidecar's host RPC queue. They then run
+off the main thread as long as the adapter's in-process executor honors
+`affinity: any`; an executor that posts every call to a main-thread queue
+still serializes them there. Tools with
 `affinity: main` and async tools keep the sidecar route, and so do all calls
 on rows without a discovery endpoint. `load_skill` and the other skill
 lifecycle calls already use the discovery endpoint and are unchanged.
