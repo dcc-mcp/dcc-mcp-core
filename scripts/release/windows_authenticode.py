@@ -67,16 +67,16 @@ RFC3161_PROTOCOL = "RFC3161"
 LEGACY_TIMESTAMP_PROTOCOL = "Authenticode"
 UNKNOWN_TIMESTAMP_PROTOCOL = "unknown"
 NO_TIMESTAMP_PROTOCOL = "none"
-# ASN.1 OID strings (dotted form) Windows reports for the timestamp token's
-# content type:
-#   1.3.6.1.4.1.311.3.3.1  Microsoft RFC 3161 counter-sign
-#   1.2.840.113549.1.9.16.1.4  id-ct-TSTInfo (standard RFC 3161 token)
-#   1.3.6.1.4.1.311.3.2.1  legacy Authenticode timestamp
-RFC3161_OID_STRINGS = (
-    "1.3.6.1.4.1.311.3.3.1",
-    "1.2.840.113549.1.9.16.1.4",
+# ASN.1 OIDs (dotted form) of the PKCS#7 unsigned attribute that carries an
+# RFC 3161 time stamp token on the primary signer:
+#   1.2.840.113549.1.9.16.2.14  id-aa-signatureTimeStampToken (standard)
+#   1.3.6.1.4.1.311.2.4.2  Microsoft szOID_TIME_STAMP_TOKEN
+RFC3161_TIMESTAMP_ATTR_OIDS = (
+    "1.2.840.113549.1.9.16.2.14",
+    "1.3.6.1.4.1.311.2.4.2",
 )
-LEGACY_TIMESTAMP_OID_STRING = "1.3.6.1.4.1.311.3.2.1"
+# Legacy Authenticode counter-signature attribute OID.
+LEGACY_TIMESTAMP_ATTR_OID = "1.3.6.1.4.1.311.3.2.1"
 
 
 @dataclass(frozen=True)
@@ -212,47 +212,52 @@ def classify_timestamp_evidence(evidence: Mapping[str, object]) -> str:
     return UNKNOWN_TIMESTAMP_PROTOCOL
 
 
-def _signed_cms_timestamp_evidence(path: Path, signer_thumbprint: str | None) -> dict[str, object]:
+def _signed_cms_timestamp_evidence(
+    path: Path, signer_thumbprint: str | None, blob: bytes
+) -> dict[str, object]:
     """Collect timestamp evidence from the verified signer via Windows SignedCms.
 
-    Only the signer whose certificate thumbprint matches the one Windows
-    validated is inspected; tokens attached to other signers are ignored.
-    Each counter-signer's ``CheckSignature($true)`` cryptographically verifies
-    the counter-signature over the primary signature, which proves the token
-    is bound to this signature. Only then is a non-empty RFC 3161 token
-    reported as bound.
+    ``blob`` is the PKCS#7 WIN_CERTIFICATE payload extracted from the PE (not
+    the whole executable), passed as base64. Only the signer whose certificate
+    thumbprint matches the one Windows validated is inspected; tokens on
+    other signers are ignored. For each primary signer we read the RFC 3161
+    signatureTimeStampToken attribute and verify the token with
+    ``Rfc3161TimestampToken.VerifySignatureForSignerInfo``, which checks both
+    the token signature and that its messageImprint digest matches this
+    signer's signature. Only a successfully bound, non-empty RFC 3161 token
+    is reported as bound.
     """
-    escaped = str(path.resolve()).replace("'", "''")
-    oid_literals = ", ".join(f"'{oid}'" for oid in RFC3161_OID_STRINGS)
+    blob_b64 = base64.b64encode(blob).decode("ascii")
+    rfc_attrs = ", ".join(f"'{oid}'" for oid in RFC3161_TIMESTAMP_ATTR_OIDS)
     expected_tp = (signer_thumbprint or "").replace(" ", "").upper()
     ps_script = (
         "$ErrorActionPreference = 'Stop'; "
         "Add-Type -AssemblyName System.Security; "
-        f"$bytes = [System.IO.File]::ReadAllBytes('{escaped}'); "
+        f"$b64 = '{blob_b64}'; "
+        "$raw = [System.Convert]::FromBase64String($b64); "
         "$cms = New-Object System.Security.Cryptography.Pkcs.SignedCms; "
-        "$cms.Decode($bytes); "
+        "$cms.Decode($raw); "
         f"$expectedTp = '{expected_tp}'; "
-        f"$rfcOids = @({oid_literals}); "
+        f"$rfcAttrs = @({rfc_attrs}); "
         "$protocol = 'none'; $tokenLength = 0; $bound = $false; "
         "foreach ($signer in $cms.SignerInfos) { "
         "  $tp = ([string]$signer.Certificate.Thumbprint).Replace(' ', '').ToUpperInvariant(); "
         "  if ($expectedTp -and $tp -ne $expectedTp) { continue }; "
-        "  foreach ($cs in $signer.CounterSignerInfos) { "
-        "    # Verify the counter-signature cryptographically binds to this signature. "
-        "    try { $cs.CheckSignature($true) } catch { continue }; "
-        "    foreach ($attr in $cs.SignedAttributes) { "
-        "      $oid = [string]$attr.Oid.Value; "
-        "      $isRfc = $rfcOids -contains $oid; "
-        "      $isLegacy = $oid -eq '" + LEGACY_TIMESTAMP_OID_STRING + "'; "
-        "      if (-not ($isRfc -or $isLegacy)) { continue }; "
-        "      foreach ($val in $attr.Values) { "
-        "        $raw = $null; "
-        "        if ($val -is [byte[]]) { $raw = $val } "
-        "        elseif ($null -ne $val.RawData) { $raw = [byte[]]$val.RawData }; "
-        "        if ($null -eq $raw -or $raw.Length -le 0) { continue }; "
-        "        if ($isRfc) { $protocol = 'RFC3161'; $tokenLength = $raw.Length; $bound = $true } "
-        "        elseif ($protocol -ne 'RFC3161') { $protocol = 'Authenticode'; $tokenLength = $raw.Length; $bound = $true } "
-        "      } "
+        "  foreach ($attr in $signer.SignedAttributes) { "
+        "    $oid = [string]$attr.Oid.Value; "
+        "    if ($rfcAttrs -notcontains $oid) { continue }; "
+        "    foreach ($val in $attr.Values) { "
+        "      $tokenBytes = $null; "
+        "      if ($val -is [byte[]]) { $tokenBytes = $val } "
+        "      elseif ($null -ne $val.RawData) { $tokenBytes = [byte[]]$val.RawData }; "
+        "      if ($null -eq $tokenBytes -or $tokenBytes.Length -le 0) { continue }; "
+        "      $tokenLength = $tokenBytes.Length; "
+        "      $protocol = 'RFC3161'; "
+        "      try { "
+        "        $token = [System.Security.Cryptography.Pkcs.Rfc3161TimestampToken]::Decode($tokenBytes); "
+        "        $verify = $token.VerifySignatureForSignerInfo($signer, [ref]$null); "
+        "        if ($verify) { $bound = $true } "
+        "      } catch { $bound = $false } "
         "    } "
         "  } "
         "  break; "
@@ -273,9 +278,10 @@ def pe_timestamp_protocol(path: Path, signer_thumbprint: str | None = None) -> s
     non-empty, cryptographically bound token. A stamp on another signer, an
     empty attribute, or an unverified token all fail closed as unknown.
     """
-    if not authenticode_blob(path):
+    blob = authenticode_blob(path)
+    if not blob:
         return NO_TIMESTAMP_PROTOCOL
-    evidence = _signed_cms_timestamp_evidence(path, signer_thumbprint)
+    evidence = _signed_cms_timestamp_evidence(path, signer_thumbprint, blob)
     return classify_timestamp_evidence(evidence)
 
 

@@ -282,9 +282,9 @@ def test_timestamp_evidence_classifies_both_formats() -> None:
     # A legacy token that failed counter-signature verification is unknown.
     legacy["Bound"] = False
     assert auth.classify_timestamp_evidence(legacy) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
-    # The RFC 3161 content type OIDs Windows reports are both recognized.
-    assert "1.2.840.113549.1.9.16.1.4" in auth.RFC3161_OID_STRINGS
-    assert "1.3.6.1.4.1.311.3.3.1" in auth.RFC3161_OID_STRINGS
+    # The RFC 3161 signatureTimeStampToken attribute OIDs are both recognized.
+    assert "1.2.840.113549.1.9.16.2.14" in auth.RFC3161_TIMESTAMP_ATTR_OIDS
+    assert "1.3.6.1.4.1.311.2.4.2" in auth.RFC3161_TIMESTAMP_ATTR_OIDS
 
 
 def test_pe_timestamp_protocol_uses_verified_signer_evidence(
@@ -292,21 +292,50 @@ def test_pe_timestamp_protocol_uses_verified_signer_evidence(
 ) -> None:
     """pe_timestamp_protocol scopes to the verified signer and fails closed."""
     pe = _build_signed_pe(tmp_path / "signed.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
-    calls: list[str | None] = []
+    calls: list[tuple[str | None, bytes]] = []
 
-    def fake_evidence(path: Path, signer_thumbprint: str | None) -> dict[str, object]:
-        calls.append(signer_thumbprint)
+    def fake_evidence(path: Path, signer_thumbprint: str | None, blob: bytes) -> dict[str, object]:
+        calls.append((signer_thumbprint, blob))
         return _rfc3161_evidence()
 
     monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", fake_evidence)
     assert auth.pe_timestamp_protocol(pe, "AA BB CC DD") == auth.RFC3161_PROTOCOL
-    assert calls == ["AA BB CC DD"]  # thumbprint is passed to scope inspection
+    assert len(calls) == 1 and calls[0][0] == "AA BB CC DD"  # thumbprint scopes inspection
+    assert calls[0][1]  # the extracted PKCS#7 blob (not the whole PE) is passed
+    assert calls[0][1][:2] != b"MZ"  # it is signature data, not the executable
 
     # An empty attribute from the verified signer must fail closed.
     monkeypatch.setattr(
-        auth, "_signed_cms_timestamp_evidence", lambda _p, _t: _rfc3161_evidence(token_length=0)
+        auth, "_signed_cms_timestamp_evidence", lambda _p, _t, _b: _rfc3161_evidence(token_length=0)
     )
     assert auth.pe_timestamp_protocol(pe) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+
+
+def test_signed_cms_script_is_valid_single_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: no '#' comment and decode the extracted PKCS#7 blob.
+
+    A '#' comment in the single-line PowerShell command swallows the rest of
+    the line (MissingEndCurlyBrace). Passing the whole PE to SignedCms.Decode
+    fails instead of decoding the WIN_CERTIFICATE payload. Cover both.
+    """
+    pe = _build_signed_pe(tmp_path / "signed.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
+    seen: list[str] = []
+
+    def capture(script: str) -> dict[str, object]:
+        seen.append(script)
+        return {"Protocol": "none", "TokenLength": 0, "Bound": False}
+
+    monkeypatch.setattr(auth, "_run_powershell_json", capture)
+    auth._signed_cms_timestamp_evidence(pe, "AABBCCDD", b"\x30\x82\x00\x10sig")
+    assert seen
+    script = seen[0]
+    assert "#" not in script  # single-line PowerShell must not contain comments
+    assert "FromBase64String" in script  # decodes the extracted blob
+    assert "ReadAllBytes" not in script  # not the whole PE file
+    assert "Rfc3161TimestampToken" in script  # genuine token binding check
+    assert "VerifySignatureForSignerInfo" in script
 
 
 def test_release_verification_requires_publisher_and_thumbprint(
@@ -323,7 +352,7 @@ def test_release_verification_requires_publisher_and_thumbprint(
             "HasTimestamp": True,
         },
     )
-    monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t: _rfc3161_evidence())
+    monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t, _b: _rfc3161_evidence())
     # require_identity fails closed unless both anchors are configured.
     with pytest.raises(auth.SignatureVerificationError, match="requires an exact publisher"):
         auth.verify_pe_signature(pe_path, require_identity=True)
@@ -353,7 +382,7 @@ def test_release_verification_rejects_substring_publisher_and_wrong_thumbprint(
             "HasTimestamp": True,
         },
     )
-    monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t: _rfc3161_evidence())
+    monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t, _b: _rfc3161_evidence())
     # A substring of the signer subject must not pass as an exact match.
     with pytest.raises(auth.SignatureVerificationError, match="exactly match"):
         auth.verify_pe_signature(
@@ -394,7 +423,7 @@ def test_release_verification_requires_rfc3161_counter_signature(
                 "HasTimestamp": True,
             },
         )
-        monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t, e=evidence: e)
+        monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t, _b, e=evidence: e)
         with pytest.raises(auth.SignatureVerificationError, match="RFC 3161"):
             auth.verify_pe_signature(
                 signed,
