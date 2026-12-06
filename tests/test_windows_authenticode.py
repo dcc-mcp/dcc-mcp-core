@@ -44,10 +44,9 @@ def _build_signed_pe(path: Path, *, timestamp_oid: bytes | None) -> Path:
     data.extend(b"PE\x00\x00")  # signature
     coff = pe_offset + 4
     data.extend(struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, 0, 0))  # COFF header (20 bytes)
-    magic_offset = coff + 20
+    optional = coff + 20  # the optional header begins right after the 20-byte COFF header
     data.extend(b"\x00" * 2)  # make room for the optional header magic
-    struct.pack_into("<H", data, magic_offset, 0x20B)  # PE32+ optional header magic
-    optional = coff + 24
+    struct.pack_into("<H", data, optional, 0x20B)  # PE32+ optional header magic
     # NumberOfRvaAndSizes lives at optional+108 for PE32+.
     count_offset = optional + 108
     data.extend(b"\x00" * (count_offset + 4 - len(data)))
@@ -335,7 +334,50 @@ def test_signed_cms_script_is_valid_single_line(
     assert "FromBase64String" in script  # decodes the extracted blob
     assert "ReadAllBytes" not in script  # not the whole PE file
     assert "Rfc3161TimestampToken" in script  # genuine token binding check
+    assert "TryDecode" in script  # .NET exposes TryDecode, not Decode
     assert "VerifySignatureForSignerInfo" in script
+    assert "UnsignedAttributes" in script  # RFC 3161 token lives in unsigned attrs
+
+
+def test_pe_optional_header_offset_matches_spec(tmp_path: Path) -> None:
+    """Regression: optional header starts after the 20-byte COFF header.
+
+    Reading it 4 bytes late shifts NumberOfRvaAndSizes and the security data
+    directory, so a real signed PE yields a zero-length certificate table.
+    """
+    pe = _build_signed_pe(tmp_path / "signed.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
+    data = pe.read_bytes()
+    pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+    coff = pe_offset + 4
+    optional = coff + 20  # correct per PE spec
+    magic = struct.unpack_from("<H", data, optional)[0]
+    assert magic in (0x10B, 0x20B)  # PE32 / PE32+
+    count_offset = optional + (108 if magic == 0x20B else 92)
+    assert struct.unpack_from("<I", data, count_offset)[0] >= 5
+    # The parser reads the certificate table using this same layout.
+    assert len(auth.authenticode_blob(pe)) > 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows signed binary")
+def test_real_signed_pe_rfc3161_detection() -> None:
+    """Real-signed PE (e.g. VS Code) must be detected as RFC 3161.
+
+    Skipped when no signed sample is installed. This covers the exact
+    regression where a valid signature produced a zero-byte blob.
+    """
+    import os
+
+    program_files = os.environ.get("ProgramFiles", "")
+    program_files_x86 = os.environ.get("ProgramFiles(x86)", "")
+    candidates = [
+        Path(program_files) / "Microsoft VS Code" / "Code.exe" if program_files else None,
+        Path(program_files_x86) / "Microsoft VS Code" / "Code.exe" if program_files_x86 else None,
+    ]
+    sample = next((p for p in candidates if p is not None and p.is_file()), None)
+    if sample is None:
+        pytest.skip("no signed PE sample installed")
+    assert len(auth.authenticode_blob(sample)) > 0
+    assert auth.pe_timestamp_protocol(sample) == auth.RFC3161_PROTOCOL
 
 
 def test_release_verification_requires_publisher_and_thumbprint(

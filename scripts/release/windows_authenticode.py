@@ -74,6 +74,7 @@ NO_TIMESTAMP_PROTOCOL = "none"
 RFC3161_TIMESTAMP_ATTR_OIDS = (
     "1.2.840.113549.1.9.16.2.14",
     "1.3.6.1.4.1.311.2.4.2",
+    "1.3.6.1.4.1.311.3.3.1",
 )
 # Legacy Authenticode counter-signature attribute OID.
 LEGACY_TIMESTAMP_ATTR_OID = "1.3.6.1.4.1.311.3.2.1"
@@ -164,8 +165,11 @@ def authenticode_blob(path: Path) -> bytes:
         if data[pe_offset : pe_offset + 4] != b"PE\0\0":
             return b""
         coff = pe_offset + 4
-        magic = struct.unpack_from("<H", data, coff + 20)[0]
-        optional = coff + 24
+        # The COFF file header is exactly 20 bytes; the optional header starts
+        # immediately after it. Reading it 4 bytes late shifts NumberOfRvaAndSizes
+        # and the security data directory, yielding a bogus/zero certificate table.
+        optional = coff + 20
+        magic = struct.unpack_from("<H", data, optional)[0]
         # PE32+ has 16 more bytes of optional header before NumberOfRvaAndSizes.
         count_offset = optional + (108 if magic == 0x20B else 92)
         directory_count = struct.unpack_from("<I", data, count_offset)[0]
@@ -243,7 +247,7 @@ def _signed_cms_timestamp_evidence(
         "foreach ($signer in $cms.SignerInfos) { "
         "  $tp = ([string]$signer.Certificate.Thumbprint).Replace(' ', '').ToUpperInvariant(); "
         "  if ($expectedTp -and $tp -ne $expectedTp) { continue }; "
-        "  foreach ($attr in $signer.SignedAttributes) { "
+        "  foreach ($attr in $signer.UnsignedAttributes) { "
         "    $oid = [string]$attr.Oid.Value; "
         "    if ($rfcAttrs -notcontains $oid) { continue }; "
         "    foreach ($val in $attr.Values) { "
@@ -254,9 +258,11 @@ def _signed_cms_timestamp_evidence(
         "      $tokenLength = $tokenBytes.Length; "
         "      $protocol = 'RFC3161'; "
         "      try { "
-        "        $token = [System.Security.Cryptography.Pkcs.Rfc3161TimestampToken]::Decode($tokenBytes); "
-        "        $verify = $token.VerifySignatureForSignerInfo($signer, [ref]$null); "
-        "        if ($verify) { $bound = $true } "
+        "        $tok = $null; $decoded = 0; "
+        "        if ([System.Security.Cryptography.Pkcs.Rfc3161TimestampToken]::TryDecode($tokenBytes, [ref]$tok, [ref]$decoded)) { "
+        "          $signer2 = $null; "
+        "          if ($tok.VerifySignatureForSignerInfo($signer, [ref]$signer2, $null)) { $bound = $true } "
+        "        } "
         "      } catch { $bound = $false } "
         "    } "
         "  } "
