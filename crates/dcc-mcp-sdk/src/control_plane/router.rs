@@ -466,12 +466,8 @@ mod tests {
             discovery_mcp_app("maya_primitives__create_sphere", "Create a polygon sphere"),
         ))
         .await;
-        let (_reg, entry) = register_sidecar(
-            dir.path(),
-            "maya",
-            &sidecar_base,
-            Some(&discovery_base),
-        );
+        let (_reg, entry) =
+            register_sidecar(dir.path(), "maya", &sidecar_base, Some(&discovery_base));
 
         let cp = DccControlPlane::new(
             GatewayTarget::Local,
@@ -508,7 +504,10 @@ mod tests {
         // 3. describe (uses tools/list on discovery_mcp_url, returns sidecar mcp_url)
         let described = cp.describe(slug.clone()).await.unwrap();
         assert_eq!(described["tool"]["name"], "maya_primitives__create_sphere");
-        assert_eq!(described["record"]["mcp_url"], format!("{sidecar_base}/mcp"));
+        assert_eq!(
+            described["record"]["mcp_url"],
+            format!("{sidecar_base}/mcp")
+        );
 
         // 4. call still routes to sidecar mcp_url
         let called = cp.call(slug, None, None, json!({}), None).await.unwrap();
@@ -678,7 +677,10 @@ mod tests {
                             }
                         })),
                         "tools/call" => {
-                            let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+                            let args = req
+                                .pointer("/params/arguments")
+                                .cloned()
+                                .unwrap_or(json!({}));
                             captured.lock().unwrap().push(args.clone());
                             // Simulate backend ToolRegistry::list_actions(dcc):
                             // untyped/cross-DCC skills are dropped when `dcc` filter is passed.
@@ -817,7 +819,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(hits["total"], 1);
-        assert_eq!(hits["hits"][0]["backend_tool"], "houdini_sop__scatter_points");
+        assert_eq!(
+            hits["hits"][0]["backend_tool"],
+            "houdini_sop__scatter_points"
+        );
 
         // Core meta-tools must be excluded from tools/list fallback matches.
         let meta_hits = cp
@@ -830,5 +835,102 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(meta_hits["total"], 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_search_filters_incompatible_unloaded_skill_candidates_while_keeping_loaded_tools()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Router::new().route(
+            "/mcp",
+            post(|Json(req): Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "initialize" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": { "listChanged": true } },
+                            "serverInfo": { "name": "mock-maya", "version": "0.22.5" }
+                        }
+                    })),
+                    "tools/call" => {
+                        let payload = json!({
+                            "tools": [{
+                                "name": "shared_asset__publish",
+                                "description": "Publish asset across hosts"
+                            }],
+                            "skill_candidates": [
+                                {
+                                    "skill_name": "blender-cycles",
+                                    "dcc": "blender",
+                                    "description": "Blender Cycles render",
+                                    "matching_tools": ["blender_cycles__render"]
+                                },
+                                {
+                                    "skill_name": "maya-arnold",
+                                    "dcc": "maya",
+                                    "description": "Maya Arnold render",
+                                    "matching_tools": ["maya_arnold__render"]
+                                },
+                                {
+                                    "skill_name": "usd-export",
+                                    "dcc": "any",
+                                    "description": "Generic USD export",
+                                    "matching_tools": ["usd_export__stage"]
+                                }
+                            ]
+                        });
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": payload.to_string() }],
+                                "isError": false
+                            }
+                        }))
+                    }
+                    _ => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "not found" }
+                    })),
+                }
+            }),
+        );
+
+        let (base, _h) = spawn_axum(app).await;
+        let (_reg, _entry) = register_sidecar(dir.path(), "maya", &base, Some(&base));
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+        let hits = cp
+            .search(SearchRequest {
+                query: Some("render".into()),
+                dcc_type: Some("maya".into()),
+                instance_id: None,
+                limit: Some(10),
+            })
+            .await
+            .unwrap();
+
+        let hit_arr = hits["hits"].as_array().unwrap();
+        assert_eq!(hits["total"], 3);
+        assert!(
+            hit_arr
+                .iter()
+                .any(|h| h["backend_tool"] == "shared_asset__publish")
+        );
+        assert!(hit_arr.iter().any(|h| h["skill_name"] == "maya-arnold"));
+        assert!(hit_arr.iter().any(|h| h["skill_name"] == "usd-export"));
+        assert!(
+            !hit_arr.iter().any(|h| h["skill_name"] == "blender-cycles"),
+            "Blender-only unloaded skill candidate must not surface for Maya: {hit_arr:?}"
+        );
     }
 }
