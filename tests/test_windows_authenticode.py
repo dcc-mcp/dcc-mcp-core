@@ -22,12 +22,19 @@ sys.modules["windows_authenticode"] = auth
 _SPEC.loader.exec_module(auth)
 
 
+def _der(tag: int, value: bytes) -> bytes:
+    """Wrap a value in a single-byte-length DER TLV."""
+    assert len(value) < 128
+    return bytes([tag, len(value)]) + value
+
+
 def _build_signed_pe(path: Path, *, timestamp_oid: bytes | None) -> Path:
     """Build a minimal PE with a WIN_CERTIFICATE table for protocol tests.
 
-    The counter-signature OID is placed in the PKCS#7 payload so that
-    :func:`pe_timestamp_protocol` can classify it without a real signer.
-    ``timestamp_oid=None`` produces a blob with no timestamp token.
+    The counter-signature attribute is encoded as a DER SET containing a
+    SEQUENCE whose first element is the timestamp OID, mirroring a real
+    PKCS#7 unsigned attribute so the structural parser can classify it.
+    ``timestamp_oid=None`` produces a signature with no timestamp attribute.
     """
     # DOS header with e_lfanew at 0x3C pointing to the PE header.
     data = bytearray(b"MZ" + b"\x00" * 0x3E)
@@ -48,9 +55,11 @@ def _build_signed_pe(path: Path, *, timestamp_oid: bytes | None) -> Path:
     security = count_offset + 4 + 4 * 8  # directory index 4
     data.extend(b"\x00" * (security + 8 - len(data)))
 
-    payload = b"\x30\x82\x01\x00"  # arbitrary PKCS#7-ish content
-    if timestamp_oid is not None:
-        payload += b"\x06" + bytes([len(timestamp_oid)]) + timestamp_oid
+    # PKCS#7 ContentInfo SEQUENCE with an optional counter-signature
+    # attribute: SET { SEQUENCE { OID(timestamp), SET {} } }.
+    attr_value = _der(0x06, timestamp_oid) + _der(0x31, b"") if timestamp_oid is not None else b""
+    attr = _der(0x31, _der(0x30, attr_value))
+    payload = _der(0x30, attr)
     cert_length = 8 + len(payload)
     table_offset = len(data)
     struct.pack_into("<II", data, security, table_offset, cert_length)
@@ -248,14 +257,48 @@ def test_verify_pe_signature_rejects_unsigned_untrusted_and_untimestamped(
         auth.verify_pe_signature(pe_path, expected_publisher="CN=DCC-MCP")
 
 
-def test_timestamp_protocol_classification_from_blob() -> None:
-    """The gate reads the counter-signature OID from the embedded PKCS#7 blob."""
+def test_timestamp_protocol_classification_parses_der() -> None:
+    """Only structurally parsed DER OIDs count as a timestamp attribute."""
     rfc3161_oid = bytes.fromhex("2b060104018237030301")
     legacy_oid = bytes.fromhex("2b060104018237030201")
-    assert auth.classify_timestamp_protocol(b"prefix" + b"\x06\x09" + rfc3161_oid + b"tail") == auth.RFC3161_PROTOCOL
-    assert auth.classify_timestamp_protocol(b"prefix" + b"\x06\x09" + legacy_oid + b"tail") == auth.LEGACY_TIMESTAMP_PROTOCOL
+    rfc_attr = _der(0x30, _der(0x06, rfc3161_oid))
+    legacy_attr = _der(0x30, _der(0x06, legacy_oid))
+    assert auth.classify_timestamp_protocol(rfc_attr) == auth.RFC3161_PROTOCOL
+    assert auth.classify_timestamp_protocol(legacy_attr) == auth.LEGACY_TIMESTAMP_PROTOCOL
+    # Raw bytes that merely contain the OID pattern are not a DER attribute.
+    assert auth.classify_timestamp_protocol(b"prefix" + rfc3161_oid + b"tail") == auth.UNKNOWN_TIMESTAMP_PROTOCOL
     assert auth.classify_timestamp_protocol(b"no timestamp token here") == auth.UNKNOWN_TIMESTAMP_PROTOCOL
     assert auth.classify_timestamp_protocol(b"") == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+
+
+def _pkcs7_with_timestamp(timestamp_oid: bytes | None) -> bytes:
+    """Build a PKCS#7-like ContentInfo with a counter-signature attribute.
+
+    Mirrors the nesting that Windows produces: ContentInfo SEQUENCE ->
+    SignedData SEQUENCE -> SignerInfos SET -> SignerInfo SEQUENCE ->
+    unsignedAttrs [0] -> Attribute SEQUENCE -> OID. The other OIDs are
+    ordinary PKCS#7 identifiers that must not be mistaken for a timestamp.
+    """
+    signed_data_oid = bytes.fromhex("2a864886f70d010702")  # id-signedData
+    data_oid = bytes.fromhex("2a864886f70d010701")  # id-data
+    attr = b""
+    if timestamp_oid is not None:
+        # Attribute ::= SEQUENCE { attrType OID, attrValues SET { ... } }
+        attr = _der(0x30, _der(0x06, timestamp_oid) + _der(0x31, b""))
+    signer_info = _der(0x30, _der(0x06, data_oid) + _der(0xA0, attr))
+    signer_infos = _der(0x31, signer_info)
+    signed_data = _der(0x30, _der(0x06, data_oid) + signer_infos)
+    content_info = _der(0x30, _der(0x06, signed_data_oid) + _der(0xA0, signed_data))
+    return content_info
+
+
+def test_timestamp_protocol_parses_nested_pkcs7_attribute() -> None:
+    """The gate reads the OID of the signature's counter-signature attribute."""
+    rfc3161_oid = bytes.fromhex("2b060104018237030301")
+    legacy_oid = bytes.fromhex("2b060104018237030201")
+    assert auth.classify_timestamp_protocol(_pkcs7_with_timestamp(rfc3161_oid)) == auth.RFC3161_PROTOCOL
+    assert auth.classify_timestamp_protocol(_pkcs7_with_timestamp(legacy_oid)) == auth.LEGACY_TIMESTAMP_PROTOCOL
+    assert auth.classify_timestamp_protocol(_pkcs7_with_timestamp(None)) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
 
 
 def test_pe_timestamp_protocol_reads_signed_pe_structure(tmp_path: Path) -> None:
@@ -417,8 +460,14 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
         tooling = [s for s in steps if s.get("name") == "Checkout workflow compatibility tooling"]
         assert tooling and tooling[0]["with"]["ref"] == "${{ github.workflow_sha }}"
         assert "scripts/release" in tooling[0]["with"]["sparse-checkout"]
+        # Old tags carry a pre-gate composite action, so the current action
+        # must be overlaid from the workflow ref before it is invoked.
+        assert ".github/actions/build-wheel" in tooling[0]["with"]["sparse-checkout"]
+        restore = [s for s in steps if s.get("name") == "Restore current build action for backfills"]
+        assert len(restore) == 1
+        assert ".github/actions/build-wheel" in restore[0]["run"]
         tooling_index = steps.index(tooling[0])
-        assert tooling_index < steps.index(build_step)
+        assert tooling_index < steps.index(restore[0]) < steps.index(build_step)
 
     # The action signs in place before its own upload step.
     action = (REPO_ROOT / ".github" / "actions" / "build-wheel" / "action.yml").read_text(encoding="utf-8")

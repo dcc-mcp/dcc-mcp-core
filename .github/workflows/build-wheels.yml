@@ -256,8 +256,19 @@ jobs:
             compatibility
             scripts/ci
             scripts/release
+            .github/actions/build-wheel
             tests/test_imports.py
           persist-credentials: false
+      - name: Restore current build action for backfills
+        # A rebuild checks out an old tag whose composite action has no
+        # signing step. Overlay the executing workflow's action so every
+        # rebuilt wheel goes through the current sign-before-upload gate.
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions/build-wheel
+          mkdir -p .github/actions
+          cp -R .workflow-tools/.github/actions/build-wheel .github/actions/build-wheel
       - uses: ./.github/actions/build-wheel
         with:
           # Use the native MSVC Rust target explicitly. Leaving this as the
@@ -450,7 +461,17 @@ jobs:
             compatibility
             scripts/ci
             scripts/release
+            .github/actions/build-wheel
           persist-credentials: false
+      - name: Restore current build action for backfills
+        # Old tags carry a composite action with no signing step. Overlay the
+        # executing workflow's action so rebuilt py37 wheels are signed too.
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf .github/actions/build-wheel
+          mkdir -p .github/actions
+          cp -R .workflow-tools/.github/actions/build-wheel .github/actions/build-wheel
       - uses: ./.github/actions/build-wheel
         with:
           # Python 3.7 native wheels use the same MSVC target as current
