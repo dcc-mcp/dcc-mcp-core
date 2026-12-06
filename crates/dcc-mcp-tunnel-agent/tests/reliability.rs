@@ -568,3 +568,128 @@ async fn backend_write_failure_still_sends_close_session() {
     backend_task.abort();
     let _ = timeout(Duration::from_secs(2), agent_task).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_flooding_session_mid_write_does_not_corrupt_tunnel_framing() {
+    // Regression: when `CloseSession` aborts a session whose backend->relay
+    // pump is back-pressured mid-frame, the shared tunnel stream must stay
+    // frame-aligned so a sibling session on the same tunnel still round-trips.
+    let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend_listener.local_addr().unwrap();
+    let backend_task = tokio::spawn(async move {
+        // 1st connection: flooder.
+        let (mut flood_sock, _) = backend_listener.accept().await.unwrap();
+        tokio::spawn(async move {
+            let chunk = vec![0x4D_u8; 32 * 1024];
+            for _ in 0..256 {
+                if flood_sock.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+        // Subsequent connections: echo.
+        loop {
+            let Ok((mut echo_sock, _)) = backend_listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = echo_sock.read(&mut buf).await {
+                    if n == 0 || echo_sock.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay_listener.local_addr().unwrap();
+    let mut cfg = AgentConfig::new(
+        relay_addr.to_string(),
+        "tok",
+        "maya",
+        backend_addr.to_string(),
+    );
+    cfg.heartbeat_interval = Duration::ZERO;
+    cfg.read_timeout = Duration::from_secs(5);
+    cfg.backend_write_timeout = Duration::from_millis(200);
+    let agent_task = tokio::spawn(run_once(cfg));
+
+    let (mut sock, _) = relay_listener.accept().await.unwrap();
+    let _ = read_frame(&mut sock).await.unwrap().unwrap();
+    write_frame(&mut sock, &ack_ok("framing-safe"))
+        .await
+        .unwrap();
+
+    // Open session 1 (flooder), let its outbound writes back-pressure, then
+    // force-close it from the relay side while frames are in flight.
+    write_frame(
+        &mut sock,
+        &Frame::OpenSession {
+            session_id: 1,
+            client_info: None,
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    write_frame(
+        &mut sock,
+        &Frame::CloseSession {
+            session_id: 1,
+            reason: CloseReason::IdleTimeout,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Open sibling session 2 and verify its echo arrives with valid framing.
+    write_frame(
+        &mut sock,
+        &Frame::OpenSession {
+            session_id: 2,
+            client_info: None,
+        },
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut sock,
+        &Frame::Data {
+            session_id: 2,
+            payload: b"sibling-after-abort".to_vec(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let echoed = timeout(Duration::from_secs(5), async {
+        let mut collected = Vec::new();
+        loop {
+            match read_frame(&mut sock)
+                .await
+                .expect("tunnel framing must remain valid")
+            {
+                Some(Frame::Data {
+                    session_id: 2,
+                    payload,
+                }) => {
+                    collected.extend_from_slice(&payload);
+                    if collected.len() >= b"sibling-after-abort".len() {
+                        return collected;
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("agent disconnected unexpectedly"),
+            }
+        }
+    })
+    .await
+    .expect("sibling session must echo after session 1 abort");
+    assert_eq!(echoed, b"sibling-after-abort");
+
+    drop(sock);
+    backend_task.abort();
+    let _ = timeout(Duration::from_secs(2), agent_task).await;
+}

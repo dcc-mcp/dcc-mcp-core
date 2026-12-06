@@ -24,6 +24,7 @@ use dcc_mcp_tunnel_protocol::{
 use crate::AgentConfig;
 use crate::transport::{FrameIoError, read_frame, write_frame};
 
+const AGENT_FRAME_QUEUE: usize = 32;
 const SESSION_INBOX_QUEUE: usize = 32;
 const READ_CHUNK: usize = 32 * 1024;
 const SESSION_INBOX_SEND_TIMEOUT: Duration = Duration::from_millis(250);
@@ -107,16 +108,12 @@ where
     }
 }
 
-fn spawn_close_session(
-    writer: Arc<tokio::sync::Mutex<tokio::io::WriteHalf<TcpStream>>>,
-    session_id: SessionId,
-    reason: CloseReason,
-) {
+fn spawn_close_session(frame_tx: mpsc::Sender<Frame>, session_id: SessionId, reason: CloseReason) {
     tokio::spawn(async move {
-        let _ = tokio::time::timeout(HEARTBEAT_WRITE_TIMEOUT, async {
-            let mut w = writer.lock().await;
-            let _ = write_frame(&mut *w, &Frame::CloseSession { session_id, reason }).await;
-        })
+        let _ = tokio::time::timeout(
+            HEARTBEAT_WRITE_TIMEOUT,
+            frame_tx.send(Frame::CloseSession { session_id, reason }),
+        )
         .await;
     });
 }
@@ -142,8 +139,7 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
     .await
     .map_err(|_| ClientError::Timeout("relay connect"))?
     .map_err(ClientError::Connect)?;
-    let (mut reader, writer) = tokio::io::split(stream);
-    let writer = Arc::new(tokio::sync::Mutex::new(writer));
+    let (mut reader, mut writer) = tokio::io::split(stream);
 
     let req = RegisterRequest {
         protocol_version: PROTOCOL_VERSION,
@@ -156,10 +152,10 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
         adapter_version: config.adapter_version.clone(),
         scene: config.scene.clone(),
     };
-    run_with_optional_timeout(config.handshake_timeout, async {
-        let mut w = writer.lock().await;
-        write_frame(&mut *w, &Frame::Register(req)).await
-    })
+    run_with_optional_timeout(
+        config.handshake_timeout,
+        write_frame(&mut writer, &Frame::Register(req)),
+    )
     .await
     .map_err(|_| ClientError::Timeout("relay handshake write"))??;
 
@@ -194,9 +190,55 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
         sessions: Arc::clone(&sessions),
     };
 
+    let (frame_tx, mut frame_rx) = mpsc::channel::<Frame>(AGENT_FRAME_QUEUE);
+    let (writer_err_tx, mut writer_err_rx) = oneshot::channel::<ClientError>();
+    let _writer_guard = {
+        let mut writer_abort_rx = tunnel_abort_rx.clone();
+        let writer_abort_tx = tunnel_abort_tx.clone();
+        let handle = tokio::spawn(async move {
+            let mut writer_err_tx = Some(writer_err_tx);
+            loop {
+                let maybe_frame = tokio::select! {
+                    biased;
+                    _ = wait_aborted(&mut writer_abort_rx) => break,
+                    res = frame_rx.recv() => res,
+                };
+                let Some(frame) = maybe_frame else {
+                    break;
+                };
+                let write_res = tokio::select! {
+                    biased;
+                    _ = wait_aborted(&mut writer_abort_rx) => break,
+                    res = tokio::time::timeout(HEARTBEAT_WRITE_TIMEOUT, write_frame(&mut writer, &frame)) => res,
+                };
+                match write_res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        debug!(error = %e, "relay frame write failed");
+                        if let Some(tx) = writer_err_tx.take() {
+                            let _ = tx.send(ClientError::Transport(e));
+                        }
+                        let _ = writer_abort_tx.send(true);
+                        break;
+                    }
+                    Err(_) => {
+                        warn!("relay frame write timed out");
+                        if let Some(tx) = writer_err_tx.take() {
+                            let _ = tx.send(ClientError::Timeout("relay frame write"));
+                        }
+                        let _ = writer_abort_tx.send(true);
+                        break;
+                    }
+                }
+            }
+            let _ = writer.shutdown().await;
+        });
+        AbortOnDrop(handle)
+    };
+
     let (hb_err_tx, mut hb_err_rx) = oneshot::channel::<ClientError>();
     let _heartbeat_guard = if !config.heartbeat_interval.is_zero() {
-        let hb_writer = Arc::clone(&writer);
+        let hb_frame_tx = frame_tx.clone();
         let hb_abort_tx = tunnel_abort_tx.clone();
         let interval = config.heartbeat_interval;
         let handle = tokio::spawn(async move {
@@ -206,18 +248,15 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticker.tick().await;
-                let send_res = tokio::time::timeout(HEARTBEAT_WRITE_TIMEOUT, async {
-                    let mut w = hb_writer.lock().await;
-                    write_frame(&mut *w, &Frame::Heartbeat).await
-                })
+                let send_res = tokio::time::timeout(
+                    HEARTBEAT_WRITE_TIMEOUT,
+                    hb_frame_tx.send(Frame::Heartbeat),
+                )
                 .await;
                 match send_res {
                     Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        debug!(error = %e, "heartbeat write failed");
-                        if let Some(tx) = hb_err_tx.take() {
-                            let _ = tx.send(ClientError::Transport(e));
-                        }
+                    Ok(Err(_)) => {
+                        debug!("heartbeat enqueue failed: writer closed");
                         let _ = hb_abort_tx.send(true);
                         break;
                     }
@@ -239,7 +278,6 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
     };
 
     let local_target = config.local_target.clone();
-    let writer_for_dispatch = Arc::clone(&writer);
     let sessions_for_dispatch = Arc::clone(&sessions);
 
     loop {
@@ -248,6 +286,8 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
             _ = wait_aborted(&mut tunnel_abort_rx) => {
                 let err = hb_err_rx
                     .try_recv()
+                    .ok()
+                    .or_else(|| writer_err_rx.try_recv().ok())
                     .unwrap_or(ClientError::Timeout("relay heartbeat write"));
                 return Err(err);
             }
@@ -269,18 +309,14 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                         limit = config.max_concurrent_sessions,
                         "concurrent session limit reached; rejecting session"
                     );
-                    spawn_close_session(
-                        Arc::clone(&writer_for_dispatch),
-                        session_id,
-                        CloseReason::Error,
-                    );
+                    spawn_close_session(frame_tx.clone(), session_id, CloseReason::Error);
                     continue;
                 };
                 let (tx, rx) = mpsc::channel::<Vec<u8>>(SESSION_INBOX_QUEUE);
                 let (force_abort_tx, force_abort_rx) = watch::channel(false);
                 sessions_for_dispatch.insert(session_id, SessionEntry { tx, force_abort_tx });
                 let local_target = local_target.clone();
-                let writer = Arc::clone(&writer_for_dispatch);
+                let session_frame_tx = frame_tx.clone();
                 let sessions = Arc::clone(&sessions_for_dispatch);
                 let tunnel_abort_rx = tunnel_abort_rx.clone();
                 let timeouts = SessionTimeouts {
@@ -294,7 +330,7 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                         &local_target,
                         timeouts,
                         rx,
-                        writer,
+                        session_frame_tx,
                         force_abort_rx,
                         tunnel_abort_rx,
                     )
@@ -328,11 +364,7 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                         if let Some((_, entry)) = sessions_for_dispatch.remove(&session_id) {
                             let _ = entry.force_abort_tx.send(true);
                         }
-                        spawn_close_session(
-                            Arc::clone(&writer_for_dispatch),
-                            session_id,
-                            CloseReason::Error,
-                        );
+                        spawn_close_session(frame_tx.clone(), session_id, CloseReason::Error);
                     }
                 }
             }
@@ -365,7 +397,7 @@ async fn bridge_session(
     local_target: &str,
     timeouts: SessionTimeouts,
     mut inbox: mpsc::Receiver<Vec<u8>>,
-    writer: Arc<tokio::sync::Mutex<tokio::io::WriteHalf<TcpStream>>>,
+    frame_tx: mpsc::Sender<Frame>,
     mut force_abort: watch::Receiver<bool>,
     mut tunnel_abort: watch::Receiver<bool>,
 ) -> Result<(), ClientError> {
@@ -382,18 +414,22 @@ async fn bridge_session(
     let backend = match connect_res {
         Ok(Ok(stream)) => stream,
         Ok(Err(err)) => {
-            spawn_close_session(writer, session_id, CloseReason::BackendGone);
+            spawn_close_session(frame_tx, session_id, CloseReason::BackendGone);
             return Err(ClientError::Connect(err));
         }
         Err(_) => {
-            spawn_close_session(writer, session_id, CloseReason::Error);
+            spawn_close_session(frame_tx, session_id, CloseReason::Error);
             return Err(ClientError::Timeout("local backend connect"));
         }
     };
     let (mut backend_reader, mut backend_writer) = tokio::io::split(backend);
 
     // backend → relay: read local bytes, wrap in Data frames.
-    let writer_for_relay = Arc::clone(&writer);
+    // Sending through `frame_tx` (instead of locking the TCP writer directly)
+    // keeps per-session cancellation (`relay_pump.abort()` or `backend_write`
+    // timeout) cancel-safe so a partial frame can never corrupt the shared
+    // multiplexed tunnel stream.
+    let frame_tx_for_relay = frame_tx.clone();
     let mut pump_force_abort = force_abort.clone();
     let mut pump_tunnel_abort = tunnel_abort.clone();
     let relay_pump = tokio::spawn(async move {
@@ -409,36 +445,32 @@ async fn bridge_session(
                 Ok(0) => break,
                 Ok(n) => {
                     let payload = buf[..n].to_vec();
-                    let write_res = run_with_optional_timeout(timeouts.backend_write, async {
-                        let mut w = writer_for_relay.lock().await;
-                        write_frame(
-                            &mut *w,
-                            &Frame::Data {
+                    let send_res = tokio::select! {
+                        biased;
+                        _ = wait_aborted(&mut pump_tunnel_abort) => return,
+                        _ = wait_aborted(&mut pump_force_abort) => return,
+                        res = run_with_optional_timeout(
+                            timeouts.backend_write,
+                            frame_tx_for_relay.send(Frame::Data {
                                 session_id,
                                 payload,
-                            },
-                        )
-                        .await
-                    })
-                    .await;
-                    if !matches!(write_res, Ok(Ok(()))) {
+                            }),
+                        ) => res,
+                    };
+                    if !matches!(send_res, Ok(Ok(()))) {
                         break;
                     }
                 }
                 Err(_) => break,
             }
         }
-        let _ = tokio::time::timeout(HEARTBEAT_WRITE_TIMEOUT, async {
-            let mut w = writer_for_relay.lock().await;
-            let _ = write_frame(
-                &mut *w,
-                &Frame::CloseSession {
-                    session_id,
-                    reason: CloseReason::BackendGone,
-                },
-            )
-            .await;
-        })
+        let _ = tokio::time::timeout(
+            HEARTBEAT_WRITE_TIMEOUT,
+            frame_tx_for_relay.send(Frame::CloseSession {
+                session_id,
+                reason: CloseReason::BackendGone,
+            }),
+        )
         .await;
     });
 
@@ -484,17 +516,13 @@ async fn bridge_session(
         // `CloseSession(BackendGone)` cleanup never runs. Send it here so the
         // relay releases the frontend session inbox instead of leaving the
         // remote client hanging indefinitely (or degraded to a 502).
-        let _ = tokio::time::timeout(HEARTBEAT_WRITE_TIMEOUT, async {
-            let mut w = writer.lock().await;
-            let _ = write_frame(
-                &mut *w,
-                &Frame::CloseSession {
-                    session_id,
-                    reason: CloseReason::BackendGone,
-                },
-            )
-            .await;
-        })
+        let _ = tokio::time::timeout(
+            HEARTBEAT_WRITE_TIMEOUT,
+            frame_tx.send(Frame::CloseSession {
+                session_id,
+                reason: CloseReason::BackendGone,
+            }),
+        )
         .await;
         drop(backend_writer);
     } else {
