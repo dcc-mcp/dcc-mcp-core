@@ -51,6 +51,17 @@ class SignatureVerificationError(AuthenticodeError):
     """Raised when a PE signature, timestamp, or archive RECORD check fails."""
 
 
+# Windows exposes both legacy Authenticode timestamps and RFC 3161
+# counter-signatures through ``Get-AuthenticodeSignature``'s
+# ``TimeStamperCertificate``, so the presence of that certificate alone cannot
+# prove RFC 3161. An RFC 3161 time-stamping authority is required to carry the
+# id-kp-timeStamping EKU; legacy Authenticode timestamps instead use the
+# Microsoft private OID. Requiring this EKU therefore rejects a legacy
+# timestamp even when it produces a valid-looking TimeStamperCertificate. See:
+# https://learn.microsoft.com/en-us/windows/win32/seccrypto/time-stamping-authenticode-signatures
+RFC3161_TIMESTAMP_EKU = "1.3.6.1.5.5.7.3.8"  # id-kp-timeStamping
+
+
 @dataclass(frozen=True)
 class SigningProviderConfig:
     """Resolved Windows Authenticode signing provider configuration."""
@@ -72,10 +83,53 @@ class PeSignatureStatus:
     signer_subject: str | None
     signer_thumbprint: str | None
     has_timestamp: bool
+    has_rfc3161_timestamp: bool
 
 
 def _is_pe_filename(name: str) -> bool:
     return name.lower().endswith(PE_EXTENSIONS)
+
+
+def _normalize_distinguished_name(subject: str) -> str:
+    """Normalize an X.509 subject for a strict, order-insensitive comparison."""
+    parts: list[str] = []
+    for component in subject.split(","):
+        component = component.strip()
+        if not component or "=" not in component:
+            # Unrecognized text still has to match exactly somewhere, so keep
+            # it verbatim instead of silently skipping a subject component.
+            parts.append(component)
+            continue
+        key, _, value = component.partition("=")
+        parts.append(f"{key.strip().upper()}={value.strip().upper()}")
+    return ",".join(sorted(part for part in parts if part))
+
+
+def _subject_matches(actual: str | None, expected: str) -> bool:
+    """Match a signer subject exactly (case-insensitive, order-insensitive)."""
+    if not actual:
+        return False
+    return _normalize_distinguished_name(actual) == _normalize_distinguished_name(expected)
+
+
+def _require_release_identity(
+    expected_publisher: str | None, expected_thumbprint: str | None
+) -> tuple[str, str]:
+    """Fail closed unless the release contract pins both identity anchors."""
+    missing = [
+        name
+        for name, value in (
+            ("--publisher / WINDOWS_SIGNING_PUBLISHER", expected_publisher),
+            ("--thumbprint / WINDOWS_SIGNING_THUMBPRINT", expected_thumbprint),
+        )
+        if not value or not value.strip()
+    ]
+    if missing:
+        raise SignatureVerificationError(
+            "Release signature verification requires an exact publisher and certificate thumbprint; "
+            f"missing: {', '.join(missing)}"
+        )
+    return expected_publisher.strip(), expected_thumbprint.strip()
 
 
 def discover_pe_files(root: Path) -> list[Path]:
@@ -231,19 +285,40 @@ def verify_pe_signature(
     expected_publisher: str | None = None,
     expected_thumbprint: str | None = None,
     require_timestamp: bool = True,
+    require_identity: bool = False,
 ) -> PeSignatureStatus:
-    """Verify a Windows PE file's Authenticode signature and timestamp."""
+    """Verify a Windows PE file's Authenticode signature and timestamp.
+
+    ``require_identity`` is the release gate: it pins the signer subject and
+    certificate thumbprint to the values configured for the release and
+    requires an explicit RFC 3161 counter-signature. Ordinary verification
+    keeps the historical lenient behavior.
+    """
     if not path.is_file():
         raise FileNotFoundError(f"PE file not found: {path}")
+
+    if require_identity:
+        expected_publisher, expected_thumbprint = _require_release_identity(
+            expected_publisher, expected_thumbprint
+        )
+
     escaped = str(path.resolve()).replace("'", "''")
     ps_script = (
         f"$sig = Get-AuthenticodeSignature -LiteralPath '{escaped}'; "
+        f"$tsEku = '{RFC3161_TIMESTAMP_EKU}'; "
+        "$hasRfc3161 = $false; "
+        "if ($null -ne $sig.TimeStamperCertificate) { "
+        "  foreach ($usage in $sig.TimeStamperCertificate.EnhancedKeyUsages) { "
+        "    if ([string]$usage.Value -eq $tsEku) { $hasRfc3161 = $true; break } "
+        "  } "
+        "}; "
         "[PSCustomObject]@{"
         "Status = [string]$sig.Status; "
         "StatusMessage = [string]$sig.StatusMessage; "
         "SignerSubject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { $null }; "
         "SignerThumbprint = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { $null }; "
-        "HasTimestamp = ($null -ne $sig.TimeStamperCertificate)"
+        "HasTimestamp = ($null -ne $sig.TimeStamperCertificate); "
+        "HasRfc3161Timestamp = $hasRfc3161"
         "} | ConvertTo-Json -Compress"
     )
     data = _run_powershell_json(ps_script)
@@ -257,16 +332,22 @@ def verify_pe_signature(
         signer_subject=data.get("SignerSubject"),
         signer_thumbprint=data.get("SignerThumbprint"),
         has_timestamp=bool(data.get("HasTimestamp")),
+        has_rfc3161_timestamp=bool(data.get("HasRfc3161Timestamp")),
     )
     if status.status != "Valid":
         raise SignatureVerificationError(
             f"{path.name}: Authenticode status is {status.status!r} ({status.status_message})"
         )
     if require_timestamp and not status.has_timestamp:
-        raise SignatureVerificationError(f"{path.name}: Authenticode signature is missing an RFC 3161 timestamp")
-    if expected_publisher and expected_publisher not in (status.signer_subject or ""):
+        raise SignatureVerificationError(f"{path.name}: Authenticode signature is missing a timestamp")
+    if require_identity and not status.has_rfc3161_timestamp:
         raise SignatureVerificationError(
-            f"{path.name}: signer subject {status.signer_subject!r} does not match expected {expected_publisher!r}"
+            f"{path.name}: Authenticode timestamp is not an RFC 3161 counter-signature "
+            f"(expected a time stamper certificate with EKU {RFC3161_TIMESTAMP_EKU})"
+        )
+    if expected_publisher and not _subject_matches(status.signer_subject, expected_publisher):
+        raise SignatureVerificationError(
+            f"{path.name}: signer subject {status.signer_subject!r} does not exactly match expected {expected_publisher!r}"
         )
     if expected_thumbprint:
         actual_tp = (status.signer_thumbprint or "").replace(" ", "").upper()
@@ -502,6 +583,7 @@ def sign_and_verify_wheel(
     expect_pe: bool = True,
     expected_publisher: str | None = None,
     expected_thumbprint: str | None = None,
+    require_identity: bool = False,
 ) -> dict[str, object]:
     """Sign Windows PE files inside ``wheel_path``, update RECORD, and verify."""
     if not wheel_path.is_file():
@@ -530,6 +612,7 @@ def sign_and_verify_wheel(
         expect_pe=expect_pe,
         expected_publisher=expected_publisher or (config.publisher if config else None),
         expected_thumbprint=expected_thumbprint or (config.thumbprint if config else None),
+        require_identity=require_identity,
     )
 
 
@@ -540,6 +623,7 @@ def verify_wheel(
     expect_pe: bool = True,
     expected_publisher: str | None = None,
     expected_thumbprint: str | None = None,
+    require_identity: bool = False,
 ) -> dict[str, object]:
     """Verify wheel ``RECORD`` integrity and (when required) PE Authenticode signatures."""
     record_errors = verify_wheel_record(wheel_path)
@@ -561,6 +645,7 @@ def verify_wheel(
                     expected_publisher=expected_publisher,
                     expected_thumbprint=expected_thumbprint,
                     require_timestamp=True,
+                    require_identity=require_identity,
                 )
                 verified.append(
                     {
@@ -569,6 +654,7 @@ def verify_wheel(
                         "signer_subject": status.signer_subject,
                         "signer_thumbprint": status.signer_thumbprint,
                         "has_timestamp": status.has_timestamp,
+                        "has_rfc3161_timestamp": status.has_rfc3161_timestamp,
                     }
                 )
     return {
@@ -586,6 +672,7 @@ def sign_and_verify_pe(
     require_signing: bool = False,
     expected_publisher: str | None = None,
     expected_thumbprint: str | None = None,
+    require_identity: bool = False,
 ) -> dict[str, object]:
     """Sign a standalone Windows PE file (if configured) and verify it."""
     if not pe_path.is_file():
@@ -601,6 +688,7 @@ def sign_and_verify_pe(
         expected_publisher=expected_publisher or config.publisher,
         expected_thumbprint=expected_thumbprint or config.thumbprint,
         require_timestamp=True,
+        require_identity=require_identity,
     )
     return {
         "artifact": pe_path.name,
@@ -608,6 +696,7 @@ def sign_and_verify_pe(
         "signer_subject": status.signer_subject,
         "signer_thumbprint": status.signer_thumbprint,
         "has_timestamp": status.has_timestamp,
+        "has_rfc3161_timestamp": status.has_rfc3161_timestamp,
     }
 
 
@@ -618,6 +707,7 @@ def verify_zip_pes(
     expect_pe: bool = True,
     expected_publisher: str | None = None,
     expected_thumbprint: str | None = None,
+    require_identity: bool = False,
 ) -> dict[str, object]:
     """Verify every Windows PE inside a ZIP archive."""
     if not zip_path.is_file():
@@ -637,6 +727,7 @@ def verify_zip_pes(
                     expected_publisher=expected_publisher,
                     expected_thumbprint=expected_thumbprint,
                     require_timestamp=True,
+                    require_identity=require_identity,
                 )
                 verified.append(
                     {
@@ -686,6 +777,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         expect_pe=not args.allow_no_pe,
                         expected_publisher=args.publisher,
                         expected_thumbprint=args.thumbprint,
+                        require_identity=args.require_signing,
                     )
                 )
             elif args.command == "verify-wheel":
@@ -696,6 +788,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         expect_pe=not args.allow_no_pe,
                         expected_publisher=args.publisher or (config.publisher if config else None),
                         expected_thumbprint=args.thumbprint or (config.thumbprint if config else None),
+                        require_identity=args.require_signing,
                     )
                 )
             elif args.command == "sign-pe":
@@ -706,6 +799,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         require_signing=args.require_signing,
                         expected_publisher=args.publisher,
                         expected_thumbprint=args.thumbprint,
+                        require_identity=args.require_signing,
                     )
                 )
             elif args.command == "verify-pe":
@@ -715,9 +809,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                         expected_publisher=args.publisher or (config.publisher if config else None),
                         expected_thumbprint=args.thumbprint or (config.thumbprint if config else None),
                         require_timestamp=True,
+                        require_identity=True,
                     )
                     results.append(
-                        {"artifact": target.name, "status": status.status, "has_timestamp": status.has_timestamp}
+                        {
+                            "artifact": target.name,
+                            "status": status.status,
+                            "has_timestamp": status.has_timestamp,
+                            "has_rfc3161_timestamp": status.has_rfc3161_timestamp,
+                        }
                     )
                 else:
                     results.append({"artifact": target.name, "signed_verified": False})
@@ -729,6 +829,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         expect_pe=not args.allow_no_pe,
                         expected_publisher=args.publisher or (config.publisher if config else None),
                         expected_thumbprint=args.thumbprint or (config.thumbprint if config else None),
+                        require_identity=args.require_signing,
                     )
                 )
         print(json.dumps(results, indent=2))

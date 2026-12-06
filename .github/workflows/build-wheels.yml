@@ -48,6 +48,54 @@ on:
       RELEASE_TOKEN:
         description: "Token used to upload wheels to the GitHub Release. Falls back to GITHUB_TOKEN when unset."
         required: false
+      WINDOWS_SIGNING_PROVIDER:
+        description: "Windows Authenticode signing provider and identity contract for public release jobs."
+        required: false
+      WINDOWS_SIGNING_PUBLISHER:
+        description: "Exact publisher subject required on release-signed PEs."
+        required: false
+      WINDOWS_SIGNING_THUMBPRINT:
+        description: "Exact signing certificate SHA-1 thumbprint required on release-signed PEs."
+        required: false
+      WINDOWS_SIGNING_TIMESTAMP_URL:
+        description: "Optional RFC 3161 timestamp authority URL override."
+        required: false
+      WINDOWS_SIGNING_CERT_THUMBPRINT:
+        description: "Certificate thumbprint for the cert-thumbprint provider."
+        required: false
+      WINDOWS_SIGNING_MACHINE_STORE:
+        description: "Set to 1 to use the machine certificate store for cert-thumbprint signing."
+        required: false
+      WINDOWS_SIGNING_PFX_BASE64:
+        description: "Base64-encoded PFX certificate for the pfx provider."
+        required: false
+      WINDOWS_SIGNING_PFX_PASSWORD:
+        description: "Password for the PFX certificate."
+        required: false
+      AZURE_SIGNING_ENDPOINT:
+        description: "Azure Trusted Signing endpoint."
+        required: false
+      AZURE_SIGNING_ACCOUNT:
+        description: "Azure Trusted Signing account name."
+        required: false
+      AZURE_SIGNING_PROFILE:
+        description: "Azure Trusted Signing certificate profile."
+        required: false
+      AZURE_SIGNING_DLIB:
+        description: "Optional Azure Trusted Signing signtool DLIB path."
+        required: false
+      SIGNPATH_API_TOKEN:
+        description: "SignPath API token."
+        required: false
+      SIGNPATH_ORGANIZATION_ID:
+        description: "SignPath organization id."
+        required: false
+      SIGNPATH_PROJECT_SLUG:
+        description: "SignPath project slug."
+        required: false
+      SIGNPATH_SIGNING_POLICY_SLUG:
+        description: "SignPath signing policy slug."
+        required: false
 
 concurrency:
   # Scope by the resolved checkout target so a release-driven build for tag
@@ -171,6 +219,27 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
+    env:
+      # Signing credentials and the identity contract are bound to the public
+      # release workflow only. Normal PR CI calls this workflow with empty
+      # inputs, so the signing step below is skipped entirely.
+      WINDOWS_SIGNING_PROVIDER: ${{ secrets.WINDOWS_SIGNING_PROVIDER }}
+      WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+      WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+      WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
+      WINDOWS_SIGNING_CERT_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_CERT_THUMBPRINT }}
+      WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
+      WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+      WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+      AZURE_SIGNING_DLIB: ${{ secrets.AZURE_SIGNING_DLIB }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+      SIGN_RELEASE_WHEELS: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -189,8 +258,10 @@ jobs:
           # (justfile) produces the correct tag.
           maturin-extra-args: ''
           artifact-name: wheels-windows-x64
-          require-windows-signing: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
       - name: Checkout workflow compatibility tooling
+        # Verification and the signing gate follow the executing workflow
+        # revision, not the tag being rebuilt: old tags have neither the
+        # signing script nor the release gate. Package sources stay on the tag.
         uses: actions/checkout@v6
         with:
           ref: ${{ github.workflow_sha }}
@@ -198,8 +269,16 @@ jobs:
           sparse-checkout: |
             compatibility
             scripts/ci
+            scripts/release
             tests/test_imports.py
           persist-credentials: false
+      - name: Sign and verify Windows wheel PEs
+        if: env.SIGN_RELEASE_WHEELS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .workflow-tools/scripts/release/windows_authenticode.py \
+            sign-wheel dist/*.whl --require-signing
       - name: Test wheel with workflow import smoke
         shell: bash
         run: |
@@ -341,6 +420,24 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: read
+    env:
+      WINDOWS_SIGNING_PROVIDER: ${{ secrets.WINDOWS_SIGNING_PROVIDER }}
+      WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
+      WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+      WINDOWS_SIGNING_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGNING_TIMESTAMP_URL }}
+      WINDOWS_SIGNING_CERT_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_CERT_THUMBPRINT }}
+      WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
+      WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+      WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+      AZURE_SIGNING_DLIB: ${{ secrets.AZURE_SIGNING_DLIB }}
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+      SIGN_RELEASE_WHEELS: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -353,11 +450,13 @@ jobs:
           python-version: '3.7'
           maturin-extra-args: '-i python3.7'
           artifact-name: wheels-windows-x64-py37
-          require-windows-signing: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
           # A release tag can retain the renamed-interpreter venv regression.
           # Use the workflow-owned clean-venv smoke below instead.
           test-wheel: 'false'
       - name: Checkout workflow compatibility tooling
+        # Verification and the signing gate follow the executing workflow
+        # revision, not the tag being rebuilt: old tags have neither the
+        # signing script nor the release gate. Package sources stay on the tag.
         uses: actions/checkout@v6
         with:
           ref: ${{ github.workflow_sha }}
@@ -365,7 +464,15 @@ jobs:
           sparse-checkout: |
             compatibility
             scripts/ci
+            scripts/release
           persist-credentials: false
+      - name: Sign and verify Windows wheel PEs
+        if: env.SIGN_RELEASE_WHEELS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .workflow-tools/scripts/release/windows_authenticode.py \
+            sign-wheel dist/*.whl --require-signing
       - name: Check native Python 3.7 wheel contract
         shell: bash
         run: >-
