@@ -221,6 +221,27 @@ pub fn mcp_url(entry: &ServiceEntry) -> String {
 }
 
 #[must_use]
+pub fn discovery_mcp_url(entry: &ServiceEntry) -> String {
+    entry
+        .metadata
+        .get("discovery_mcp_url")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            entry
+                .extras
+                .get("discovery_mcp_url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| mcp_url(entry))
+}
+
+#[must_use]
 pub fn readyz_url(entry: &ServiceEntry) -> String {
     let mcp = mcp_url(entry);
     let trimmed = mcp.trim_end_matches('/');
@@ -382,6 +403,21 @@ mod tests {
         assert!(slug.starts_with("unreal."));
         assert!(slug.contains(&instance_short(&entry)));
         assert!(slug.ends_with(".unreal_level__spawn_actor"));
+    }
+
+    #[test]
+    fn discovery_mcp_url_prefers_metadata_and_falls_back_to_mcp_url() {
+        let mut entry = ServiceEntry::new("maya", "127.0.0.1", 18080);
+        entry
+            .metadata
+            .insert("mcp_url".into(), "http://127.0.0.1:18080/mcp".into());
+        assert_eq!(discovery_mcp_url(&entry), "http://127.0.0.1:18080/mcp");
+
+        entry.metadata.insert(
+            "discovery_mcp_url".into(),
+            "http://127.0.0.1:18081/mcp".into(),
+        );
+        assert_eq!(discovery_mcp_url(&entry), "http://127.0.0.1:18081/mcp");
     }
 
     #[test]
