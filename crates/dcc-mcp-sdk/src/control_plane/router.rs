@@ -652,66 +652,69 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn local_search_omits_dcc_filter_so_untyped_loaded_skills_are_found() {
-        use std::sync::{Arc, Mutex};
-
+    async fn local_search_finds_untyped_loaded_skills_via_tools_list_fallback_on_legacy_server() {
         let dir = tempfile::tempdir().unwrap();
-        let captured_args: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-        let captured_clone = Arc::clone(&captured_args);
 
         let app = Router::new().route(
             "/mcp",
-            post(move |Json(req): Json<Value>| {
-                let captured = Arc::clone(&captured_clone);
-                async move {
-                    let id = req.get("id").cloned().unwrap_or(Value::Null);
-                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-                    match method {
-                        "initialize" => Json(json!({
+            post(|Json(req): Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "initialize" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": { "listChanged": true } },
+                            "serverInfo": { "name": "mock-dcc", "version": "0.22.3" }
+                        }
+                    })),
+                    "tools/list" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "shared_asset__publish",
+                                "description": "Publish asset across hosts",
+                                "inputSchema": { "type": "object" }
+                            }]
+                        }
+                    })),
+                    "tools/call" => {
+                        let args = req
+                            .pointer("/params/arguments")
+                            .cloned()
+                            .unwrap_or(json!({}));
+                        // Simulate legacy server ToolRegistry::list_actions(dcc):
+                        // untyped/cross-DCC skills are dropped when `dcc` filter is passed.
+                        let has_dcc = args
+                            .get("dcc")
+                            .and_then(Value::as_str)
+                            .is_some_and(|d| !d.is_empty());
+                        let tools = if has_dcc {
+                            vec![]
+                        } else {
+                            vec![json!({
+                                "name": "shared_asset__publish",
+                                "description": "Publish asset across hosts"
+                            })]
+                        };
+                        let payload = json!({ "tools": tools, "skill_candidates": [] });
+                        Json(json!({
                             "jsonrpc": "2.0",
                             "id": id,
                             "result": {
-                                "protocolVersion": "2025-03-26",
-                                "capabilities": { "tools": { "listChanged": true } },
-                                "serverInfo": { "name": "mock-dcc", "version": "0.22.5" }
+                                "content": [{ "type": "text", "text": payload.to_string() }],
+                                "isError": false
                             }
-                        })),
-                        "tools/call" => {
-                            let args = req
-                                .pointer("/params/arguments")
-                                .cloned()
-                                .unwrap_or(json!({}));
-                            captured.lock().unwrap().push(args.clone());
-                            // Simulate backend ToolRegistry::list_actions(dcc):
-                            // untyped/cross-DCC skills are dropped when `dcc` filter is passed.
-                            let has_dcc = args
-                                .get("dcc")
-                                .and_then(Value::as_str)
-                                .is_some_and(|d| !d.is_empty());
-                            let tools = if has_dcc {
-                                vec![]
-                            } else {
-                                vec![json!({
-                                    "name": "shared_asset__publish",
-                                    "description": "Publish asset across hosts"
-                                })]
-                            };
-                            let payload = json!({ "tools": tools, "skill_candidates": [] });
-                            Json(json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
-                                    "content": [{ "type": "text", "text": payload.to_string() }],
-                                    "isError": false
-                                }
-                            }))
-                        }
-                        _ => Json(json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "error": { "code": -32601, "message": "not found" }
-                        })),
+                        }))
                     }
+                    _ => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "not found" }
+                    })),
                 }
             }),
         );
@@ -734,13 +737,6 @@ mod tests {
             .await
             .unwrap();
 
-        let recorded = captured_args.lock().unwrap();
-        assert_eq!(recorded.len(), 1);
-        assert!(
-            recorded[0].get("dcc").is_none(),
-            "search_tools on a selected instance must omit redundant dcc filter: {}",
-            recorded[0]
-        );
         assert_eq!(hits["total"], 1);
         assert_eq!(hits["hits"][0]["backend_tool"], "shared_asset__publish");
     }
@@ -857,31 +853,61 @@ mod tests {
                         }
                     })),
                     "tools/call" => {
-                        let payload = json!({
-                            "tools": [{
+                        let args = req
+                            .pointer("/params/arguments")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        let dcc_filter = args.get("dcc").and_then(Value::as_str);
+                        let req_limit =
+                            args.get("limit").and_then(Value::as_u64).unwrap_or(25) as usize;
+                        let query_str = args.get("query").and_then(Value::as_str).unwrap_or("");
+                        let mut tools = Vec::new();
+                        if query_str == "publish" {
+                            tools.push(json!({
                                 "name": "shared_asset__publish",
                                 "description": "Publish asset across hosts"
-                            }],
-                            "skill_candidates": [
-                                {
+                            }));
+                        }
+                        let all_candidates = if query_str == "render" {
+                            vec![
+                                json!({
                                     "skill_name": "blender-cycles",
                                     "dcc": "blender",
                                     "description": "Blender Cycles render",
                                     "matching_tools": ["blender_cycles__render"]
-                                },
-                                {
+                                }),
+                                json!({
                                     "skill_name": "maya-arnold",
                                     "dcc": "maya",
                                     "description": "Maya Arnold render",
                                     "matching_tools": ["maya_arnold__render"]
-                                },
-                                {
+                                }),
+                                json!({
                                     "skill_name": "usd-export",
                                     "dcc": "any",
                                     "description": "Generic USD export",
                                     "matching_tools": ["usd_export__stage"]
-                                }
+                                }),
                             ]
+                        } else {
+                            vec![]
+                        };
+                        let mut skill_candidates: Vec<Value> = all_candidates
+                            .into_iter()
+                            .filter(|c| {
+                                let cdcc = c.get("dcc").and_then(Value::as_str).unwrap_or("");
+                                dcc_filter.is_none_or(|f| {
+                                    cdcc.is_empty()
+                                        || cdcc.eq_ignore_ascii_case("any")
+                                        || cdcc.eq_ignore_ascii_case(f)
+                                })
+                            })
+                            .collect();
+                        tools.truncate(req_limit);
+                        skill_candidates.truncate(req_limit.saturating_sub(tools.len()));
+                        let payload = json!({
+                            "tools": tools,
+                            "skill_candidates": skill_candidates
                         });
                         Json(json!({
                             "jsonrpc": "2.0",
@@ -909,6 +935,21 @@ mod tests {
             Endpoint::new("http://127.0.0.1:1"),
             dir.path().to_path_buf(),
         );
+        let loaded_hits = cp
+            .search(SearchRequest {
+                query: Some("publish".into()),
+                dcc_type: Some("maya".into()),
+                instance_id: None,
+                limit: Some(10),
+            })
+            .await
+            .unwrap();
+        assert_eq!(loaded_hits["total"], 1);
+        assert_eq!(
+            loaded_hits["hits"][0]["backend_tool"],
+            "shared_asset__publish"
+        );
+
         let hits = cp
             .search(SearchRequest {
                 query: Some("render".into()),
@@ -920,17 +961,26 @@ mod tests {
             .unwrap();
 
         let hit_arr = hits["hits"].as_array().unwrap();
-        assert_eq!(hits["total"], 3);
-        assert!(
-            hit_arr
-                .iter()
-                .any(|h| h["backend_tool"] == "shared_asset__publish")
-        );
+        assert_eq!(hits["total"], 2);
         assert!(hit_arr.iter().any(|h| h["skill_name"] == "maya-arnold"));
         assert!(hit_arr.iter().any(|h| h["skill_name"] == "usd-export"));
         assert!(
             !hit_arr.iter().any(|h| h["skill_name"] == "blender-cycles"),
             "Blender-only unloaded skill candidate must not surface for Maya: {hit_arr:?}"
         );
+
+        // With limit=1, server must filter out blender-cycles BEFORE truncating,
+        // so maya-arnold is returned rather than 0 hits.
+        let limit_one = cp
+            .search(SearchRequest {
+                query: Some("render".into()),
+                dcc_type: Some("maya".into()),
+                instance_id: None,
+                limit: Some(1),
+            })
+            .await
+            .unwrap();
+        assert_eq!(limit_one["total"], 1);
+        assert_eq!(limit_one["hits"][0]["skill_name"], "maya-arnold");
     }
 }

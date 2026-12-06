@@ -115,7 +115,14 @@ fn handle_search_tools_sync(state: &ServerState, arguments: &Value) -> CallToolR
         .collect();
 
     let mut tool_hits: Vec<Value> = Vec::new();
-    for meta in state.registry.list_actions(dcc) {
+    for meta in state.registry.list_actions(None) {
+        if let Some(filter) = dcc
+            && !meta.dcc.is_empty()
+            && !meta.dcc.eq_ignore_ascii_case("any")
+            && !meta.dcc.eq_ignore_ascii_case(filter)
+        {
+            continue;
+        }
         if !include_disabled && !meta.enabled {
             continue;
         }
@@ -178,6 +185,8 @@ fn handle_search_tools_sync(state: &ServerState, arguments: &Value) -> CallToolR
     if include_stubs {
         for summary in state.catalog.list_skills(Some("unloaded")) {
             if let Some(filter) = dcc
+                && !summary.dcc.is_empty()
+                && !summary.dcc.eq_ignore_ascii_case("any")
                 && !summary.dcc.eq_ignore_ascii_case(filter)
             {
                 continue;
@@ -395,6 +404,83 @@ mod tests {
         assert_eq!(first["total_matches"], 3);
         assert_eq!(first["returned"], 2);
         assert_eq!(first["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn search_tools_filters_unloaded_candidates_before_limit_while_keeping_untyped_loaded_tools()
+     {
+        use dcc_mcp_models::{SkillMetadata, ToolDeclaration};
+
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register_action(ToolMeta {
+            name: "shared_asset__publish".to_string(),
+            description: "Publish shared asset across hosts".to_string(),
+            dcc: String::new(),
+            ..Default::default()
+        });
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        catalog.add_skill(SkillMetadata {
+            name: "blender-render".to_string(),
+            description: "Blender Cycles render".to_string(),
+            dcc: "blender".to_string(),
+            tools: vec![ToolDeclaration {
+                name: "render_cycles".to_string(),
+                description: "Render with Cycles".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        catalog.add_skill(SkillMetadata {
+            name: "maya-render".to_string(),
+            description: "Maya Arnold render".to_string(),
+            dcc: "maya".to_string(),
+            tools: vec![ToolDeclaration {
+                name: "render_arnold".to_string(),
+                description: "Render with Arnold".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let state = ServerState::builder(registry, dispatcher, catalog).build();
+
+        // 1. With limit=1 and dcc="maya", blender-render (alphabetically earlier)
+        // must be filtered out BEFORE truncation so maya-render is returned.
+        let candidate_res = result_text_json(
+            &handle_search_tools(
+                &state,
+                &json!({
+                    "query": "render",
+                    "dcc": "maya",
+                    "limit": 1,
+                    "include_unloaded_skills": true,
+                }),
+            )
+            .await,
+        );
+        let candidates = candidate_res["skill_candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0]["skill_name"], "maya-render");
+
+        // 2. With dcc="maya", untyped loaded tools (dcc="") must still be returned.
+        let tool_res = result_text_json(
+            &handle_search_tools(
+                &state,
+                &json!({
+                    "query": "publish",
+                    "dcc": "maya",
+                    "limit": 5,
+                }),
+            )
+            .await,
+        );
+        let tools = tool_res["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "shared_asset__publish");
     }
 
     #[test]
