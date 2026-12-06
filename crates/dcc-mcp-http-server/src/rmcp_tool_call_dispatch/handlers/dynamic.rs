@@ -53,13 +53,14 @@ pub(in crate::rmcp_tool_call_dispatch) fn handle_describe_action(
     state: &ServerState,
     arguments: &Value,
     _session_id: Option<&str>,
+    dcc_scope: Option<String>,
 ) -> CallToolResult {
     let id = match arguments.get("id").and_then(Value::as_str) {
         Some(s) if !s.is_empty() => s.to_string(),
         _ => return CallToolResult::error("Missing required parameter: id"),
     };
 
-    let Some(meta) = resolve_action_by_id(&state.registry, &id) else {
+    let Some(meta) = resolve_action_by_id(&state.registry, &id, dcc_scope.as_deref()) else {
         let envelope = ToolCallErrorEnvelope::new(
             "registry",
             "ACTION_NOT_FOUND",
