@@ -305,9 +305,7 @@ def test_timestamp_evidence_classifies_both_formats() -> None:
     assert "1.3.6.1.4.1.311.2.4.2" in auth.RFC3161_TIMESTAMP_ATTR_OIDS
 
 
-def test_pe_timestamp_protocol_uses_verified_signer_evidence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_pe_timestamp_protocol_uses_verified_signer_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """pe_timestamp_protocol scopes to the verified signer and fails closed."""
     pe = _build_signed_pe(tmp_path / "signed.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
     calls: list[tuple[str | None, bytes]] = []
@@ -323,15 +321,11 @@ def test_pe_timestamp_protocol_uses_verified_signer_evidence(
     assert calls[0][1][:2] != b"MZ"  # it is signature data, not the executable
 
     # An empty attribute from the verified signer must fail closed.
-    monkeypatch.setattr(
-        auth, "_signed_cms_timestamp_evidence", lambda _p, _t, _b: _rfc3161_evidence(token_length=0)
-    )
+    monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t, _b: _rfc3161_evidence(token_length=0))
     assert auth.pe_timestamp_protocol(pe) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
 
 
-def test_signed_cms_script_is_valid_single_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_signed_cms_script_is_valid_single_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Regression: no '#' comment and read the PKCS#7 blob from a file.
 
     A '#' comment in the single-line PowerShell command swallows the rest of
@@ -360,9 +354,7 @@ def test_signed_cms_script_is_valid_single_line(
     assert "UnsignedAttributes" in script  # RFC 3161 token lives in unsigned attrs
 
 
-def test_large_signature_blob_is_not_embedded_in_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_large_signature_blob_is_not_embedded_in_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Regression: a large PKCS#7 blob must stay off the PowerShell command line.
 
     A 30,144-byte signature Base64-encodes to ~40 KB, which exceeds the
@@ -424,8 +416,8 @@ def test_real_signed_pe_rfc3161_detection() -> None:
     """
     import os
 
-    program_files = os.environ.get("ProgramFiles", "")
-    program_files_x86 = os.environ.get("ProgramFiles(x86)", "")
+    program_files = os.environ.get("PROGRAMFILES", "")
+    program_files_x86 = os.environ.get("PROGRAMFILES(X86)", "")
     candidates = [
         Path(program_files) / "Microsoft VS Code" / "Code.exe" if program_files else None,
         Path(program_files_x86) / "Microsoft VS Code" / "Code.exe" if program_files_x86 else None,
@@ -615,12 +607,14 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     )
     for job_name in ("windows", "windows-py37"):
         job = build_wheels["jobs"][job_name]
-        assert EXPECTED_SIGNING_ENV <= _signing_env_names(job)
+        assert _signing_env_names(job) >= EXPECTED_SIGNING_ENV
         steps = job["steps"]
         build_step = next(s for s in steps if s.get("uses") == "./.github/actions/build-wheel")
         # Signing happens inside the action BEFORE its upload step, so the
         # published artifact is the signed wheel rather than a local copy.
-        assert build_step["with"]["sign-windows-wheel"] == "${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}"
+        assert (
+            build_step["with"]["sign-windows-wheel"] == "${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}"
+        )
         assert build_step["with"]["authenticode-script"] == ".workflow-tools/scripts/release/windows_authenticode.py"
         # The gate script is fetched from the workflow commit so old-tag
         # backfills cannot silently skip signing.
@@ -660,15 +654,15 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     # 1.1 parses the unquoted `on:` key as boolean True.
     triggers = build_wheels.get("on", build_wheels.get(True, {}))
     called_secrets = triggers.get("workflow_call", {}).get("secrets", {})
-    assert EXPECTED_SIGNING_ENV <= set(called_secrets)
+    assert set(called_secrets) >= EXPECTED_SIGNING_ENV
 
     release = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
     for job_name in ("build-binaries", "build-semantic-wheels"):
-        assert EXPECTED_SIGNING_ENV <= _signing_env_names(release["jobs"][job_name])
+        assert _signing_env_names(release["jobs"][job_name]) >= EXPECTED_SIGNING_ENV
 
     # The reusable caller forwards the signing secrets as well.
     caller_secrets = release["jobs"]["build-wheels"]["secrets"]
-    assert EXPECTED_SIGNING_ENV <= set(caller_secrets)
+    assert set(caller_secrets) >= EXPECTED_SIGNING_ENV
 
     bin_steps = "\n".join(s.get("run", "") for s in release["jobs"]["build-binaries"]["steps"])
     assert ".workflow-tools/scripts/release/windows_authenticode.py" in bin_steps

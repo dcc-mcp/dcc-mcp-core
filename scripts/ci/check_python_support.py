@@ -476,8 +476,17 @@ def collect_backfill_tooling_errors(root: Path) -> list[str]:
             build_at = block.find("python scripts/build_py37_pure_wheel.py")
         tooling_at = block.find(tooling_step) if tooling_step else -1
         validation_at = block.find(".workflow-tools/scripts/ci/check_python_wheel.py")
-        if min(build_at, tooling_at, validation_at) < 0 or not build_at < tooling_at < validation_at:
-            errors.append(f"{relative}: {job_name} must build source before fetching and running workflow tooling")
+        if min(build_at, tooling_at, validation_at) < 0 or max(build_at, tooling_at) >= validation_at:
+            errors.append(f"{relative}: {job_name} must build source and fetch workflow tooling before validation")
+        elif "authenticode-script:" in block:
+            # Windows signing jobs hand the workflow-owned script to the build
+            # action, which signs in place before its upload step. The tooling
+            # checkout therefore has to precede the build, while the tag still
+            # supplies the package sources and validation still follows both.
+            if tooling_at >= build_at:
+                errors.append(f"{relative}: {job_name} must checkout workflow tooling before the signing build action")
+        elif build_at >= tooling_at:
+            errors.append(f"{relative}: {job_name} must build source before fetching workflow tooling")
     for job_name in ("py37-lite", "linux-py37", "windows-py37", "macos-py37"):
         block = _workflow_job_block(text, job_name)
         if (

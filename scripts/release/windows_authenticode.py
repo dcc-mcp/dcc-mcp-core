@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import csv
 from dataclasses import dataclass
 import hashlib
@@ -129,9 +130,7 @@ def _subject_matches(actual: str | None, expected: str) -> bool:
     return _normalize_distinguished_name(actual) == _normalize_distinguished_name(expected)
 
 
-def _require_release_identity(
-    expected_publisher: str | None, expected_thumbprint: str | None
-) -> tuple[str, str]:
+def _require_release_identity(expected_publisher: str | None, expected_thumbprint: str | None) -> tuple[str, str]:
     """Fail closed unless the release contract pins both identity anchors."""
     missing = [
         name
@@ -249,7 +248,8 @@ def _signed_cms_timestamp_script(blob_path: str, rfc_attrs: str, expected_tp: st
         "      $protocol = 'RFC3161'; "
         "      try { "
         "        $tok = $null; $decoded = 0; "
-        "        if ([System.Security.Cryptography.Pkcs.Rfc3161TimestampToken]::TryDecode($tokenBytes, [ref]$tok, [ref]$decoded)) { "
+        "        if ([System.Security.Cryptography.Pkcs.Rfc3161TimestampToken]::TryDecode("
+        "$tokenBytes, [ref]$tok, [ref]$decoded)) { "
         "          $signer2 = $null; "
         "          if ($tok.VerifySignatureForSignerInfo($signer, [ref]$signer2, $null)) { $bound = $true } "
         "        } "
@@ -263,9 +263,7 @@ def _signed_cms_timestamp_script(blob_path: str, rfc_attrs: str, expected_tp: st
     )
 
 
-def _signed_cms_timestamp_evidence(
-    path: Path, signer_thumbprint: str | None, blob: bytes
-) -> dict[str, object]:
+def _signed_cms_timestamp_evidence(path: Path, signer_thumbprint: str | None, blob: bytes) -> dict[str, object]:
     """Collect timestamp evidence from the verified signer via Windows SignedCms.
 
     ``blob`` is the PKCS#7 WIN_CERTIFICATE payload extracted from the PE (not
@@ -281,19 +279,15 @@ def _signed_cms_timestamp_evidence(
     """
     rfc_attrs = ", ".join(f"'{oid}'" for oid in RFC3161_TIMESTAMP_ATTR_OIDS)
     expected_tp = (signer_thumbprint or "").replace(" ", "").upper()
-    with tempfile.NamedTemporaryFile(
-        prefix="dcc-mcp-authenticode-", suffix=".bin", delete=False
-    ) as handle:
+    with tempfile.NamedTemporaryFile(prefix="dcc-mcp-authenticode-", suffix=".bin", delete=False) as handle:
         blob_path = handle.name
         handle.write(blob)
     try:
         ps_script = _signed_cms_timestamp_script(blob_path, rfc_attrs, expected_tp)
         data = _run_powershell_json(ps_script)
     finally:
-        try:
-            os.unlink(blob_path)
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            Path(blob_path).unlink()
     if not isinstance(data, dict):
         raise SignatureVerificationError(f"Unexpected timestamp inspection payload for {path}")
     return data
@@ -454,9 +448,7 @@ def verify_pe_signature(
         raise FileNotFoundError(f"PE file not found: {path}")
 
     if require_identity:
-        expected_publisher, expected_thumbprint = _require_release_identity(
-            expected_publisher, expected_thumbprint
-        )
+        expected_publisher, expected_thumbprint = _require_release_identity(expected_publisher, expected_thumbprint)
 
     escaped = str(path.resolve()).replace("'", "''")
     ps_script = (
@@ -478,9 +470,7 @@ def verify_pe_signature(
     # a non-empty, cryptographically bound RFC 3161 token. Neither the time
     # stamper certificate EKU nor a raw OID scan can prove that binding.
     signer_thumbprint = data.get("SignerThumbprint")
-    protocol = (
-        pe_timestamp_protocol(path, signer_thumbprint) if has_timestamp else NO_TIMESTAMP_PROTOCOL
-    )
+    protocol = pe_timestamp_protocol(path, signer_thumbprint) if has_timestamp else NO_TIMESTAMP_PROTOCOL
     status = PeSignatureStatus(
         path=str(path),
         status=str(data.get("Status") or ""),
@@ -502,7 +492,8 @@ def verify_pe_signature(
         )
     if expected_publisher and not _subject_matches(status.signer_subject, expected_publisher):
         raise SignatureVerificationError(
-            f"{path.name}: signer subject {status.signer_subject!r} does not exactly match expected {expected_publisher!r}"
+            f"{path.name}: signer subject {status.signer_subject!r} "
+            f"does not exactly match expected {expected_publisher!r}"
         )
     if expected_thumbprint:
         actual_tp = (status.signer_thumbprint or "").replace(" ", "").upper()

@@ -365,6 +365,37 @@ def test_backfill_jobs_must_use_workflow_owned_validation_tooling(tmp_path: Path
     assert len([error for error in errors if "github.workflow_sha" in error]) == 7
 
 
+def test_signing_jobs_require_tooling_before_the_build(tmp_path: Path) -> None:
+    workflow = tmp_path / ".github" / "workflows" / "build-wheels.yml"
+    workflow.parent.mkdir(parents=True)
+    current = (_REPO_ROOT / ".github" / "workflows" / "build-wheels.yml").read_text(encoding="utf-8")
+    workflow.write_text(current, encoding="utf-8")
+    assert collect_backfill_tooling_errors(tmp_path) == []
+
+    # Windows signing jobs pass the workflow-owned script into the build
+    # action, so reversing the checkout/build order breaks the release gate.
+    windows_block = current.split("  windows-py37:\n", 1)[1].split("\n  macos-py37:", 1)[0]
+    reordered = windows_block.replace(
+        "      - name: Checkout workflow compatibility tooling\n",
+        "      - name: Temporarily moved tooling checkout\n",
+        1,
+    )
+    # Move the tooling checkout block after the build step to simulate drift.
+    checkout_start = reordered.index("      - name: Temporarily moved tooling checkout\n")
+    checkout_end = reordered.index("      - name: Restore current build action for backfills\n")
+    checkout = reordered[checkout_start:checkout_end]
+    without_checkout = reordered[:checkout_start] + reordered[checkout_end:]
+    build_marker = "      - uses: ./.github/actions/build-wheel\n"
+    build_end = without_checkout.index(build_marker) + len(build_marker)
+    # Insert the tooling checkout immediately after the build step line;
+    # its `with:` payload would follow, which is enough to invert the offsets.
+    drifted_windows = without_checkout[:build_end] + checkout + without_checkout[build_end:]
+    drifted = current.replace(windows_block, drifted_windows, 1)
+    workflow.write_text(drifted, encoding="utf-8")
+    errors = collect_backfill_tooling_errors(tmp_path)
+    assert any("windows-py37 must checkout workflow tooling before the signing build action" in e for e in errors)
+
+
 def test_semantic_release_must_validate_every_wheel_before_upload(tmp_path: Path) -> None:
     workflow = tmp_path / ".github" / "workflows" / "release.yml"
     workflow.parent.mkdir(parents=True)
