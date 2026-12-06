@@ -1021,27 +1021,40 @@ async fn queued_data_frame_honors_backend_write_timeout_without_full_queue() {
     // drop the stale queued frame rather than writing it out after recovery.
     let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = backend_listener.local_addr().unwrap();
+    let (session1_accepted_tx, session1_accepted_rx) = tokio::sync::oneshot::channel::<()>();
+    let (writer_blocked_tx, writer_blocked_rx) = tokio::sync::oneshot::channel::<()>();
+    let (marker_sent_tx, marker_sent_rx) = tokio::sync::oneshot::channel::<()>();
     let backend_task = tokio::spawn(async move {
         // 1st connection (session 1): flood enough chunks to fill the OS TCP
         // send buffer so the shared writer task blocks inside `write_frame`.
         let (mut flood_sock, _) = backend_listener.accept().await.unwrap();
+        let _ = session1_accepted_tx.send(());
         tokio::spawn(async move {
             let chunk = vec![0x5A_u8; 32 * 1024];
-            for _ in 0..512 {
-                if flood_sock.write_all(&chunk).await.is_err() {
-                    break;
+            let mut writer_blocked_tx = Some(writer_blocked_tx);
+            loop {
+                match timeout(Duration::from_millis(50), flood_sock.write_all(&chunk)).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(_)) | Err(_) => {
+                        if let Some(tx) = writer_blocked_tx.take() {
+                            let _ = tx.send(());
+                        }
+                        break;
+                    }
                 }
             }
         });
-        // 2nd connection (session 2): send a single small marker after a short
-        // delay so it enqueues into `frame_tx` (with plenty of free slots)
-        // behind session 1's stalled write.
+        // 2nd connection (session 2): wait until session 1 has stalled the
+        // shared writer, then send a single small marker so it enqueues into
+        // `frame_tx` (with plenty of free slots) behind session 1's blocked
+        // `write_frame`.
         let (mut marker_sock, _) = backend_listener.accept().await.unwrap();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            let _ = writer_blocked_rx.await;
             let _ = marker_sock
                 .write_all(b"queued-after-timeout-must-not-deliver")
                 .await;
+            let _ = marker_sent_tx.send(());
             tokio::time::sleep(Duration::from_secs(2)).await;
         });
         // Subsequent connections (session 3): echo.
@@ -1087,6 +1100,7 @@ async fn queued_data_frame_honors_backend_write_timeout_without_full_queue() {
     )
     .await
     .unwrap();
+    session1_accepted_rx.await.unwrap();
     write_frame(
         &mut sock,
         &Frame::OpenSession {
@@ -1097,10 +1111,15 @@ async fn queued_data_frame_honors_backend_write_timeout_without_full_queue() {
     .await
     .unwrap();
 
-    // Pause reading for 400 ms (> 150 ms `backend_write_timeout`, < 5 s
-    // `HEARTBEAT_WRITE_TIMEOUT`) so session 2's queued frame expires before
-    // the shared writer can flush it.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Wait until session 2's marker is actually sent after the writer is
+    // blocked on session 1, then pause reading for 350 ms (> 150 ms
+    // `backend_write_timeout`, < 5 s `HEARTBEAT_WRITE_TIMEOUT`) so session 2's
+    // queued frame expires in `frame_rx` before the shared writer can pop it.
+    timeout(Duration::from_secs(5), marker_sent_rx)
+        .await
+        .expect("session 2 marker must be sent after writer blocks")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(350)).await;
 
     let mut session2_saw_data = false;
     let session2_close = timeout(Duration::from_secs(5), async {
