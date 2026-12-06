@@ -74,6 +74,20 @@ pub struct SidecarArgs {
     #[arg(long, value_name = "URL")]
     pub discovery_mcp_url: Option<String>,
 
+    /// JSON file through which the in-process adapter publishes
+    /// `native_mcp_*` registry metadata without touching the DCC main thread.
+    ///
+    /// The adapter replaces the file atomically (write a temporary file, then
+    /// rename) with `{"schema":1,"writer_pid":N,"seq":N,"probed_at_unix":N,
+    /// "metadata":{"native_mcp_<name>":"<value>"}}`. The sidecar reads it on
+    /// every heartbeat and merges keys matching `native_mcp_[a-z0-9_]{1,48}`
+    /// (at most 16) into this row; an empty value deletes a key, only samples
+    /// with a strictly increasing `seq` per `writer_pid` are applied, `*_url`
+    /// values must be `http://127.0.0.1:<port>/mcp`, and credentials are
+    /// refused. A missing or invalid file keeps the last accepted values.
+    #[arg(long, value_name = "PATH", env = "DCC_MCP_SIDECAR_METADATA_FILE")]
+    pub metadata_file: Option<PathBuf>,
+
     /// Seconds to wait for the initial ``HostRpcClient::connect`` to the
     /// DCC. Failure to connect within this budget is logged but does
     /// **not** abort the sidecar - the process keeps running so its

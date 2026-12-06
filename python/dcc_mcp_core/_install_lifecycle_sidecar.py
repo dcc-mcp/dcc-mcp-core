@@ -132,6 +132,7 @@ def build_sidecar_command(
     display_name: Optional[str] = None,
     adapter_version: Optional[str] = None,
     discovery_mcp_url: Optional[str] = None,
+    metadata_file: Optional[Any] = None,
     gateway_port: Optional[int] = None,
     gateway_host: Optional[str] = None,
     gateway_name: Optional[str] = None,
@@ -152,6 +153,11 @@ def build_sidecar_command(
     in-process DCC plugin, omit ``watch_pid`` to bind the sidecar to the current
     DCC process. CLI callers must pass ``--watch-pid`` explicitly because the
     CLI process is not the DCC host.
+
+    ``metadata_file`` adds ``--metadata-file`` so the adapter can publish
+    ``native_mcp_*`` registry metadata with
+    :func:`dcc_mcp_core.host.sidecar_metadata.write_sidecar_metadata_file`.
+    Pass it only when ``dcc-mcp-server sidecar --help`` lists the flag.
     """
     environment = _merged_env(env)
     dcc = str(dcc_type or "").strip()
@@ -202,6 +208,7 @@ def build_sidecar_command(
         )
 
     registry_path = _to_path(registry_dir) or Path(default_registry_dir()).expanduser()
+    metadata_path = _to_path(metadata_file)
     server_binary = _server_binary_diagnostic(server_bin, environment)
     command = [
         server_binary["command"],
@@ -221,6 +228,7 @@ def build_sidecar_command(
     _append_flag_value(command, "--display-name", display_name)
     _append_flag_value(command, "--adapter-version", adapter_version)
     _append_flag_value(command, "--discovery-mcp-url", discovery_mcp_url)
+    _append_flag_value(command, "--metadata-file", metadata_path)
     _append_flag_value(command, "--gateway-host", gateway_host or environment.get(ENV_GATEWAY_HOST))
     _append_flag_value(command, "--gateway-name", gateway_name or environment.get(ENV_GATEWAY_NAME))
     _append_flag_value(command, "--gateway-remote-host", gateway_remote_host)
@@ -256,6 +264,7 @@ def build_sidecar_command(
         "dcc_type": dcc,
         "host_rpc": endpoint,
         "discovery_mcp_url": str(discovery_mcp_url).strip() if discovery_mcp_url else None,
+        "metadata_file": str(metadata_path) if metadata_path else None,
         "watch_pid": pid,
         "registry_dir": str(registry_path),
         "gateway_port": port,
@@ -298,6 +307,7 @@ def launch_sidecar(
     display_name: Optional[str] = None,
     adapter_version: Optional[str] = None,
     discovery_mcp_url: Optional[str] = None,
+    metadata_file: Optional[Any] = None,
     gateway_port: Optional[int] = None,
     gateway_host: Optional[str] = None,
     gateway_name: Optional[str] = None,
@@ -343,6 +353,7 @@ def launch_sidecar(
         display_name=display_name,
         adapter_version=adapter_version,
         discovery_mcp_url=discovery_mcp_url,
+        metadata_file=metadata_file,
         gateway_port=gateway_port,
         gateway_host=gateway_host,
         gateway_name=gateway_name,

@@ -22,6 +22,14 @@ pub(crate) const DEFAULT_TTL_SECS: u64 = 30;
 pub(crate) const MAX_TTL_SECS: u64 = 24 * 60 * 60;
 pub(crate) const MCP_URL_METADATA_KEY: &str = "mcp_url";
 pub(crate) const DISCOVERY_MCP_URL_METADATA_KEY: &str = "discovery_mcp_url";
+/// Adapter-published opt-in for routing tool calls to the discovery endpoint.
+///
+/// A `discovery_mcp_url` alone only promises the read-only discovery surface
+/// (`tools/list`, describe, resources, prompts). Sending a tool call there
+/// requires `POST /v1/call`, which older in-process adapters do not serve.
+/// The adapter publishes this key through the sidecar metadata file to declare
+/// that its discovery endpoint implements that call route.
+pub(crate) const DISCOVERY_CALL_CAPABLE_METADATA_KEY: &str = "native_mcp_call_capable";
 pub(crate) const ROLE_METADATA_KEY: &str = "dcc_mcp_role";
 pub(crate) const ROLE_PER_DCC_SIDECAR: &str = "per-dcc-sidecar";
 pub(crate) const REGISTRY_SOURCE_METADATA_KEY: &str = "dcc_mcp_registry_source";

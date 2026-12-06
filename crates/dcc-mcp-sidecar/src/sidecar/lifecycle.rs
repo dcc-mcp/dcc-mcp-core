@@ -7,6 +7,7 @@ use tokio::sync::watch;
 
 use crate::is_process_alive;
 
+use super::native_metadata::NativeMetadataFeed;
 use super::registry::mark_sidecar_dispatch_ready_async;
 #[cfg(feature = "gateway-daemon")]
 use super::registry::publish_guardian_status_async;
@@ -72,6 +73,44 @@ pub(crate) fn spawn_sidecar_heartbeat(
                     );
                 }
             }
+        }
+    })
+}
+
+/// Merge an adapter metadata file into the row: once at startup, then once per
+/// `interval`.
+///
+/// This runs as its own task, independent of [`spawn_sidecar_heartbeat`], so a
+/// slow or stuck file read can never delay heartbeat renewal. Polls are
+/// sequential, so at most one is in flight; file and registry I/O run on the
+/// blocking pool.
+pub(crate) fn spawn_sidecar_metadata_feed(
+    registry: Arc<FileRegistry>,
+    key: ServiceKey,
+    interval: Duration,
+    feed: NativeMetadataFeed,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut feed = feed;
+        loop {
+            let registry = Arc::clone(&registry);
+            let key = key.clone();
+            match tokio::task::spawn_blocking(move || {
+                feed.sync(&registry, &key);
+                feed
+            })
+            .await
+            {
+                Ok(returned) => feed = returned,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "sidecar metadata sync task failed; adapter metadata disabled"
+                    );
+                    return;
+                }
+            }
+            tokio::time::sleep(interval).await;
         }
     })
 }

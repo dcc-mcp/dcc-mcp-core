@@ -31,8 +31,8 @@ use dcc_mcp_transport::discovery::{
 
 use crate::gateway::admin::trace::TraceContext;
 use crate::gateway::http_registration::{
-    HttpInstanceDeregisterRequest, HttpInstanceRegistry, entry_discovery_mcp_url, entry_mcp_url,
-    entry_uses_sidecar_dispatch,
+    DISCOVERY_CALL_CAPABLE_METADATA_KEY, HttpInstanceDeregisterRequest, HttpInstanceRegistry,
+    entry_discovery_mcp_url, entry_mcp_url, entry_uses_sidecar_dispatch,
 };
 
 use super::admin::trace::AgentContext;
@@ -788,7 +788,7 @@ pub async fn call_service(
             format!("{error} for instance {}", entry.instance_id),
         )
     })?;
-    let use_discovery_dispatch = ui_control_uses_discovery_dispatch(&entry, &record);
+    let use_discovery_dispatch = sidecar_row_uses_discovery_dispatch(&entry, &record);
     let url = if use_discovery_dispatch {
         entry_discovery_mcp_url(&entry)
     } else {
@@ -882,10 +882,51 @@ pub async fn call_service(
     }
 }
 
-fn ui_control_uses_discovery_dispatch(entry: &ServiceEntry, record: &CapabilityRecord) -> bool {
-    entry_uses_sidecar_dispatch(entry)
-        && record.callable_id.starts_with("ui_control__")
-        && !entry_discovery_mcp_url(entry).is_empty()
+/// Whether a call on a sidecar row goes to the adapter's in-process server
+/// (`discovery_mcp_url`) instead of the sidecar.
+///
+/// The sidecar forwards every call over one host-RPC channel, and for Qt hosts
+/// that channel executes on the DCC main thread, so a call routed there queues
+/// behind any running main-thread work. UI Control tools and synchronous tools
+/// that declare `affinity: any` do not need the main thread, and the
+/// in-process server runs them on worker threads, so they are routed there.
+/// Main-thread tools, async tools (whose job handles keep one owner), backend
+/// job tools, and rows without a discovery endpoint keep the sidecar route.
+///
+/// Two distinct paths use the discovery endpoint:
+///
+/// * `ui_control__*` routing predates this feature and stays as-is — those
+///   adapters already serve `POST /v1/call` on that endpoint.
+/// * The new `affinity: any` routing requires the adapter to explicitly
+///   declare `native_mcp_call_capable`. A `discovery_mcp_url` on its own is a
+///   read-only surface (the Maya supervisor contract describes it that way),
+///   so assuming every such endpoint can answer a tool call would break
+///   existing read-only backends on upgrade.
+fn sidecar_row_uses_discovery_dispatch(entry: &ServiceEntry, record: &CapabilityRecord) -> bool {
+    if !entry_uses_sidecar_dispatch(entry)
+        || entry_discovery_mcp_url(entry).is_empty()
+        || is_backend_job_tool(&record.backend_tool)
+    {
+        return false;
+    }
+    if record.callable_id.starts_with("ui_control__") {
+        return true;
+    }
+    let call_capable = entry
+        .metadata
+        .get(DISCOVERY_CALL_CAPABLE_METADATA_KEY)
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    call_capable && runs_off_main_thread(record)
+}
+
+fn runs_off_main_thread(record: &CapabilityRecord) -> bool {
+    let declared = |value: Option<&str>, expected: &str| {
+        value.is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+    };
+    record.metadata.as_ref().is_some_and(|metadata| {
+        declared(metadata.affinity.as_deref(), "any")
+            && !declared(metadata.execution.as_deref(), "async")
+    })
 }
 
 /// Shared helper for both MCP and REST search paths.
