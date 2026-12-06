@@ -108,14 +108,16 @@ async fn search_entry_with_query(
     limit: usize,
 ) -> anyhow::Result<Value> {
     let discovery_url = local_instance::discovery_mcp_url(entry);
-    // Omit `dcc`: `entries` is already filtered by `request.dcc_type`, and
-    // passing `entry.dcc_type` causes `ToolRegistry::list_actions(dcc)` to
-    // drop loaded cross-DCC or untyped skills on the selected instance.
+    // Pass `dcc` so the server filters unloaded `skill_candidates` before
+    // applying `limit` truncation. If an older server drops untyped/cross-DCC
+    // loaded tools because of `dcc`, the `tools/list` fallback below still
+    // recovers them.
     let search_call = mcp_call_tool(
         &discovery_url,
         "search_tools",
         json!({
             "query": query,
+            "dcc": entry.dcc_type,
             "limit": limit,
         }),
         None,
