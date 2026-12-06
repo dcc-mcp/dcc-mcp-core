@@ -186,7 +186,7 @@ jsonwebtoken = { version = "10.3", default-features = false, features = ["rust_c
 
 # Official Rust MCP SDK (issue #985). Provides MCP Streamable HTTP transport
 # via modelcontextprotocol/rust-sdk.
-rmcp = { version = "3.4.1", features = ["transport-streamable-http-server"] }
+rmcp = { version = "3.12.0", features = ["transport-streamable-http-server"] }
 
 # Visual companion IPC protocol & client (`dcc-buddy`).
 dcc-buddy-protocol = "0.2.2"

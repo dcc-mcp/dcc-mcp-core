@@ -16,13 +16,19 @@ pub async fn proxy_request(
     let mut req = client.post(target_url).body(body.to_vec());
 
     for (key, val) in &headers {
-        let name = key.as_str().to_lowercase();
+        let name = key.as_str();
         if matches!(
-            name.as_str(),
-            "content-type" | "accept" | "mcp-session-id" | "authorization"
-        ) && let Ok(v) = val.to_str()
+            name,
+            "content-type"
+                | "accept"
+                | "mcp-session-id"
+                | "authorization"
+                | "mcp-protocol-version"
+                | "mcp-method"
+                | "mcp-name"
+        ) || name.starts_with("mcp-param-")
         {
-            req = req.header(key.as_str(), v);
+            req = req.header(key, val);
         }
     }
 
@@ -47,5 +53,55 @@ pub async fn proxy_request(
             Json(json!({"error": format!("Upstream unreachable: {e}")})),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn proxy_keeps_stateless_protocol_and_routing_headers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let backend = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(|headers: HeaderMap, body: axum::body::Bytes| async move {
+                assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+                assert_eq!(headers["mcp-method"], "tools/call");
+                assert_eq!(headers["mcp-name"], "render_frames");
+                assert_eq!(headers["mcp-param-region"], "studio");
+                assert!(headers.get("x-unrelated").is_none());
+                assert_eq!(body, "request");
+                ([("mcp-protocol-version", "2026-07-28")], "response")
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+        let mut headers = HeaderMap::new();
+        for (key, value) in [
+            ("mcp-protocol-version", "2026-07-28"),
+            ("mcp-method", "tools/call"),
+            ("mcp-name", "render_frames"),
+            ("mcp-param-region", "studio"),
+            ("x-unrelated", "ignore"),
+        ] {
+            headers.insert(key, value.parse().unwrap());
+        }
+        let response = proxy_request(
+            &reqwest::Client::new(),
+            &format!("http://{addr}/mcp"),
+            headers,
+            axum::body::Bytes::from_static(b"request"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["mcp-protocol-version"], "2026-07-28");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+            "response"
+        );
+        server.abort();
     }
 }

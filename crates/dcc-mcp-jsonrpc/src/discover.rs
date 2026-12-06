@@ -46,7 +46,7 @@ pub type ServerDiscoverResult = DiscoverResult;
 
 /// `tasks` capability — new in MCP 2026-07-28, SEP-2663.
 ///
-/// An empty struct signals that `tasks/get` and `tasks/cancel` are supported.
+/// An empty object declares the Tasks extension.
 /// There are no sub-fields in the initial spec.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TasksCapability {}
@@ -71,6 +71,11 @@ pub struct ServerExtensionsCapability {
         skip_serializing_if = "Option::is_none"
     )]
     pub skills: Option<SkillsExtensionCapability>,
+    #[serde(
+        rename = "io.modelcontextprotocol/tasks",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tasks: Option<TasksCapability>,
 }
 
 impl ServerExtensionsCapability {
@@ -78,7 +83,7 @@ impl ServerExtensionsCapability {
     /// omitted from the wire entirely.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.skills.is_none()
+        self.skills.is_none() && self.tasks.is_none()
     }
 }
 
@@ -113,8 +118,10 @@ mod tests {
                     list_changed: true,
                 }),
                 prompts: Some(Discover2026PromptsCapability { list_changed: true }),
-                tasks: Some(TasksCapability {}),
-                extensions: None,
+                extensions: Some(ServerExtensionsCapability {
+                    tasks: Some(TasksCapability {}),
+                    ..Default::default()
+                }),
                 experimental: None,
             },
             instructions: Some("Direct DCC workflow".to_string()),
@@ -140,7 +147,11 @@ mod tests {
         // Capabilities sub-keys.
         let caps = &json["capabilities"];
         assert!(caps.get("tools").is_some());
-        assert!(caps.get("tasks").is_some());
+        assert!(caps.get("tasks").is_none());
+        assert_eq!(
+            caps["extensions"]["io.modelcontextprotocol/tasks"],
+            json!({})
+        );
         assert_eq!(caps["tools"]["listChanged"], true);
     }
 
@@ -171,6 +182,7 @@ mod tests {
         let caps = StatelessServerCapabilities {
             resources: Some(Discover2026ResourcesCapability::default()),
             extensions: Some(ServerExtensionsCapability {
+                tasks: None,
                 skills: Some(SkillsExtensionCapability {
                     directory_read: true,
                 }),
@@ -206,6 +218,7 @@ mod tests {
     #[test]
     fn skills_extension_round_trips() {
         let original = ServerExtensionsCapability {
+            tasks: None,
             skills: Some(SkillsExtensionCapability {
                 directory_read: true,
             }),
@@ -233,8 +246,10 @@ mod tests {
                 tools: Some(Discover2026ToolsCapability { list_changed: true }),
                 resources: None,
                 prompts: None,
-                tasks: Some(TasksCapability {}),
-                extensions: None,
+                extensions: Some(ServerExtensionsCapability {
+                    tasks: Some(TasksCapability {}),
+                    ..Default::default()
+                }),
                 experimental: Some(json!({"dcc-mcp": {"compactResponses": true}})),
             },
             instructions: None,
@@ -245,7 +260,7 @@ mod tests {
         assert_eq!(recovered.supported_versions, original.supported_versions);
         assert_eq!(recovered.result_type, CompleteResultType::Complete);
         assert!(recovered.capabilities.tools.is_some());
-        assert!(recovered.capabilities.tasks.is_some());
+        assert!(recovered.capabilities.extensions.unwrap().tasks.is_some());
         assert!(recovered.capabilities.resources.is_none());
     }
 }

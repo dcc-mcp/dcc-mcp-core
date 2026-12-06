@@ -443,6 +443,39 @@ impl JobManager {
         entry
     }
 
+    /// Admit an MCP task using the same job lifecycle. The bearer token is
+    /// independent of the job ID exposed by diagnostics and job tooling.
+    /// Call on a blocking worker when the manager has persistent storage.
+    pub fn create_mcp_task(
+        &self,
+        tool_name: String,
+        output: Option<JobOutputTarget>,
+    ) -> Result<(String, Job), crate::job_storage::JobStorageError> {
+        let token = uuid::Uuid::new_v4().to_string();
+        let mut job = Job::new(tool_name, None, CancellationToken::new());
+        job.id = task_job_id(&token);
+        job.output = output;
+        // Persist the seed before exposing it, even with offloaded job writes.
+        // There are no queued writes for this new ID at this point.
+        if let Some(storage) = self.storage().as_ref() {
+            storage.put(&job)?;
+        }
+        let event = job.to_event();
+        self.inner
+            .jobs
+            .insert(job.id.clone(), Arc::new(RwLock::new(job.clone())));
+        self.emit_event(event);
+        Ok((token, job))
+    }
+
+    /// Authenticate a task handle. A bare job ID never grants task access.
+    pub fn get_mcp_task(&self, task_id: &str) -> Option<Arc<RwLock<Job>>> {
+        if task_id.len() != 36 {
+            return None;
+        }
+        self.get(&task_job_id(task_id))
+    }
+
     /// Record where a job's outputs land (issue #2262).
     ///
     /// `complete()` is the only transition that carries a result, so without
@@ -796,4 +829,16 @@ impl JobManager {
         }
         Some(self.inner.remove_terminal_ids(stale))
     }
+}
+
+fn task_job_id(token: &str) -> String {
+    use sha2::Digest;
+    // Ordinary job IDs are v4. The v8 namespace distinguishes task jobs and
+    // lets recovery derive the key without storing a second index or a secret.
+    let digest = sha2::Sha256::digest(token);
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes)
+        .into_uuid()
+        .to_string()
 }

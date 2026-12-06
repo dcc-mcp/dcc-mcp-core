@@ -100,7 +100,7 @@ dcc-mcp-sandbox = { workspace = true }
 pyo3 = { workspace = true, features = ["auto-initialize"] }
 
 [features]
-default = ["auto-gateway"]
+default = ["auto-gateway", "mcp-2026-07-28"]
 # Wires the first-wins gateway election + aggregation runtime into
 # `McpHttpServer::start()` so a single embedded server can also act as
 # the LAN gateway (default behavior, issue #1357). Turning this off

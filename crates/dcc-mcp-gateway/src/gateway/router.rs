@@ -148,7 +148,11 @@ fn build_base_router(state: GatewayState) -> Router {
         // GET /mcp → SSE stream; POST /mcp → JSON-RPC handler
         .route(
             "/mcp",
-            routing::get(handle_gateway_get).post(handle_gateway_mcp),
+            routing::get(handle_gateway_get)
+                .post(handle_gateway_mcp)
+                .layer(axum::Extension(super::handlers::modern_mcp::service(
+                    state.clone(),
+                ))),
         )
         .route("/mcp/{instance_id}", routing::post(handle_proxy_instance))
         .route("/mcp/dcc/{dcc_type}", routing::post(handle_proxy_dcc))

@@ -15,10 +15,10 @@ use dcc_mcp_skill_rest::StaticReadiness;
 use dcc_mcp_skills::SkillCatalog;
 use serde_json::{Value, json};
 
+use super::service::{StatelessDispatchOutcome, StatelessMcpService};
 use crate::rmcp_providers::{PromptProvider, ProviderError, ResourceProvider};
 use crate::rmcp_registry_context::RegistryContext;
 use crate::server_state::ServerState;
-use crate::stateless::{StatelessDispatchOutcome, StatelessMcpService};
 
 #[derive(Default)]
 struct FixtureProvider {
@@ -177,6 +177,7 @@ fn service_with(
         .with_features(features)
         .build();
     let context = Arc::new(RegistryContext {
+        skill_provider: None,
         resource_provider: provider
             .clone()
             .map(|value| value as Arc<dyn ResourceProvider>),
@@ -562,7 +563,7 @@ async fn provider_errors_keep_their_classification_and_redact_internal_details()
     for (error, code) in [
         (ProviderError::NotFound(PRIVATE_DETAIL.into()), -32602),
         (ProviderError::MissingArg(PRIVATE_DETAIL.into()), -32602),
-        (ProviderError::NotEnabled(PRIVATE_DETAIL.into()), -32002),
+        (ProviderError::NotEnabled(PRIVATE_DETAIL.into()), -32602),
         (ProviderError::Internal(PRIVATE_DETAIL.into()), -32603),
     ] {
         let provider = Arc::new(FixtureProvider {

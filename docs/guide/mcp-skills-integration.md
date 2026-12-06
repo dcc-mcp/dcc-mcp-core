@@ -17,8 +17,8 @@ before reading `SKILL.md` and supporting files. [Official Skills extension](http
 If you start from the gateway, read `gateway://instances` and use the
 `mcp_url` of the session that owns the scene or document. Extension availability
 depends on the endpoint, build, and configuration. Native `dcc-mcp-core` Python
-wheels enable MCP `2026-07-28`. Custom builds need the corresponding Cargo
-feature. [MCP migration guide](mcp-2026-07-28-migration.md)
+wheels and default standalone server builds enable MCP `2026-07-28`.
+Custom builds without default features can enable it explicitly. [MCP migration guide](mcp-2026-07-28-migration.md)
 
 ## Discover and read a Skill
 
@@ -75,3 +75,43 @@ A legacy direct MCP client can use `search_skills` to find Skills and
 For Skill authors, `SKILL.md` describes the workflow, `tools.yaml` declares
 typed operations, and sibling scripts implement them. The
 [Skills authoring guide](skills.md) covers packaging and validation.
+## Preflight with a real DCC host
+
+Install the candidate Core wheel in the Python environment used to launch the
+preflight. With Blender on `PATH`, run this command from the repository root.
+
+```sh
+python scripts/ci/preflight_dcc_skills.py
+```
+
+Use `--blender` to select an exact executable and `--core-pythonpath` to
+select a staged native build. The script starts an isolated headless Blender
+process with the candidate Core in Blender's Python interpreter. It verifies
+discovery, `skills/get`, paginated `skills/list`, and every manifest file's
+size and SHA-256 digest. It checks directory listing when advertised, loads
+the Skill, and reads the factory scene on Blender's main thread. The legacy
+client must negotiate its requested revision and return the same objects.
+
+The PR and release DCC workflows run this command on Blender 3.6 with the
+wheel built by the workflow. The Blender 2.83 geometry lane continues to run
+on its Python 3.7 host. The preflight also accepts a running adapter on a
+loopback endpoint for studio-managed DCC hosts.
+
+```sh
+python scripts/ci/preflight_dcc_skills.py \
+  --endpoint http://127.0.0.1:18767/mcp \
+  --skill-uri skill://blender-scene/SKILL.md \
+  --tool list_objects
+```
+
+Use a test instance and the exact name of a deterministic, read-only tool
+from `tools/list`. The probe loads the
+selected Skill and leaves it loaded on an existing endpoint. For a tool with
+required arguments, pass its JSON object with `--arguments`.
+
+The defaults pin `2026-07-28` and `2025-11-25`. During a protocol upgrade,
+repeat `--protocol` for every modern revision to verify and repeat
+`--legacy-protocol` for each older handshake revision you support. Keep
+existing pins in CI while support for them remains part of the contract.
+The official TypeScript SDK interoperability gate still checks the wire
+behavior independently.
