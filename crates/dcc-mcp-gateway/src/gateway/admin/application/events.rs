@@ -94,7 +94,15 @@ fn parse_topics(topics: Option<&str>) -> Option<HashSet<String>> {
 fn topic_allowed(filter: &Option<HashSet<String>>, topic: &str) -> bool {
     match filter {
         None => true,
-        Some(allowed) => topic == "lag" || allowed.contains(topic),
+        Some(allowed) => {
+            topic == "lag"
+                || allowed.contains(topic)
+                || allowed.iter().any(|p| {
+                    p.strip_suffix(".*").is_some_and(|prefix| {
+                        topic.starts_with(prefix) && topic[prefix.len()..].starts_with('.')
+                    })
+                })
+        }
     }
 }
 
@@ -149,62 +157,67 @@ pub async fn handle_admin_events(
     };
 
     let rx = s.gateway.events_tx.subscribe();
-    let live_stream = BroadcastStream::new(rx).filter_map(move |result| {
-        let json_str = match result {
-            Ok(s) => s,
-            Err(_lagged_or_closed) => {
-                return Some(Ok(Event::default()
-                    .event("lag")
-                    .data(json!({"note": "event stream interrupted"}).to_string())));
-            }
-        };
-
-        let parsed: Value = match serde_json::from_str(&json_str) {
-            Ok(v) => v,
-            Err(_) => {
-                if !topic_allowed(&topic_filter, "message") {
-                    return None;
+    // Lifecycle hooks (search/skill/tool) share this stream so automation has
+    // one subscription point; `topics=skill.*,tool.*` selects them.
+    let hooks = BroadcastStream::new(crate::gateway::public_events::subscribe());
+    let live_stream = BroadcastStream::new(rx)
+        .merge(hooks)
+        .filter_map(move |result| {
+            let json_str = match result {
+                Ok(s) => s,
+                Err(_lagged_or_closed) => {
+                    return Some(Ok(Event::default()
+                        .event("lag")
+                        .data(json!({"note": "event stream interrupted"}).to_string())));
                 }
-                return Some(Ok(Event::default().event("message").data(json_str)));
+            };
+
+            let parsed: Value = match serde_json::from_str(&json_str) {
+                Ok(v) => v,
+                Err(_) => {
+                    if !topic_allowed(&topic_filter, "message") {
+                        return None;
+                    }
+                    return Some(Ok(Event::default().event("message").data(json_str)));
+                }
+            };
+
+            let event_type = parsed
+                .get("event")
+                .or_else(|| parsed.get("method"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("message")
+                .to_string();
+
+            if !topic_allowed(&topic_filter, &event_type) {
+                return None;
             }
-        };
 
-        let event_type = parsed
-            .get("event")
-            .or_else(|| parsed.get("method"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("message")
-            .to_string();
+            let id = parsed
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let seq = parsed
+                .get("transition")
+                .and_then(|t| t.get("seq"))
+                .and_then(Value::as_u64)
+                .or_else(|| id.as_deref().and_then(|s| s.parse::<u64>().ok()));
 
-        if !topic_allowed(&topic_filter, &event_type) {
-            return None;
-        }
+            let data = serde_json::to_string(&AdminSseEvent {
+                event_type: event_type.clone(),
+                topic: event_type.clone(),
+                id: id.clone(),
+                seq,
+                replayed: None,
+                data: parsed,
+            })
+            .unwrap_or(json_str);
 
-        let id = parsed
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let seq = parsed
-            .get("transition")
-            .and_then(|t| t.get("seq"))
-            .and_then(Value::as_u64)
-            .or_else(|| id.as_deref().and_then(|s| s.parse::<u64>().ok()));
-
-        let data = serde_json::to_string(&AdminSseEvent {
-            event_type: event_type.clone(),
-            topic: event_type.clone(),
-            id: id.clone(),
-            seq,
-            replayed: None,
-            data: parsed,
-        })
-        .unwrap_or(json_str);
-
-        Some(Ok(Event::default()
-            .event(event_type)
-            .id(id.unwrap_or_default())
-            .data(data)))
-    });
+            Some(Ok(Event::default()
+                .event(event_type)
+                .id(id.unwrap_or_default())
+                .data(data)))
+        });
 
     let combined = stream::iter(replayed).chain(live_stream);
 

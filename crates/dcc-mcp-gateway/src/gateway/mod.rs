@@ -60,6 +60,7 @@ pub mod node_state;
 pub mod openapi;
 pub(crate) mod port_recovery;
 pub mod proxy;
+pub mod public_events;
 pub mod record_replay;
 pub mod relay_registration;
 pub(crate) mod request_meta;
