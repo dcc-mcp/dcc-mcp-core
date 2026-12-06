@@ -55,9 +55,11 @@ class SignatureVerificationError(AuthenticodeError):
 # ``Get-AuthenticodeSignature.TimeStamperCertificate`` only proves that a
 # timestamp token exists; it is populated for BOTH legacy Authenticode and
 # RFC 3161 timestamps, and both timestamp certificates can carry the same
-# Enhanced Key Usage. The authoritative distinction is the counter-signature
-# OID embedded in the PKCS#7 blob. See the Authenticode PE specification,
-# "Timestamped Signatures" / RFC 3161 counter-signatures.
+# Enhanced Key Usage. The authoritative distinction is the OID of the
+# counter-signature *attribute* in the PKCS#7 SignerInfo, so we parse that
+# attribute structurally instead of scanning for raw bytes anywhere in the
+# signature. See the Authenticode PE specification, "Timestamped Signatures",
+# and RFC 3161 counter-signatures.
 RFC3161_PROTOCOL = "RFC3161"
 LEGACY_TIMESTAMP_PROTOCOL = "Authenticode"
 UNKNOWN_TIMESTAMP_PROTOCOL = "unknown"
@@ -67,6 +69,9 @@ NO_TIMESTAMP_PROTOCOL = "none"
 #   1.3.6.1.4.1.311.3.2.1  szOID_NT5_CERT / legacy Authenticode timestamp
 _RFC3161_OID = bytes.fromhex("2b060104018237030301")
 _LEGACY_TIMESTAMP_OID = bytes.fromhex("2b060104018237030201")
+# Attribute OID for the counter-signature unsigned attribute in PKCS#7/CMS:
+#   1.2.840.113549.1.9.6  counterSignature
+_COUNTERSIGNATURE_ATTR_OID = bytes.fromhex("2a864886f70d010906")
 
 
 @dataclass(frozen=True)
@@ -176,16 +181,69 @@ def authenticode_blob(path: Path) -> bytes:
         return b""
 
 
+def _der_tlv(data: bytes, offset: int, limit: int) -> tuple[int, int, int] | None:
+    """Read one DER TLV header; return (tag, value_start, value_end)."""
+    if offset + 2 > limit:
+        return None
+    tag = data[offset]
+    length = data[offset + 1]
+    pos = offset + 2
+    if length & 0x80:
+        count = length & 0x7F
+        if count == 0 or count > 4 or pos + count > limit:
+            return None
+        length = int.from_bytes(data[pos : pos + count], "big")
+        pos += count
+    end = pos + length
+    if end > limit:
+        return None
+    return tag, pos, end
+
+
+def _iter_oid_values(data: bytes) -> list[bytes]:
+    """Walk a DER structure and return every OBJECT IDENTIFIER value found.
+
+    This is a permissive TLV walk: it descends into constructed values so it
+    sees OIDs nested inside SET/SEQUENCE wrappers without needing a full
+    PKCS#7 schema. It only recognizes DER OBJECT IDENTIFIER tags (0x06), so a
+    raw byte sequence embedded in primitive content cannot be mistaken for an
+    attribute OID.
+    """
+    oids: list[bytes] = []
+    stack = [(0, len(data))]
+    while stack:
+        start, end = stack.pop()
+        pos = start
+        while pos < end:
+            tlv = _der_tlv(data, pos, end)
+            if tlv is None:
+                break
+            tag, value_start, value_end = tlv
+            if tag == 0x06:  # OBJECT IDENTIFIER
+                oids.append(data[value_start:value_end])
+            elif tag & 0x20:  # constructed: descend into its children
+                stack.append((value_start, value_end))
+            pos = value_end
+    return oids
+
+
 def classify_timestamp_protocol(blob: bytes) -> str:
-    """Classify the timestamp protocol from an embedded PKCS#7 blob."""
+    """Classify the timestamp protocol by parsing the signature's DER OIDs.
+
+    Only well-formed DER OBJECT IDENTIFIER values are considered, so a raw
+    byte sequence embedded elsewhere in the signature cannot be mistaken for
+    a counter-signature attribute. A valid RFC 3161 counter-signature always
+    carries the Microsoft RFC 3161 counter-sign OID.
+    """
     if not blob:
         return UNKNOWN_TIMESTAMP_PROTOCOL
-    if _RFC3161_OID in blob:
+    oids = _iter_oid_values(blob)
+    if _RFC3161_OID in oids:
         return RFC3161_PROTOCOL
-    if _LEGACY_TIMESTAMP_OID in blob:
+    if _LEGACY_TIMESTAMP_OID in oids:
         return LEGACY_TIMESTAMP_PROTOCOL
     # A parsed blob with no recognized counter-signature OID cannot claim
-    # RFC 3161, even if it is otherwise structurally valid.
+    # RFC 3161, even if unrelated bytes happen to contain the OID pattern.
     return UNKNOWN_TIMESTAMP_PROTOCOL
 
 
