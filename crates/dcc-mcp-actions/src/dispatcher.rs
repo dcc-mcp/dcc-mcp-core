@@ -194,6 +194,10 @@ pub struct DispatchResult {
 pub struct ToolDispatcher {
     registry: ToolRegistry,
     handlers: Arc<DashMap<String, HandlerFn>>,
+    /// Handlers registered for one DCC host, keyed by `(dcc, action_name)`.
+    /// A scoped lookup wins over the global map so same-name tools from
+    /// different hosts dispatch to the variant selected during discovery.
+    scoped_handlers: Arc<DashMap<(String, String), HandlerFn>>,
     event_bus: EventBus,
     /// Whether to skip validation when the schema is `{}` or `null`.
     pub skip_empty_schema_validation: bool,
@@ -214,6 +218,7 @@ impl ToolDispatcher {
         Self {
             registry,
             handlers: Arc::new(DashMap::new()),
+            scoped_handlers: Arc::new(DashMap::new()),
             event_bus: EventBus::new(),
             skip_empty_schema_validation: true,
         }
@@ -240,6 +245,25 @@ impl ToolDispatcher {
         F: Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
     {
         self.handlers.insert(action_name.to_string(), Arc::new(f));
+    }
+
+    /// Register a handler for one DCC host, used when several hosts expose the
+    /// same action name. Calls carrying a matching `_meta.dcc.scope` resolve
+    /// this handler instead of the global one, keeping execution consistent
+    /// with scoping during discovery and validation.
+    pub fn register_handler_for_dcc<F>(&self, dcc: &str, action_name: &str, f: F)
+    where
+        F: Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
+    {
+        self.scoped_handlers
+            .insert((dcc.to_string(), action_name.to_string()), Arc::new(f));
+    }
+
+    /// Remove a DCC-scoped handler. Returns `true` if one existed.
+    pub fn remove_handler_for_dcc(&self, dcc: &str, action_name: &str) -> bool {
+        self.scoped_handlers
+            .remove(&(dcc.to_string(), action_name.to_string()))
+            .is_some()
     }
 
     /// Register multiple handlers at once from an iterator.
@@ -337,11 +361,31 @@ impl ToolDispatcher {
         emit_events: bool,
     ) -> Result<DispatchResult, DispatchError> {
         let started = Instant::now();
-        // 1. Look up handler
-        let handler = self
-            .handlers
-            .get(action_name)
-            .map(|r| Arc::clone(r.value()));
+        // The DCC scope selected during discovery travels in `_meta.dcc.scope`.
+        // Same-name tools must validate and dispatch against the same scoped
+        // entry that search returned, not the global last-registered one.
+        let dcc_scope = meta
+            .as_ref()
+            .and_then(|m| m.pointer("/dcc/scope"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty())
+            .map(str::to_string);
+
+        // 1. Look up handler. Prefer the DCC-scoped variant when the caller
+        //    selected a host; fall back to the global handler as before.
+        let handler = dcc_scope
+            .as_deref()
+            .and_then(|scope| {
+                self.scoped_handlers
+                    .get(&(scope.to_string(), action_name.to_string()))
+                    .map(|r| Arc::clone(r.value()))
+            })
+            .or_else(|| {
+                self.handlers
+                    .get(action_name)
+                    .map(|r| Arc::clone(r.value()))
+            });
         let Some(handler) = handler else {
             let err = DispatchError::HandlerNotFound(action_name.to_string());
             if emit_events {
@@ -351,7 +395,11 @@ impl ToolDispatcher {
         };
 
         // 2. Metadata + progressive-exposure gate (shared Arc, zero ToolMeta clone).
-        let meta_opt: Option<Arc<ToolMeta>> = self.registry.get_action_arc(action_name, None);
+        //    A scoped entry wins; without a scope the global lookup is unchanged.
+        let meta_opt: Option<Arc<ToolMeta>> = self
+            .registry
+            .get_action_arc(action_name, dcc_scope.as_deref())
+            .or_else(|| self.registry.get_action_arc(action_name, None));
         if let Some(meta) = meta_opt.as_deref() {
             if !meta.enabled {
                 let err = DispatchError::ActionDisabled {
@@ -1189,5 +1237,42 @@ mod tests {
             .dispatch("array_tool", json!([1, 2, 3]), Some(meta))
             .unwrap();
         assert_eq!(result.output["handled"], true);
+    }
+
+    #[test]
+    fn dcc_scope_selects_the_scoped_handler_and_schema() {
+        let registry = ToolRegistry::new();
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "maya".into(),
+            description: "Maya variant".into(),
+            input_schema: json!({"type": "object", "properties": {"from_maya": {"type": "boolean"}}}),
+            ..Default::default()
+        });
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "blender".into(),
+            description: "Blender variant".into(),
+            input_schema: json!({"type": "object", "properties": {"from_blender": {"type": "boolean"}}}),
+            ..Default::default()
+        });
+        let dispatcher = ToolDispatcher::new(registry);
+        dispatcher.register_handler("shared_op", |_| Ok(json!({"handler": "global"})));
+        dispatcher
+            .register_handler_for_dcc("maya", "shared_op", |_| Ok(json!({"handler": "maya"})));
+
+        // A scoped call runs the scoped handler and validates its schema.
+        let result = dispatcher
+            .dispatch(
+                "shared_op",
+                json!({"from_maya": true}),
+                Some(json!({"dcc": {"scope": "maya"}})),
+            )
+            .unwrap();
+        assert_eq!(result.output["handler"], "maya");
+
+        // Without a scope the global handler still resolves as before.
+        let result = dispatcher.dispatch("shared_op", json!({}), None).unwrap();
+        assert_eq!(result.output["handler"], "global");
     }
 }
