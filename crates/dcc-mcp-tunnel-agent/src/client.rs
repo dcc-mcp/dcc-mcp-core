@@ -195,7 +195,15 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
     let _writer_guard = {
         let mut writer_abort_rx = tunnel_abort_rx.clone();
         let writer_abort_tx = tunnel_abort_tx.clone();
-        let data_write_timeout = config.backend_write_timeout;
+        let tunnel_data_write_timeout = if config.backend_write_timeout.is_zero() {
+            Duration::ZERO
+        } else {
+            // Keep `backend_write_timeout` as a per-session budget in `relay_pump`;
+            // the shared tunnel writer must tolerate at least `HEARTBEAT_WRITE_TIMEOUT`
+            // so a short per-session timeout never tears down sibling sessions on
+            // transient back-pressure, while still honoring larger values (e.g. 10 s).
+            HEARTBEAT_WRITE_TIMEOUT.max(config.backend_write_timeout)
+        };
         let handle = tokio::spawn(async move {
             let mut writer_err_tx = Some(writer_err_tx);
             loop {
@@ -208,7 +216,7 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                     break;
                 };
                 let frame_write_timeout = match &frame {
-                    Frame::Data { .. } => data_write_timeout,
+                    Frame::Data { .. } => tunnel_data_write_timeout,
                     _ => HEARTBEAT_WRITE_TIMEOUT,
                 };
                 let write_res = tokio::select! {

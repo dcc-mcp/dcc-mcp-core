@@ -695,10 +695,147 @@ async fn closing_flooding_session_mid_write_does_not_corrupt_tunnel_framing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn data_write_honors_short_backend_write_timeout() {
-    // When the relay stops reading and TCP back-pressure stalls `write_frame`
-    // for a `Frame::Data`, the writer task must honor `backend_write_timeout`
-    // rather than waiting for `HEARTBEAT_WRITE_TIMEOUT` (5 s).
+async fn session_write_timeout_closes_only_stalled_session_not_sibling() {
+    // A short per-session `backend_write_timeout` (150 ms) must only close the
+    // back-pressured session with `CloseSession(BackendGone)` when `frame_tx`
+    // stalls; it must NOT tear down the shared tunnel or disrupt sibling
+    // sessions during a transient (< 5 s) relay drain pause.
+    let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend_listener.local_addr().unwrap();
+    let backend_task = tokio::spawn(async move {
+        // 1st connection: flooder.
+        let (mut flood_sock, _) = backend_listener.accept().await.unwrap();
+        tokio::spawn(async move {
+            let chunk = vec![0x5A_u8; 32 * 1024];
+            for _ in 0..512 {
+                if flood_sock.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+        // Subsequent connections: echo.
+        loop {
+            let Ok((mut echo_sock, _)) = backend_listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = echo_sock.read(&mut buf).await {
+                    if n == 0 || echo_sock.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay_listener.local_addr().unwrap();
+    let mut cfg = AgentConfig::new(
+        relay_addr.to_string(),
+        "tok",
+        "maya",
+        backend_addr.to_string(),
+    );
+    cfg.heartbeat_interval = Duration::ZERO;
+    cfg.read_timeout = Duration::from_secs(10);
+    cfg.backend_write_timeout = Duration::from_millis(150);
+    let agent_task = tokio::spawn(run_once(cfg));
+
+    let (mut sock, _) = relay_listener.accept().await.unwrap();
+    let _ = read_frame(&mut sock).await.unwrap().unwrap();
+    write_frame(&mut sock, &ack_ok("session-timeout-isolated"))
+        .await
+        .unwrap();
+    write_frame(
+        &mut sock,
+        &Frame::OpenSession {
+            session_id: 1,
+            client_info: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Pause reading long enough for TCP + `frame_tx` back-pressure to trip
+    // session 1's 150 ms `backend_write_timeout`, while staying well below the
+    // shared tunnel's 5 s write timeout.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let close_reason = timeout(Duration::from_secs(5), async {
+        loop {
+            match read_frame(&mut sock)
+                .await
+                .expect("shared tunnel must remain valid")
+            {
+                Some(Frame::CloseSession {
+                    session_id: 1,
+                    reason,
+                }) => return reason,
+                Some(_) => continue,
+                None => panic!("shared tunnel disconnected on single-session write timeout"),
+            }
+        }
+    })
+    .await
+    .expect("timed-out session 1 must emit CloseSession");
+    assert_eq!(close_reason, CloseReason::BackendGone);
+
+    // Sibling session 2 must still work on the same shared tunnel.
+    write_frame(
+        &mut sock,
+        &Frame::OpenSession {
+            session_id: 2,
+            client_info: None,
+        },
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut sock,
+        &Frame::Data {
+            session_id: 2,
+            payload: b"sibling-after-session-timeout".to_vec(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let echoed = timeout(Duration::from_secs(5), async {
+        let mut collected = Vec::new();
+        loop {
+            match read_frame(&mut sock)
+                .await
+                .expect("shared tunnel framing must remain valid")
+            {
+                Some(Frame::Data {
+                    session_id: 2,
+                    payload,
+                }) => {
+                    collected.extend_from_slice(&payload);
+                    if collected.len() >= b"sibling-after-session-timeout".len() {
+                        return collected;
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("agent disconnected unexpectedly"),
+            }
+        }
+    })
+    .await
+    .expect("sibling session must echo after session 1 write timeout");
+    assert_eq!(echoed, b"sibling-after-session-timeout");
+
+    drop(sock);
+    backend_task.abort();
+    let _ = timeout(Duration::from_secs(2), agent_task).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shared_tunnel_write_timeout_disconnects_on_dead_relay() {
+    // When the relay stops reading completely, the shared tunnel writer waits
+    // for the tunnel-level write timeout (`HEARTBEAT_WRITE_TIMEOUT`, 5 s) even
+    // when `backend_write_timeout` is short (150 ms), then disconnects cleanly.
     let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let backend_addr = backend_listener.local_addr().unwrap();
     let backend_task = tokio::spawn(async move {
@@ -720,13 +857,13 @@ async fn data_write_honors_short_backend_write_timeout() {
         backend_addr.to_string(),
     );
     cfg.heartbeat_interval = Duration::ZERO;
-    cfg.read_timeout = Duration::from_secs(10);
+    cfg.read_timeout = Duration::from_secs(15);
     cfg.backend_write_timeout = Duration::from_millis(150);
     let agent_task = tokio::spawn(run_once(cfg));
 
     let (mut sock, _) = relay_listener.accept().await.unwrap();
     let _ = read_frame(&mut sock).await.unwrap().unwrap();
-    write_frame(&mut sock, &ack_ok("short-write-timeout"))
+    write_frame(&mut sock, &ack_ok("dead-relay-timeout"))
         .await
         .unwrap();
     write_frame(
@@ -739,16 +876,16 @@ async fn data_write_honors_short_backend_write_timeout() {
     .await
     .unwrap();
 
-    // Stop reading from `sock` so TCP buffers fill and `write_frame` stalls.
+    // Stop reading from `sock` so the shared TCP connection stalls past 5 s.
     let started = Instant::now();
-    let res = timeout(Duration::from_secs(2), agent_task)
+    let res = timeout(Duration::from_secs(8), agent_task)
         .await
-        .expect("agent must time out promptly at backend_write_timeout, not 5 s")
+        .expect("agent must time out at shared tunnel write timeout (~5 s)")
         .unwrap();
     let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_secs(2),
-        "expected prompt timeout near 150 ms, took {elapsed:?}"
+        elapsed >= Duration::from_secs(4),
+        "shared tunnel must not abort at 150 ms backend_write_timeout; elapsed {elapsed:?}"
     );
     assert!(
         matches!(res, Err(ClientError::Timeout("relay frame write"))),
