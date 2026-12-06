@@ -108,11 +108,32 @@ where
     }
 }
 
-fn spawn_close_session(frame_tx: mpsc::Sender<Frame>, session_id: SessionId, reason: CloseReason) {
+struct OutboundFrame {
+    frame: Frame,
+    written_tx: Option<oneshot::Sender<()>>,
+}
+
+impl OutboundFrame {
+    fn plain(frame: Frame) -> Self {
+        Self {
+            frame,
+            written_tx: None,
+        }
+    }
+}
+
+fn spawn_close_session(
+    frame_tx: mpsc::Sender<OutboundFrame>,
+    session_id: SessionId,
+    reason: CloseReason,
+) {
     tokio::spawn(async move {
         let _ = tokio::time::timeout(
             HEARTBEAT_WRITE_TIMEOUT,
-            frame_tx.send(Frame::CloseSession { session_id, reason }),
+            frame_tx.send(OutboundFrame::plain(Frame::CloseSession {
+                session_id,
+                reason,
+            })),
         )
         .await;
     });
@@ -190,7 +211,7 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
         sessions: Arc::clone(&sessions),
     };
 
-    let (frame_tx, mut frame_rx) = mpsc::channel::<Frame>(AGENT_FRAME_QUEUE);
+    let (frame_tx, mut frame_rx) = mpsc::channel::<OutboundFrame>(AGENT_FRAME_QUEUE);
     let (writer_err_tx, mut writer_err_rx) = oneshot::channel::<ClientError>();
     let _writer_guard = {
         let mut writer_abort_rx = tunnel_abort_rx.clone();
@@ -212,10 +233,20 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                     _ = wait_aborted(&mut writer_abort_rx) => break,
                     res = frame_rx.recv() => res,
                 };
-                let Some(frame) = maybe_frame else {
+                let Some(outbound) = maybe_frame else {
                     break;
                 };
-                let frame_write_timeout = match &frame {
+                if outbound
+                    .written_tx
+                    .as_ref()
+                    .is_some_and(|tx| tx.is_closed())
+                {
+                    // The session's `backend_write_timeout` already expired while
+                    // this frame was queued; drop it instead of writing stale
+                    // session data after the session was closed.
+                    continue;
+                }
+                let frame_write_timeout = match &outbound.frame {
                     Frame::Data { .. } => tunnel_data_write_timeout,
                     _ => HEARTBEAT_WRITE_TIMEOUT,
                 };
@@ -224,11 +255,15 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                     _ = wait_aborted(&mut writer_abort_rx) => break,
                     res = run_with_optional_timeout(
                         frame_write_timeout,
-                        write_frame(&mut writer, &frame),
+                        write_frame(&mut writer, &outbound.frame),
                     ) => res,
                 };
                 match write_res {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(())) => {
+                        if let Some(tx) = outbound.written_tx {
+                            let _ = tx.send(());
+                        }
+                    }
                     Ok(Err(e)) => {
                         debug!(error = %e, "relay frame write failed");
                         if let Some(tx) = writer_err_tx.take() {
@@ -266,7 +301,7 @@ pub async fn run_once(config: AgentConfig) -> Result<Registered, ClientError> {
                 ticker.tick().await;
                 let send_res = tokio::time::timeout(
                     HEARTBEAT_WRITE_TIMEOUT,
-                    hb_frame_tx.send(Frame::Heartbeat),
+                    hb_frame_tx.send(OutboundFrame::plain(Frame::Heartbeat)),
                 )
                 .await;
                 match send_res {
@@ -413,7 +448,7 @@ async fn bridge_session(
     local_target: &str,
     timeouts: SessionTimeouts,
     mut inbox: mpsc::Receiver<Vec<u8>>,
-    frame_tx: mpsc::Sender<Frame>,
+    frame_tx: mpsc::Sender<OutboundFrame>,
     mut force_abort: watch::Receiver<bool>,
     mut tunnel_abort: watch::Receiver<bool>,
 ) -> Result<(), ClientError> {
@@ -461,19 +496,36 @@ async fn bridge_session(
                 Ok(0) => break,
                 Ok(n) => {
                     let payload = buf[..n].to_vec();
-                    let send_res = tokio::select! {
-                        biased;
-                        _ = wait_aborted(&mut pump_tunnel_abort) => return,
-                        _ = wait_aborted(&mut pump_force_abort) => return,
-                        res = run_with_optional_timeout(
-                            timeouts.backend_write,
-                            frame_tx_for_relay.send(Frame::Data {
-                                session_id,
-                                payload,
-                            }),
-                        ) => res,
+                    let frame = Frame::Data {
+                        session_id,
+                        payload,
                     };
-                    if !matches!(send_res, Ok(Ok(()))) {
+                    let send_ok = if timeouts.backend_write.is_zero() {
+                        tokio::select! {
+                            biased;
+                            _ = wait_aborted(&mut pump_tunnel_abort) => return,
+                            _ = wait_aborted(&mut pump_force_abort) => return,
+                            res = frame_tx_for_relay.send(OutboundFrame::plain(frame)) => res.is_ok(),
+                        }
+                    } else {
+                        let (written_tx, written_rx) = oneshot::channel();
+                        tokio::select! {
+                            biased;
+                            _ = wait_aborted(&mut pump_tunnel_abort) => return,
+                            _ = wait_aborted(&mut pump_force_abort) => return,
+                            res = tokio::time::timeout(timeouts.backend_write, async {
+                                frame_tx_for_relay
+                                    .send(OutboundFrame {
+                                        frame,
+                                        written_tx: Some(written_tx),
+                                    })
+                                    .await
+                                    .map_err(|_| ())?;
+                                written_rx.await.map_err(|_| ())
+                            }) => matches!(res, Ok(Ok(()))),
+                        }
+                    };
+                    if !send_ok {
                         break;
                     }
                 }
@@ -482,10 +534,10 @@ async fn bridge_session(
         }
         let _ = tokio::time::timeout(
             HEARTBEAT_WRITE_TIMEOUT,
-            frame_tx_for_relay.send(Frame::CloseSession {
+            frame_tx_for_relay.send(OutboundFrame::plain(Frame::CloseSession {
                 session_id,
                 reason: CloseReason::BackendGone,
-            }),
+            })),
         )
         .await;
     });
@@ -534,10 +586,10 @@ async fn bridge_session(
         // remote client hanging indefinitely (or degraded to a 502).
         let _ = tokio::time::timeout(
             HEARTBEAT_WRITE_TIMEOUT,
-            frame_tx.send(Frame::CloseSession {
+            frame_tx.send(OutboundFrame::plain(Frame::CloseSession {
                 session_id,
                 reason: CloseReason::BackendGone,
-            }),
+            })),
         )
         .await;
         drop(backend_writer);

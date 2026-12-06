@@ -1011,3 +1011,170 @@ async fn data_write_survives_stall_within_backend_write_timeout() {
     backend_task.abort();
     let _ = timeout(Duration::from_secs(2), agent_task).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_data_frame_honors_backend_write_timeout_without_full_queue() {
+    // Regression test for #3064: even when `frame_tx` has free capacity, a
+    // `Data` frame whose actual write toward the relay stalls past
+    // `backend_write_timeout` (150 ms) while the shared connection recovers at
+    // 400 ms must time out the session with `CloseSession(BackendGone)` and
+    // drop the stale queued frame rather than writing it out after recovery.
+    let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend_listener.local_addr().unwrap();
+    let backend_task = tokio::spawn(async move {
+        // 1st connection (session 1): flood enough chunks to fill the OS TCP
+        // send buffer so the shared writer task blocks inside `write_frame`.
+        let (mut flood_sock, _) = backend_listener.accept().await.unwrap();
+        tokio::spawn(async move {
+            let chunk = vec![0x5A_u8; 32 * 1024];
+            for _ in 0..512 {
+                if flood_sock.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+        // 2nd connection (session 2): send a single small marker after a short
+        // delay so it enqueues into `frame_tx` (with plenty of free slots)
+        // behind session 1's stalled write.
+        let (mut marker_sock, _) = backend_listener.accept().await.unwrap();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let _ = marker_sock
+                .write_all(b"queued-after-timeout-must-not-deliver")
+                .await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        // Subsequent connections (session 3): echo.
+        loop {
+            let Ok((mut echo_sock, _)) = backend_listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = echo_sock.read(&mut buf).await {
+                    if n == 0 || echo_sock.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay_listener.local_addr().unwrap();
+    let mut cfg = AgentConfig::new(
+        relay_addr.to_string(),
+        "tok",
+        "maya",
+        backend_addr.to_string(),
+    );
+    cfg.heartbeat_interval = Duration::ZERO;
+    cfg.read_timeout = Duration::from_secs(10);
+    cfg.backend_write_timeout = Duration::from_millis(150);
+    let agent_task = tokio::spawn(run_once(cfg));
+
+    let (mut sock, _) = relay_listener.accept().await.unwrap();
+    let _ = read_frame(&mut sock).await.unwrap().unwrap();
+    write_frame(&mut sock, &ack_ok("queued-timeout-test"))
+        .await
+        .unwrap();
+    write_frame(
+        &mut sock,
+        &Frame::OpenSession {
+            session_id: 1,
+            client_info: None,
+        },
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut sock,
+        &Frame::OpenSession {
+            session_id: 2,
+            client_info: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Pause reading for 400 ms (> 150 ms `backend_write_timeout`, < 5 s
+    // `HEARTBEAT_WRITE_TIMEOUT`) so session 2's queued frame expires before
+    // the shared writer can flush it.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let mut session2_saw_data = false;
+    let session2_close = timeout(Duration::from_secs(5), async {
+        loop {
+            match read_frame(&mut sock)
+                .await
+                .expect("shared tunnel must remain valid")
+            {
+                Some(Frame::Data { session_id: 2, .. }) => {
+                    session2_saw_data = true;
+                }
+                Some(Frame::CloseSession {
+                    session_id: 2,
+                    reason,
+                }) => return reason,
+                Some(_) => continue,
+                None => panic!("shared tunnel disconnected on queued-frame write timeout"),
+            }
+        }
+    })
+    .await
+    .expect("session 2 must emit CloseSession after queued-frame timeout");
+    assert_eq!(session2_close, CloseReason::BackendGone);
+    assert!(
+        !session2_saw_data,
+        "stale queued Data frame must not be written after backend_write_timeout"
+    );
+
+    // Sibling session 3 must still work on the same shared tunnel.
+    write_frame(
+        &mut sock,
+        &Frame::OpenSession {
+            session_id: 3,
+            client_info: None,
+        },
+    )
+    .await
+    .unwrap();
+    write_frame(
+        &mut sock,
+        &Frame::Data {
+            session_id: 3,
+            payload: b"sibling-after-queued-timeout".to_vec(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let echoed = timeout(Duration::from_secs(5), async {
+        let mut collected = Vec::new();
+        loop {
+            match read_frame(&mut sock)
+                .await
+                .expect("shared tunnel framing must remain valid")
+            {
+                Some(Frame::Data {
+                    session_id: 3,
+                    payload,
+                }) => {
+                    collected.extend_from_slice(&payload);
+                    if collected.len() >= b"sibling-after-queued-timeout".len() {
+                        return collected;
+                    }
+                }
+                Some(_) => continue,
+                None => panic!("agent disconnected unexpectedly"),
+            }
+        }
+    })
+    .await
+    .expect("sibling session 3 must echo after session 2 queued-frame timeout");
+    assert_eq!(echoed, b"sibling-after-queued-timeout");
+
+    drop(sock);
+    backend_task.abort();
+    let _ = timeout(Duration::from_secs(2), agent_task).await;
+}
