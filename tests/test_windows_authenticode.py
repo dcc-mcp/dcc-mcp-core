@@ -257,68 +257,62 @@ def test_verify_pe_signature_rejects_unsigned_untrusted_and_untimestamped(
         auth.verify_pe_signature(pe_path, expected_publisher="CN=DCC-MCP")
 
 
-def test_timestamp_protocol_classification_parses_der() -> None:
-    """Only structurally parsed DER OIDs count as a timestamp attribute."""
-    rfc3161_oid = bytes.fromhex("2b060104018237030301")
-    legacy_oid = bytes.fromhex("2b060104018237030201")
-    rfc_attr = _der(0x30, _der(0x06, rfc3161_oid))
-    legacy_attr = _der(0x30, _der(0x06, legacy_oid))
-    assert auth.classify_timestamp_protocol(rfc_attr) == auth.RFC3161_PROTOCOL
-    assert auth.classify_timestamp_protocol(legacy_attr) == auth.LEGACY_TIMESTAMP_PROTOCOL
-    # Raw bytes that merely contain the OID pattern are not a DER attribute.
-    assert auth.classify_timestamp_protocol(b"prefix" + rfc3161_oid + b"tail") == auth.UNKNOWN_TIMESTAMP_PROTOCOL
-    assert auth.classify_timestamp_protocol(b"no timestamp token here") == auth.UNKNOWN_TIMESTAMP_PROTOCOL
-    assert auth.classify_timestamp_protocol(b"") == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+def _rfc3161_evidence(*, token_length: int = 512, bound: bool = True) -> dict[str, object]:
+    return {"Protocol": auth.RFC3161_PROTOCOL, "TokenLength": token_length, "Bound": bound}
 
 
-def _pkcs7_with_timestamp(timestamp_oid: bytes | None) -> bytes:
-    """Build a PKCS#7-like ContentInfo with a counter-signature attribute.
+def test_timestamp_requires_bound_nonempty_rfc3161_token() -> None:
+    """Only a non-empty RFC 3161 token bound to the signature counts.
 
-    Mirrors the nesting that Windows produces: ContentInfo SEQUENCE ->
-    SignedData SEQUENCE -> SignerInfos SET -> SignerInfo SEQUENCE ->
-    unsignedAttrs [0] -> Attribute SEQUENCE -> OID. The other OIDs are
-    ordinary PKCS#7 identifiers that must not be mistaken for a timestamp.
+    Regression: an empty attribute (TokenLength 0) and an unverified token
+    (Bound false) must not be classified as RFC 3161, even when the protocol
+    says RFC 3161. Tokens on other signers never reach this classifier.
     """
-    signed_data_oid = bytes.fromhex("2a864886f70d010702")  # id-signedData
-    data_oid = bytes.fromhex("2a864886f70d010701")  # id-data
-    attr = b""
-    if timestamp_oid is not None:
-        # Attribute ::= SEQUENCE { attrType OID, attrValues SET { ... } }
-        attr = _der(0x30, _der(0x06, timestamp_oid) + _der(0x31, b""))
-    signer_info = _der(0x30, _der(0x06, data_oid) + _der(0xA0, attr))
-    signer_infos = _der(0x31, signer_info)
-    signed_data = _der(0x30, _der(0x06, data_oid) + signer_infos)
-    content_info = _der(0x30, _der(0x06, signed_data_oid) + _der(0xA0, signed_data))
-    return content_info
+    assert auth.classify_timestamp_evidence(_rfc3161_evidence()) == auth.RFC3161_PROTOCOL
+    assert auth.classify_timestamp_evidence(_rfc3161_evidence(token_length=0)) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+    assert auth.classify_timestamp_evidence(_rfc3161_evidence(bound=False)) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+    assert auth.classify_timestamp_evidence({"Protocol": auth.RFC3161_PROTOCOL}) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+    assert auth.classify_timestamp_evidence({}) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
 
 
-def test_timestamp_protocol_parses_nested_pkcs7_attribute() -> None:
-    """The gate reads the OID of the signature's counter-signature attribute."""
-    rfc3161_oid = bytes.fromhex("2b060104018237030301")
-    legacy_oid = bytes.fromhex("2b060104018237030201")
-    assert auth.classify_timestamp_protocol(_pkcs7_with_timestamp(rfc3161_oid)) == auth.RFC3161_PROTOCOL
-    assert auth.classify_timestamp_protocol(_pkcs7_with_timestamp(legacy_oid)) == auth.LEGACY_TIMESTAMP_PROTOCOL
-    assert auth.classify_timestamp_protocol(_pkcs7_with_timestamp(None)) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+def test_timestamp_evidence_classifies_both_formats() -> None:
+    """Realistic SignedCms evidence for both timestamp formats."""
+    legacy = {"Protocol": auth.LEGACY_TIMESTAMP_PROTOCOL, "TokenLength": 256, "Bound": True}
+    assert auth.classify_timestamp_evidence(legacy) == auth.LEGACY_TIMESTAMP_PROTOCOL
+    # A legacy token that failed counter-signature verification is unknown.
+    legacy["Bound"] = False
+    assert auth.classify_timestamp_evidence(legacy) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+    # The RFC 3161 content type OIDs Windows reports are both recognized.
+    assert "1.2.840.113549.1.9.16.1.4" in auth.RFC3161_OID_STRINGS
+    assert "1.3.6.1.4.1.311.3.3.1" in auth.RFC3161_OID_STRINGS
 
 
-def test_pe_timestamp_protocol_reads_signed_pe_structure(tmp_path: Path) -> None:
-    """Regression: both timestamp formats must be distinguishable from a real PE layout."""
-    rfc3161_oid = bytes.fromhex("2b060104018237030301")
-    legacy_oid = bytes.fromhex("2b060104018237030201")
-    rfc = _build_signed_pe(tmp_path / "rfc3161.pyd", timestamp_oid=rfc3161_oid)
-    legacy = _build_signed_pe(tmp_path / "legacy.pyd", timestamp_oid=legacy_oid)
-    no_ts = _build_signed_pe(tmp_path / "untimestamped.pyd", timestamp_oid=None)
-    assert auth.pe_timestamp_protocol(rfc) == auth.RFC3161_PROTOCOL
-    assert auth.pe_timestamp_protocol(legacy) == auth.LEGACY_TIMESTAMP_PROTOCOL
-    assert auth.pe_timestamp_protocol(no_ts) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
+def test_pe_timestamp_protocol_uses_verified_signer_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pe_timestamp_protocol scopes to the verified signer and fails closed."""
+    pe = _build_signed_pe(tmp_path / "signed.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
+    calls: list[str | None] = []
+
+    def fake_evidence(path: Path, signer_thumbprint: str | None) -> dict[str, object]:
+        calls.append(signer_thumbprint)
+        return _rfc3161_evidence()
+
+    monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", fake_evidence)
+    assert auth.pe_timestamp_protocol(pe, "AA BB CC DD") == auth.RFC3161_PROTOCOL
+    assert calls == ["AA BB CC DD"]  # thumbprint is passed to scope inspection
+
+    # An empty attribute from the verified signer must fail closed.
+    monkeypatch.setattr(
+        auth, "_signed_cms_timestamp_evidence", lambda _p, _t: _rfc3161_evidence(token_length=0)
+    )
+    assert auth.pe_timestamp_protocol(pe) == auth.UNKNOWN_TIMESTAMP_PROTOCOL
 
 
 def test_release_verification_requires_publisher_and_thumbprint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pe_path = _build_signed_pe(
-        tmp_path / "_core.pyd", timestamp_oid=bytes.fromhex("2b060104018237030301")
-    )
+    pe_path = _build_signed_pe(tmp_path / "_core.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
     _fake_powershell(
         monkeypatch,
         {
@@ -329,6 +323,7 @@ def test_release_verification_requires_publisher_and_thumbprint(
             "HasTimestamp": True,
         },
     )
+    monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t: _rfc3161_evidence())
     # require_identity fails closed unless both anchors are configured.
     with pytest.raises(auth.SignatureVerificationError, match="requires an exact publisher"):
         auth.verify_pe_signature(pe_path, require_identity=True)
@@ -347,9 +342,7 @@ def test_release_verification_requires_publisher_and_thumbprint(
 def test_release_verification_rejects_substring_publisher_and_wrong_thumbprint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pe_path = _build_signed_pe(
-        tmp_path / "_core.pyd", timestamp_oid=bytes.fromhex("2b060104018237030301")
-    )
+    pe_path = _build_signed_pe(tmp_path / "_core.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
     _fake_powershell(
         monkeypatch,
         {
@@ -360,6 +353,7 @@ def test_release_verification_rejects_substring_publisher_and_wrong_thumbprint(
             "HasTimestamp": True,
         },
     )
+    monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t: _rfc3161_evidence())
     # A substring of the signer subject must not pass as an exact match.
     with pytest.raises(auth.SignatureVerificationError, match="exactly match"):
         auth.verify_pe_signature(
@@ -380,14 +374,16 @@ def test_release_verification_rejects_substring_publisher_and_wrong_thumbprint(
 def test_release_verification_requires_rfc3161_counter_signature(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Both timestamp certificates carry the same EKU, so only the embedded
-    # counter-signature OID can prove RFC 3161. A legacy Authenticode
-    # timestamp must be rejected by the release gate.
-    legacy = _build_signed_pe(
-        tmp_path / "legacy.pyd", timestamp_oid=bytes.fromhex("2b060104018237030201")
-    )
-    unknown = _build_signed_pe(tmp_path / "unknown.pyd", timestamp_oid=None)
-    for pe_path in (legacy, unknown):
+    # Both timestamp certificates carry the same EKU, so only a bound RFC 3161
+    # token from the verified signer can pass. A legacy Authenticode token and
+    # an empty/unbound token must be rejected by the release gate.
+    signed = _build_signed_pe(tmp_path / "signed.pyd", timestamp_oid=b"\x2b\x06\x01\x04\x01\x82\x37\x03\x03\x01")
+    evidence_cases = [
+        {"Protocol": auth.LEGACY_TIMESTAMP_PROTOCOL, "TokenLength": 256, "Bound": True},
+        _rfc3161_evidence(token_length=0),  # empty attribute
+        _rfc3161_evidence(bound=False),  # token not bound to the signature
+    ]
+    for evidence in evidence_cases:
         _fake_powershell(
             monkeypatch,
             {
@@ -398,9 +394,10 @@ def test_release_verification_requires_rfc3161_counter_signature(
                 "HasTimestamp": True,
             },
         )
+        monkeypatch.setattr(auth, "_signed_cms_timestamp_evidence", lambda _p, _t, e=evidence: e)
         with pytest.raises(auth.SignatureVerificationError, match="RFC 3161"):
             auth.verify_pe_signature(
-                pe_path,
+                signed,
                 expected_publisher="CN=DCC-MCP",
                 expected_thumbprint="AABBCCDD",
                 require_identity=True,

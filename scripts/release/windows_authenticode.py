@@ -55,23 +55,28 @@ class SignatureVerificationError(AuthenticodeError):
 # ``Get-AuthenticodeSignature.TimeStamperCertificate`` only proves that a
 # timestamp token exists; it is populated for BOTH legacy Authenticode and
 # RFC 3161 timestamps, and both timestamp certificates can carry the same
-# Enhanced Key Usage. The authoritative distinction is the OID of the
-# counter-signature *attribute* in the PKCS#7 SignerInfo, so we parse that
-# attribute structurally instead of scanning for raw bytes anywhere in the
-# signature. See the Authenticode PE specification, "Timestamped Signatures",
-# and RFC 3161 counter-signatures.
+# Enhanced Key Usage. Scanning the raw signature for an OID is not enough
+# either: the OID could belong to an unrelated signer or an empty attribute.
+# The authoritative check loads the PKCS#7 signature into Windows'
+# ``SignedCms`` and inspects the *verified signer's* counter-signer. A real
+# RFC 3161 time stamp token has a non-empty RFC 3161 content type and a
+# messageImprint that binds it to the primary signature's digest.
+#
+# See the Authenticode PE specification, "Timestamped Signatures", and RFC 3161.
 RFC3161_PROTOCOL = "RFC3161"
 LEGACY_TIMESTAMP_PROTOCOL = "Authenticode"
 UNKNOWN_TIMESTAMP_PROTOCOL = "unknown"
 NO_TIMESTAMP_PROTOCOL = "none"
-# DER-encoded OID contents (the leading OID tag/length are omitted):
-#   1.3.6.1.4.1.311.3.3.1  szOID_RFC3161_counterSign (Microsoft RFC 3161)
-#   1.3.6.1.4.1.311.3.2.1  szOID_NT5_CERT / legacy Authenticode timestamp
-_RFC3161_OID = bytes.fromhex("2b060104018237030301")
-_LEGACY_TIMESTAMP_OID = bytes.fromhex("2b060104018237030201")
-# Attribute OID for the counter-signature unsigned attribute in PKCS#7/CMS:
-#   1.2.840.113549.1.9.6  counterSignature
-_COUNTERSIGNATURE_ATTR_OID = bytes.fromhex("2a864886f70d010906")
+# ASN.1 OID strings (dotted form) Windows reports for the timestamp token's
+# content type:
+#   1.3.6.1.4.1.311.3.3.1  Microsoft RFC 3161 counter-sign
+#   1.2.840.113549.1.9.16.1.4  id-ct-TSTInfo (standard RFC 3161 token)
+#   1.3.6.1.4.1.311.3.2.1  legacy Authenticode timestamp
+RFC3161_OID_STRINGS = (
+    "1.3.6.1.4.1.311.3.3.1",
+    "1.2.840.113549.1.9.16.1.4",
+)
+LEGACY_TIMESTAMP_OID_STRING = "1.3.6.1.4.1.311.3.2.1"
 
 
 @dataclass(frozen=True)
@@ -181,80 +186,97 @@ def authenticode_blob(path: Path) -> bytes:
         return b""
 
 
-def _der_tlv(data: bytes, offset: int, limit: int) -> tuple[int, int, int] | None:
-    """Read one DER TLV header; return (tag, value_start, value_end)."""
-    if offset + 2 > limit:
-        return None
-    tag = data[offset]
-    length = data[offset + 1]
-    pos = offset + 2
-    if length & 0x80:
-        count = length & 0x7F
-        if count == 0 or count > 4 or pos + count > limit:
-            return None
-        length = int.from_bytes(data[pos : pos + count], "big")
-        pos += count
-    end = pos + length
-    if end > limit:
-        return None
-    return tag, pos, end
+def classify_timestamp_evidence(evidence: Mapping[str, object]) -> str:
+    """Classify a timestamp from the verified signer's SignedCms evidence.
 
-
-def _iter_oid_values(data: bytes) -> list[bytes]:
-    """Walk a DER structure and return every OBJECT IDENTIFIER value found.
-
-    This is a permissive TLV walk: it descends into constructed values so it
-    sees OIDs nested inside SET/SEQUENCE wrappers without needing a full
-    PKCS#7 schema. It only recognizes DER OBJECT IDENTIFIER tags (0x06), so a
-    raw byte sequence embedded in primitive content cannot be mistaken for an
-    attribute OID.
+    Evidence must come from :func:`_signed_cms_timestamp_evidence`, which
+    scopes inspection to the signer Windows validated and cryptographically
+    verifies the counter-signature. An RFC 3161 result needs ALL of:
+      * a recognized RFC 3161 token content type,
+      * a non-empty token (an empty attribute is not a stamp), and
+      * ``bound`` true, meaning the counter-signature was verified against
+        the primary signature (the token covers this signature).
+    Anything else fails closed as unknown.
     """
-    oids: list[bytes] = []
-    stack = [(0, len(data))]
-    while stack:
-        start, end = stack.pop()
-        pos = start
-        while pos < end:
-            tlv = _der_tlv(data, pos, end)
-            if tlv is None:
-                break
-            tag, value_start, value_end = tlv
-            if tag == 0x06:  # OBJECT IDENTIFIER
-                oids.append(data[value_start:value_end])
-            elif tag & 0x20:  # constructed: descend into its children
-                stack.append((value_start, value_end))
-            pos = value_end
-    return oids
-
-
-def classify_timestamp_protocol(blob: bytes) -> str:
-    """Classify the timestamp protocol by parsing the signature's DER OIDs.
-
-    Only well-formed DER OBJECT IDENTIFIER values are considered, so a raw
-    byte sequence embedded elsewhere in the signature cannot be mistaken for
-    a counter-signature attribute. A valid RFC 3161 counter-signature always
-    carries the Microsoft RFC 3161 counter-sign OID.
-    """
-    if not blob:
+    if not isinstance(evidence, dict):
         return UNKNOWN_TIMESTAMP_PROTOCOL
-    oids = _iter_oid_values(blob)
-    if _RFC3161_OID in oids:
+    protocol = evidence.get("Protocol")
+    token_length = evidence.get("TokenLength", 0)
+    bound = evidence.get("Bound") is True
+    if not isinstance(token_length, int) or token_length <= 0:
+        return UNKNOWN_TIMESTAMP_PROTOCOL
+    if protocol == RFC3161_PROTOCOL and bound:
         return RFC3161_PROTOCOL
-    if _LEGACY_TIMESTAMP_OID in oids:
+    if protocol == LEGACY_TIMESTAMP_PROTOCOL and bound:
         return LEGACY_TIMESTAMP_PROTOCOL
-    # A parsed blob with no recognized counter-signature OID cannot claim
-    # RFC 3161, even if unrelated bytes happen to contain the OID pattern.
     return UNKNOWN_TIMESTAMP_PROTOCOL
 
 
-def pe_timestamp_protocol(path: Path) -> str:
-    """Determine the timestamp protocol from a signed PE's signature blob."""
-    blob = authenticode_blob(path)
-    if blob:
-        return classify_timestamp_protocol(blob)
-    # No parsable WIN_CERTIFICATE table: not timestamped by any protocol that
-    # this gate recognizes.
-    return NO_TIMESTAMP_PROTOCOL
+def _signed_cms_timestamp_evidence(path: Path, signer_thumbprint: str | None) -> dict[str, object]:
+    """Collect timestamp evidence from the verified signer via Windows SignedCms.
+
+    Only the signer whose certificate thumbprint matches the one Windows
+    validated is inspected; tokens attached to other signers are ignored.
+    Each counter-signer's ``CheckSignature($true)`` cryptographically verifies
+    the counter-signature over the primary signature, which proves the token
+    is bound to this signature. Only then is a non-empty RFC 3161 token
+    reported as bound.
+    """
+    escaped = str(path.resolve()).replace("'", "''")
+    oid_literals = ", ".join(f"'{oid}'" for oid in RFC3161_OID_STRINGS)
+    expected_tp = (signer_thumbprint or "").replace(" ", "").upper()
+    ps_script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "Add-Type -AssemblyName System.Security; "
+        f"$bytes = [System.IO.File]::ReadAllBytes('{escaped}'); "
+        "$cms = New-Object System.Security.Cryptography.Pkcs.SignedCms; "
+        "$cms.Decode($bytes); "
+        f"$expectedTp = '{expected_tp}'; "
+        f"$rfcOids = @({oid_literals}); "
+        "$protocol = 'none'; $tokenLength = 0; $bound = $false; "
+        "foreach ($signer in $cms.SignerInfos) { "
+        "  $tp = ([string]$signer.Certificate.Thumbprint).Replace(' ', '').ToUpperInvariant(); "
+        "  if ($expectedTp -and $tp -ne $expectedTp) { continue }; "
+        "  foreach ($cs in $signer.CounterSignerInfos) { "
+        "    # Verify the counter-signature cryptographically binds to this signature. "
+        "    try { $cs.CheckSignature($true) } catch { continue }; "
+        "    foreach ($attr in $cs.SignedAttributes) { "
+        "      $oid = [string]$attr.Oid.Value; "
+        "      $isRfc = $rfcOids -contains $oid; "
+        "      $isLegacy = $oid -eq '" + LEGACY_TIMESTAMP_OID_STRING + "'; "
+        "      if (-not ($isRfc -or $isLegacy)) { continue }; "
+        "      foreach ($val in $attr.Values) { "
+        "        $raw = $null; "
+        "        if ($val -is [byte[]]) { $raw = $val } "
+        "        elseif ($null -ne $val.RawData) { $raw = [byte[]]$val.RawData }; "
+        "        if ($null -eq $raw -or $raw.Length -le 0) { continue }; "
+        "        if ($isRfc) { $protocol = 'RFC3161'; $tokenLength = $raw.Length; $bound = $true } "
+        "        elseif ($protocol -ne 'RFC3161') { $protocol = 'Authenticode'; $tokenLength = $raw.Length; $bound = $true } "
+        "      } "
+        "    } "
+        "  } "
+        "  break; "
+        "}; "
+        "[PSCustomObject]@{ Protocol = $protocol; TokenLength = $tokenLength; Bound = $bound } "
+        "| ConvertTo-Json -Compress"
+    )
+    data = _run_powershell_json(ps_script)
+    if not isinstance(data, dict):
+        raise SignatureVerificationError(f"Unexpected timestamp inspection payload for {path}")
+    return data
+
+
+def pe_timestamp_protocol(path: Path, signer_thumbprint: str | None = None) -> str:
+    """Determine the timestamp protocol bound to the verified signer.
+
+    Inspects only the verified signer's counter-signature and requires a
+    non-empty, cryptographically bound token. A stamp on another signer, an
+    empty attribute, or an unverified token all fail closed as unknown.
+    """
+    if not authenticode_blob(path):
+        return NO_TIMESTAMP_PROTOCOL
+    evidence = _signed_cms_timestamp_evidence(path, signer_thumbprint)
+    return classify_timestamp_evidence(evidence)
 
 
 def discover_pe_files(root: Path) -> list[Path]:
@@ -443,10 +465,13 @@ def verify_pe_signature(
         raise SignatureVerificationError(f"Unexpected verification payload for {path}")
 
     has_timestamp = bool(data.get("HasTimestamp"))
-    # The certificate EKU cannot distinguish RFC 3161 from a legacy timestamp;
-    # both use the same time-stamping EKU. Read the counter-signature OID from
-    # the embedded PKCS#7 blob instead.
-    protocol = pe_timestamp_protocol(path) if has_timestamp else NO_TIMESTAMP_PROTOCOL
+    # Scope timestamp inspection to the signer Windows validated and require
+    # a non-empty, cryptographically bound RFC 3161 token. Neither the time
+    # stamper certificate EKU nor a raw OID scan can prove that binding.
+    signer_thumbprint = data.get("SignerThumbprint")
+    protocol = (
+        pe_timestamp_protocol(path, signer_thumbprint) if has_timestamp else NO_TIMESTAMP_PROTOCOL
+    )
     status = PeSignatureStatus(
         path=str(path),
         status=str(data.get("Status") or ""),
