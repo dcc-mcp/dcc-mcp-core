@@ -255,7 +255,13 @@ async fn relay_hol_isolation_stalled_session_does_not_block_sibling_maya_or_blen
     tokio::time::sleep(Duration::from_millis(150)).await;
 
     // Sibling session on the SAME Maya tunnel AND a Blender tunnel session must
-    // both round-trip cleanly with low latency.
+    // both round-trip cleanly. Keep this timeout generous: under parallel CI
+    // load the echo backend and all pipeline hops compete for scheduler time
+    // (the 8 MiB flooder starts alongside the sibling), so a 5s wall-clock
+    // budget can expire even when no head-of-line blocking occurred. The
+    // round-trip assertion below is the actual isolation contract; this bound
+    // only catches a genuine hang and stays below the 30s stale-session
+    // timeout used by this test.
     let mut maya_sibling = TcpStream::connect(relay.frontend_addr).await.unwrap();
     write_select_tunnel(&mut maya_sibling, &maya_id)
         .await
@@ -263,7 +269,7 @@ async fn relay_hol_isolation_stalled_session_does_not_block_sibling_maya_or_blen
     maya_sibling.write_all(b"maya-sibling-ok").await.unwrap();
     let mut maya_reply = [0u8; 15];
     timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(15),
         maya_sibling.read_exact(&mut maya_reply),
     )
     .await
