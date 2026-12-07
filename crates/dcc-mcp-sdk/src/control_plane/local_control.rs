@@ -69,6 +69,9 @@ pub async fn search_local(registry_dir: PathBuf, request: SearchRequest) -> anyh
             })?;
             json!({ "tools": tools })
         };
+        // The query path already filters inside `search_entry_with_query`;
+        // the no-query `tools/list` path is filtered here.
+        let payload = filter_incompatible_tool_hits(payload, &entry.dcc_type);
         extend_tool_hits(&mut hits, entry, &payload);
         extend_skill_hits(&mut hits, entry, &payload);
         if hits.len() >= limit {
@@ -131,6 +134,10 @@ async fn search_entry_with_query(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let mut payload = call_result_payload(&search_result).unwrap_or(search_result.clone());
+            // Filter before counting, merging, or stamping the primary hits
+            // with this instance's identity. A foreign-DCC result must not
+            // satisfy the limit or suppress a compatible `tools/list` hit.
+            payload = filter_incompatible_tool_hits(payload, &entry.dcc_type);
             let existing_len = payload
                 .get("tools")
                 .and_then(Value::as_array)
@@ -232,18 +239,42 @@ fn is_method_not_found_mcp_error(err: &anyhow::Error) -> bool {
 
 /// Return whether a listed tool is usable on `dcc_type`.
 ///
-/// A DCC scope of `""`, `"any"`, or a missing `_meta.dcc.scope` means the tool
-/// is universal and stays discoverable on every host. A scope naming another
+/// A DCC scope of `""`, `"any"`, or a missing scope means the tool is
+/// universal and stays discoverable on every host. A scope naming another
 /// host is filtered out so a sidecar cannot report another host's tool as a
-/// hit on the selected instance.
+/// hit on the selected instance. `tools/list` entries carry the scope in
+/// `_meta.dcc.scope` (or its `scopeType` alias); primary `search_tools` hits
+/// carry it in their top-level `dcc` field. Both spellings are read so the
+/// same predicate classifies every discovery path.
 fn tool_matches_dcc_scope(tool: &Value, dcc_type: &str) -> bool {
-    let scope = tool
-        .pointer("/_meta/dcc/scope")
+    tool_dcc_scope(tool)
+        .map(|scope| {
+            scope.is_empty()
+                || scope.eq_ignore_ascii_case("any")
+                || scope.eq_ignore_ascii_case(dcc_type)
+        })
+        .unwrap_or(true)
+}
+
+/// Extract a tool's DCC scope from either discovery shape. An absent scope
+/// is reported as `None` so callers can keep untyped entries distinguishable
+/// from explicitly universal (`any`) ones.
+fn tool_dcc_scope(tool: &Value) -> Option<String> {
+    tool.pointer("/_meta/dcc/scope")
         .or_else(|| tool.pointer("/_meta/dcc/scopeType"))
+        .or_else(|| tool.get("dcc"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default();
-    scope.is_empty() || scope.eq_ignore_ascii_case("any") || scope.eq_ignore_ascii_case(dcc_type)
+        .map(|scope| scope.trim().to_string())
+}
+
+/// Drop tool hits that are explicitly scoped to a different DCC before they
+/// are counted, merged into a `search_tools` response, or stamped with the
+/// selected instance's identity.
+fn filter_incompatible_tool_hits(mut payload: Value, dcc_type: &str) -> Value {
+    if let Some(tools) = payload.get_mut("tools").and_then(Value::as_array_mut) {
+        tools.retain(|tool| tool_matches_dcc_scope(tool, dcc_type));
+    }
+    payload
 }
 
 fn filter_mcp_tools_by_query(
@@ -317,33 +348,31 @@ pub async fn describe_local(registry_dir: PathBuf, tool_slug: String) -> anyhow:
     let route = resolve_tool_route(&registry_dir, &tool_slug, None, None)?;
     let tools = list_mcp_tools(&local_instance::discovery_mcp_url(&route.entry)).await?;
     // Same-name tools from several hosts appear once each in `tools/list`.
-    // Pick the variant scoped to this instance's DCC so describe returns the
-    // schema discovery selected, not a later host's entry. Fall back to any
-    // universal (untyped/`any`) variant, then to the plain first match.
+    // Select the variant with the same precedence a scoped call uses in the
+    // registry: exact host, then universal (`any`), then untyped. Never fall
+    // back to a name-only match scoped to another host: that would describe a
+    // schema with a dispatch record for this instance while the call runs a
+    // different tool. When no compatible definition exists, report not found.
     let named = |tool: &Value| {
         tool.get("name")
             .and_then(Value::as_str)
             .is_some_and(|name| name == route.backend_tool)
     };
-    let scope_of = |tool: &Value| {
-        tool.pointer("/_meta/dcc/scope")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_string()
-    };
+    let scope_of = |tool: &Value| tool_dcc_scope(tool).unwrap_or_default();
+    let dcc = &route.entry.dcc_type;
     let tool = tools
         .iter()
-        .find(|tool| named(tool) && scope_of(tool).eq_ignore_ascii_case(&route.entry.dcc_type))
+        .find(|tool| named(tool) && scope_of(tool).eq_ignore_ascii_case(dcc))
         .or_else(|| {
-            tools.iter().find(|tool| {
-                named(tool) && {
-                    let scope = scope_of(tool);
-                    scope.is_empty() || scope.eq_ignore_ascii_case("any")
-                }
-            })
+            tools
+                .iter()
+                .find(|tool| named(tool) && scope_of(tool).eq_ignore_ascii_case("any"))
         })
-        .or_else(|| tools.iter().find(|tool| named(tool)));
+        .or_else(|| {
+            tools
+                .iter()
+                .find(|tool| named(tool) && scope_of(tool).is_empty())
+        });
     let Some(tool) = tool.cloned() else {
         anyhow::bail!(
             "tool '{}' was not found on local {} instance {}",
@@ -1005,6 +1034,29 @@ mod tests {
     }
 
     #[test]
+    fn filter_incompatible_tool_hits_keeps_compatible_and_drops_foreign_dcc() {
+        let payload = json!({
+            "tools": [
+                {"name": "maya_op", "dcc": "maya"},
+                {"name": "blender_op", "dcc": "blender"},
+                {"name": "from_scope", "_meta": {"dcc": {"scope": "Blender"}}},
+                {"name": "from_scope_alias", "_meta": {"dcc": {"scopeType": "blender"}}},
+                {"name": "universal", "dcc": "any"},
+                {"name": "untyped"}
+            ]
+        });
+
+        let filtered = filter_incompatible_tool_hits(payload, "maya");
+        let names: Vec<&str> = filtered["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(names, vec!["maya_op", "universal", "untyped"]);
+    }
+
+    #[test]
     fn load_skill_request_strips_local_routing_fields() {
         let (dcc_type, instance_id, backend_body) = split_load_skill_request(json!({
             "skill_name": "workflow",
@@ -1024,6 +1076,108 @@ mod tests {
                 "activate_groups": false
             })
         );
+    }
+
+    #[tokio::test]
+    async fn local_search_does_not_count_primary_hits_from_another_dcc() {
+        use axum::Json;
+        use axum::Router;
+        use axum::http::{HeaderMap, StatusCode, header};
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::post;
+        use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+        use tempfile::TempDir;
+
+        async fn mcp_handler(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+            let accept = headers
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
+                return StatusCode::NOT_ACCEPTABLE.into_response();
+            }
+            let method = body["method"].as_str().unwrap_or_default();
+            let id = body["id"].clone();
+            match method {
+                "initialize" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "maya-primary", "version": "0.1.0"}
+                    }
+                }))
+                .into_response(),
+                "notifications/initialized" => {
+                    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+                }
+                "tools/list" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"tools": [
+                        {"name": "maya_scene__info", "description": "Maya scene", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "maya"}}}
+                    ]}
+                }))
+                .into_response(),
+                "tools/call" => {
+                    // Primary response returns only a Blender hit; with limit=1
+                    // it must not satisfy the limit for this Maya instance.
+                    let payload = json!({
+                        "tools": [{"kind": "tool", "name": "blender_scene__info", "dcc": "blender"}],
+                        "skill_candidates": []
+                    });
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "isError": false,
+                            "content": [{"type": "text", "text": payload.to_string()}]
+                        }
+                    }))
+                    .into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/mcp", post(mcp_handler)))
+                .await
+                .unwrap()
+        });
+
+        let reg_dir = TempDir::new().unwrap();
+        let fr = FileRegistry::new(reg_dir.path()).unwrap();
+        let mut entry = ServiceEntry::new("maya", "127.0.0.1", addr.port());
+        entry
+            .metadata
+            .insert("mcp_url".to_string(), format!("http://{addr}/mcp"));
+        fr.register(entry).unwrap();
+
+        let result = search_local(
+            reg_dir.path().to_path_buf(),
+            SearchRequest {
+                query: Some("scene".to_string()),
+                dcc_type: Some("maya".to_string()),
+                instance_id: None,
+                limit: Some(1),
+            },
+        )
+        .await
+        .expect("search succeeds");
+        let names: Vec<&str> = result["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h.get("backend_tool").and_then(Value::as_str))
+            .collect();
+        // The Blender primary hit is filtered before the limit check, so the
+        // compatible tools/list fallback is recovered instead.
+        assert_eq!(names, vec!["maya_scene__info"]);
+        srv.abort();
     }
 
     #[tokio::test]
@@ -1209,6 +1363,115 @@ mod tests {
             .await
             .expect("describe succeeds");
         assert_eq!(described["tool"]["description"], "Maya variant");
+        srv.abort();
+    }
+
+    /// Spin up a minimal MCP discovery endpoint that lists `tools` unchanged,
+    /// register it as a Maya instance, and return the describe target.
+    async fn describe_against_tools(
+        tools: Value,
+    ) -> (anyhow::Result<Value>, tokio::task::JoinHandle<()>) {
+        use axum::Json;
+        use axum::Router;
+        use axum::extract::State;
+        use axum::http::{HeaderMap, StatusCode, header};
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::post;
+        use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+        use tempfile::TempDir;
+
+        async fn mcp_handler(
+            State(tools): State<Value>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> Response {
+            let accept = headers
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
+                return StatusCode::NOT_ACCEPTABLE.into_response();
+            }
+            let method = body["method"].as_str().unwrap_or_default();
+            let id = body["id"].clone();
+            match method {
+                "initialize" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "scoped-maya", "version": "0.1.0"}
+                    }
+                }))
+                .into_response(),
+                "notifications/initialized" => {
+                    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+                }
+                "tools/list" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"tools": tools}
+                }))
+                .into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/mcp", post(mcp_handler))
+            .with_state(tools);
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let reg_dir = TempDir::new().unwrap();
+        let reg_path = reg_dir.path().to_path_buf();
+        let fr = FileRegistry::new(&reg_path).unwrap();
+        let mut entry = ServiceEntry::new("maya", "127.0.0.1", addr.port());
+        entry
+            .metadata
+            .insert("mcp_url".to_string(), format!("http://{addr}/mcp"));
+        fr.register(entry).unwrap();
+
+        // Keep TempDir alive for the duration of the describe call.
+        let result = describe_local(reg_path, "shared_op".to_string()).await;
+        drop(reg_dir);
+        (result, srv)
+    }
+
+    #[tokio::test]
+    async fn describe_returns_not_found_when_only_incompatible_dcc_definition_exists() {
+        let (result, srv) = describe_against_tools(json!([
+            {"name": "shared_op", "description": "Blender variant", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "blender"}}}
+        ]))
+        .await;
+
+        assert!(
+            result.is_err(),
+            "incompatible-only tool must not be described"
+        );
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("was not found"), "unexpected error: {err}");
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn describe_prefers_any_over_untyped_and_reads_scope_type_alias() {
+        let (result, srv) = describe_against_tools(json!([
+            {"name": "shared_op", "description": "Untyped variant", "inputSchema": {"type": "object"}},
+            {"name": "shared_op", "description": "Blender alias variant", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scopeType": "blender"}}},
+            {"name": "shared_op", "description": "Any variant", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "any"}}}
+        ]))
+        .await;
+
+        let described = result.expect("describe succeeds");
+        // Registry precedence for a scoped call: exact host, then `any`, then
+        // untyped. The Blender-only alias variant must not be treated as
+        // universal, and `any` must win over the untyped entry.
+        assert_eq!(described["tool"]["description"], "Any variant");
         srv.abort();
     }
 }
