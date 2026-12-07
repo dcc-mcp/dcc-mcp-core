@@ -53,10 +53,25 @@ impl ThreadRoutedInvoker {
         meta: Option<Value>,
         cancellation: Option<InvocationCancellation>,
     ) -> Result<CallOutcome, ServiceError> {
-        let action_meta = self
-            .dispatcher
-            .registry()
-            .get_action_arc(action_name, None)
+        // Scheduling metadata must come from the same scoped registration the
+        // dispatcher selects. `dispatch_inner` reads `_meta.dcc.scope` to pick
+        // the action it validates and invokes; reading the global name map here
+        // could schedule a main-affinity host variant on a Tokio worker (or
+        // borrow another host's timeout). A scoped lookup covers the exact
+        // host, `any` and untyped buckets with the same precedence.
+        let scope = meta
+            .as_ref()
+            .and_then(|m| m.pointer("/dcc/scope"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|scope| !scope.is_empty());
+        let registry = self.dispatcher.registry();
+        let action_meta = scope
+            .and_then(|scope| registry.get_action_arc(action_name, Some(scope)))
+            // A scoped lookup that misses still reaches the dispatcher's
+            // global fallback (its `gate_meta`); mirror that so scheduling and
+            // validation read the same registration.
+            .or_else(|| registry.get_action_arc(action_name, None))
             .ok_or_else(|| {
                 ServiceError::new(
                     ServiceErrorKind::UnknownSlug,
@@ -182,6 +197,68 @@ mod tests {
             .invoke("thread_probe", json!({}), None)
             .await
             .expect("main-thread REST invoke");
+        assert_eq!(outcome.output["ok"], true);
+        ticker.join().unwrap();
+    }
+
+    /// REST thread routing must use the metadata of the scoped registration
+    /// the dispatcher selects. Here the global name map holds a worker-affinity
+    /// entry while the `maya`-scoped entry declares `main`; a caller requesting
+    /// `maya` must be routed to the host executor (and succeed), not scheduled
+    /// on a worker where `enforce_thread_affinity` rejects the call.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rest_invoke_uses_scoped_action_metadata_for_thread_routing() {
+        let registry = Arc::new(ToolRegistry::new());
+        // The global name map holds the last registration. Register the
+        // `maya` (main-affinity) variant first and `any` (worker) last, so a
+        // global lookup yields worker affinity while a `maya` lookup yields
+        // the exact main-affinity entry.
+        registry.register_action(ToolMeta {
+            name: "scoped_thread_probe".into(),
+            dcc: "maya".into(),
+            description: "main-thread variant".into(),
+            thread_affinity: ThreadAffinity::Main,
+            enforce_thread_affinity: true,
+            enabled: true,
+            ..Default::default()
+        });
+        registry.register_action(ToolMeta {
+            name: "scoped_thread_probe".into(),
+            dcc: "any".into(),
+            description: "generic variant".into(),
+            thread_affinity: ThreadAffinity::Any,
+            enforce_thread_affinity: true,
+            enabled: true,
+            ..Default::default()
+        });
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        dispatcher.register_handler("scoped_thread_probe", |_| Ok(json!({"ok": true})));
+
+        let host_dispatcher: Arc<dyn DccDispatcher> = Arc::new(QueueDispatcher::new());
+        let bridge_rt = Handle::current();
+        let executor = dispatcher_to_executor_handle(host_dispatcher.clone(), &bridge_rt);
+
+        let tick_dispatcher = host_dispatcher.clone();
+        let ticker = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if tick_dispatcher.tick(16).jobs_executed > 0 {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("dispatcher tick thread saw no jobs");
+        });
+
+        let invoker = ThreadRoutedInvoker::new(dispatcher, executor);
+        let outcome = invoker
+            .invoke(
+                "scoped_thread_probe",
+                json!({}),
+                Some(json!({"dcc": {"scope": "maya"}})),
+            )
+            .await
+            .expect("main-thread REST invoke of the maya-scoped variant");
         assert_eq!(outcome.output["ok"], true);
         ticker.join().unwrap();
     }
