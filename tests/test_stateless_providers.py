@@ -205,11 +205,10 @@ def test_legacy_skills_list_returns_full_catalog_beyond_modern_page_size(tmp_pat
     root = tmp_path / "many-skills"
     total = 40
     for index in range(total):
-        directory = root / ("skill-%02d" % index)
+        directory = root / f"skill-{index:02d}"
         directory.mkdir(parents=True)
         (directory / "SKILL.md").write_text(
-            "---\nname: skill-%02d\ndescription: Skill %d\nlicense: MIT\n---\n\n# Skill %d\n"
-            % (index, index, index),
+            f"---\nname: skill-{index:02d}\ndescription: Skill {index}\nlicense: MIT\n---\n\n# Skill {index}\n",
             encoding="utf-8",
         )
     config = McpHttpConfig(port=0)
