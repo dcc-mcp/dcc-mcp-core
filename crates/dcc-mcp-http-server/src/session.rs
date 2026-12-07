@@ -58,6 +58,8 @@ pub(crate) struct ToolListSnapshotExt {
     pub registry_generation: u64,
     pub catalog_generation: u64,
     pub include_output_schema: bool,
+    /// Host DCC the listing was built for; cloned states may change it.
+    pub host_dcc_type: Option<String>,
 }
 
 /// A single MCP session.

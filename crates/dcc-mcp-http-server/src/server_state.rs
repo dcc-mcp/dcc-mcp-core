@@ -78,12 +78,16 @@ pub const ELICITATION_TIMEOUT: Duration = Duration::from_secs(60);
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 
 /// Cache key covering every source that can affect the assembled `tools/list`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolListCacheKey {
     pub server_generation: u64,
     pub registry_generation: u64,
     pub catalog_generation: u64,
     pub include_output_schema: bool,
+    /// The host DCC selects the same-name variant rendered by `tools/list`.
+    /// States cloned from one builder can set different scopes, so it must be
+    /// part of the key to avoid serving another host's cached listing.
+    pub host_dcc_type: Option<String>,
 }
 
 /// Shared immutable `tools/list` cache entry stored on [`ServerState`].
@@ -98,6 +102,10 @@ pub(crate) struct CachedToolList {
 pub(crate) struct BareNameIndex {
     pub(crate) initialized: bool,
     pub(crate) generation: u64,
+    /// Host scope the index was built for. Cloned states can change the host,
+    /// so a shared index from another host must be rebuilt even at the same
+    /// registry generation.
+    pub(crate) host_dcc_type: Option<String>,
     pub(crate) by_skill_bare: HashMap<(String, String), String>,
     pub(crate) by_bare: HashMap<String, String>,
 }
@@ -108,9 +116,16 @@ impl BareNameIndex {
         Self {
             initialized: false,
             generation: u64::MAX,
+            host_dcc_type: None,
             by_skill_bare: HashMap::new(),
             by_bare: HashMap::new(),
         }
+    }
+
+    /// Whether this index was built for the given host scope.
+    #[must_use]
+    pub(crate) fn is_for_host(&self, host_dcc_type: Option<&str>) -> bool {
+        self.host_dcc_type.as_deref() == host_dcc_type
     }
 }
 

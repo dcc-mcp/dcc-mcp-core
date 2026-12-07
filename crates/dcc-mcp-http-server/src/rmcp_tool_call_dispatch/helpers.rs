@@ -116,7 +116,12 @@ pub(crate) fn attach_next_tools_meta(result: &mut CallToolResult, next_tools: &N
 }
 
 fn build_bare_name_index(state: &ServerState, generation: u64) -> BareNameIndex {
-    let mut actions = state.registry.list_actions_arc(None);
+    // Use the same host-scoped view as `tools/list`. A global listing can keep
+    // a foreign host's same-name entry, which would publish a bare name the
+    // scoped `get_action` lookup cannot resolve (ACTION_NOT_FOUND).
+    let mut actions = state
+        .registry
+        .list_actions_arc(state.host_dcc_type.as_deref());
     // Deterministic ordering: enabled tools win over disabled ones, then lexicographical by name.
     actions.sort_by(|a, b| {
         (!a.enabled)
@@ -145,13 +150,20 @@ fn build_bare_name_index(state: &ServerState, generation: u64) -> BareNameIndex 
     BareNameIndex {
         initialized: true,
         generation,
+        host_dcc_type: state.host_dcc_type.clone(),
         by_skill_bare,
         by_bare,
     }
 }
 
-fn should_replace_bare_name_index(observed: &BareNameIndex, candidate_gen: u64) -> bool {
-    !observed.initialized || observed.generation < candidate_gen
+fn should_replace_bare_name_index(
+    observed: &BareNameIndex,
+    candidate_gen: u64,
+    host_dcc_type: Option<&str>,
+) -> bool {
+    !observed.initialized
+        || !observed.is_for_host(host_dcc_type)
+        || observed.generation < candidate_gen
 }
 
 /// DCC scope carried by a call request, if the caller selected one.
@@ -205,20 +217,26 @@ pub(crate) fn with_dispatch_dcc_scope(
 }
 
 pub(crate) fn resolve_action_name(state: &ServerState, tool_name: &str) -> String {
-    if state.registry.contains_action(tool_name) {
+    let host = state.host_dcc_type.as_deref();
+    // An exact name is only a shortcut when it resolves to this host's scoped
+    // action; otherwise fall through to the host-scoped bare-name index below.
+    if host.is_none() && state.registry.contains_action(tool_name) {
+        return tool_name.to_string();
+    }
+    if host.is_some() && state.registry.get_action(tool_name, host).is_some() {
         return tool_name.to_string();
     }
 
     let mut index = state.bare_name_index.load();
     loop {
         let current_gen = state.registry.generation();
-        if index.initialized && index.generation >= current_gen {
+        if index.initialized && index.is_for_host(host) && index.generation >= current_gen {
             break;
         }
         let rebuilt = Arc::new(build_bare_name_index(state, current_gen));
         loop {
             let observed = state.bare_name_index.load();
-            if !should_replace_bare_name_index(&observed, current_gen) {
+            if !should_replace_bare_name_index(&observed, current_gen, host) {
                 index = observed;
                 break;
             }
@@ -230,7 +248,10 @@ pub(crate) fn resolve_action_name(state: &ServerState, tool_name: &str) -> Strin
                 break;
             }
         }
-        if index.initialized && index.generation >= state.registry.generation() {
+        if index.initialized
+            && index.is_for_host(host)
+            && index.generation >= state.registry.generation()
+        {
             break;
         }
     }
