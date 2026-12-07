@@ -194,3 +194,88 @@ fn remove_all_scoped_handlers_includes_untyped_and_any_scopes() {
     // A second removal is a no-op and must not underflow or over-report.
     assert_eq!(dispatcher.remove_all_scoped_handlers_for("shared_op"), 0);
 }
+
+/// A Python adapter registers its replacement handler under its own DCC scope.
+/// When the action's metadata is universal (`any`), dispatch must run that
+/// replacement instead of a stale universal binding or another host's global
+/// same-name handler.
+#[test]
+fn host_scoped_handler_replaces_any_scoped_universal_binding() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "shared_op".into(),
+        dcc: "any".into(),
+        ..Default::default()
+    });
+    let dispatcher = ToolDispatcher::new(registry);
+
+    // Skill loading installed the original universal handler.
+    dispatcher.register_handler_for_dcc("any", "shared_op", |_| Ok(json!({"handler": "old"})));
+    // Another host owns the global same-name handler.
+    dispatcher.register_handler("shared_op", |_| Ok(json!({"handler": "blender"})));
+    // The Maya adapter replaces the universal action under its own scope.
+    dispatcher.register_handler_for_dcc("maya", "shared_op", |_| Ok(json!({"handler": "new"})));
+
+    let result = dispatcher
+        .dispatch(
+            "shared_op",
+            json!({}),
+            Some(json!({"dcc": {"scope": "maya"}})),
+        )
+        .unwrap();
+    assert_eq!(result.output["handler"], "new");
+}
+
+/// Same replacement guarantee for an untyped (empty-DCC) universal action.
+#[test]
+fn host_scoped_handler_replaces_untyped_universal_binding() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "shared_op".into(),
+        dcc: "".into(),
+        ..Default::default()
+    });
+    let dispatcher = ToolDispatcher::new(registry);
+
+    dispatcher.register_handler_for_dcc("", "shared_op", |_| Ok(json!({"handler": "old"})));
+    dispatcher.register_handler_for_dcc("maya", "shared_op", |_| Ok(json!({"handler": "new"})));
+
+    let result = dispatcher
+        .dispatch(
+            "shared_op",
+            json!({}),
+            Some(json!({"dcc": {"scope": "maya"}})),
+        )
+        .unwrap();
+    assert_eq!(result.output["handler"], "new");
+}
+
+/// A scoped lookup that misses an entry but falls back to a global-only
+/// handler must still honour that global registration's enabled gate. Without
+/// this, a disabled action would execute merely because its metadata lives
+/// outside the requested scope.
+#[test]
+fn scoped_miss_global_fallback_respects_disabled_action() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "global_only".into(),
+        dcc: "blender".into(),
+        enabled: false,
+        ..Default::default()
+    });
+    let dispatcher = ToolDispatcher::new(registry);
+    // Global-only registration: no scoped handler exists for this name.
+    dispatcher.register_handler("global_only", |_| Ok(json!({"handler": "global"})));
+
+    let err = dispatcher
+        .dispatch(
+            "global_only",
+            json!({}),
+            Some(json!({"dcc": {"scope": "maya"}})),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, DispatchError::ActionDisabled { .. }),
+        "expected ActionDisabled, got {err:?}"
+    );
+}

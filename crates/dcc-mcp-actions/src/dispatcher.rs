@@ -54,7 +54,7 @@ use serde_json::{Map, Value, json};
 use dcc_mcp_models::ThreadAffinity;
 
 use crate::events::{EventBus, EventVeto};
-use crate::registry::{ToolMeta, ToolRegistry};
+use crate::registry::{ANY_DCC, ToolMeta, ToolRegistry};
 use crate::validation_strategy::select_strategy;
 
 // ── Handler type aliases ──────────────────────────────────────────────────────
@@ -303,6 +303,14 @@ impl ToolDispatcher {
             .contains_key(&(dcc.to_string(), action_name.to_string()))
     }
 
+    /// Return the scoped handler registered for `(dcc, action_name)`, if any.
+    #[must_use]
+    fn handler_for_scope(&self, dcc: &str, action_name: &str) -> Option<HandlerFn> {
+        self.scoped_handlers
+            .get(&(dcc.to_string(), action_name.to_string()))
+            .map(|entry| Arc::clone(entry.value()))
+    }
+
     /// Return `true` when any DCC has a scoped handler for `action_name`.
     /// Used to avoid borrowing a different host's global same-name handler
     /// for a scoped call whose exact handler is missing.
@@ -431,24 +439,33 @@ impl ToolDispatcher {
             self.registry.get_action_arc(action_name, None)
         };
 
-        // 2. Look up the handler belonging to the resolved entry. A scoped
-        //    request may resolve to an `any`/untyped action when the host has no
-        //    dedicated variant; in that case the handler must come from the
-        //    same registration, not the last globally registered same-name tool.
+        // 2. Look up the handler belonging to the resolved entry. The handler
+        //    must be paired with the registration that discovery selected, so
+        //    a same-name tool owned by another host never supplies this call's
+        //    function.
+        //
+        //    If the resolved entry is universal (`any` or untyped) and the
+        //    caller carries a concrete host scope, a handler registered under
+        //    that host wins: a Python adapter replacing a universal action
+        //    installs its function under its own DCC scope, and the stale
+        //    universal binding must not keep executing (nor should dispatch
+        //    fail with HandlerNotFound when another host owns a same-name
+        //    scoped handler). Otherwise the resolved entry's own DCC key is
+        //    used. Legacy actions that registered only in the global map still
+        //    fall back to it, but a scoped call never borrows a different
+        //    host's global same-name handler once any scoped binding exists.
         let handler = meta_opt
             .as_deref()
             .and_then(|meta| {
-                self.scoped_handlers
-                    .get(&(meta.dcc.clone(), action_name.to_string()))
-                    .map(|r| Arc::clone(r.value()))
+                dcc_scope
+                    .as_deref()
+                    .filter(|scope| {
+                        (meta.dcc.is_empty() || meta.dcc == ANY_DCC) && *scope != meta.dcc
+                    })
+                    .and_then(|scope| self.handler_for_scope(scope, action_name))
+                    .or_else(|| self.handler_for_scope(meta.dcc.as_str(), action_name))
             })
             .or_else(|| {
-                // Scoped calls must not silently borrow a different host's
-                // global same-name handler. Legacy actions register their
-                // handler only in the global map (no scoped handlers exist),
-                // so the fallback stays available for those. Once any host
-                // registers a scoped handler, a scoped call whose exact
-                // handler is missing fails instead.
                 let scoped_request = dcc_scope.is_some();
                 if scoped_request && self.has_scoped_handlers_for(action_name) {
                     None
@@ -465,14 +482,25 @@ impl ToolDispatcher {
             }
             return Err(err);
         };
-        if let Some(meta) = meta_opt.as_deref() {
+        // Gate with the metadata of the selected registration. When a scoped
+        // lookup missed but a global-only handler was selected, use that
+        // global registration's metadata for the enabled/affinity checks;
+        // otherwise a disabled action would run merely because its metadata
+        // lives outside the requested scope. Validation and discovery still
+        // use `meta_opt`, so this never widens the scoped schema resolution.
+        let gate_meta = if meta_opt.is_some() {
+            meta_opt.clone()
+        } else {
+            self.registry.get_action_arc(action_name, None)
+        };
+        if let Some(meta) = gate_meta.as_deref() {
             if !meta.enabled {
                 let err = DispatchError::ActionDisabled {
                     action: action_name.to_string(),
                     group: meta.group.clone(),
                 };
                 if emit_events {
-                    self.emit_tool_failed(action_name, meta_opt.as_deref(), &err, started);
+                    self.emit_tool_failed(action_name, gate_meta.as_deref(), &err, started);
                 }
                 return Err(err);
             }
@@ -485,7 +513,7 @@ impl ToolDispatcher {
                         actual,
                     };
                     if emit_events {
-                        self.emit_tool_failed(action_name, meta_opt.as_deref(), &err, started);
+                        self.emit_tool_failed(action_name, gate_meta.as_deref(), &err, started);
                     }
                     return Err(err);
                 }
