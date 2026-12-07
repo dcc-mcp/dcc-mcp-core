@@ -1,5 +1,6 @@
 //! Local `FileRegistry` + direct MCP control path.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -293,7 +294,7 @@ fn filter_mcp_tools_by_query(
         .filter(|word| word.len() >= 2)
         .collect();
 
-    let mut matched: Vec<Value> = tools
+    let matched: Vec<Value> = tools
         .into_iter()
         .filter(|tool| {
             let Some(name) = tool.get("name").and_then(Value::as_str) else {
@@ -335,13 +336,42 @@ fn filter_mcp_tools_by_query(
         })
         .collect();
 
-    matched.sort_by(|left, right| {
-        left.get("name")
-            .and_then(Value::as_str)
-            .cmp(&right.get("name").and_then(Value::as_str))
-    });
-    matched.truncate(limit);
-    matched
+    // One logical tool can appear more than once in `tools/list`: an
+    // instance-scoped variant and a universal (`any`/untyped) variant share a
+    // name. Collapse them to one row per name *before* truncating, otherwise
+    // duplicate names fill the early slots and hide a later compatible tool.
+    // Keep the variant a scoped call actually dispatches — exact host, then
+    // `any`, then untyped — matching `describe_local`'s precedence. The
+    // BTreeMap also gives deterministic name ordering for the final result.
+    let mut by_name: BTreeMap<String, (u8, Value)> = BTreeMap::new();
+    for tool in matched {
+        let Some(name) = tool.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let scope = tool_dcc_scope(&tool).unwrap_or_default();
+        let rank = if scope.eq_ignore_ascii_case(dcc_type) {
+            0
+        } else if scope.eq_ignore_ascii_case("any") {
+            1
+        } else {
+            2
+        };
+        match by_name.entry(name.to_string()) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((rank, tool));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) if rank < slot.get().0 => {
+                slot.insert((rank, tool));
+            }
+            _ => {}
+        }
+    }
+
+    by_name
+        .into_values()
+        .map(|(_, tool)| tool)
+        .take(limit)
+        .collect()
 }
 
 pub async fn describe_local(registry_dir: PathBuf, tool_slug: String) -> anyhow::Result<Value> {
@@ -1177,6 +1207,112 @@ mod tests {
         // The Blender primary hit is filtered before the limit check, so the
         // compatible tools/list fallback is recovered instead.
         assert_eq!(names, vec!["maya_scene__info"]);
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn local_search_fallback_deduplicates_same_name_before_truncating() {
+        use axum::Json;
+        use axum::Router;
+        use axum::http::{HeaderMap, StatusCode, header};
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::post;
+        use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+        use tempfile::TempDir;
+
+        async fn mcp_handler(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+            let accept = headers
+                .get(header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
+                return StatusCode::NOT_ACCEPTABLE.into_response();
+            }
+            let method = body["method"].as_str().unwrap_or_default();
+            let id = body["id"].clone();
+            match method {
+                "initialize" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fallback-maya", "version": "0.1.0"}
+                    }
+                }))
+                .into_response(),
+                "notifications/initialized" => {
+                    (StatusCode::ACCEPTED, Json(json!({}))).into_response()
+                }
+                "tools/list" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [
+                            {"name": "aaa_shared_scene", "description": "Inspect scene (Maya)", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "maya"}}},
+                            {"name": "aaa_shared_scene", "description": "Inspect scene (universal)", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "any"}}},
+                            {"name": "zzz_distinct_scene", "description": "Another scene tool", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "maya"}}}
+                        ]
+                    }
+                }))
+                .into_response(),
+                "tools/call" => {
+                    // Force the tools/list fallback: no primary hits.
+                    let payload = json!({"tools": [], "skill_candidates": []});
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "isError": true,
+                            "content": [{"type": "text", "text": payload.to_string()}]
+                        }
+                    }))
+                    .into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/mcp", post(mcp_handler)))
+                .await
+                .unwrap()
+        });
+
+        let reg_dir = TempDir::new().unwrap();
+        let fr = FileRegistry::new(reg_dir.path()).unwrap();
+        let mut entry = ServiceEntry::new("maya", "127.0.0.1", addr.port());
+        entry
+            .metadata
+            .insert("mcp_url".to_string(), format!("http://{addr}/mcp"));
+        fr.register(entry).unwrap();
+
+        let result = search_local(
+            reg_dir.path().to_path_buf(),
+            SearchRequest {
+                query: Some("scene".to_string()),
+                dcc_type: Some("maya".to_string()),
+                instance_id: None,
+                limit: Some(2),
+            },
+        )
+        .await
+        .expect("fallback search succeeds");
+
+        let hits = result["hits"].as_array().expect("hits");
+        let names: Vec<&str> = hits
+            .iter()
+            .filter_map(|h| h.get("backend_tool").and_then(Value::as_str))
+            .collect();
+        // The two `aaa_shared_scene` variants must collapse to one row before
+        // truncation, leaving a slot for the later, distinct Maya tool. The
+        // surviving variant must be the instance-scoped one the call dispatches.
+        assert_eq!(names, vec!["aaa_shared_scene", "zzz_distinct_scene"]);
+        let shared = &hits[0];
+        assert_eq!(shared["dcc"], "maya");
+        assert_eq!(result["total"], 2);
         srv.abort();
     }
 
