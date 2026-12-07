@@ -30,7 +30,12 @@ pub(crate) fn stateless_wire_tool(
         return None;
     }
     let resolved = resolve_action_name(state, name);
-    let meta = state.registry.get_action(&resolved, None)?;
+    // Use the same host scope as `tools/list` and dispatch. A global lookup can
+    // keep a foreign host's same-name entry and overwrite the host-selected
+    // definition with the wrong description and input schema.
+    let meta = state
+        .registry
+        .get_action(&resolved, state.host_dcc_type.as_deref())?;
     if !meta.enabled {
         return None;
     }
