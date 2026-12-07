@@ -232,11 +232,14 @@ fn register_tool_scopes_handler_to_its_dcc() {
         "SDK tool handler was not registered under the runtime DCC scope"
     );
 
-    // Simulate another host having registered a global same-name handler later.
+    // Simulate another host registering its own scoped handler later (a
+    // name-only registration would correctly replace all scoped bindings).
     // A Maya-scoped call must still run Maya's own handler.
     runtime
         .tool_dispatcher()
-        .register_handler("shared_op", |_| Ok(json!({"handler": "blender"})));
+        .register_handler_for_dcc("blender", "shared_op", |_| {
+            Ok(json!({"handler": "blender"}))
+        });
     let result = runtime
         .tool_dispatcher()
         .dispatch(
