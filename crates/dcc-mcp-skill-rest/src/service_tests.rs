@@ -811,6 +811,57 @@ async fn call_injects_configured_host_dcc_scope_when_absent() {
     assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "maya");
 }
 
+/// A fully-qualified slug selects a concrete catalog entry. When two hosts
+/// register the same action name, the entry's DCC must drive `_meta.dcc.scope`
+/// instead of the configured host — otherwise the dispatcher runs another
+/// host's same-name handler while the response cites the requested slug.
+#[tokio::test]
+async fn call_uses_slug_dcc_over_configured_host_for_same_name_tool() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call(&CallRequest {
+        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: None,
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
+}
+
+/// The async-aware dispatch entry point must derive its scope from the same
+/// catalog entry as `call`, so the job and the response cannot cite a slug
+/// whose handler belongs to another host.
+#[tokio::test]
+async fn dispatch_call_uses_slug_dcc_over_configured_host_for_same_name_tool() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.dispatch_call(&CallRequest {
+        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: None,
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
+}
+
 /// An explicit per-call scope wins over the configured host DCC; the helper
 /// must not clobber a caller-supplied `_meta.dcc.scope`.
 #[tokio::test]
