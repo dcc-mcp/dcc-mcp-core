@@ -55,17 +55,27 @@ fn with_dispatch_scope(
     resolved_dcc: Option<&str>,
     host_dcc_type: Option<&str>,
 ) -> Option<Value> {
-    // Scope injection exists for host-scoped handler replacements. When no
-    // host DCC is configured, preserve the legacy unscoped behavior. Once a
-    // host is configured, a concrete catalog entry's DCC wins over it so a
-    // fully-qualified slug cannot execute another host's same-name tool.
-    let Some(configured_host) = host_dcc_type.map(str::trim).filter(|dcc| !dcc.is_empty()) else {
-        return meta;
-    };
-    let host_dcc = resolved_dcc
+    // The registry looks up DCC buckets by exact key. A caller's explicit
+    // scope that matches the resolved concrete entry case-insensitively must
+    // be forwarded as that entry's DCC, otherwise a mixed-case spelling (e.g.
+    // "Maya" for "maya") misses the concrete registration and falls through
+    // to a generic same-name tool. This canonicalization is required even
+    // when no host DCC is configured: the scope was explicit and already
+    // accepted by `reject_conflicting_explicit_scope`.
+    let canonical_resolved = resolved_dcc
         .map(str::trim)
-        .filter(|dcc| !dcc.is_empty() && !dcc.eq_ignore_ascii_case("any"))
-        .unwrap_or(configured_host);
+        .filter(|dcc| !dcc.is_empty() && !dcc.eq_ignore_ascii_case("any"));
+
+    // With no metadata there is nothing to canonicalize, and injecting a
+    // scope requires a configured host. Preserve the legacy unscoped result.
+    if meta.is_none()
+        && host_dcc_type
+            .map(str::trim)
+            .filter(|dcc| !dcc.is_empty())
+            .is_none()
+    {
+        return None;
+    }
     let mut value = meta.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     let explicit_scope = value
         .pointer("/dcc/scope")
@@ -74,15 +84,8 @@ fn with_dispatch_scope(
         .filter(|scope| !scope.is_empty())
         .map(str::to_string);
     if let Some(explicit) = explicit_scope {
-        // The registry looks up DCC buckets by exact key. For a concrete
-        // catalog entry, forward the resolved entry's DCC so a caller's
-        // different casing (e.g. "Maya" for "maya") still reaches that
-        // entry's handler instead of falling through to a generic tool.
-        let canonical = resolved_dcc
-            .map(str::trim)
-            .filter(|dcc| !dcc.is_empty() && !dcc.eq_ignore_ascii_case("any"))
-            .filter(|dcc| dcc.eq_ignore_ascii_case(&explicit));
-        if let Some(canonical) = canonical
+        if let Some(canonical) =
+            canonical_resolved.filter(|dcc| dcc.eq_ignore_ascii_case(&explicit))
             && canonical != explicit
             && let Some(Value::Object(dcc)) = value.get_mut("dcc")
         {
@@ -90,6 +93,15 @@ fn with_dispatch_scope(
         }
         return Some(value);
     }
+
+    // No explicit scope: inject the resolved concrete DCC (or the configured
+    // host) so an adapter's host-scoped handler replacement is visible to
+    // REST like MCP. Without a configured host, keep the legacy unscoped
+    // behavior for calls that did not carry a scope.
+    let Some(configured_host) = host_dcc_type.map(str::trim).filter(|dcc| !dcc.is_empty()) else {
+        return Some(value);
+    };
+    let host_dcc = canonical_resolved.unwrap_or(configured_host);
     if let Value::Object(map) = &mut value {
         // A caller may send a non-object `dcc` (e.g. a legacy string). It
         // cannot carry a scope, so replace it rather than silently skipping
