@@ -986,9 +986,12 @@ impl SkillCatalog {
                     continue;
                 }
                 for dcc in dccs {
-                    if !dcc.is_empty() {
-                        dispatcher.remove_handler_for_dcc(dcc, name);
-                    }
+                    // Remove every owned scope binding, including the empty
+                    // (untyped) key. A stale untyped scoped handler would keep
+                    // executing after unload when the tool name is later
+                    // re-registered. The global handlers map is separate and
+                    // is handled below only when no scoped entry survives.
+                    dispatcher.remove_handler_for_dcc(dcc, name);
                 }
                 // Drop the global fallback only when no scoped entry survives.
                 // Otherwise it must stay paired with the surviving host's

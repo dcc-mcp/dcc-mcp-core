@@ -229,3 +229,36 @@ fn unload_shadowed_same_name_skill_keeps_surviving_host_binding() {
         .unwrap();
     assert_eq!(global.dcc, "blender");
 }
+
+/// A skill with no DCC scope installs an empty-key scoped handler. Unloading
+/// it must remove that binding so a later name-only re-registration runs the
+/// new function instead of the stale unloaded one.
+#[test]
+fn unload_untyped_skill_clears_empty_scope_handler() {
+    let (catalog, dispatcher) = make_catalog_with_dispatcher();
+
+    let mut skill = make_test_skill("untyped-skill", "", &[]);
+    skill.scripts = vec!["/fake/untyped.py".to_string()];
+    catalog.add_skill(skill);
+
+    catalog.load_skill("untyped-skill").unwrap();
+    assert!(
+        dispatcher.has_handler_for_dcc("", "untyped_skill__untyped"),
+        "untyped skill did not install an empty-scope handler"
+    );
+
+    catalog.unload_skill("untyped-skill").unwrap();
+    assert!(
+        !dispatcher.has_handler_for_dcc("", "untyped_skill__untyped"),
+        "unloaded untyped skill left a stale empty-scope handler"
+    );
+
+    // A later name-only registration must be the one that executes.
+    dispatcher.register_handler("untyped_skill__untyped", |_| {
+        Ok(serde_json::json!({"handler": "replacement"}))
+    });
+    let result = dispatcher
+        .dispatch("untyped_skill__untyped", serde_json::json!({}), None)
+        .unwrap();
+    assert_eq!(result.output["handler"], "replacement");
+}

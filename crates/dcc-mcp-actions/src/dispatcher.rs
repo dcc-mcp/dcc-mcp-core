@@ -239,12 +239,28 @@ impl ToolDispatcher {
 
     /// Register a handler function for the given action name.
     ///
-    /// If a handler already exists, it is replaced.
+    /// If a handler already exists, it is replaced. A name-only registration
+    /// is a full replacement: any DCC-scoped bindings installed earlier by a
+    /// skill load are cleared so dispatch reaches this handler instead of a
+    /// stale script function. Scoped registrations use
+    /// [`Self::register_handler_for_dcc`] and are unaffected.
     pub fn register_handler<F>(&self, action_name: &str, f: F)
     where
         F: Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
     {
+        self.remove_all_scoped_handlers_for(action_name);
         self.handlers.insert(action_name.to_string(), Arc::new(f));
+    }
+
+    /// Remove every DCC-scoped handler binding for `action_name`, including
+    /// the empty (untyped) and `any` scopes. Used by name-only registration
+    /// and runtime-wide cleanup so a stale scoped handler cannot keep
+    /// executing after the binding is replaced or cleared.
+    pub fn remove_all_scoped_handlers_for(&self, action_name: &str) -> usize {
+        let before = self.scoped_handlers.len();
+        self.scoped_handlers
+            .retain(|(_, name), _| name.as_str() != action_name);
+        before - self.scoped_handlers.len()
     }
 
     /// Register a handler for one DCC host, used when several hosts expose the
@@ -1441,5 +1457,58 @@ mod tests {
         // An unscoped call keeps working against the surviving Blender entry.
         let result = dispatcher.dispatch("shared_op", json!({}), None).unwrap();
         assert_eq!(result.output["handler"], "blender");
+    }
+
+    /// A name-only registration must fully replace an earlier same-name
+    /// handler, including scoped bindings installed by a skill load. Otherwise
+    /// a Python adapter's `register_handler` appears to succeed while dispatch
+    /// keeps running the stale scoped script function.
+    #[test]
+    fn name_only_register_handler_replaces_stale_scoped_binding() {
+        let registry = ToolRegistry::new();
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            dcc: "maya".into(),
+            description: "Maya variant".into(),
+            ..Default::default()
+        });
+        let dispatcher = ToolDispatcher::new(registry);
+        dispatcher.register_handler_for_dcc("maya", "shared_op", |_| {
+            Ok(json!({"handler": "stale-script"}))
+        });
+
+        // The Python adapter re-registers the same name with a name-only
+        // handler. This must win for both scoped and unscoped calls.
+        dispatcher.register_handler("shared_op", |_| Ok(json!({"handler": "python"})));
+        assert!(!dispatcher.has_handler_for_dcc("maya", "shared_op"));
+
+        let scoped = dispatcher
+            .dispatch(
+                "shared_op",
+                json!({}),
+                Some(json!({"dcc": {"scope": "maya"}})),
+            )
+            .unwrap();
+        assert_eq!(scoped.output["handler"], "python");
+
+        let unscoped = dispatcher.dispatch("shared_op", json!({}), None).unwrap();
+        assert_eq!(unscoped.output["handler"], "python");
+    }
+
+    /// Removing all scoped handlers for a name must include the empty
+    /// (untyped) and `any` scopes, so a runtime-wide clear cannot leave a
+    /// stale binding that a later name-only registration would resurrect.
+    #[test]
+    fn remove_all_scoped_handlers_includes_untyped_and_any_scopes() {
+        let dispatcher = ToolDispatcher::new(ToolRegistry::new());
+        dispatcher.register_handler_for_dcc("", "shared_op", |_| Ok(json!({"handler": "untyped"})));
+        dispatcher.register_handler_for_dcc("any", "shared_op", |_| Ok(json!({"handler": "any"})));
+        dispatcher
+            .register_handler_for_dcc("maya", "shared_op", |_| Ok(json!({"handler": "maya"})));
+
+        assert_eq!(dispatcher.remove_all_scoped_handlers_for("shared_op"), 3);
+        assert!(!dispatcher.has_handler_for_dcc("", "shared_op"));
+        assert!(!dispatcher.has_handler_for_dcc("any", "shared_op"));
+        assert!(!dispatcher.has_handler_for_dcc("maya", "shared_op"));
     }
 }

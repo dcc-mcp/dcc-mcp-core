@@ -372,10 +372,11 @@ impl EmbeddedDccRuntime {
     pub fn clear_handlers(&self) -> usize {
         let mut removed = 0;
         for name in self.dispatcher.handler_names() {
-            // Drop the scoped binding too so a cleared runtime never leaves a
-            // handler that a later scoped call could resolve.
-            self.dispatcher
-                .remove_handler_for_dcc(&self.dcc_name, &name);
+            // Drop every scoped binding for this name, not just this
+            // runtime's DCC key: skills loaded into the shared dispatcher may
+            // be untyped or `any`-scoped, and a stale binding there would keep
+            // executing after a later name-only re-registration.
+            self.dispatcher.remove_all_scoped_handlers_for(&name);
             if self.dispatcher.remove_handler(&name) {
                 removed += 1;
             }
