@@ -13,6 +13,30 @@ fn make_state(registry: Arc<ToolRegistry>) -> ServerState {
     ServerState::builder(registry, dispatcher, catalog).build()
 }
 
+/// An rmcp request without dcc metadata deserializes to a default
+/// `CallToolMeta` that serializes to `{}`. Forwarding it injects a spurious
+/// `_meta: {}` into handler params; only meaningful metadata is forwarded.
+#[test]
+fn with_dispatch_dcc_scope_drops_empty_meta() {
+    assert_eq!(
+        with_dispatch_dcc_scope(None, None),
+        None,
+        "no call meta and no scope must not create an empty meta object"
+    );
+    let empty = dcc_mcp_jsonrpc::CallToolMeta::default();
+    assert_eq!(
+        with_dispatch_dcc_scope(Some(&empty), None),
+        None,
+        "a default (empty) CallToolMeta must not be forwarded"
+    );
+    let scoped = with_dispatch_dcc_scope(Some(&empty), Some("maya"));
+    assert_eq!(
+        scoped.as_ref().and_then(|v| v.pointer("/dcc/scope")),
+        Some(&serde_json::json!("maya")),
+        "a resolved scope must still be forwarded"
+    );
+}
+
 #[test]
 fn resolve_action_name_handles_exact_skill_qualified_and_bare_multi_dcc() {
     let registry = Arc::new(ToolRegistry::new());

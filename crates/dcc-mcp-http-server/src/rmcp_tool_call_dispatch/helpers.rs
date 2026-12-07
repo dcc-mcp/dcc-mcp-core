@@ -213,7 +213,8 @@ pub(crate) fn with_dispatch_dcc_scope(
     dcc_scope: Option<&str>,
 ) -> Option<Value> {
     let mut value = call_meta.and_then(|meta| serde_json::to_value(meta).ok());
-    if let Some(scope) = dcc_scope.filter(|scope| !scope.trim().is_empty()) {
+    let scope = dcc_scope.filter(|scope| !scope.trim().is_empty());
+    if let Some(scope) = scope {
         let map = value.get_or_insert_with(|| Value::Object(serde_json::Map::new()));
         if let Value::Object(map) = map {
             let dcc = map
@@ -224,7 +225,15 @@ pub(crate) fn with_dispatch_dcc_scope(
             }
         }
     }
-    value
+    // An rmcp request without dcc-specific metadata still deserializes to a
+    // default CallToolMeta, which serializes to `{}`. Forwarding that injects a
+    // spurious `_meta: {}` into handler params; handlers that echo their args
+    // then break their argument contract. Only forward metadata that carries
+    // something meaningful.
+    match value {
+        Some(Value::Object(map)) if map.is_empty() => None,
+        other => other,
+    }
 }
 
 pub(crate) fn resolve_action_name(state: &ServerState, tool_name: &str) -> String {

@@ -454,27 +454,43 @@ impl ToolDispatcher {
         //    used. Legacy actions that registered only in the global map still
         //    fall back to it, but a scoped call never borrows a different
         //    host's global same-name handler once any scoped binding exists.
-        let handler = meta_opt
-            .as_deref()
-            .and_then(|meta| {
-                dcc_scope
-                    .as_deref()
-                    .filter(|scope| {
-                        (meta.dcc.is_empty() || meta.dcc == ANY_DCC) && *scope != meta.dcc
-                    })
-                    .and_then(|scope| self.handler_for_scope(scope, action_name))
-                    .or_else(|| self.handler_for_scope(meta.dcc.as_str(), action_name))
-            })
-            .or_else(|| {
-                let scoped_request = dcc_scope.is_some();
-                if scoped_request && self.has_scoped_handlers_for(action_name) {
-                    None
-                } else {
-                    self.handlers
-                        .get(action_name)
-                        .map(|r| Arc::clone(r.value()))
-                }
-            });
+        // For an unscoped call, a name-only handler installed by the host (for
+        // example `McpHttpServer.register_handler` from Python) is authoritative:
+        // it was registered after skill auto-registration and must not be
+        // shadowed by the script handler installed under the action's DCC.
+        // Scoped calls keep the scoped handler so same-name tools stay paired
+        // with the registration discovery selected.
+        let global_handler = || {
+            self.handlers
+                .get(action_name)
+                .map(|r| Arc::clone(r.value()))
+        };
+        let handler = if dcc_scope.is_none() {
+            global_handler()
+        } else {
+            None
+        }
+        .or_else(|| {
+            meta_opt
+                .as_deref()
+                .and_then(|meta| {
+                    dcc_scope
+                        .as_deref()
+                        .filter(|scope| {
+                            (meta.dcc.is_empty() || meta.dcc == ANY_DCC) && *scope != meta.dcc
+                        })
+                        .and_then(|scope| self.handler_for_scope(scope, action_name))
+                        .or_else(|| self.handler_for_scope(meta.dcc.as_str(), action_name))
+                })
+                .or_else(|| {
+                    let scoped_request = dcc_scope.is_some();
+                    if scoped_request && self.has_scoped_handlers_for(action_name) {
+                        None
+                    } else {
+                        global_handler()
+                    }
+                })
+        });
         let Some(handler) = handler else {
             let err = DispatchError::HandlerNotFound(action_name.to_string());
             if emit_events {

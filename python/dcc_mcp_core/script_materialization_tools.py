@@ -153,7 +153,6 @@ def register_script_materialization_tools(
                     "materialize script",
                     "write temp script",
                     "file backed script",
-                    "host local script",
                 ],
                 version="1.0.0",
             )

@@ -313,3 +313,38 @@ fn scoped_miss_global_fallback_validates_against_global_schema() {
         "expected ValidationFailed, got {err:?}"
     );
 }
+
+/// An unscoped call must use a name-only handler installed by the host even
+/// when skill loading auto-installed a script handler under the action's DCC.
+/// The host's `register_handler` runs after skill load and is authoritative;
+/// without this, REST calls reach the script executor and lose the handler's
+/// result contract.
+#[test]
+fn unscoped_call_prefers_explicit_global_handler_over_skill_script_handler() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "scene_tool".into(),
+        dcc: "photoshop".into(),
+        ..Default::default()
+    });
+    let dispatcher = ToolDispatcher::new(registry);
+    // Skill loading installs a scoped script handler first.
+    dispatcher.register_handler_for_dcc("photoshop", "scene_tool", |_| {
+        Ok(json!({"source": "script"}))
+    });
+    // The host then installs its name-only handler deliberately.
+    dispatcher.register_handler("scene_tool", |_| Ok(json!({"dcc": "photoshop"})));
+
+    let result = dispatcher.dispatch("scene_tool", json!({}), None).unwrap();
+    assert_eq!(result.output["dcc"], "photoshop");
+
+    // An explicit scoped call still reaches the skill's script handler.
+    let scoped = dispatcher
+        .dispatch(
+            "scene_tool",
+            json!({}),
+            Some(json!({"dcc": {"scope": "photoshop"}})),
+        )
+        .unwrap();
+    assert_eq!(scoped.output["source"], "script");
+}
