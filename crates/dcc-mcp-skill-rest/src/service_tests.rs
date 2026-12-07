@@ -815,22 +815,47 @@ async fn call_injects_configured_host_dcc_scope_when_absent() {
 /// must not clobber a caller-supplied `_meta.dcc.scope`.
 #[tokio::test]
 async fn call_preserves_explicit_request_dcc_scope() {
+    // The seeded action belongs to `maya`, so the fully-qualified slug must
+    // use that DCC or slug resolution fails before we reach the assertion. The
+    // explicit scope is intentionally a different value to prove it survives.
     let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true)]));
     let inv = Arc::new(FakeInvoker::default());
     let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
     inv.set_next(Ok(serde_json::json!({"ok": true})));
 
     svc.call(&CallRequest {
-        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        tool_slug: ToolSlug::build("maya", "spheres", "create_sphere"),
         params: serde_json::json!({}),
-        meta: Some(serde_json::json!({"dcc": {"scope": "blender"}})),
+        meta: Some(serde_json::json!({"dcc": {"scope": "houdini"}})),
     })
     .await
     .unwrap();
 
     let calls = inv.calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "houdini");
+}
+
+/// A non-object `dcc` in request metadata cannot carry a scope, so the
+/// configured host is injected instead of leaving the call silently unscoped.
+#[tokio::test]
+async fn call_replaces_non_object_dcc_with_host_scope() {
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true)]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call(&CallRequest {
+        tool_slug: ToolSlug::build("maya", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: Some(serde_json::json!({"dcc": "legacy"})),
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "maya");
 }
 
 /// Without a configured host DCC, REST calls stay unscoped (legacy behavior).
