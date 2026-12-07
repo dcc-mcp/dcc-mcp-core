@@ -926,6 +926,7 @@ async fn call_rejects_explicit_scope_conflicting_with_slug_dcc() {
 struct AsyncRecordingInvoker {
     calls: parking_lot::Mutex<Vec<RecordedInvocation>>,
     async_calls: parking_lot::Mutex<usize>,
+    async_meta: parking_lot::Mutex<Option<Value>>,
 }
 
 impl Default for AsyncRecordingInvoker {
@@ -933,6 +934,7 @@ impl Default for AsyncRecordingInvoker {
         Self {
             calls: parking_lot::Mutex::new(Vec::new()),
             async_calls: parking_lot::Mutex::new(0),
+            async_meta: parking_lot::Mutex::new(None),
         }
     }
 }
@@ -962,9 +964,10 @@ impl ToolInvoker for AsyncRecordingInvoker {
         _tool_slug: &ToolSlug,
         _action_name: &str,
         _params: Value,
-        _meta: Option<Value>,
+        meta: Option<Value>,
     ) -> Result<Option<PendingCall>, ServiceError> {
         *self.async_calls.lock() += 1;
+        *self.async_meta.lock() = meta;
         Ok(Some(PendingCall::new("job-1", None)))
     }
 }
@@ -1023,6 +1026,56 @@ async fn call_preserves_matching_explicit_scope_for_concrete_entry() {
     let calls = inv.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
+}
+
+/// The registry looks up DCC buckets by exact key. A case-insensitive match
+/// must be forwarded as the resolved entry's canonical DCC, otherwise a
+/// mixed-case scope misses the concrete entry and selects a generic tool.
+#[tokio::test]
+async fn call_canonicalizes_mixed_case_explicit_scope_to_slug_dcc() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call(&CallRequest {
+        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: Some(serde_json::json!({"dcc": {"scope": "Blender"}})),
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
+}
+
+/// The async dispatch path must forward the same canonical key so a pending
+/// job and its handler both come from the concrete entry the slug selected.
+#[tokio::test]
+async fn dispatch_call_canonicalizes_mixed_case_explicit_scope_to_slug_dcc() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(AsyncRecordingInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+
+    svc.dispatch_call(&CallRequest {
+        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: Some(serde_json::json!({
+            "dcc": {"scope": "Blender", "async": true}
+        })),
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(*inv.async_calls.lock(), 1);
+    let meta = inv.async_meta.lock().as_ref().unwrap().clone();
+    assert_eq!(meta["dcc"]["scope"], "blender");
 }
 
 /// A non-object `dcc` in request metadata cannot carry a scope, so the
