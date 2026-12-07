@@ -144,6 +144,16 @@ unbounded for compatibility. Use `new_bounded_in` / `with_limits` when a
 server or adapter should enforce max payload size, max entries, max total
 bytes, or default TTL.
 
+## Gateway review publications
+
+Discover `artefact_publication__publish` under `dcc_type=gateway` and call it
+with the tool's FileRefs and producer instance IDs. The Gateway verifies and
+stores the files, then returns links for the current review and its immutable
+revision. The review library at `/reviews/` supports project and job filters.
+Job queries return the revisions produced by that job. MCP clients can read a
+published file by its version-qualified resource URI after the producer exits.
+See the [worked publication example](../../examples/artefact_publications/README.md).
+
 ## Workflow Integration
 
 The workflow runner (landing in a follow-up PR under issue #348)

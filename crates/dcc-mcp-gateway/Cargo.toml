@@ -13,7 +13,8 @@ description = "Multi-DCC MCP gateway: aggregation, routing, capability index, RE
 dcc-mcp-attestation = { workspace = true }
 # Keep path overrides where this crate intentionally disables dependency defaults;
 # Cargo does not allow an inherited workspace dependency to override that setting.
-dcc-mcp-db = { path = "../dcc-mcp-db", default-features = false }
+dcc-mcp-db = { path = "../dcc-mcp-db", default-features = false, features = ["artefact-publications"] }
+dcc-mcp-artefact.workspace = true
 dcc-mcp-models = { workspace = true }
 dcc-mcp-actions = { workspace = true }
 dcc-mcp-gateway-core = { workspace = true }

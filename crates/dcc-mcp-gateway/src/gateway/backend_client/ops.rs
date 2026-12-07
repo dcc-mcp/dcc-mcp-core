@@ -39,6 +39,7 @@ async fn rest_get_idempotent(
     url: &str,
     timeout: Duration,
     backend_key: &str,
+    max_bytes: Option<usize>,
 ) -> Result<Value, String> {
     let max = resilience.read_retry_max();
     for attempt in 0..=max {
@@ -47,7 +48,7 @@ async fn rest_get_idempotent(
             record_gateway_backend_error_kind(rest_error_prometheus_kind(&msg));
             return Err(msg);
         }
-        match rest_get(client, url, timeout).await {
+        match rest_get(client, url, timeout, max_bytes).await {
             Ok(v) => {
                 resilience.circuits().on_success(backend_key);
                 return Ok(v);
@@ -716,7 +717,7 @@ pub async fn try_fetch_prompts(
     let base = rest_base_from_mcp_url(mcp_url);
     let key = base.as_str();
     let url = format!("{base}/v1/prompts");
-    let val = rest_get_idempotent(client, resilience, &url, timeout, key).await?;
+    let val = rest_get_idempotent(client, resilience, &url, timeout, key, None).await?;
     Ok(val
         .get("prompts")
         .and_then(Value::as_array)
@@ -756,7 +757,7 @@ pub async fn try_fetch_resources(
     let base = rest_base_from_mcp_url(mcp_url);
     let key = base.as_str();
     let url = format!("{base}/v1/resources");
-    let val = rest_get_idempotent(client, resilience, &url, timeout, key).await?;
+    let val = rest_get_idempotent(client, resilience, &url, timeout, key, None).await?;
     Ok(val
         .get("resources")
         .and_then(Value::as_array)
@@ -792,11 +793,22 @@ pub async fn read_resource(
     uri: &str,
     timeout: Duration,
 ) -> Result<Value, String> {
+    read_resource_with_limit(client, resilience, mcp_url, uri, timeout, None).await
+}
+
+pub(crate) async fn read_resource_with_limit(
+    client: &reqwest::Client,
+    resilience: &GatewayResilienceState,
+    mcp_url: &str,
+    uri: &str,
+    timeout: Duration,
+    max_bytes: Option<usize>,
+) -> Result<Value, String> {
     let base = rest_base_from_mcp_url(mcp_url);
     let key = base.as_str();
     let encoded = percent_encode_uri(uri);
     let url = format!("{base}/v1/resources/{encoded}");
-    rest_get_idempotent(client, resilience, &url, timeout, key).await
+    rest_get_idempotent(client, resilience, &url, timeout, key, max_bytes).await
 }
 
 /// Input for forwarding a `tools/call` to a backend via `POST /v1/call`.
@@ -981,7 +993,7 @@ pub async fn forward_prompts_get(
         url.push_str("?args=");
         url.push_str(&encoded_args);
     }
-    rest_get_idempotent(client, resilience, &url, timeout, key).await
+    rest_get_idempotent(client, resilience, &url, timeout, key, None).await
 }
 
 /// Forward a `resources/subscribe` (or `resources/unsubscribe` when `subscribe`

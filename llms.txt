@@ -170,6 +170,7 @@ starting a duplicate run.
 | Discover team-level skills | `scan_and_load_team()` / `scan_and_load_team_lenient()` |
 | Discover user-level skills | `scan_and_load_user()` / `scan_and_load_user_lenient()` |
 | Reference files across tool calls (artefacts) | `FileRef` + `artefact_put_file()` / `artefact_get_bytes()` / `artefact_list()` |
+| Publish a FileRef for review | Gateway search (`dcc_type=gateway`) for `artefact_publication__publish/read/list`, then describe and call the returned slug. Open `/reviews/` to browse by project or job. [Working example](examples/artefact_publications/README.md) |
 | Host-local executable script files | `materialize_script(...)` for DCC/session-scoped script files; the returned `file_ref` is compatible with FileRef metadata but the executable path stays on the host filesystem for `execute_python(file_path=...)` style tools. |
 | Capture DCC stdout/stderr/script-editor output | `OutputCapture` |
 | Rich skill error with traceback | `skill_error_with_trace()` |
@@ -480,7 +481,7 @@ tools:
   - `.bare_tool_names` — default `True`; publish unique action names without `<skill>__` prefix in `tools/list` (#307). Collisions fall back to the client-safe full form (`<skill>__<action>`).
   - `.enable_resources` — default `True`; advertise `resources: { subscribe, listChanged }` and serve `resources/list|read|subscribe|unsubscribe` (#350). Built-ins: `scene://current`, `capture://current_window`, `audit://recent`
   - `.enable_skills_extension` — default `True` when Resources are enabled; advertise `io.modelcontextprotocol/skills` and serve `skills/list`, `skills/get`, `resources/directory/read`, and `skill://` resources with complete SHA-256 manifests
-  - `.enable_artefact_resources` — default `False`; when `True`, `artefact://` URIs are served from the artefact store (#349, not yet implemented); otherwise returns JSON-RPC error `-32002`
+  - `.enable_artefact_resources` — defaults to `False`. Enable it on the producer to serve stored `artefact://` FileRefs for Gateway review publication and MCP resource reads.
   - `.enable_tool_cache` — default `True`; per-session `tools/list` snapshot cache (#438). Cache hit avoids registry scan + bare-name resolution + `McpTool` construction. Invalidated on skill load/unload, group activation/deactivation, session TTL eviction, or `_meta.dcc.refresh=true` on the `tools/list` request
 - `McpHttpServer(registry, config=None)` — MCP Streamable HTTP server with modern `2026-07-28` discovery and legacy initialize/session support for `2025-11-25`, `2025-06-18`, and `2025-03-26`, using the axum/Tokio backend
   - `.start() -> McpServerHandle` — starts background thread, returns immediately

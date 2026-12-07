@@ -10,9 +10,11 @@ description = "Persistence contracts, path policies, gateway admin SQLite, and s
 
 [features]
 default = []
+artefact-publications = ["dep:dcc-mcp-artefact", "dep:rusqlite"]
 gateway-admin-sqlite = ["dep:rusqlite", "dep:tracing"]
 
 [dependencies]
+dcc-mcp-artefact = { workspace = true, optional = true }
 dcc-mcp-models.workspace = true
 dcc-mcp-paths.workspace = true
 thiserror = { workspace = true }

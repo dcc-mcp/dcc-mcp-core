@@ -1294,6 +1294,7 @@ dependencies = [
 name = "dcc-mcp-db"
 version = "0.22.5"
 dependencies = [
+ "dcc-mcp-artefact",
  "dcc-mcp-models",
  "dcc-mcp-paths",
  "rusqlite",
@@ -1332,6 +1333,7 @@ dependencies = [
  "dcc-buddy-client",
  "dcc-buddy-protocol",
  "dcc-mcp-actions",
+ "dcc-mcp-artefact",
  "dcc-mcp-attestation",
  "dcc-mcp-catalog",
  "dcc-mcp-client",

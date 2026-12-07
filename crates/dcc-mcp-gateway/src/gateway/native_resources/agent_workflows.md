@@ -413,6 +413,17 @@ links without exposing hidden reasoning or raw prompts.
 
 ---
 
+## Review a DCC output
+
+Search for `artefact_publication__publish` under `dcc_type=gateway` and follow
+its describe step. Pass the tool's FileRefs in `files`, keyed by relative names.
+For a raw `artefact://sha256/…` URI, include the producing `instance_id`. A
+Gateway-qualified URI identifies its owner directly. Supply `project_id` and
+`job_id` to make the review discoverable. Give the reviewer `version_url` for
+sign-off or `url` to follow the latest version. Search for
+`artefact_publication__list` with the Gateway DCC filter to retrieve matching
+revisions by job or list version history by review ID.
+
 ## Efficiency (without a separate “bulk” playbook)
 
 - One **`describe`** per returned describe step; cache the schema mentally for the rest of the task. A no-schema hit calls directly only when search already surfaced its safety hints.
