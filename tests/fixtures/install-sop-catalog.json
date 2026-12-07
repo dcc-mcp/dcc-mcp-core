@@ -38,13 +38,13 @@
   {
     "name": "dcc-mcp-katana",
     "dcc_type": "katana",
-    "version": "0.5.0",
-    "min_core_version": "0.19.45",
-    "artifact_url": "https://files.pythonhosted.org/packages/00/4a/97501745ee4ee1e4b3bc3fdc195ab8a850bbad59754cdd98803b5999be15/dcc_mcp_katana-0.5.0-py3-none-any.whl",
-    "sha256": "5f3b3f5d9dbe215b52610a8d9b717cec75d149d16f56dbb51e2fe92bd8022fd2",
-    "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-katana/393596937d562c4fd1c623c70893f9a682b4ce99/install.md",
-    "source_ref": "393596937d562c4fd1c623c70893f9a682b4ce99",
-    "release_url": "https://github.com/dcc-mcp/dcc-mcp-katana/releases/tag/v0.5.0",
+    "version": "0.5.3",
+    "min_core_version": "0.22.2",
+    "artifact_url": "https://files.pythonhosted.org/packages/a8/ab/5b8171d8914f3f5c0c10c7e0ec413916535dc7ba257d408fb61c55e497ec/dcc_mcp_katana-0.5.3-py3-none-any.whl",
+    "sha256": "30f50f374843bfde314bba382f718631c0e9a71ae65eceb1e722703d8e37bc12",
+    "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-katana/27ad0fb1fec6677db5ac1e9d9feb87f09d31d040/install.md",
+    "source_ref": "27ad0fb1fec6677db5ac1e9d9feb87f09d31d040",
+    "release_url": "https://github.com/dcc-mcp/dcc-mcp-katana/releases/tag/v0.5.3",
     "implementation_pr": "https://github.com/dcc-mcp/dcc-mcp-katana/pull/8"
   },
   {
@@ -98,13 +98,13 @@
   {
     "name": "dcc-mcp-zbrush",
     "dcc_type": "zbrush",
-    "version": "0.2.34",
-    "min_core_version": "0.20.14",
-    "artifact_url": "https://files.pythonhosted.org/packages/8f/8b/52d95d1ed03cf3dd7b9a31c81db20938a6c8d38fef437e0362a9fb0d15f6/dcc_mcp_zbrush-0.2.34-py3-none-any.whl",
-    "sha256": "66bb3e94eeeb711ed83834786124b454a20867a2f008908f290d46c7f56cc9ef",
-    "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-zbrush/49c2aae11f10ff9bd59074ba0f523e5c22c3995d/install.md",
-    "source_ref": "49c2aae11f10ff9bd59074ba0f523e5c22c3995d",
-    "release_url": "https://github.com/dcc-mcp/dcc-mcp-zbrush/releases/tag/v0.2.34",
+    "version": "0.2.35",
+    "min_core_version": "0.22.2",
+    "artifact_url": "https://files.pythonhosted.org/packages/22/fc/10fc67f226eb226f32a59f75b972a87e37bf1d071153fe70e63ba7506e87/dcc_mcp_zbrush-0.2.35-py3-none-any.whl",
+    "sha256": "a72e9e88e231e46617c04063a3832b7d786646edf2449f92620909a5a18b2071",
+    "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-zbrush/851dfa3106095125179fe8900345637a57bdb5e4/install.md",
+    "source_ref": "851dfa3106095125179fe8900345637a57bdb5e4",
+    "release_url": "https://github.com/dcc-mcp/dcc-mcp-zbrush/releases/tag/v0.2.35",
     "implementation_pr": "https://github.com/dcc-mcp/dcc-mcp-zbrush/pull/71"
   }
 ]
