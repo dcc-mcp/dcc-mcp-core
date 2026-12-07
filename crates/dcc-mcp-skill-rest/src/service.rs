@@ -40,15 +40,32 @@ pub use super::types::{
     SkillListEntry, ToolSlug, UnloadSkillRequest,
 };
 
-/// Attach the configured host DCC as `_meta.dcc.scope` when a REST call omits
-/// it. The dispatcher selects both the validation schema and the handler from
-/// the same scoped registration; without this, a host-scoped adapter
-/// replacement installed via `register_handler` stays invisible to REST while
-/// the MCP route (which applies `host_dcc_type`) calls the replacement.
-fn with_host_dcc_scope(meta: Option<Value>, host_dcc_type: Option<&str>) -> Option<Value> {
-    let Some(host_dcc) = host_dcc_type.map(str::trim).filter(|d| !d.is_empty()) else {
+/// Attach the DCC scope of the resolved catalog entry as `_meta.dcc.scope`
+/// when a REST call does not carry one explicitly.
+///
+/// The dispatcher selects both the validation schema and the handler from the
+/// scoped registration. A fully-qualified slug already selects a concrete
+/// catalog entry, so that entry's DCC is authoritative: falling back to the
+/// configured host DCC could run a same-name tool owned by another host while
+/// the response still cites the requested slug. The host DCC is only a
+/// fallback for universal (`any`/untyped) entries, which also makes an
+/// adapter's host-scoped handler replacement visible to REST like MCP.
+fn with_dispatch_scope(
+    meta: Option<Value>,
+    resolved_dcc: Option<&str>,
+    host_dcc_type: Option<&str>,
+) -> Option<Value> {
+    // Scope injection exists for host-scoped handler replacements. When no
+    // host DCC is configured, preserve the legacy unscoped behavior. Once a
+    // host is configured, a concrete catalog entry's DCC wins over it so a
+    // fully-qualified slug cannot execute another host's same-name tool.
+    let Some(configured_host) = host_dcc_type.map(str::trim).filter(|dcc| !dcc.is_empty()) else {
         return meta;
     };
+    let host_dcc = resolved_dcc
+        .map(str::trim)
+        .filter(|dcc| !dcc.is_empty() && !dcc.eq_ignore_ascii_case("any"))
+        .unwrap_or(configured_host);
     let mut value = meta.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
     let has_scope = value
         .pointer("/dcc/scope")
@@ -524,12 +541,12 @@ impl SkillRestService {
 
     /// Invoke a tool by slug.
     pub async fn call(&self, req: &CallRequest) -> Result<CallOutcome, ServiceError> {
-        let action_name = {
+        let (action_name, action_dcc) = {
             let snap = self.snapshot_for_call();
             let action = Self::resolve_callable_action(&snap, &req.tool_slug)?;
-            action.action_name.clone()
+            (action.action_name.clone(), action.dcc.clone())
         };
-        self.invoke_resolved(req, &action_name).await
+        self.invoke_resolved(req, &action_name, &action_dcc).await
     }
 
     /// Dispatch a REST call according to its declared execution contract.
@@ -543,15 +560,20 @@ impl SkillRestService {
         &self,
         req: &CallRequest,
     ) -> Result<CallDispatchOutcome, ServiceError> {
-        let (action_name, dispatch_async) = {
+        let (action_name, action_dcc, dispatch_async) = {
             let snap = self.snapshot_for_call();
             let action = Self::resolve_callable_action(&snap, &req.tool_slug)?;
             (
                 action.action_name.clone(),
+                action.dcc.clone(),
                 should_dispatch_async(req.meta.as_ref(), action),
             )
         };
-        let dispatch_meta = with_host_dcc_scope(req.meta.clone(), self.host_dcc_type.as_deref());
+        let dispatch_meta = with_dispatch_scope(
+            req.meta.clone(),
+            Some(&action_dcc),
+            self.host_dcc_type.as_deref(),
+        );
         if dispatch_async
             && let Some(pending) = self.invoker.invoke_async(
                 &req.tool_slug,
@@ -566,7 +588,7 @@ impl SkillRestService {
                 validation_skipped: false,
             }));
         }
-        self.invoke_resolved(req, &action_name)
+        self.invoke_resolved(req, &action_name, &action_dcc)
             .await
             .map(CallDispatchOutcome::Completed)
     }
@@ -575,11 +597,17 @@ impl SkillRestService {
         &self,
         req: &CallRequest,
         action_name: &str,
+        action_dcc: &str,
     ) -> Result<CallOutcome, ServiceError> {
-        // Dispatcher registers under the action name, not the slug. Apply the
-        // configured host scope so REST selects the same scoped handler the
-        // MCP route uses for an adapter replacement.
-        let dispatch_meta = with_host_dcc_scope(req.meta.clone(), self.host_dcc_type.as_deref());
+        // Dispatcher registers under the action name, not the slug. Scope the
+        // call to the catalog entry the slug selected so the dispatcher picks
+        // the same host's handler instead of a same-name tool owned by the
+        // configured host (which would still be reported as the called slug).
+        let dispatch_meta = with_dispatch_scope(
+            req.meta.clone(),
+            Some(action_dcc),
+            self.host_dcc_type.as_deref(),
+        );
         let mut outcome = self
             .invoker
             .invoke(action_name, req.params.clone(), dispatch_meta)
@@ -645,9 +673,10 @@ impl SkillRestService {
             }
             (action.action_name.clone(), snap.entries[idx].slug.clone())
         };
-        // The path DCC is the authoritative scope for this route. Prefer it
-        // over the configured host so a host-scoped replacement is selected.
-        let dispatch_meta = with_host_dcc_scope(None, Some(dcc_type));
+        // The path DCC is the authoritative scope for this route (the catalog
+        // entry was already checked against it). Prefer it over the configured
+        // host so a host-scoped replacement is selected.
+        let dispatch_meta = with_dispatch_scope(None, None, Some(dcc_type));
         let mut outcome = self
             .invoker
             .invoke(&action_name, params, dispatch_meta)
