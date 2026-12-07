@@ -470,25 +470,30 @@ impl ServerHandler for DccMcpHandler {
                 >());
             };
 
-            let offset = self.decode_request_cursor_from_option(
-                request.as_ref().and_then(|params| params.cursor.as_deref()),
-            )?;
             let catalog = self.state.catalog.clone();
             let mut result = tokio::task::spawn_blocking(move || provider.list_skills(&catalog))
                 .await
                 .map_err(|error| {
                     McpError::internal_error(format!("list_skills task failed: {error}"), None)
                 })?;
-            if offset > result.skills.len() {
-                return Err(McpError::invalid_params(
-                    "cursor is past the end of the skill listing",
-                    None,
-                ));
+            // Legacy `skills/list` returns the complete catalog in one response.
+            // Only the modern protocol paginates, so clients following the old
+            // contract do not silently lose skills past the first page.
+            if is_modern(&context) {
+                let offset = self.decode_request_cursor_from_option(
+                    request.as_ref().and_then(|params| params.cursor.as_deref()),
+                )?;
+                if offset > result.skills.len() {
+                    return Err(McpError::invalid_params(
+                        "cursor is past the end of the skill listing",
+                        None,
+                    ));
+                }
+                let end = (offset + 32).min(result.skills.len());
+                result.next_cursor =
+                    (end < result.skills.len()).then(|| dcc_mcp_jsonrpc::encode_cursor(end));
+                result.skills = result.skills[offset..end].to_vec();
             }
-            let end = (offset + 32).min(result.skills.len());
-            result.next_cursor =
-                (end < result.skills.len()).then(|| dcc_mcp_jsonrpc::encode_cursor(end));
-            result.skills = result.skills[offset..end].to_vec();
 
             let mut result = rmcp_adapter::list_skills_result_to_rmcp(&result)
                 .map_err(|error| McpError::internal_error(error, None))?;
