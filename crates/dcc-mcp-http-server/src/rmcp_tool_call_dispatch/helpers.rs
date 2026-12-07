@@ -190,6 +190,17 @@ pub(crate) fn call_dcc_scope(
         .map(str::to_string)
 }
 
+/// Effective DCC scope for a call: the caller-selected host, then the
+/// configured host default. Preflight and dispatch must both use this so a
+/// valid call is never rejected against a different host's parameter schema.
+pub(crate) fn effective_call_scope(
+    state: &ServerState,
+    call_meta: Option<&dcc_mcp_jsonrpc::CallToolMeta>,
+    arguments: Option<&Value>,
+) -> Option<String> {
+    call_dcc_scope(call_meta, arguments).or_else(|| state.host_dcc_type.clone())
+}
+
 /// Attach the resolved DCC scope to the `_meta` forwarded to the dispatcher.
 ///
 /// The dispatcher selects both the validation schema and the handler from the

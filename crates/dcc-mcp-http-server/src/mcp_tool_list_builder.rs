@@ -260,7 +260,9 @@ fn project_modern_tools(state: &ServerState, mut tools: Vec<McpTool>) -> Vec<Mcp
         if !names.insert(tool.name.clone()) {
             return false;
         }
-        let Some((mut winner, projection)) = stateless_wire_tool(state, &tool.name) else {
+        let Some((mut winner, projection)) =
+            stateless_wire_tool(state, &tool.name, state.host_dcc_type.as_deref())
+        else {
             return true;
         };
         match dcc_mcp_jsonrpc::scan_mcp_param_headers(&winner.input_schema) {

@@ -7,6 +7,7 @@ mod helpers;
 mod schema;
 mod thread_route;
 
+pub(crate) use helpers::effective_call_scope;
 #[cfg(feature = "mcp-2026-07-28")]
 pub(crate) use schema::{stateless_wire_tool, warn_invalid_parameter_schema};
 
@@ -246,8 +247,7 @@ async fn dispatch_registry_tool(
     // standard MCP call carries no scope, so default to the configured host
     // DCC — the same scope `tools/list` renders. Without either, keep global
     // resolution. This keeps list → describe → call on the same entry.
-    let dcc_scope =
-        call_dcc_scope(call_meta, Some(&call_params)).or_else(|| state.host_dcc_type.clone());
+    let dcc_scope = effective_call_scope(state, call_meta, Some(&call_params));
     // A scoped lookup already covers exact host, `any` and untyped entries.
     // Never fall back to the global name map for a scoped call: after a skill
     // is unloaded the global slot may hold a different host's same-name tool
