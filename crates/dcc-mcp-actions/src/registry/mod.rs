@@ -37,7 +37,7 @@ mod python;
 
 pub use meta::ToolMeta;
 
-const ANY_DCC: &str = "any";
+pub(crate) const ANY_DCC: &str = "any";
 
 /// Thread-safe Action registry.
 ///
