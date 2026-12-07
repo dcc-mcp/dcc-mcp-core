@@ -170,7 +170,7 @@ starting a duplicate run.
 | Discover team-level skills | `scan_and_load_team()` / `scan_and_load_team_lenient()` |
 | Discover user-level skills | `scan_and_load_user()` / `scan_and_load_user_lenient()` |
 | Reference files across tool calls (artefacts) | `FileRef` + `artefact_put_file()` / `artefact_get_bytes()` / `artefact_list()` |
-| Publish a FileRef for review | Gateway search (`dcc_type=gateway`) for `artefact_publication__publish/read/list`, then describe and call the returned slug. Open `/reviews/` to browse by project or job. [Working example](examples/artefact_publications/README.md) |
+| Publish a FileRef for review | Gateway search (`dcc_type=gateway`) for `artefact_publication__publish/read/list`, then describe and call the returned slug. Open `/reviews/` to browse by project or job. [Working example](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/examples/artefact_publications/README.md) |
 | Host-local executable script files | `materialize_script(...)` for DCC/session-scoped script files; the returned `file_ref` is compatible with FileRef metadata but the executable path stays on the host filesystem for `execute_python(file_path=...)` style tools. |
 | Capture DCC stdout/stderr/script-editor output | `OutputCapture` |
 | Rich skill error with traceback | `skill_error_with_trace()` |

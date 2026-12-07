@@ -11,10 +11,16 @@ owns the snapshot.
 ## Publish a FileRef
 
 1. Run a DCC tool and keep its returned FileRef and producing instance ID.
-2. Search with `dccmcp search --dcc-type gateway --query artefact_publication__publish`
-   and describe the returned slug. Send the following arguments to
-   `dccmcp call <returned-slug> --json-file review.json`. Substitute the URI
-   and instance ID from the tool run.
+2. Select the Gateway endpoint for discovery, description and execution.
+   Use its configured origin in place of the default origin below.
+
+   ```shell
+   dccmcp --base-url http://127.0.0.1:9765 search --dcc-type gateway --query artefact_publication__publish
+   dccmcp --base-url http://127.0.0.1:9765 describe <returned-slug>
+   dccmcp --base-url http://127.0.0.1:9765 call <returned-slug> --json-file review.json
+   ```
+
+   Use the URI and instance ID from the tool run in `review.json`.
 
    ```json
    {

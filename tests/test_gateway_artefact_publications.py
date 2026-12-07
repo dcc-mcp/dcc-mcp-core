@@ -21,10 +21,12 @@ import pytest
 from conftest import McpClient
 from conftest import allocate_gateway_port
 from conftest import wait_tcp_reachable
+from conftest import wait_tcp_unreachable
 from dcc_mcp_core import McpHttpConfig
 from dcc_mcp_core import McpHttpServer
 from dcc_mcp_core import ToolRegistry
 from dcc_mcp_core import artefact_put_bytes
+from dcc_mcp_core.result_envelope import ToolResultEnvelope
 
 
 @contextmanager
@@ -72,6 +74,8 @@ def gateway(registry_dir, port):
             yield base
         finally:
             handle.shutdown()
+            del handle, server
+            wait_tcp_unreachable("127.0.0.1", port, budget=10)
 
 
 def rpc(client, method, params=None):
@@ -126,8 +130,9 @@ def start_producer(stack, root, port, dcc, name, mime, data, job_id):
         ref = artefact_put_bytes(
             data, mime=mime, display_name=name, producer_job_id=job_id, tool_call_id=dcc + "-review"
         )
-        return {
-            "file_refs": [
+        return ToolResultEnvelope.ok(
+            "Output ready.",
+            file_refs=[
                 {
                     "uri": ref.uri,
                     "digest": ref.digest,
@@ -136,16 +141,17 @@ def start_producer(stack, root, port, dcc, name, mime, data, job_id):
                     "producer_job_id": ref.producer_job_id,
                     "tool_call_id": ref.tool_call_id,
                 }
-            ]
-        }
+            ],
+        ).to_dict()
 
     server.register_handler("emit_output", emit)
     handle = server.start()
     stack.callback(handle.shutdown)
-    ref = rpc(McpClient(handle.mcp_url()), "tools/call", {"name": "emit_output", "arguments": {}})["structuredContent"][
-        "file_refs"
-    ][0]
-    return handle.instance_id, ref
+    result = rpc(McpClient(handle.mcp_url()), "tools/call", {"name": "emit_output", "arguments": {}})[
+        "structuredContent"
+    ]
+    assert result["success"], result
+    return handle.instance_id, result["context"]["file_refs"][0]
 
 
 def read_url(url):
@@ -243,7 +249,9 @@ def test_file_refs_review_history_and_offline_recovery(tmp_path):
             read_url(second["version_url"] + "qc.json")
         result = rpc(McpClient(base + "/mcp"), "resources/read", {"uri": first["files"]["qc.json"]["uri"]})
         assert base64.b64decode(result["contents"][0]["blob"]) == qc
-        html = read_url(base + "/reviews/?project_id=show-A&job_id=review-1")[2]
+        filtered_url = base + "/reviews/?project_id=show-A&job_id=review-1"
+        actual_url, _, html = read_url(base + "/reviews?project_id=show-A&job_id=review-1")
+        assert actual_url == filtered_url
         assert first["version_path"].encode() in html and second["version_path"].encode() not in html
         assert b"Lighting approved" in read_url(base + "/reviews/?project_id=show-A&job_id=")[2]
         with sqlite3.connect(root / "publications.sqlite3") as db:
@@ -297,7 +305,9 @@ def test_publish_report_file_as_page_and_download_original(tmp_path):
         assert review["job_id"] == job
         _, headers, body = read_url(review["version_url"])
         assert headers["Content-Type"].startswith("text/html") and body == report
-        assert "sandbox allow-downloads" in headers["Content-Security-Policy"]
+        origin_policy, path_policy = headers["Content-Security-Policy"].split(", ")
+        assert "sandbox allow-downloads" in origin_policy and "img-src 'self' data:" in origin_policy
+        assert f"img-src *:*{review['version_path']} data:" in path_policy
         _, headers, body = read_url(review["version_url"] + "report.html")
         assert headers["Content-Disposition"] == 'attachment; filename="report.html"'
         assert headers["Content-Type"] == "application/octet-stream" and body == report

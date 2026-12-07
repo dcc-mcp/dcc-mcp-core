@@ -2,13 +2,12 @@ use std::fmt::Write;
 
 use axum::{
     Router,
-    extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    extract::{OriginalUri, Path, Query, State},
+    http::{StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use dcc_mcp_artefact::publication::{PAGE_NAME, PublicationFiles, valid_file_name, valid_id};
-use http::uri::Authority;
 
 use super::{LIST, ListRequest, READ, ServiceError, authorize, with_store};
 use crate::gateway::state::GatewayState;
@@ -17,7 +16,13 @@ pub(crate) fn routes() -> Router<GatewayState> {
     Router::new()
         .route(
             "/reviews",
-            get(|| async { Redirect::permanent("/reviews/") }),
+            get(|OriginalUri(uri): OriginalUri| async move {
+                let location = uri.query().map_or_else(
+                    || "/reviews/".to_owned(),
+                    |query| format!("/reviews/?{query}"),
+                );
+                Redirect::permanent(&location)
+            }),
         )
         .route("/reviews/", get(library))
         .route("/reviews/{id}/", get(head))
@@ -176,43 +181,26 @@ async fn head(State(gs): State<GatewayState>, Path(id): Path<String>) -> Preview
 async fn page(
     State(gs): State<GatewayState>,
     Path((id, version)): Path<(String, i64)>,
-    headers: HeaderMap,
 ) -> PreviewResult {
-    serve_file(&gs, id, version, PAGE_NAME.to_owned(), headers).await
+    serve_file(&gs, id, version, PAGE_NAME.to_owned()).await
 }
 
 async fn attachment(
     State(gs): State<GatewayState>,
     Path((id, version, name)): Path<(String, i64, String)>,
-    headers: HeaderMap,
 ) -> PreviewResult {
-    serve_file(&gs, id, version, name, headers).await
+    serve_file(&gs, id, version, name).await
 }
 
-async fn serve_file(
-    gs: &GatewayState,
-    id: String,
-    version: i64,
-    name: String,
-    headers: HeaderMap,
-) -> PreviewResult {
+async fn serve_file(gs: &GatewayState, id: String, version: i64, name: String) -> PreviewResult {
     authorize(gs, READ).map_err(http_error)?;
     if !valid_id(&id) || version < 1 || !valid_file_name(&name) {
         return Ok(StatusCode::NOT_FOUND.into_response());
     }
-    let authority = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .filter(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
-        })
-        .and_then(|s| s.parse::<Authority>().ok());
-    let Some(authority) = authority else {
-        return Ok(StatusCode::BAD_REQUEST.into_response());
-    };
-    let scope = format!("{authority}/reviews/{id}/{version}/");
+    // Browsers intersect these policies. 'self' pins the response origin even on IP
+    // literals, while the second policy confines passive loads to this revision.
+    let origin_policy = "sandbox allow-downloads; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline' 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    let scope = format!("*:*/reviews/{id}/{version}/");
     let is_page = name == PAGE_NAME;
     let filename = name.rsplit('/').next().unwrap_or_default().to_owned();
     let (file, bytes) = with_store(gs, move |db| db.file(&id, version, &name))
@@ -224,7 +212,7 @@ async fn serve_file(
         inline_mime(&file.mime)
     };
     let csp = format!(
-        "sandbox allow-downloads; default-src 'none'; img-src {scope} data:; media-src {scope}; style-src 'unsafe-inline' {scope}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "{origin_policy}, img-src {scope} data:; media-src {scope}; style-src 'unsafe-inline' {scope}"
     );
     let mut response = (
         [
