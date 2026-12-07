@@ -369,19 +369,29 @@ impl PyMcpHttpServer {
         // Python-side contract matches ToolDispatcher: dict/list/scalars in,
         // JSON-serialisable values out.
         let handler_ref = handler.clone_ref(py);
-        self.dispatcher
-            .register_handler(action_name, move |params| {
-                Python::attach(|gil| {
-                    use dcc_mcp_pybridge::py_json::{json_value_to_bound_py, py_any_to_json_value};
+        let closure = move |params: serde_json::Value| {
+            Python::attach(|gil| {
+                use dcc_mcp_pybridge::py_json::{json_value_to_bound_py, py_any_to_json_value};
 
-                    let py_params = json_value_to_bound_py(gil, &params)
-                        .map_err(|e| format!("failed to convert params: {e}"))?;
-                    let raw = handler_ref
-                        .call1(gil, (py_params,))
-                        .map_err(|e| format!("handler error: {e}"))?;
-                    py_any_to_json_value(raw.bind(gil)).map_err(|e| e.to_string())
-                })
-            });
+                let py_params = json_value_to_bound_py(gil, &params)
+                    .map_err(|e| format!("failed to convert params: {e}"))?;
+                let raw = handler_ref
+                    .call1(gil, (py_params,))
+                    .map_err(|e| format!("handler error: {e}"))?;
+                py_any_to_json_value(raw.bind(gil)).map_err(|e| e.to_string())
+            })
+        };
+        // Register under this adapter's DCC scope so the replacement is owned
+        // by this host. A name-only registration would clobber every other
+        // host's scoped binding for the same tool name, leaving their metadata
+        // paired with this host's function. When no DCC type is configured,
+        // fall back to a name-only registration for backwards compatibility.
+        if let Some(dcc) = self.config.dcc_type() {
+            self.dispatcher
+                .register_handler_for_dcc(&dcc, action_name, closure);
+        } else {
+            self.dispatcher.register_handler(action_name, closure);
+        }
         Ok(())
     }
 
