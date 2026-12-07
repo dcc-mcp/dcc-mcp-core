@@ -48,6 +48,7 @@ use uuid::Uuid;
 
 mod fs_store;
 mod mem_store;
+pub mod publication;
 #[cfg(feature = "python-bindings")]
 pub mod python;
 pub mod script_materialization;

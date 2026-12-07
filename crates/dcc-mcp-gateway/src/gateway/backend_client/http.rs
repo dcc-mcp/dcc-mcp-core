@@ -39,8 +39,9 @@ pub(super) async fn rest_get(
     client: &reqwest::Client,
     url: &str,
     timeout: Duration,
+    max_bytes: Option<usize>,
 ) -> Result<Value, String> {
-    let resp = client
+    let mut resp = client
         .get(url)
         .timeout(timeout)
         .header("accept", "application/json, text/event-stream")
@@ -50,8 +51,31 @@ pub(super) async fn rest_get(
 
     if !resp.status().is_success() {
         let status = resp.status();
+        if max_bytes.is_some() {
+            return Err(format!("{url}: HTTP {status}"));
+        }
         let body = resp.text().await.unwrap_or_default();
         return Err(format!("{url}: HTTP {status}: {body}"));
+    }
+
+    if let Some(limit) = max_bytes {
+        let too_large = || format!("Resource response exceeds {limit} bytes");
+        if resp.content_length().is_some_and(|n| n > limit as u64) {
+            return Err(too_large());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("{url}: read error: {e}"))?
+        {
+            if chunk.len() > limit - bytes.len() {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{url}: invalid JSON response: {e}"));
     }
 
     resp.json::<Value>()

@@ -16,5 +16,7 @@ mod gateway_admin_session_sqlite;
 pub mod gateway_admin_sqlite;
 #[cfg(feature = "gateway-admin-sqlite")]
 mod gateway_admin_writer;
+#[cfg(feature = "artefact-publications")]
+pub mod publications;
 #[cfg(feature = "gateway-admin-sqlite")]
 pub mod script_promotion_sqlite;

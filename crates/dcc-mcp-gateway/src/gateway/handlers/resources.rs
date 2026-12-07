@@ -40,6 +40,14 @@ pub(super) async fn handle_resources_read(
     }
 
     // ── Gateway-native resources (issues #813 phases 1+2) ────────────────
+    if let Some(result) = crate::gateway::publications::read_resource(gs, &uri).await {
+        return match result {
+            Ok(payload) => json!({"jsonrpc":"2.0","id":id,"result":payload}),
+            Err(err) => {
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32002,"kind":err.kind,"message":err.message}})
+            }
+        };
+    }
     if let Some(req) = crate::gateway::native_resources::Request::parse(&uri) {
         let tool_count = crate::gateway::tools::gateway_tool_defs()
             .as_array()

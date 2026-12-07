@@ -106,6 +106,22 @@ impl CapabilityIndex {
         }
     }
 
+    /// Install the permanent Gateway slice before any registry refresh runs.
+    pub(crate) fn for_gateway() -> Self {
+        use crate::gateway::publications::{CAPABILITIES, OWNER};
+        let index = Self::new();
+        {
+            let mut state = index.inner.write();
+            state.upsert_instance(
+                OWNER,
+                CAPABILITIES.records.clone(),
+                CAPABILITIES.fingerprint,
+            );
+            index.publish_locked(&state);
+        }
+        index
+    }
+
     pub(crate) fn refresh_gate(&self, instance_id: Uuid) -> Arc<Mutex<()>> {
         self.refresh_gates
             .entry(instance_id)
@@ -128,6 +144,9 @@ impl CapabilityIndex {
         records: Vec<CapabilityRecord>,
         fingerprint: InstanceFingerprint,
     ) -> Option<InstanceFingerprint> {
+        if instance_id == crate::gateway::publications::OWNER {
+            return self.fingerprint_for(instance_id);
+        }
         let is_empty = records.is_empty();
         let mut guard = self.inner.write();
         let (previous, changed) = guard.upsert_instance(instance_id, records, fingerprint);
@@ -144,6 +163,9 @@ impl CapabilityIndex {
     /// Drop every record belonging to `instance_id`. Returns `true`
     /// if the instance was present.
     pub fn remove_instance(&self, instance_id: Uuid) -> bool {
+        if instance_id == crate::gateway::publications::OWNER {
+            return false;
+        }
         let mut guard = self.inner.write();
         let removed = guard.remove_instance(instance_id);
         if removed {
@@ -161,6 +183,9 @@ impl CapabilityIndex {
         instance_id: Uuid,
         previous_status: &str,
     ) -> bool {
+        if instance_id == crate::gateway::publications::OWNER {
+            return false;
+        }
         let mut guard = self.inner.write();
         let (removed, changed) = guard.remove_instance_with_status(instance_id, previous_status);
         if changed {

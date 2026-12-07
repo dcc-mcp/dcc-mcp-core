@@ -195,6 +195,17 @@ pub(crate) struct ServerArgs {
     #[arg(long, env = "DCC_MCP_REGISTRY_DIR")]
     pub(crate) registry_dir: Option<String>,
 
+    /// Serve content-addressed FileRefs from the producer's artefact store.
+    #[arg(
+        long,
+        env = "DCC_MCP_ENABLE_ARTEFACT_RESOURCES",
+        default_value = "false",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    pub(crate) enable_artefact_resources: bool,
+
     /// Seconds without a heartbeat before an instance is considered stale.
     #[arg(long, env = "DCC_MCP_STALE_TIMEOUT", default_value = "30")]
     pub(crate) stale_timeout_secs: u64,

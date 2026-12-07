@@ -134,6 +134,7 @@ pub fn build_gateway_router_with_admin(
 
 fn build_base_router(state: GatewayState) -> Router {
     Router::new()
+        .merge(super::publications::preview::routes())
         .route("/health", routing::get(handle_health))
         .route("/instances", routing::get(handle_instances))
         // GET /mcp → SSE stream; POST /mcp → JSON-RPC handler

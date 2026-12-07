@@ -426,7 +426,9 @@ async fn remove_missing_capability_instances(gs: &GatewayState, live_ids: &HashS
         .instance_ids()
         .into_iter()
         .filter(|instance_id| {
-            !live_ids.contains(instance_id) && !gs.upstreams.is_upstream_instance(*instance_id)
+            *instance_id != super::publications::OWNER
+                && !live_ids.contains(instance_id)
+                && !gs.upstreams.is_upstream_instance(*instance_id)
         })
         .collect();
     for instance_id in stale_ids {

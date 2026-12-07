@@ -375,7 +375,9 @@ pub(super) fn now_ns() -> u64 {
 
 pub(super) fn service_error_status(err: &ServiceError) -> StatusCode {
     match err.kind.as_str() {
-        "unknown-slug" => StatusCode::NOT_FOUND,
+        "unknown-slug" | "publication-not-found" => StatusCode::NOT_FOUND,
+        "publication-store-error" => StatusCode::INTERNAL_SERVER_ERROR,
+        "version-conflict" => StatusCode::CONFLICT,
         "ambiguous"
         | "instance-leased"
         | "lease-owner-mismatch"

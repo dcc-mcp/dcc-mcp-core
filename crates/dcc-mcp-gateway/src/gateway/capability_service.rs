@@ -656,6 +656,10 @@ pub async fn describe_tool_full(
 ) -> Result<(CapabilityRecord, McpTool), ServiceError> {
     let record = resolve_record_for_slug(gs, slug).await?;
     enforce_record_policy(&gs.policy, GatewayPolicyOperation::Describe, &record)?;
+    if record.instance_id == super::publications::OWNER {
+        let tool = super::publications::describe(&record.callable_id)?;
+        return Ok((record, tool));
+    }
     if record.origin.is_some() {
         return super::upstream::service::describe_upstream_record(gs, &record).await;
     }
@@ -755,6 +759,9 @@ pub async fn call_service(
 ) -> Result<Value, ServiceError> {
     let record = resolve_record_for_slug(gs, slug).await?;
     enforce_record_policy(&gs.policy, GatewayPolicyOperation::Call, &record)?;
+    if record.instance_id == super::publications::OWNER {
+        return super::publications::call(gs, &record.callable_id, arguments).await;
+    }
     if record.origin.is_some() {
         return super::upstream::service::call_upstream_record(gs, &record, arguments, meta).await;
     }
