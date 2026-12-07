@@ -58,9 +58,15 @@ fn with_host_dcc_scope(meta: Option<Value>, host_dcc_type: Option<&str>) -> Opti
         return Some(value);
     }
     if let Value::Object(map) = &mut value {
+        // A caller may send a non-object `dcc` (e.g. a legacy string). It
+        // cannot carry a scope, so replace it rather than silently skipping
+        // injection and leaving the call unscoped.
         let dcc = map
             .entry("dcc")
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !dcc.is_object() {
+            *dcc = Value::Object(serde_json::Map::new());
+        }
         if let Value::Object(dcc) = dcc {
             dcc.insert("scope".to_string(), Value::String(host_dcc.to_string()));
         }
