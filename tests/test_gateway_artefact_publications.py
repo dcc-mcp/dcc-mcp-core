@@ -6,8 +6,10 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from contextlib import contextmanager
+import errno
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import time
@@ -159,6 +161,21 @@ def read_url(url):
         return response.geturl(), response.headers, response.read()
 
 
+def wait_for_gateway_rebind(port):
+    # Gateway election uses an exclusive bind. A closed listener can still
+    # have accepted connections in TIME_WAIT on Linux.
+    deadline = time.monotonic() + 90
+    while True:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+                return
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
+                    raise
+        time.sleep(0.25)
+
+
 def test_file_refs_review_history_and_offline_recovery(tmp_path):
     root = tmp_path / "registry"
     port = allocate_gateway_port()
@@ -218,6 +235,7 @@ def test_file_refs_review_history_and_offline_recovery(tmp_path):
         other = invoke(base, tools["publish"], title="Other", html="<h1>Approved</h1>", project_id="show-B")
         assert other["id"] != first["id"]
 
+    wait_for_gateway_rebind(port)
     with gateway(root, port) as base:
         tools = capabilities(base)
         assert invoke(base, tools["read"], id=first["id"], version=1) == first
