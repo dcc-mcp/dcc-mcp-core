@@ -91,6 +91,38 @@ fn with_dispatch_scope(
     Some(value)
 }
 
+/// Reject an explicit `_meta.dcc.scope` that conflicts with the DCC of a
+/// concrete catalog entry. A fully-qualified slug selects a specific entry,
+/// so honouring a different explicit scope would dispatch the same-name tool
+/// of another host while the response still cites the requested slug.
+/// Universal (`any`/untyped) entries have no concrete DCC and accept any
+/// explicit scope.
+fn reject_conflicting_explicit_scope(
+    meta: Option<&Value>,
+    action_dcc: &str,
+) -> Result<(), ServiceError> {
+    let concrete_dcc = action_dcc.trim();
+    if concrete_dcc.is_empty() || concrete_dcc.eq_ignore_ascii_case("any") {
+        return Ok(());
+    }
+    if let Some(scope) = meta
+        .and_then(|value| value.pointer("/dcc/scope"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        && !scope.eq_ignore_ascii_case(concrete_dcc)
+    {
+        return Err(ServiceError::new(
+            ServiceErrorKind::BadRequest,
+            format!("explicit dcc scope '{scope}' conflicts with tool owned by '{concrete_dcc}'"),
+        )
+        .with_hint(format!(
+            "use a '{concrete_dcc}' scope or omit `_meta.dcc.scope`"
+        )));
+    }
+    Ok(())
+}
+
 fn should_dispatch_async(meta: Option<&Value>, action: &CatalogAction) -> bool {
     let request_opt_in = meta.is_some_and(|value| {
         value
@@ -546,6 +578,7 @@ impl SkillRestService {
             let action = Self::resolve_callable_action(&snap, &req.tool_slug)?;
             (action.action_name.clone(), action.dcc.clone())
         };
+        reject_conflicting_explicit_scope(req.meta.as_ref(), &action_dcc)?;
         self.invoke_resolved(req, &action_name, &action_dcc).await
     }
 
@@ -569,6 +602,7 @@ impl SkillRestService {
                 should_dispatch_async(req.meta.as_ref(), action),
             )
         };
+        reject_conflicting_explicit_scope(req.meta.as_ref(), &action_dcc)?;
         let dispatch_meta = with_dispatch_scope(
             req.meta.clone(),
             Some(&action_dcc),

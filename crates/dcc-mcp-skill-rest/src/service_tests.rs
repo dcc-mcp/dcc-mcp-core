@@ -1,5 +1,7 @@
 use super::*;
-use crate::testing::{InMemorySkillCatalog as FakeCatalog, RecordingToolInvoker as FakeInvoker};
+use crate::testing::{
+    InMemorySkillCatalog as FakeCatalog, RecordedInvocation, RecordingToolInvoker as FakeInvoker,
+};
 use dcc_mcp_actions::dispatcher::DispatchError;
 use std::sync::Mutex;
 
@@ -862,20 +864,22 @@ async fn dispatch_call_uses_slug_dcc_over_configured_host_for_same_name_tool() {
     assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
 }
 
-/// An explicit per-call scope wins over the configured host DCC; the helper
-/// must not clobber a caller-supplied `_meta.dcc.scope`.
+/// An explicit per-call scope wins over the configured host DCC for a
+/// universal entry; the helper must not clobber a caller-supplied scope.
 #[tokio::test]
 async fn call_preserves_explicit_request_dcc_scope() {
-    // The seeded action belongs to `maya`, so the fully-qualified slug must
-    // use that DCC or slug resolution fails before we reach the assertion. The
-    // explicit scope is intentionally a different value to prove it survives.
-    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true)]));
+    // A universal (`any`) entry has no concrete DCC, so a different explicit
+    // scope is legitimate and must survive: the configured host is only a
+    // fallback. Concrete entries with conflicting scopes are rejected.
+    let mut universal = sphere_action(true);
+    universal.dcc = "any".into();
+    let cat = Arc::new(FakeCatalog::new(vec![universal]));
     let inv = Arc::new(FakeInvoker::default());
     let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
     inv.set_next(Ok(serde_json::json!({"ok": true})));
 
     svc.call(&CallRequest {
-        tool_slug: ToolSlug::build("maya", "spheres", "create_sphere"),
+        tool_slug: ToolSlug::build("any", "spheres", "create_sphere"),
         params: serde_json::json!({}),
         meta: Some(serde_json::json!({"dcc": {"scope": "houdini"}})),
     })
@@ -885,6 +889,140 @@ async fn call_preserves_explicit_request_dcc_scope() {
     let calls = inv.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "houdini");
+}
+
+/// A fully-qualified slug selects a concrete entry. An explicit scope that
+/// names a different DCC must be rejected before dispatch: otherwise the
+/// dispatcher would run the other host's same-name tool while the response
+/// still cites the requested slug.
+#[tokio::test]
+async fn call_rejects_explicit_scope_conflicting_with_slug_dcc() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    let err = svc
+        .call(&CallRequest {
+            tool_slug: ToolSlug::build("maya", "spheres", "create_sphere"),
+            params: serde_json::json!({}),
+            meta: Some(serde_json::json!({"dcc": {"scope": "blender"}})),
+        })
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.kind, ServiceErrorKind::BadRequest);
+    assert!(err.message.contains("blender"));
+    assert!(
+        inv.calls().is_empty(),
+        "conflicting scope must not dispatch"
+    );
+}
+
+/// An invoker whose deferred execution actually takes the async branch of
+/// `dispatch_call`, so conflict checks are exercised before a job is queued.
+struct AsyncRecordingInvoker {
+    calls: parking_lot::Mutex<Vec<RecordedInvocation>>,
+    async_calls: parking_lot::Mutex<usize>,
+}
+
+impl Default for AsyncRecordingInvoker {
+    fn default() -> Self {
+        Self {
+            calls: parking_lot::Mutex::new(Vec::new()),
+            async_calls: parking_lot::Mutex::new(0),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ToolInvoker for AsyncRecordingInvoker {
+    async fn invoke(
+        &self,
+        action_name: &str,
+        params: Value,
+        meta: Option<Value>,
+    ) -> Result<CallOutcome, ServiceError> {
+        self.calls.lock().push(RecordedInvocation {
+            action_name: action_name.to_owned(),
+            params,
+            meta,
+        });
+        Ok(CallOutcome {
+            slug: ToolSlug(action_name.to_owned()),
+            output: Value::Null,
+            validation_skipped: false,
+        })
+    }
+
+    fn invoke_async(
+        &self,
+        _tool_slug: &ToolSlug,
+        _action_name: &str,
+        _params: Value,
+        _meta: Option<Value>,
+    ) -> Result<Option<PendingCall>, ServiceError> {
+        *self.async_calls.lock() += 1;
+        Ok(Some(PendingCall::new("job-1", None)))
+    }
+}
+
+/// The async-aware dispatch path must apply the same conflict rejection so a
+/// pending job cannot cite a slug whose handler belongs to another host.
+#[tokio::test]
+async fn dispatch_call_rejects_explicit_scope_conflicting_with_slug_dcc() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(AsyncRecordingInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+
+    let err = svc
+        .dispatch_call(&CallRequest {
+            tool_slug: ToolSlug::build("maya", "spheres", "create_sphere"),
+            params: serde_json::json!({}),
+            // The explicit async opt-in would take the async branch; the
+            // conflicting scope must be rejected before any job is queued.
+            meta: Some(serde_json::json!({
+                "dcc": {"scope": "blender", "async": true}
+            })),
+        })
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.kind, ServiceErrorKind::BadRequest);
+    assert!(err.message.contains("blender"));
+    assert_eq!(*inv.async_calls.lock(), 0, "no async job may be queued");
+    assert!(
+        inv.calls.lock().is_empty(),
+        "conflicting scope must not dispatch"
+    );
+}
+
+/// A matching explicit scope is preserved even for a concrete entry; the
+/// conflict check must not reject legitimate per-call scopes.
+#[tokio::test]
+async fn call_preserves_matching_explicit_scope_for_concrete_entry() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call(&CallRequest {
+        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: Some(serde_json::json!({"dcc": {"scope": "blender"}})),
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
 }
 
 /// A non-object `dcc` in request metadata cannot carry a scope, so the
