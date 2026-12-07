@@ -484,10 +484,11 @@ impl ToolDispatcher {
         };
         // Gate with the metadata of the selected registration. When a scoped
         // lookup missed but a global-only handler was selected, use that
-        // global registration's metadata for the enabled/affinity checks;
-        // otherwise a disabled action would run merely because its metadata
-        // lives outside the requested scope. Validation and discovery still
-        // use `meta_opt`, so this never widens the scoped schema resolution.
+        // global registration's metadata for the enabled, affinity and input
+        // validation checks; otherwise a disabled action would run (or an
+        // invalid payload would pass) merely because its metadata lives
+        // outside the requested scope. The scoped lookup still decides the
+        // handler, so an out-of-scope entry never supplies a function.
         let gate_meta = if meta_opt.is_some() {
             meta_opt.clone()
         } else {
@@ -523,14 +524,14 @@ impl ToolDispatcher {
         // 3. Validation via pluggable strategy (#493).
         //    Runs on the original params WITHOUT _meta — safe for tools
         //    that declare `additionalProperties: false`.
-        let outcome = match select_strategy(meta_opt.as_deref(), self.skip_empty_schema_validation)
+        let outcome = match select_strategy(gate_meta.as_deref(), self.skip_empty_schema_validation)
             .validate(&params)
         {
             Ok(outcome) => outcome,
             Err(msg) => {
                 let err = DispatchError::ValidationFailed(msg);
                 if emit_events {
-                    self.emit_tool_failed(action_name, meta_opt.as_deref(), &err, started);
+                    self.emit_tool_failed(action_name, gate_meta.as_deref(), &err, started);
                 }
                 return Err(err);
             }

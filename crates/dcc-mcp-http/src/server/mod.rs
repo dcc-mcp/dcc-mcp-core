@@ -825,7 +825,11 @@ impl McpHttpServer {
         );
         let live_meta = self.live_meta.clone();
         let dcc = self.config.instance.dcc_type.clone();
-        let rest_service = dcc_mcp_skill_rest::SkillRestService::new(catalog_source, invoker)
+        let mut rest_service = dcc_mcp_skill_rest::SkillRestService::new(catalog_source, invoker);
+        if let Some(host_dcc) = dcc.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            rest_service = rest_service.with_host_dcc_type(host_dcc);
+        }
+        let rest_service = rest_service
             .with_context_provider(std::sync::Arc::new(move || {
                 let live = live_meta.read();
                 dcc_mcp_skill_rest::ContextSnapshot {
