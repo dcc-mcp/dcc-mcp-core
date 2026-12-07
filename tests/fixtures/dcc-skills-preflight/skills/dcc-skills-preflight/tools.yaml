@@ -1,0 +1,14 @@
+tools:
+  - name: list_scene_objects
+    description: Read the object names in the current Blender scene.
+    source_file: scripts/list_scene_objects.py
+    execution: sync
+    affinity: main
+    enforce_thread_affinity: true
+    annotations:
+      read_only_hint: true
+      destructive_hint: false
+      idempotent_hint: true
+    input_schema:
+      type: object
+      properties: {}

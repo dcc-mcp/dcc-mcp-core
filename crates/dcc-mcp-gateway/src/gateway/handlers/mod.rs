@@ -30,6 +30,7 @@ mod lifecycle_impl;
 mod marketplace_ws;
 pub(crate) mod marketplace_ws_protocol;
 mod mcp_impl;
+pub(crate) mod modern_mcp;
 mod notification_impl;
 #[cfg(feature = "admin")]
 mod observability_openapi;
@@ -47,7 +48,7 @@ pub use feedback::handle_v1_feedback;
 pub use lifecycle_impl::handle_v1_dcc_instance_stop;
 #[cfg(feature = "admin")]
 pub use marketplace_ws::{MarketplaceWsState, handle_marketplace_ws};
-pub use mcp_impl::handle_gateway_mcp;
+pub(crate) use mcp_impl::handle_gateway_mcp;
 pub use proxy_impl::{handle_proxy_dcc, handle_proxy_instance};
 pub use registration_impl::{
     handle_v1_instances_deregister, handle_v1_instances_heartbeat, handle_v1_instances_register,

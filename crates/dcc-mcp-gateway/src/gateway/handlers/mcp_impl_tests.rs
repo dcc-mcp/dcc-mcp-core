@@ -1046,3 +1046,84 @@ fn compact_single_kind_hits_still_works() {
     // but preserves tool_slug
     assert_eq!(compact["hits"][0]["tool_slug"], "maya.abc.sphere");
 }
+
+#[tokio::test]
+async fn modern_gateway_endpoint_discovers_and_calls_without_a_session() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    let state = test_gateway_state();
+    let router = crate::gateway::build_gateway_router(state.clone());
+    for (method, mut params, name, status) in [
+        ("server/discover", json!({}), None, StatusCode::OK),
+        ("tools/list", json!({}), None, StatusCode::OK),
+        (
+            "tools/call",
+            json!({"name": "search", "arguments": {"query": "unmatched"}}),
+            Some("search"),
+            StatusCode::OK,
+        ),
+        (
+            "resources/read",
+            json!({"uri": "gateway://docs/agent-workflows"}),
+            Some("gateway://docs/agent-workflows"),
+            StatusCode::OK,
+        ),
+        ("initialize", json!({}), None, StatusCode::NOT_FOUND),
+    ] {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "response_format": "toon",
+        });
+        let mut request = Request::post("/mcp")
+            .header("Host", "127.0.0.1")
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Mcp-Protocol-Version", "2026-07-28")
+            .header("Mcp-Method", method)
+            .header("Mcp-Session-Id", "ignore-untrusted-legacy-session");
+        if let Some(name) = name {
+            request = request.header("Mcp-Name", name);
+        }
+        let response = router.clone().oneshot(request.body(Body::from(
+            json!({"jsonrpc": "2.0", "id": "same-client-id", "method": method, "params": params})
+                .to_string(),
+        )).unwrap()).await.unwrap();
+        assert_eq!(response.status(), status, "{method}");
+        assert_eq!(response.headers()["Mcp-Protocol-Version"], "2026-07-28");
+        assert!(response.headers().get("Mcp-Session-Id").is_none());
+        let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(response["id"], "same-client-id");
+        if method == "initialize" {
+            assert_eq!(response["error"]["code"], -32601);
+            continue;
+        }
+        assert_eq!(response["result"]["resultType"], "complete", "{response}");
+        match method {
+            "server/discover" => assert_eq!(
+                response["result"]["supportedVersions"],
+                json!(["2026-07-28"])
+            ),
+            "tools/list" => assert!(response["result"]["tools"].is_array()),
+            "tools/call" => assert!(response["result"]["content"].is_array()),
+            "resources/read" => assert!(response["result"]["contents"].is_array()),
+            _ => unreachable!(),
+        }
+    }
+    assert!(state.protocol_version.read().await.is_none());
+
+    let response = router
+        .oneshot(
+            Request::get("/mcp")
+                .header("Accept", "text/event-stream")
+                .header("Mcp-Protocol-Version", "2026-07-28")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+}

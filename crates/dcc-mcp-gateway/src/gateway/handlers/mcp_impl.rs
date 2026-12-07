@@ -205,8 +205,9 @@ pub(crate) struct JsonRpcRequest {
 }
 
 /// `POST /mcp` — gateway's own MCP endpoint (facade over every live DCC).
-pub async fn handle_gateway_mcp(
+pub(crate) async fn handle_gateway_mcp(
     State(gs): State<GatewayState>,
+    axum::Extension(service): axum::Extension<super::modern_mcp::GatewayMcpService>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
@@ -224,12 +225,22 @@ pub async fn handle_gateway_mcp(
 
     let body_value: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
+        Err(_) if super::modern_mcp::uses_modern_header(&headers) => {
+            return super::modern_mcp::parse_error();
+        }
         Err(err) => {
             let response = parse_error_response(&client_session_id, format!("Parse error: {err}"));
             log_gateway_mcp_slow_dispatch(dispatch_started, "parse_error");
             return response;
         }
     };
+
+    if let Some(response) =
+        super::modern_mcp::dispatch(service, &headers, &body_value, body.clone()).await
+    {
+        log_gateway_mcp_slow_dispatch(dispatch_started, "stateless");
+        return response;
+    }
 
     if let Some(batch) = body_value.as_array() {
         let label = format!("batch[{}]", batch.len());
@@ -334,10 +345,21 @@ pub(crate) async fn dispatch_single_request(
     session_id: &str,
     headers: &HeaderMap,
 ) -> Option<Value> {
+    dispatch_registered_request(gs, req, session_id, headers)
+        .await
+        .map(|response| apply_mcp_compact_response(req, response))
+}
+
+pub(super) async fn dispatch_registered_request(
+    gs: &GatewayState,
+    req: &JsonRpcRequest,
+    session_id: &str,
+    headers: &HeaderMap,
+) -> Option<Value> {
     let id = req.id.clone()?;
     let id_str = serde_json::to_string(&id).unwrap_or_default();
 
-    let response = match req.method.as_str() {
+    match req.method.as_str() {
         "initialize" => Some(handle_initialize_with_timeout(gs, id, req, session_id).await),
         "ping" => Some(json!({"jsonrpc":"2.0","id":id,"result":{}})),
         "notifications/initialized" => Some(json!({"jsonrpc":"2.0","id":id,"result":{}})),
@@ -357,8 +379,7 @@ pub(crate) async fn dispatch_single_request(
             "jsonrpc": "2.0", "id": id,
             "error": {"code": -32601, "message": format!("Method not found: {other}")}
         })),
-    };
-    response.map(|response| apply_mcp_compact_response(req, response))
+    }
 }
 
 async fn handle_initialize_with_timeout(

@@ -191,3 +191,46 @@ def test_stateless_provider_invalid_params_are_not_empty_success(provider_server
     body, _ = _request(provider_server[0], method, params)
     assert body["error"]["code"] == -32602
     assert "result" not in body
+
+
+def test_legacy_skills_list_returns_full_catalog_beyond_modern_page_size(tmp_path, monkeypatch):
+    """Legacy clients get the whole catalog; only modern callers paginate.
+
+    The modern route pages ``skills/list`` at 32 entries. A legacy request
+    must not inherit that page size: clients following the original contract
+    expect the complete catalog in one response and would silently miss every
+    skill after the first page.
+    """
+    monkeypatch.setenv("DCC_MCP_DISABLE_DEFAULT_SKILL_PATHS", "1")
+    root = tmp_path / "many-skills"
+    total = 40
+    for index in range(total):
+        directory = root / f"skill-{index:02d}"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            f"---\nname: skill-{index:02d}\ndescription: Skill {index}\nlicense: MIT\n---\n\n# Skill {index}\n",
+            encoding="utf-8",
+        )
+    config = McpHttpConfig(port=0)
+    config.gateway_port = 0
+    config.registry_dir = str(tmp_path / "registry")
+    server = create_skill_server("blender", config, extra_paths=[str(root)])
+    with server.start() as handle:
+        url = handle.mcp_url()
+        _, session = _request(
+            url,
+            "initialize",
+            {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
+            modern=False,
+        )
+        legacy, _ = _request(url, "skills/list", session=session, modern=False)
+        modern, _ = _request(url, "skills/list")
+
+    legacy_skills = legacy["result"]["skills"]
+    assert len(legacy_skills) == total
+    assert "nextCursor" not in legacy["result"]
+    # The modern page still carries a cursor for the remaining entries.
+    modern_skills = modern["result"]["skills"]
+    assert len(modern_skills) == 32
+    assert modern["result"]["nextCursor"]
+    assert {entry["uri"] for entry in modern_skills} <= {entry["uri"] for entry in legacy_skills}

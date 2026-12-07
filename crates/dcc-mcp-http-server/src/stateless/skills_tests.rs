@@ -14,9 +14,9 @@ use dcc_mcp_skill_rest::StaticReadiness;
 use dcc_mcp_skills::{SkillCatalog, skill_content as content};
 use serde_json::{Value, json};
 
+use super::service::StatelessMcpService;
 use crate::rmcp_registry_context::RegistryContext;
 use crate::server_state::ServerState;
-use crate::stateless::StatelessMcpService;
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
 
@@ -92,6 +92,7 @@ fn harness(skills: &[(&str, &str)], features: FeatureFlags) -> Harness {
         .with_features(features)
         .build();
     let context = Arc::new(RegistryContext {
+        skill_provider: None,
         resource_provider: None,
         prompt_provider: None,
         readiness: Arc::new(StaticReadiness::fully_ready()),
@@ -176,7 +177,12 @@ async fn discover_omits_the_extension_when_the_flag_is_off() {
     );
     let response = call(&h.service, "server/discover", None).await;
     let capabilities = &result(&response)["capabilities"];
-    assert!(capabilities.get("extensions").is_none(), "{capabilities}");
+    assert!(
+        capabilities["extensions"]
+            .get("io.modelcontextprotocol/skills")
+            .is_none(),
+        "{capabilities}"
+    );
     assert!(capabilities.get("resources").is_none(), "{capabilities}");
 }
 
@@ -507,27 +513,34 @@ async fn resources_read_directs_directory_uris_to_directory_read() {
 }
 
 #[tokio::test]
-async fn resources_read_base64_encodes_non_utf8_skill_files() {
-    let tree = SkillTree::new();
-    tree.skill("demo", "Demo skill");
-    let path = tree.root().join("demo").join("blob.bin");
-    std::fs::write(path, [0xff_u8, 0xfe, 0x00, 0x01]).expect("binary file");
-
-    let h = harness_with_tree(tree, &[("demo", "Demo skill")]);
-    let response = call(
-        &h.service,
-        "resources/read",
-        Some(json!({"uri": "skill://demo/blob.bin"})),
-    )
-    .await;
-    let contents = &result(&response)["contents"][0];
-    assert!(contents.get("text").is_none(), "{contents}");
-    let blob = contents["blob"].as_str().expect("blob");
+async fn resources_read_base64_encodes_binary_skill_files() {
     use base64::Engine as _;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(blob)
-        .expect("valid base64");
-    assert_eq!(decoded, vec![0xff_u8, 0xfe, 0x00, 0x01]);
+
+    let tree = SkillTree::new();
+    let skill = tree.skill("demo", "Demo skill");
+    let files: [(&str, &[u8]); 2] = [
+        ("invalid-utf8.bin", &[0xff, 0xfe, 0x00, 0x01]),
+        ("utf8-with-nul.bin", b"header\0trailer"),
+    ];
+    for (file, bytes) in files {
+        std::fs::write(skill.join(file), bytes).expect("binary file");
+    }
+    let h = harness_with_tree(tree, &[("demo", "Demo skill")]);
+    for (file, bytes) in files {
+        let response = call(
+            &h.service,
+            "resources/read",
+            Some(json!({"uri": format!("skill://demo/{file}")})),
+        )
+        .await;
+        let contents = &result(&response)["contents"][0];
+        assert!(contents.get("text").is_none(), "{contents}");
+        let blob = contents["blob"].as_str().expect("blob");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(blob)
+            .expect("valid base64");
+        assert_eq!(decoded, bytes);
+    }
 }
 
 // ── resources/directory/read ───────────────────────────────────────────────
@@ -802,6 +815,7 @@ fn harness_with_tree(tree: SkillTree, skills: &[(&str, &str)]) -> Harness {
         .with_features(FeatureFlags::default())
         .build();
     let context = Arc::new(RegistryContext {
+        skill_provider: None,
         resource_provider: None,
         prompt_provider: None,
         readiness: Arc::new(StaticReadiness::fully_ready()),

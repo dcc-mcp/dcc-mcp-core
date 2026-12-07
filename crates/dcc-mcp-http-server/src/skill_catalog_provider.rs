@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::rmcp_providers::{ProviderError, SkillProvider};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use dcc_mcp_http_server::rmcp_providers::{ProviderError, SkillProvider};
 use dcc_mcp_jsonrpc::{
     GetSkillResult, ListSkillsResult, McpResource, ReadResourceDirectoryResult, ReadResourceResult,
     ResourceContents, Skill, SkillResource, SkillResources,
@@ -93,18 +93,21 @@ impl SkillProvider for SkillCatalogProvider {
         let bytes = std::fs::read(&path)
             .map_err(|error| ProviderError::Internal(format!("cannot read {uri}: {error}")))?;
         let mime_type = skill_content::mime_type_for(relative).to_owned();
-        let contents = match String::from_utf8(bytes) {
-            Ok(text) => ResourceContents {
+        let contents = match std::str::from_utf8(&bytes)
+            .ok()
+            .filter(|text| !text.contains('\0'))
+        {
+            Some(text) => ResourceContents {
                 uri: uri.to_owned(),
                 mime_type: Some(mime_type),
-                text: Some(text),
+                text: Some(text.to_owned()),
                 blob: None,
             },
-            Err(error) => ResourceContents {
+            None => ResourceContents {
                 uri: uri.to_owned(),
                 mime_type: Some(mime_type),
                 text: None,
-                blob: Some(BASE64_STANDARD.encode(error.into_bytes())),
+                blob: Some(BASE64_STANDARD.encode(bytes)),
             },
         };
         Ok(ReadResourceResult {

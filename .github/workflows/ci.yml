@@ -333,10 +333,10 @@ jobs:
           set -euxo pipefail
           vx npm --prefix tests/interop/mcp-2026 ci --ignore-scripts
           vx node tests/interop/mcp-2026/request-oracle.mjs
-          vx cargo test -p dcc-mcp-http --no-default-features --features mcp-2026-07-28 \
+          vx cargo test -p dcc-mcp-http --no-default-features --features mcp-2026-07-28,job-persist-sqlite \
             --test stateless_response_contract --test stateless_request_boundary \
             --test stateless_param_headers --test protocol_lifecycle \
-            --test stateless_providers --test stateless_capabilities -- --nocapture
+            --test stateless_providers --test stateless_capabilities --test stateless_tasks -- --nocapture
       - name: Shared fixture feature tests
         if: matrix.rust-validation == 'full'
         run: vx cargo test -p dcc-mcp-test-utils --features skill-rest
@@ -1349,6 +1349,7 @@ jobs:
           - blender-version: "3.6.21"
             blender-url: "https://download.blender.org/release/Blender3.6/blender-3.6.21-linux-x64.tar.xz"
             blender-dir: "blender-3.6.21-linux-x64"
+            mcp-skills-preflight: true
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -1373,6 +1374,10 @@ jobs:
         run: blender --version
       - name: Test
         run: pytest tests/test_integration_dcc_blender.py -v --tb=short
+      - name: Preflight Skills over MCP in Blender
+        if: matrix.mcp-skills-preflight
+        timeout-minutes: 5
+        run: python scripts/ci/preflight_dcc_skills.py
 
   dcc-openscad:
     name: DCC OpenSCAD
