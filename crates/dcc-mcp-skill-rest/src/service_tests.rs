@@ -787,3 +787,83 @@ fn search_hit_stays_under_token_budget() {
         crate::SEARCH_HIT_BUDGET_BYTES,
     );
 }
+
+/// A REST call that omits `_meta.dcc.scope` gets the configured host DCC
+/// injected, so a host-scoped adapter replacement is selected on the same
+/// entry the MCP route uses. Mirrors the MCP `host_dcc_type` default.
+#[tokio::test]
+async fn call_injects_configured_host_dcc_scope_when_absent() {
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true)]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call(&CallRequest {
+        tool_slug: ToolSlug::build("maya", "spheres", "create_sphere"),
+        params: serde_json::json!({"radius": 1.0}),
+        meta: None,
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "maya");
+}
+
+/// An explicit per-call scope wins over the configured host DCC; the helper
+/// must not clobber a caller-supplied `_meta.dcc.scope`.
+#[tokio::test]
+async fn call_preserves_explicit_request_dcc_scope() {
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true)]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone()).with_host_dcc_type("maya");
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call(&CallRequest {
+        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: Some(serde_json::json!({"dcc": {"scope": "blender"}})),
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
+}
+
+/// Without a configured host DCC, REST calls stay unscoped (legacy behavior).
+#[tokio::test]
+async fn call_without_host_dcc_keeps_meta_absent() {
+    let (svc, inv) = build_service(vec![sphere_action(true)]);
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call(&CallRequest {
+        tool_slug: ToolSlug::build("maya", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: None,
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].meta.is_none());
+}
+
+/// The `/v1/dcc/{dcc_type}/call` route passes the path DCC as the scope even
+/// when no host DCC is configured on the service.
+#[tokio::test]
+async fn dcc_backend_call_uses_path_dcc_as_scope() {
+    let (svc, inv) = build_service(vec![sphere_action(true)]);
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call_backend_tool_for_dcc("maya", "create_sphere", serde_json::json!({}))
+        .await
+        .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "maya");
+}
