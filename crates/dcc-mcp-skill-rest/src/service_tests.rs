@@ -1078,6 +1078,57 @@ async fn dispatch_call_canonicalizes_mixed_case_explicit_scope_to_slug_dcc() {
     assert_eq!(meta["dcc"]["scope"], "blender");
 }
 
+/// Canonicalizing an accepted explicit scope must not depend on a configured
+/// host. A host-less service still forwards a mixed-case scope as the
+/// resolved entry's DCC so the case-sensitive registry reaches the concrete
+/// registration instead of a generic same-name tool.
+#[tokio::test]
+async fn call_canonicalizes_mixed_case_explicit_scope_without_host_dcc() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(FakeInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone());
+    inv.set_next(Ok(serde_json::json!({"ok": true})));
+
+    svc.call(&CallRequest {
+        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: Some(serde_json::json!({"dcc": {"scope": "Blender"}})),
+    })
+    .await
+    .unwrap();
+
+    let calls = inv.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].meta.as_ref().unwrap()["dcc"]["scope"], "blender");
+}
+
+/// The async dispatch path on a host-less service must canonicalize the
+/// explicit scope too, so queued jobs keep the concrete entry's DCC.
+#[tokio::test]
+async fn dispatch_call_canonicalizes_mixed_case_explicit_scope_without_host_dcc() {
+    let mut blender = sphere_action(true);
+    blender.dcc = "blender".into();
+    let cat = Arc::new(FakeCatalog::new(vec![sphere_action(true), blender]));
+    let inv = Arc::new(AsyncRecordingInvoker::default());
+    let svc = SkillRestService::new(cat, inv.clone());
+
+    svc.dispatch_call(&CallRequest {
+        tool_slug: ToolSlug::build("blender", "spheres", "create_sphere"),
+        params: serde_json::json!({}),
+        meta: Some(serde_json::json!({
+            "dcc": {"scope": "Blender", "async": true}
+        })),
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(*inv.async_calls.lock(), 1);
+    let meta = inv.async_meta.lock().as_ref().unwrap().clone();
+    assert_eq!(meta["dcc"]["scope"], "blender");
+}
+
 /// A non-object `dcc` in request metadata cannot carry a scope, so the
 /// configured host is injected instead of leaving the call silently unscoped.
 #[tokio::test]
