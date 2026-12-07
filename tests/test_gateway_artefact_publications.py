@@ -28,6 +28,17 @@ from dcc_mcp_core import artefact_put_bytes
 
 
 @contextmanager
+def running_server(args, port):
+    process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        assert wait_tcp_reachable("127.0.0.1", port, budget=15), process.poll()
+        yield
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+@contextmanager
 def gateway(registry_dir, port):
     """Exercise the supplied server binary, or the Gateway built into the test wheel."""
     base = f"http://127.0.0.1:{port}"
@@ -47,13 +58,8 @@ def gateway(registry_dir, port):
             "--gateway-persist",
             "true",
         ]
-        process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            assert wait_tcp_reachable("127.0.0.1", port, budget=10), process.poll()
+        with running_server(args, port):
             yield base
-        finally:
-            process.terminate()
-            process.wait(timeout=10)
     else:
         config = McpHttpConfig(port=0, server_name="review-gateway")
         config.dcc_type = "studio"
@@ -251,12 +257,40 @@ def test_publish_report_file_as_page_and_download_original(tmp_path):
     with gateway(tmp_path, port) as base, ExitStack() as producers:
         owner, ref = start_producer(producers, tmp_path, port, "blender", "report.html", "text/html", report, job)
         client = McpClient(base + "/mcp")
-        deadline = time.monotonic() + 8
-        while not any(row.get("_instance_id") == owner for row in rpc(client, "resources/list")["resources"]):
+        binary = os.environ.get("DCC_MCP_SERVER_BIN")
+        if binary:
+            # Serve the tool's existing FileRef from the standalone per-DCC runtime.
+            producers.close()
+            producer_port = allocate_gateway_port()
+            args = [
+                binary,
+                "serve",
+                "--app",
+                "blender",
+                "--mcp-port",
+                str(producer_port),
+                "--no-auto-gateway",
+                "--enable-artefact-resources",
+                "--registry-dir",
+                str(tmp_path),
+                "--no-log-file",
+            ]
+            producers.enter_context(running_server(args, producer_port))
+        deadline = time.monotonic() + 15
+        while True:
+            sources = [
+                row["_instance_id"]
+                for row in rpc(client, "resources/list")["resources"]
+                if row.get("_instance_id")
+                and row["uri"].endswith(ref["uri"].split("://")[1])
+                and (not binary or row["_instance_id"] != owner)
+            ]
+            if sources:
+                break
             assert time.monotonic() < deadline
             time.sleep(0.1)
         tools = capabilities(base)
-        source = dict(ref, instance_id=owner)
+        source = dict(ref, instance_id=sources[0])
         review = invoke(
             base, tools["publish"], title="Export validation", files={"index.html": source, "report.html": source}
         )

@@ -107,7 +107,7 @@ impl CapabilityIndex {
     }
 
     /// Install the permanent Gateway slice before any registry refresh runs.
-    pub(crate) fn with_gateway_capabilities() -> Self {
+    pub(crate) fn for_gateway() -> Self {
         use crate::gateway::publications::{CAPABILITIES, OWNER};
         let index = Self::new();
         {

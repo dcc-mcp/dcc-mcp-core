@@ -3,7 +3,10 @@
 Start the Gateway with `dcc-mcp-server gateway --gateway-persist`. On its default
 port, open [the review library](http://127.0.0.1:9765/reviews/) to find reviews by
 project or job. The producer must expose artefact resources during the initial
-import. After publication the Gateway owns the snapshot.
+import. For a standalone producer, start `dcc-mcp-server serve --enable-artefact-resources`
+with the registry directory used by its tools. An embedded adapter can set
+`McpHttpConfig.enable_artefact_resources = True`. After publication the Gateway
+owns the snapshot.
 
 ## Publish a FileRef
 

@@ -1103,6 +1103,10 @@ async fn run_server(args: ServerArgs) -> anyhow::Result<()> {
 
     let mut config = McpHttpConfig::default();
     config.server.port = args.mcp_port;
+    if args.enable_artefact_resources {
+        config.set_enable_artefact_resources(true);
+        config.gateway.registry_dir = registry_dir_path.clone();
+    }
     config = config.with_name(args.server_name.clone()).with_cors();
     config.server.host = args
         .host

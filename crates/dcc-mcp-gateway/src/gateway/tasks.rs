@@ -651,8 +651,7 @@ pub(crate) async fn start_gateway_tasks(
 
     let instance_diagnostics =
         Arc::new(crate::gateway::instance_diagnostics::InstanceDiagnosticsStore::new());
-    let capability_index =
-        Arc::new(crate::gateway::capability::CapabilityIndex::with_gateway_capabilities());
+    let capability_index = Arc::new(super::capability::CapabilityIndex::for_gateway());
 
     // ── Instance-change watcher (every 2 s) ───────────────────────────────
     // Detects when DCC instances join or leave, reconciles the unified node

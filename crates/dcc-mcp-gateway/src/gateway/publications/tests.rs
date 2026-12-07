@@ -18,7 +18,7 @@ async fn publication_policy_applies_to_tools_preview_and_resources_without_live_
     let dir = tempfile::tempdir().unwrap();
     let mut gs = test_gateway_state("1.0.0");
     gs.registry = Arc::new(FileRegistry::new(dir.path()).unwrap());
-    gs.capability_index = Arc::new(CapabilityIndex::with_gateway_capabilities());
+    gs.capability_index = Arc::new(CapabilityIndex::for_gateway());
     let inputs = json!({"title":"Review","html":"<h1>Approved</h1>","project_id":"shot-01"});
     let publish = tool_slug("gateway", &OWNER, PUBLISH);
     let read = tool_slug("gateway", &OWNER, READ);

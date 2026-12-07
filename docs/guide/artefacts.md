@@ -152,7 +152,7 @@ stores the files, then returns links for the current review and its immutable
 revision. The review library at `/reviews/` supports project and job filters.
 Job queries return the revisions produced by that job. MCP clients can read a
 published file by its version-qualified resource URI after the producer exits.
-See the [worked publication example](../../examples/artefact_publications/README.md).
+See the [worked publication example](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/examples/artefact_publications/README.md).
 
 ## Workflow Integration
 
