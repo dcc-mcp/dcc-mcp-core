@@ -67,11 +67,27 @@ fn with_dispatch_scope(
         .filter(|dcc| !dcc.is_empty() && !dcc.eq_ignore_ascii_case("any"))
         .unwrap_or(configured_host);
     let mut value = meta.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-    let has_scope = value
+    let explicit_scope = value
         .pointer("/dcc/scope")
         .and_then(Value::as_str)
-        .is_some_and(|scope| !scope.trim().is_empty());
-    if has_scope {
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string);
+    if let Some(explicit) = explicit_scope {
+        // The registry looks up DCC buckets by exact key. For a concrete
+        // catalog entry, forward the resolved entry's DCC so a caller's
+        // different casing (e.g. "Maya" for "maya") still reaches that
+        // entry's handler instead of falling through to a generic tool.
+        let canonical = resolved_dcc
+            .map(str::trim)
+            .filter(|dcc| !dcc.is_empty() && !dcc.eq_ignore_ascii_case("any"))
+            .filter(|dcc| dcc.eq_ignore_ascii_case(&explicit));
+        if let Some(canonical) = canonical
+            && canonical != explicit
+            && let Some(Value::Object(dcc)) = value.get_mut("dcc")
+        {
+            dcc.insert("scope".to_string(), Value::String(canonical.to_string()));
+        }
         return Some(value);
     }
     if let Value::Object(map) = &mut value {
