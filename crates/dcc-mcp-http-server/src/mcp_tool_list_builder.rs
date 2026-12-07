@@ -439,6 +439,53 @@ mod tests {
         }
     }
 
+    /// The modern, stateless tools/list must keep the host-selected same-name
+    /// definition, not replace it with the foreign global registry winner.
+    #[cfg(feature = "mcp-2026-07-28")]
+    #[test]
+    fn modern_tool_list_preserves_host_selected_variant() {
+        use dcc_mcp_actions::{ToolDispatcher, ToolMeta, ToolRegistry};
+        use dcc_mcp_skills::SkillCatalog;
+        use std::sync::Arc;
+
+        let registry = Arc::new(ToolRegistry::new());
+        // Blender registers last, so the global name map keeps its entry.
+        for (dcc, description) in [("maya", "Maya variant"), ("blender", "Blender variant")] {
+            registry.register_action(ToolMeta {
+                name: "shared_op".into(),
+                description: description.into(),
+                dcc: dcc.into(),
+                enabled: true,
+                ..Default::default()
+            });
+        }
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(registry, dispatcher, catalog)
+            .with_host_dcc_type("maya")
+            .build();
+
+        let description = |tools: &[McpTool]| {
+            tools
+                .iter()
+                .find(|tool| tool.name == "shared_op")
+                .expect("shared_op listed")
+                .description
+                .clone()
+        };
+        assert_eq!(
+            description(&assemble_full_tool_list_arc(&state, true, None)),
+            "Maya variant"
+        );
+        assert_eq!(
+            description(&assemble_modern_tool_list_arc(&state)),
+            "Maya variant"
+        );
+    }
+
     fn pagination_tools() -> Vec<McpTool> {
         (0..TOOLS_LIST_PAGE_SIZE * 2 + 1)
             .map(|index| McpTool {

@@ -141,6 +141,7 @@ mod tests {
         let registry_context = Arc::new(RegistryContext {
             skill_provider: None,
             resource_provider: None,
+            skill_provider: None,
             prompt_provider: None,
             readiness: Arc::new(StaticReadiness::fully_ready()),
             on_skill_catalog_mutated: Arc::new(|| {}),
