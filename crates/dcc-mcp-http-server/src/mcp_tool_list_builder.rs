@@ -117,6 +117,7 @@ fn current_tool_list_key(state: &ServerState, include_output_schema: bool) -> To
         registry_generation: state.registry.generation(),
         catalog_generation: state.catalog.generation(),
         include_output_schema,
+        host_dcc_type: state.host_dcc_type.clone(),
     }
 }
 
@@ -170,6 +171,7 @@ pub fn assemble_full_tool_list_arc(
             && ext.registry_generation == key.registry_generation
             && ext.catalog_generation == key.catalog_generation
             && ext.include_output_schema == key.include_output_schema
+            && ext.host_dcc_type == key.host_dcc_type
         {
             return ext.tools;
         }
@@ -204,6 +206,7 @@ pub fn assemble_full_tool_list_arc(
                 registry_generation: key.registry_generation,
                 catalog_generation: key.catalog_generation,
                 include_output_schema: key.include_output_schema,
+                host_dcc_type: key.host_dcc_type.clone(),
             },
         );
         return tools;
@@ -848,5 +851,79 @@ mod tests {
             .expect("shared_op listed")
             .description;
         assert_eq!(maya_desc, "Maya variant");
+    }
+
+    /// States derived from one builder share the tool-list cache Arcs. The
+    /// host DCC must be part of every cache key so alternating reads on two
+    /// host scopes cannot serve another host's same-name definition.
+    #[test]
+    fn tool_list_cache_is_isolated_by_host_dcc_type() {
+        use dcc_mcp_actions::{ToolDispatcher, ToolMeta, ToolRegistry};
+        use dcc_mcp_skills::SkillCatalog;
+
+        let registry = Arc::new(ToolRegistry::new());
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            description: "Maya variant".into(),
+            dcc: "maya".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        registry.register_action(ToolMeta {
+            name: "shared_op".into(),
+            description: "Blender variant".into(),
+            dcc: "blender".into(),
+            enabled: true,
+            ..Default::default()
+        });
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let base = ServerState::builder(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+            Arc::clone(&catalog),
+        )
+        .with_tool_cache_enabled(true)
+        .build();
+
+        // Clone the same base state and only change the host scope. The clones
+        // share tool_list_cache and (below) the session manager.
+        let mut maya = base.clone();
+        maya.host_dcc_type = Some("maya".into());
+        let mut blender = base.clone();
+        blender.host_dcc_type = Some("blender".into());
+
+        let desc_of = |state: &ServerState| {
+            assemble_full_tool_list_arc(state, false, None)
+                .iter()
+                .find(|t| t.name == "shared_op")
+                .expect("shared_op listed")
+                .description
+                .clone()
+        };
+        // Alternating reads must never return another host's cached definition.
+        for _ in 0..3 {
+            assert_eq!(desc_of(&maya), "Maya variant");
+            assert_eq!(desc_of(&blender), "Blender variant");
+        }
+
+        // The per-session snapshot must also be isolated by host scope even
+        // when both states share one SessionManager and session id.
+        let sid = maya.sessions.create();
+        let session_desc = |state: &ServerState| {
+            assemble_full_tool_list_arc(state, false, Some(&sid))
+                .iter()
+                .find(|t| t.name == "shared_op")
+                .expect("shared_op listed")
+                .description
+                .clone()
+        };
+        for _ in 0..3 {
+            assert_eq!(session_desc(&maya), "Maya variant");
+            assert_eq!(session_desc(&blender), "Blender variant");
+        }
     }
 }

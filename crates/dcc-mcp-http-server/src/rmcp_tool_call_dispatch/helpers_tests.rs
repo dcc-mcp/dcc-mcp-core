@@ -197,6 +197,7 @@ fn resolve_action_name_never_regresses_bare_name_index_generation() {
     state.bare_name_index.store(Arc::new(BareNameIndex {
         initialized: true,
         generation: 5,
+        host_dcc_type: None,
         by_skill_bare,
         by_bare,
     }));
@@ -248,5 +249,66 @@ fn resolve_action_name_never_regresses_bare_name_index_generation() {
     assert!(
         stress_state.bare_name_index.load().generation >= stress_reg.generation(),
         "final index must catch up to registry generation"
+    );
+}
+
+/// A listed bare name must resolve to the same host-scoped action the scoped
+/// `get_action` lookup uses. When a foreign host owns the global same-name
+/// entry, resolving from the global index would yield a name the scoped call
+/// cannot find (ACTION_NOT_FOUND).
+#[test]
+fn resolve_action_name_bare_name_uses_host_scoped_variant() {
+    let registry = Arc::new(ToolRegistry::new());
+    // Blender registers last, so the global name map keeps its entry.
+    registry.register_action(ToolMeta {
+        name: "maya_scene__shared".into(),
+        dcc: "maya".into(),
+        skill_name: Some("maya-scene".into()),
+        ..Default::default()
+    });
+    registry.register_action(ToolMeta {
+        name: "blender_scene__shared".into(),
+        dcc: "blender".into(),
+        skill_name: Some("blender-scene".into()),
+        ..Default::default()
+    });
+
+    let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+    let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+        Arc::clone(&registry),
+        Arc::clone(&dispatcher),
+    ));
+    let maya = ServerState::builder(registry.clone(), dispatcher.clone(), catalog.clone())
+        .with_host_dcc_type("maya")
+        .build();
+    let blender = ServerState::builder(registry, dispatcher, catalog)
+        .with_host_dcc_type("blender")
+        .build();
+
+    assert_eq!(
+        resolve_action_name(&maya, "maya-scene__shared"),
+        "maya_scene__shared"
+    );
+    assert_eq!(resolve_action_name(&maya, "shared"), "maya_scene__shared");
+    assert_eq!(
+        resolve_action_name(&blender, "blender-scene__shared"),
+        "blender_scene__shared"
+    );
+    assert_eq!(
+        resolve_action_name(&blender, "shared"),
+        "blender_scene__shared"
+    );
+
+    // Cloned states share the index Arc. Changing only the host must rebuild it
+    // instead of reusing the previous host's bare-name winner.
+    let mut switched = maya.clone();
+    switched.host_dcc_type = Some("blender".to_string());
+    assert_eq!(
+        resolve_action_name(&switched, "shared"),
+        "blender_scene__shared"
+    );
+    assert_eq!(
+        switched.bare_name_index.load().host_dcc_type.as_deref(),
+        Some("blender")
     );
 }
