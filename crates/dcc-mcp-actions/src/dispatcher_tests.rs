@@ -279,3 +279,37 @@ fn scoped_miss_global_fallback_respects_disabled_action() {
         "expected ActionDisabled, got {err:?}"
     );
 }
+
+/// A scoped lookup that misses an entry but falls back to a global-only
+/// handler must validate against that global registration's schema. Without
+/// this, a payload rejected by the selected action's schema reaches the
+/// handler unchecked merely because its metadata lives outside the scope.
+#[test]
+fn scoped_miss_global_fallback_validates_against_global_schema() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "global_only".into(),
+        dcc: "blender".into(),
+        input_schema: json!({
+            "type": "object",
+            "required": ["count"],
+            "properties": { "count": { "type": "integer" } }
+        }),
+        ..Default::default()
+    });
+    let dispatcher = ToolDispatcher::new(registry);
+    // Global-only registration: no scoped handler exists for this name.
+    dispatcher.register_handler("global_only", |_| Ok(json!({"handler": "global"})));
+
+    let err = dispatcher
+        .dispatch(
+            "global_only",
+            json!({"count": "not-an-integer"}),
+            Some(json!({"dcc": {"scope": "maya"}})),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, DispatchError::ValidationFailed(_)),
+        "expected ValidationFailed, got {err:?}"
+    );
+}

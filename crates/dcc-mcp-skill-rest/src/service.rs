@@ -40,6 +40,34 @@ pub use super::types::{
     SkillListEntry, ToolSlug, UnloadSkillRequest,
 };
 
+/// Attach the configured host DCC as `_meta.dcc.scope` when a REST call omits
+/// it. The dispatcher selects both the validation schema and the handler from
+/// the same scoped registration; without this, a host-scoped adapter
+/// replacement installed via `register_handler` stays invisible to REST while
+/// the MCP route (which applies `host_dcc_type`) calls the replacement.
+fn with_host_dcc_scope(meta: Option<Value>, host_dcc_type: Option<&str>) -> Option<Value> {
+    let Some(host_dcc) = host_dcc_type.map(str::trim).filter(|d| !d.is_empty()) else {
+        return meta;
+    };
+    let mut value = meta.unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    let has_scope = value
+        .pointer("/dcc/scope")
+        .and_then(Value::as_str)
+        .is_some_and(|scope| !scope.trim().is_empty());
+    if has_scope {
+        return Some(value);
+    }
+    if let Value::Object(map) = &mut value {
+        let dcc = map
+            .entry("dcc")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Value::Object(dcc) = dcc {
+            dcc.insert("scope".to_string(), Value::String(host_dcc.to_string()));
+        }
+    }
+    Some(value)
+}
+
 fn should_dispatch_async(meta: Option<&Value>, action: &CatalogAction) -> bool {
     let request_opt_in = meta.is_some_and(|value| {
         value
@@ -131,6 +159,10 @@ pub struct SkillRestService {
     jobs: Arc<dyn JobController>,
     context: Arc<RwLock<ContextSnapshot>>,
     context_provider: Option<Arc<dyn Fn() -> ContextSnapshot + Send + Sync>>,
+    /// Configured host DCC, applied as `_meta.dcc.scope` on calls that omit it.
+    /// Keeps REST dispatch on the same scoped registration the MCP route
+    /// selects (see `ServerState::host_dcc_type`).
+    host_dcc_type: Option<String>,
     snapshot_cache: Arc<ArcSwap<ServiceSnapshotEntry>>,
     rebuild_lock: Arc<parking_lot::Mutex<()>>,
 }
@@ -164,6 +196,7 @@ impl SkillRestService {
             jobs: Arc::new(EmptyJobController),
             context: Arc::new(RwLock::new(ContextSnapshot::default())),
             context_provider: None,
+            host_dcc_type: None,
             snapshot_cache: Arc::new(ArcSwap::from_pointee(initial_entry)),
             rebuild_lock: Arc::new(parking_lot::Mutex::new(())),
         }
@@ -221,6 +254,17 @@ impl SkillRestService {
     #[must_use]
     pub fn with_jobs(mut self, jobs: Arc<dyn JobController>) -> Self {
         self.jobs = jobs;
+        self
+    }
+
+    /// Set the configured host DCC applied to REST calls that carry no scope.
+    ///
+    /// Mirrors the MCP route's `host_dcc_type` so a host-scoped adapter handler
+    /// replacement is also selected through `POST /v1/call`. Callers may still
+    /// override the scope per request via `_meta.dcc.scope`.
+    #[must_use]
+    pub fn with_host_dcc_type(mut self, dcc_type: impl Into<String>) -> Self {
+        self.host_dcc_type = Some(dcc_type.into());
         self
     }
 
@@ -501,12 +545,13 @@ impl SkillRestService {
                 should_dispatch_async(req.meta.as_ref(), action),
             )
         };
+        let dispatch_meta = with_host_dcc_scope(req.meta.clone(), self.host_dcc_type.as_deref());
         if dispatch_async
             && let Some(pending) = self.invoker.invoke_async(
                 &req.tool_slug,
                 &action_name,
                 req.params.clone(),
-                req.meta.clone(),
+                dispatch_meta,
             )?
         {
             return Ok(CallDispatchOutcome::Pending(CallOutcome {
@@ -525,10 +570,13 @@ impl SkillRestService {
         req: &CallRequest,
         action_name: &str,
     ) -> Result<CallOutcome, ServiceError> {
-        // Dispatcher registers under the action name, not the slug.
+        // Dispatcher registers under the action name, not the slug. Apply the
+        // configured host scope so REST selects the same scoped handler the
+        // MCP route uses for an adapter replacement.
+        let dispatch_meta = with_host_dcc_scope(req.meta.clone(), self.host_dcc_type.as_deref());
         let mut outcome = self
             .invoker
-            .invoke(action_name, req.params.clone(), req.meta.clone())
+            .invoke(action_name, req.params.clone(), dispatch_meta)
             .await?;
         // Normalise the outcome to report the slug the caller used.
         outcome.slug = req.tool_slug.clone();
@@ -591,7 +639,13 @@ impl SkillRestService {
             }
             (action.action_name.clone(), snap.entries[idx].slug.clone())
         };
-        let mut outcome = self.invoker.invoke(&action_name, params, None).await?;
+        // The path DCC is the authoritative scope for this route. Prefer it
+        // over the configured host so a host-scoped replacement is selected.
+        let dispatch_meta = with_host_dcc_scope(None, Some(dcc_type));
+        let mut outcome = self
+            .invoker
+            .invoke(&action_name, params, dispatch_meta)
+            .await?;
         outcome.slug = expected_slug;
         Ok(outcome)
     }
