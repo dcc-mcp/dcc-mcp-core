@@ -21,7 +21,11 @@ pub(crate) fn routes() -> Router<GatewayState> {
                     || "/reviews/".to_owned(),
                     |query| format!("/reviews/?{query}"),
                 );
-                Redirect::permanent(&location)
+                (
+                    StatusCode::MOVED_PERMANENTLY,
+                    [(header::LOCATION, location)],
+                    (),
+                )
             }),
         )
         .route("/reviews/", get(library))
