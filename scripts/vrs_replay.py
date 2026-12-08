@@ -410,12 +410,16 @@ def _check_expect(
                 has_equals = "equals" in nested
                 has_equals_json = "equals_json" in nested
                 has_equals_any = "equals_any" in nested
-                if sum((has_equals, has_equals_json, has_equals_any)) != 1:
+                has_contains = "contains" in nested
+                if sum((has_equals, has_equals_json, has_equals_any, has_contains)) != 1:
                     return (
-                        "each json_fields_if_present field needs exactly one of 'equals', 'equals_json' or 'equals_any'"
+                        "each json_fields_if_present field needs exactly one of "
+                        "'equals', 'equals_json', 'equals_any' or 'contains'"
                     )
                 if has_equals_any and not isinstance(nested["equals_any"], list):
                     return "json_fields_if_present equals_any must be a list"
+                if has_contains and not isinstance(nested["contains"], str):
+                    return "json_fields_if_present contains must be a string"
                 value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
                 if value is _MISSING:
                     if nested.get("optional"):
@@ -443,6 +447,9 @@ def _check_expect(
                 elif has_equals_any:
                     if not any(_json_equal(value, option) for option in nested["equals_any"]):
                         return f"json_fields_if_present {nested['pointer']!r} {value!r} not in {nested['equals_any']!r}"
+                elif has_contains:
+                    if not isinstance(value, str) or nested["contains"] not in value:
+                        return f"json_fields_if_present {nested['pointer']!r} does not contain {nested['contains']!r}"
                 elif not _json_equal(value, nested["equals"]):
                     return f"json_fields_if_present {nested['pointer']!r} {value!r} != {nested['equals']!r}"
     if "json_value_at_if_present" in expect:
@@ -492,6 +499,16 @@ def _check_expect(
             options = spec["value_subset"]
             if not isinstance(options, list) or not any(_json_equal(value, option) for option in options):
                 return f"json_text_at {spec['pointer']!r} value {value!r} not in {options!r}"
+        if "contains_all" in spec:
+            # Check the diagnostic inside the decoded document being validated,
+            # not anywhere in the raw response: a correct message elsewhere
+            # must not excuse a validated envelope that lacks it.
+            needles = spec["contains_all"]
+            if not isinstance(needles, list) or not needles:
+                return "json_text_at contains_all must be a non-empty list"
+            missing = [str(needle) for needle in needles if str(needle) not in text]
+            if missing:
+                return f"json_text_at {spec['pointer']!r} missing diagnostic(s) {missing!r}"
         if "value_pointers" in spec:
             # Several independent strict checks inside one decoded document,
             # e.g. success flag and result value on an MCP content-text envelope.
