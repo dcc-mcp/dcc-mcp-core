@@ -600,6 +600,11 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.python37-contract.outputs.native-matrix) }}
     runs-on: ${{ matrix.os }}
+    # A stalled macOS runner must not burn GitHub's 360-minute default and end
+    # as "abandoned", which leaves the aggregate Python 3.7 gate red with no
+    # actionable log. Healthy native lanes finish in well under 30 minutes;
+    # 60 minutes leaves ample headroom while bounding the failure.
+    timeout-minutes: 60
     steps:
       # The native full-suite contract attests the immutable trusted validator
       # ref; retain repository history so that fixed ref can be verified even

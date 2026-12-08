@@ -389,6 +389,10 @@ def test_native_py37_ci_exercises_the_real_action_venv() -> None:
     """Keep Windows and macOS venv/ensurepip regressions on the native CI path."""
     ci = yaml_loads((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
     job = ci["jobs"]["python37-native"]
+    # Without a job-level bound a lost macOS runner inherits GitHub's 360 min
+    # default and ends as "abandoned", turning the aggregate gate red with no
+    # usable log. Keep the bounded failure in place.
+    assert job.get("timeout-minutes") == 60
     build = next(step for step in job["steps"] if step.get("uses") == "./.github/actions/build-wheel")
     assert build["with"]["python-version"] == "3.7"
     assert build["with"]["test-wheel"] == (
