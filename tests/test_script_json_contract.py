@@ -39,11 +39,16 @@ def _emit(payload, monkeypatch):
     ``run_main`` is the same entry point a skill subprocess invokes; feeding it
     an empty stdin keeps the test focused on serialization.
     """
+    return _run(lambda: payload, monkeypatch)
+
+
+def _run(main_fn, monkeypatch):
+    """Execute *main_fn* through the public ``run_main`` entry point."""
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
         with pytest.raises(SystemExit) as exit_info:
-            run_main(lambda: payload)
+            run_main(main_fn)
     raw = buffer.getvalue()
     return exit_info.value.code, raw, json.loads(raw)
 
@@ -102,10 +107,15 @@ def test_invalid_source_through_public_exception_path_is_valid_json(monkeypatch)
     def broken_script():
         raise SyntaxError("invalid syntax")
 
-    code, _raw, payload = _emit(broken_script, monkeypatch)
+    # Execute the callback itself, not a lambda that merely returns it: a
+    # returned function normalizes to `invalid_result_envelope`, which hid a
+    # regression in the public exception path.
+    code, _raw, payload = _run(broken_script, monkeypatch)
     assert code == 1
     assert payload["success"] is False
-    assert isinstance(payload.get("error"), str)
+    assert payload["error"] == "SyntaxError"
+    assert payload["context"]["error_type"] == "SyntaxError"
+    assert "invalid syntax" in payload["context"]["traceback"]
 
 
 def test_legacy_value_text_is_not_double_serialized(monkeypatch):
