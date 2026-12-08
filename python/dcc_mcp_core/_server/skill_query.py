@@ -91,11 +91,15 @@ class SkillQueryClient:
     def load_skill_with_status(self, name: str) -> tuple[bool, bool]:
         """Load a skill and return ``(loaded, backend_call_succeeded)``.
 
-        The second flag distinguishes a real backend failure from an ordinary
-        false ``load_skill`` return so callers can emit a terminal buddy status.
+        The second flag distinguishes a real backend failure (an exception) from
+        an ordinary return value so callers can emit a terminal buddy status.
+        The native server returns the list of registered action names; an empty
+        list (or ``None`` under the adapter test contract) still means a
+        successful load, so only an exception marks the backend call as failed.
         """
         try:
-            return bool(self._server.load_skill(name)), True
+            self._server.load_skill(name)
+            return True, True
         except Exception as exc:
             logger.debug("[%s] load_skill(%r) failed: %s", self._dcc_name, name, exc)
             return False, False
@@ -112,9 +116,14 @@ class SkillQueryClient:
             return None
 
     def load_skill_object_with_status(self, skill: Any) -> tuple[bool, bool]:
-        """Load a caller-supplied skill and return ``(loaded, call_succeeded)``."""
+        """Load a caller-supplied skill and return ``(loaded, call_succeeded)``.
+
+        Like :meth:`load_skill_with_status`, only a backend exception marks the
+        call as failed; an empty action list or ``None`` is a successful load.
+        """
         try:
-            return bool(self._server.load_skill_object(skill)), True
+            self._server.load_skill_object(skill)
+            return True, True
         except Exception as exc:
             logger.debug("[%s] load_skill_object failed: %s", self._dcc_name, exc)
             return False, False

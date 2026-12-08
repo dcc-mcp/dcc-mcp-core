@@ -74,6 +74,7 @@ from dcc_mcp_core._server.options import ObservabilityOptions
 from dcc_mcp_core._server.options import StandaloneMainThreadExecution
 from dcc_mcp_core._server.runtime import ServerRuntimeController
 from dcc_mcp_core._server.skill_query import SkillQueryClient
+from dcc_mcp_core._server.skill_query_mixin import SkillQueryMixin
 from dcc_mcp_core._server.tools_list_policy import ENV_EXCLUDE_STUBS_FROM_TOOLS_LIST
 from dcc_mcp_core._server.tools_list_policy import ToolsListStubPolicy
 from dcc_mcp_core._server.tools_list_policy import apply_tools_list_stub_policy
@@ -156,6 +157,7 @@ __all__ = [
     "ServerRuntimeController",
     "SkillDiscoveryController",
     "SkillQueryClient",
+    "SkillQueryMixin",
     "SplitPhaseOutcome",
     "StandaloneMainThreadExecution",
     "TelemetryManager",

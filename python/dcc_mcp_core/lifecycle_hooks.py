@@ -38,6 +38,7 @@ class HookEvent(str, Enum):
     AFTER_SEARCH = "after_search"
     BEFORE_SKILL_LOAD = "before_skill_load"
     AFTER_SKILL_LOAD = "after_skill_load"
+    SKILL_LOAD_FAILED = "skill_load_failed"
     BEFORE_TOOL_CALL = "before_tool_call"
     AFTER_TOOL_CALL = "after_tool_call"
     SESSION_END = "on_session_end"
@@ -210,6 +211,16 @@ def emit_buddy_for_hook(context: HookContext) -> None:
             _buddy.emit_status(
                 session_id,
                 ("busy" if ok else "failed"),
+                detail=str(skill_name) if skill_name else None,
+            )
+        elif context.event == HookEvent.SKILL_LOAD_FAILED:
+            # Terminal failure notification. Kept separate from AFTER_SKILL_LOAD
+            # so success-only load observers (memory, telemetry) do not record a
+            # backend failure as a successful load.
+            skill_name = payload.get("skill_name")
+            _buddy.emit_status(
+                session_id,
+                "failed",
                 detail=str(skill_name) if skill_name else None,
             )
     except Exception:

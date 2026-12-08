@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from typing import Any
 import uuid
 
 import pytest
@@ -436,6 +437,56 @@ def test_failed_skill_load_emits_terminal_failure() -> None:
     assert events[0]["type"] == "status"
     assert events[0]["status"] == "failed"
     assert events[0]["detail"] == "maya-rigging"
+
+
+def test_empty_skill_load_result_is_success() -> None:
+    """A backend that registers zero tools still reports a successful load (#3081)."""
+    from _support import make_test_server
+
+    class _EmptyInner:
+        def load_skill(self, _name: str) -> list:
+            return []
+
+        def load_skill_object(self, _skill: Any) -> list:
+            return []
+
+    server = make_test_server(server=_EmptyInner(), dcc_name="blender")
+    assert server.load_skill("zero-tools") is True
+    assert server.load_skill_object(object()) is True
+
+
+def test_failed_skill_load_does_not_notify_success_observers() -> None:
+    """Terminal failure bypasses success-only AFTER_SKILL_LOAD observers (#3081)."""
+    from _support import make_test_server
+    from dcc_mcp_core import InMemoryMemoryStore
+    from dcc_mcp_core import MemoryLayer
+    from dcc_mcp_core import MemoryQuery
+    from dcc_mcp_core import MemoryRecorder
+
+    transport = _RecordingTransport()
+    client = _buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport)
+    _buddy.set_buddy_client_for_tests(client)
+
+    class _FailingInner:
+        def load_skill(self, _name: str) -> bool:
+            raise RuntimeError("missing dependency")
+
+    store = InMemoryMemoryStore()
+    hooks = LifecycleHooks()
+    MemoryRecorder(store).install(hooks)
+
+    server = make_test_server(server=_FailingInner(), dcc_name="maya")
+    server._lifecycle_hooks = hooks
+    assert server.load_skill("missing-dependency") is False
+
+    # Buddy still receives the terminal failure status.
+    events = [f["event"] for f in transport.wait_for_frames(1)]
+    assert events and events[0]["type"] == "status"
+    assert events[0]["status"] == "failed"
+    assert events[0]["detail"] == "missing-dependency"
+
+    # Success-only observers (agent memory) must not record a failed load.
+    assert not store.query(MemoryQuery(layer=MemoryLayer.EPHEMERAL))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Named Pipe transport test")

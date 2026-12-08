@@ -29,6 +29,7 @@ from dcc_mcp_core._server import ExecutionBridgeBinder
 from dcc_mcp_core._server import LifecycleController
 from dcc_mcp_core._server import ObservabilityFacade
 from dcc_mcp_core._server import SkillQueryClient
+from dcc_mcp_core._server import SkillQueryMixin
 from dcc_mcp_core._server import WindowResolver
 from dcc_mcp_core._server import build_mcp_http_config
 from dcc_mcp_core._server import collect_context_metadata_from_env
@@ -74,7 +75,7 @@ __all__ = ["DccServerBase", "create_adapter_server", "create_skill_server"]
 _package_version = partial(package_version, fallback=_PKG_VERSION, load_core=True)
 
 
-class DccServerBase(HostCapabilityRegistrationMixin):
+class DccServerBase(HostCapabilityRegistrationMixin, SkillQueryMixin):
     """Base MCP server for any DCC application.
 
     The class-level methods are a compatibility facade. New adapter code should
@@ -602,109 +603,7 @@ class DccServerBase(HostCapabilityRegistrationMixin):
             self._cached_hwnd = hwnd
         return hwnd
 
-    # --- skill query methods (delegated to SkillQueryClient, #486) ----------
-
-    @property
-    def registry(self) -> Any | None:
-        return self._skill_client.registry
-
-    def list_actions(self, dcc_name: str | None = None) -> list[Any]:
-        return self._skill_client.list_actions(dcc_name)
-
-    def list_skills(self) -> list[Any]:
-        return self._skill_client.list_skills()
-
-    def search_skills(
-        self,
-        query: str | None = None,
-        tags: list[str] | None = None,
-        dcc: str | None = None,
-        scope: str | None = None,
-        limit: int | None = None,
-        *,
-        session_id: str | None = None,
-    ) -> list[Any]:
-        """Search for skills by query, tags, DCC, scope, and/or limit."""
-        initial_tags = list(tags) if tags is not None else None
-        before = self.dispatch_lifecycle_event(
-            "before_search",
-            {
-                "query": query,
-                "tags": initial_tags,
-                "dcc": dcc,
-                "scope": scope,
-                "limit": limit,
-            },
-            session_id=session_id,
-        )
-        effective_tags = before.get("tags", tags)
-        if effective_tags is not None and not isinstance(effective_tags, list):
-            effective_tags = list(effective_tags)
-        results, search_ok = self._skill_client.search_skills_with_status(
-            query=before.get("query", query),
-            tags=effective_tags,
-            dcc=before.get("dcc", dcc),
-            scope=before.get("scope", scope),
-            limit=before.get("limit", limit),
-        )
-        self.dispatch_lifecycle_event(
-            "after_search",
-            {
-                **before,
-                "result_count": len(results),
-                "zero_results": len(results) == 0,
-                "ok": search_ok,
-            },
-            session_id=session_id,
-        )
-        return results
-
-    def load_skill(self, name: str) -> bool:
-        loaded, call_ok = self._skill_client.load_skill_with_status(name)
-        if not call_ok:
-            # The success-only after-load hook does not run when the catalog
-            # rejects the load, so close the buddy operation here.
-            self.dispatch_lifecycle_event(
-                "after_skill_load",
-                {"skill_name": name, "ok": False},
-            )
-        return loaded
-
-    def get_skill(self, name: str) -> Any | None:
-        return self._skill_client.get_skill(name)
-
-    def load_skill_object(self, skill: Any) -> bool:
-        loaded, call_ok = self._skill_client.load_skill_object_with_status(skill)
-        if not call_ok:
-            self.dispatch_lifecycle_event(
-                "after_skill_load",
-                {"skill_name": getattr(skill, "name", None), "ok": False},
-            )
-        return loaded
-
-    def set_skill_load_transform(self, transform: Callable[[Any], Any] | None) -> bool:
-        return self._skill_client.set_skill_load_transform(transform)
-
-    def clear_skill_load_transform(self) -> bool:
-        return self._skill_client.clear_skill_load_transform()
-
-    def set_after_load_skill_hook(self, hook: Callable[[Any, list[str]], Any] | None) -> bool:
-        return self._skill_client.set_after_load_skill_hook(hook)
-
-    def clear_after_load_skill_hook(self) -> bool:
-        return self._skill_client.clear_after_load_skill_hook()
-
-    def set_after_unload_skill_hook(self, hook: Callable[[str, list[str]], Any] | None) -> bool:
-        return self._skill_client.set_after_unload_skill_hook(hook)
-
-    def clear_after_unload_skill_hook(self) -> bool:
-        return self._skill_client.clear_after_unload_skill_hook()
-
-    def set_after_group_change_hook(self, hook: Callable[[str, bool], Any] | None) -> bool:
-        return self._skill_client.set_after_group_change_hook(hook)
-
-    def clear_after_group_change_hook(self) -> bool:
-        return self._skill_client.clear_after_group_change_hook()
+    # --- skill query methods live in SkillQueryMixin (see #486, #3081) ------
 
     def enable_skill_load_persistence(
         self,
