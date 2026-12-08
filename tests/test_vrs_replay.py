@@ -290,7 +290,10 @@ def test_script_json_traces_fail_on_error_envelopes(tmp_path, monkeypatch):
 
     def fake_request(base, method, path, body, headers, timeout):
         if path == "/v1/search":
-            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python"}]}
+            payload = {
+                "total": 1,
+                "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python", "has_schema": True}],
+            }
         elif path == "/v1/describe":
             payload = {
                 "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
@@ -368,7 +371,10 @@ def test_script_json_traces_pass_on_contract_compliant_host(tmp_path, monkeypatc
 
     def fake_request(base, method, path, body, headers, timeout):
         if path == "/v1/search":
-            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python"}]}
+            payload = {
+                "total": 1,
+                "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python", "has_schema": True}],
+            }
         elif path == "/v1/describe":
             payload = {
                 "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
@@ -446,7 +452,10 @@ def test_script_json_traces_fail_on_wrong_results_and_html(tmp_path, monkeypatch
 
     def fake_request(base, method, path, body, headers, timeout):
         if path == "/v1/search":
-            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python"}]}
+            payload = {
+                "total": 1,
+                "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python", "has_schema": True}],
+            }
         elif path == "/v1/describe":
             payload = {
                 "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
@@ -482,7 +491,10 @@ def test_gateway_trace_fails_on_html_200_responses(tmp_path, monkeypatch):
 
     def fake_request(base, method, path, body, headers, timeout):
         if path == "/v1/search":
-            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python"}]}
+            payload = {
+                "total": 1,
+                "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python", "has_schema": True}],
+            }
         elif path == "/v1/describe":
             payload = {
                 "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
@@ -541,3 +553,96 @@ def test_traces_exercise_none_and_value_result_modes():
         bodies = [json.dumps(r.get("http", {}).get("json", {})) for r in records]
         assert any('"result_type": "NONE"' in b or '"result_type":"NONE"' in b for b in bodies), name
         assert any('"result_type": "VALUE"' in b or '"result_type":"VALUE"' in b for b in bodies), name
+
+
+def test_json_text_at_equals_distinguishes_bool_from_number():
+    """P2: decoded text comparison must not let numeric 1 satisfy boolean true."""
+    vr = _load_replay_module()
+    payload = {"label": "中文", "ok": 1, "items": [1, None]}
+    raw = json.dumps({"result": {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}})
+    parsed = json.loads(raw)
+    expect = {
+        "json_text_at": {
+            "pointer": "/result/content/0/text",
+            "equals": {"label": "中文", "ok": True, "items": [1, None]},
+        }
+    }
+    assert vr._check_expect(200, raw, parsed, {}, expect) is not None
+    correct = {"label": "中文", "ok": True, "items": [1, None]}
+    raw2 = json.dumps({"result": {"content": [{"type": "text", "text": json.dumps(correct, ensure_ascii=False)}]}})
+    assert vr._check_expect(200, raw2, json.loads(raw2), {}, expect) is None
+
+
+def test_capture_where_verifies_candidates_and_skips_when_none_eligible(tmp_path, monkeypatch):
+    """P2: discovery must probe each candidate and pick an eligible one, or skip cleanly."""
+    vr = _load_replay_module()
+    probes = []
+
+    def fake_request(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {
+                "total": 2,
+                "hits": [
+                    {"tool_slug": "dcc.bad.bad_tool", "has_schema": True},
+                    {"tool_slug": "dcc.good.good_tool", "has_schema": True},
+                ],
+            }
+        elif path == "/v1/describe":
+            probes.append(body["tool_slug"])
+            if body["tool_slug"] == "dcc.bad.bad_tool":
+                payload = {"tool": {"inputSchema": {"properties": {"code": {}}}}}
+            else:
+                payload = {
+                    "tool": {
+                        "name": "good_tool",
+                        "inputSchema": {"properties": {"result_type": {"enum": ["NONE", "VALUE", "JSON", "REPR"]}}},
+                    }
+                }
+        else:
+            payload = {"ok": True}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake_request)
+    discover = {
+        "id": "discover",
+        "http": {"method": "POST", "path": "/v1/search", "json": {"query": "execute_python"}},
+        "expect": {"status": 200},
+        "capture": {
+            "json_pointer": "/hits",
+            "where": {"json_pointer": "/has_schema", "json_subset": True},
+            "select_json_pointer": "/tool_slug",
+            "as": "slug",
+            "optional": True,
+            "verify": {
+                "http": {"method": "POST", "path": "/v1/describe", "json": {"tool_slug": "{{capture:slug}}"}},
+                "expect": {
+                    "status": 200,
+                    "json_subset": {"tool": {"inputSchema": {"properties": {"result_type": {"enum": ["JSON"]}}}}},
+                },
+            },
+        },
+    }
+    call = {
+        "id": "call",
+        "http": {"method": "POST", "path": "/v1/call", "json": {"tool_slug": "{{capture:slug}}"}},
+        "expect": {"status": 200, "json_subset": {"ok": True}},
+    }
+    assert vr.run_trace("http://gateway.invalid", _write_trace(tmp_path, [discover, call]), False, False) == 0
+    assert probes == ["dcc.bad.bad_tool", "dcc.good.good_tool"]
+
+    # No eligible candidate -> explicit skip (exit 0), not a vacuous pass of later steps.
+    probes.clear()
+
+    def all_bad(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "dcc.bad.bad_tool", "has_schema": True}]}
+        else:
+            probes.append(body["tool_slug"])
+            payload = {"tool": {"inputSchema": {"properties": {"code": {}}}}}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", all_bad)
+    assert vr.run_trace("http://gateway.invalid", _write_trace(tmp_path, [discover, call]), False, False) == 0
+    assert probes == ["dcc.bad.bad_tool"]
