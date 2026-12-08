@@ -2706,3 +2706,105 @@ def test_syntax_error_trace_rejects_cross_envelope_masking(monkeypatch):
     ):
         monkeypatch.setattr(vr, "_do_request", make_fake(valid_flat, bad_native, valid_text))
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
+
+
+def _flat_good_native_variant_fake(step_matcher, native, text=None):
+    """Return a valid direct-MCP fake where one late step emits a flat error
+    alongside a contradicting native envelope or content text.
+
+    Every other step returns a fully valid representation so a failing replay
+    proves the named step's assertions, not an earlier one.
+    """
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+            code = arguments.get("code", "")
+            if step_matcher(code):
+                result = {"success": False}
+                if "nan" in code:
+                    result["error"] = "non_serializable_result"
+                else:
+                    result.update({"error": "SyntaxError", "message": "SyntaxError: invalid syntax"})
+                if native is not None:
+                    result["structuredContent"] = dict(native)
+                if text is not None:
+                    result["content"] = [{"type": "text", "text": json.dumps(text, ensure_ascii=False)}]
+                payload = {"jsonrpc": "2.0", "id": 1, "result": result}
+            else:
+                if "nan" in code:
+                    inner = {"success": False, "error": "non_serializable_result"}
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}],
+                            "structuredContent": dict(inner),
+                        },
+                    }
+                elif code.startswith("def broken"):
+                    inner = {"success": False, "error": "SyntaxError", "message": "SyntaxError: invalid syntax"}
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}],
+                            "structuredContent": dict(inner),
+                        },
+                    }
+                else:
+                    value = {"label": "中文", "ok": True, "items": [1, None]}
+                    if arguments.get("result_type") == "NONE":
+                        inner = {"success": True, "context": {"output": "", "result": ""}}
+                    elif arguments.get("result_type") == "VALUE":
+                        inner = {"success": True, "context": {"output": "{'a': True}", "result": {"a": True}}}
+                    elif code in ("None", "'ok'"):
+                        v = None if code == "None" else "ok"
+                        inner = {"success": True, "context": {"output": json.dumps(v), "result": v}}
+                    else:
+                        inner = {
+                            "success": True,
+                            "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+                        }
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}]},
+                    }
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    return fake
+
+
+def test_nan_step_contradictory_text_is_rejected(monkeypatch):
+    """A correct flat NaN error must not excuse emitted text reporting success."""
+    vr = _load_replay_module()
+    fake = _flat_good_native_variant_fake(
+        lambda code: "nan" in code,
+        native={"success": False, "error": "non_serializable_result"},
+        text={"success": True, "error": None},
+    )
+    assert _run_direct_trace(vr, monkeypatch, fake) == 1
+
+
+def test_syntax_step_wrong_native_error_is_rejected(monkeypatch):
+    """A correct flat syntax error must not excuse a native permission error."""
+    vr = _load_replay_module()
+    fake = _flat_good_native_variant_fake(
+        lambda code: code.startswith("def broken"),
+        native={"success": False, "error": "permission_denied", "message": "invalid syntax"},
+    )
+    assert _run_direct_trace(vr, monkeypatch, fake) == 1
