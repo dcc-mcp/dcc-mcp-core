@@ -71,6 +71,25 @@ def _json_subset_match(big: Any, small: Any) -> bool:
     return _json_equal(big, small)
 
 
+def _json_subset_unordered(big: Any, small: Any) -> bool:
+    """Order-insensitive subset match: lists are treated as membership sets.
+
+    Schema enums are unordered; a tool declaring
+    ``["JSON", "NONE", "VALUE", "REPR"]`` satisfies the same contract as
+    ``["NONE", "VALUE", "JSON", "REPR"]``. Index-wise comparison would
+    wrongly skip such a tool. Leaf values still use strict JSON typing.
+    """
+    if isinstance(small, dict):
+        if not isinstance(big, dict):
+            return False
+        return all(k in big and _json_subset_unordered(big[k], v) for k, v in small.items())
+    if isinstance(small, list):
+        if not isinstance(big, list):
+            return False
+        return all(any(_json_equal(item, want) for item in big) for want in small)
+    return _json_equal(big, small)
+
+
 def _json_equal(big: Any, small: Any) -> bool:
     """Deep JSON equality with distinct boolean and number types.
 
@@ -188,6 +207,13 @@ def _check_expect(
             return f"json_subset requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
         if not _json_subset_match(_json_body, expect["json_subset"]):
             return f"json_subset mismatch; got {_json_body!r}"
+    if "json_subset_unordered" in expect:
+        try:
+            _json_body = json.loads(raw_body)
+        except (ValueError, TypeError):
+            return f"json_subset_unordered requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
+        if not _json_subset_unordered(_json_body, expect["json_subset_unordered"]):
+            return f"json_subset_unordered mismatch; got {_json_body!r}"
     if "json_text_at" in expect:
         spec = expect["json_text_at"]
         if not isinstance(spec, dict) or "pointer" not in spec:
@@ -463,10 +489,11 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
                             )
                             return 1
                         declares = _get_by_pointer(parsed_v, str(verify.get("declares", "/tool")))
-                        if not isinstance(declares, dict) or not declares:
+                        schema = _get_by_pointer(declares, "/inputSchema/properties")
+                        if not isinstance(declares, dict) or not isinstance(schema, dict) or not schema:
                             print(
-                                f"FAIL step {sid}: candidate probe {path_v} for {slug!r} returned no tool declaration "
-                                f"(status={st_v}, body={raw_v[:200]!r})",
+                                f"FAIL step {sid}: candidate probe {path_v} for {slug!r} returned no readable "
+                                f"input schema (status={st_v}, body={raw_v[:200]!r})",
                                 file=sys.stderr,
                             )
                             return 1
