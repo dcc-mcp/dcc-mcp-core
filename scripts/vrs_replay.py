@@ -389,6 +389,26 @@ def _check_expect(
                 break
         if not matched:
             return "json_value_at_any: none of the expected representations found"
+    if "json_fields_if_present" in expect:
+        # When an MCP native container (structuredContent) is emitted, every
+        # listed field must exist and match. A missing field is a broken
+        # result, not permission to fall back to the text representation.
+        spec = expect["json_fields_if_present"]
+        if not isinstance(spec, dict) or "container" not in spec or "fields" not in spec:
+            return "json_fields_if_present needs 'container' and 'fields'"
+        container = _get_by_pointer_strict(parsed, str(spec["container"]))
+        if container is not _MISSING:
+            fields = spec["fields"]
+            if not isinstance(fields, list) or not fields:
+                return "json_fields_if_present fields must be a non-empty list"
+            for nested in fields:
+                if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
+                    return "each json_fields_if_present field needs 'pointer' and 'equals'"
+                value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
+                if value is _MISSING:
+                    return f"json_fields_if_present pointer {nested['pointer']!r} is missing"
+                if not _json_equal(value, nested["equals"]):
+                    return f"json_fields_if_present {nested['pointer']!r} {value!r} != {nested['equals']!r}"
     if "json_value_at_if_present" in expect:
         # MCP native structuredContent may coexist with content text. When it
         # is emitted it must agree with the text result; when absent, the text

@@ -1778,3 +1778,72 @@ def test_wrong_structured_content_rejected_when_text_is_correct(tmp_path, monkey
     monkeypatch.setattr(vr, "_do_request", fake)
     trace = str(repo_root / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl")
     assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
+
+
+def test_direct_trace_rejects_incomplete_structured_content(tmp_path, monkeypatch):
+    """P2: emitted structuredContent must carry every covered field and value."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def make_fake(native):
+        def fake(base, method, path, body, headers, timeout):
+            if path == "/v1/search":
+                payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+            elif path == "/v1/describe":
+                payload = {
+                    "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                    "tool": {
+                        "name": "execute_python",
+                        "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                    },
+                }
+            elif path.endswith("/context"):
+                payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+            else:
+                arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+                code = arguments.get("code", "")
+                if code.startswith("def broken"):
+                    payload = {
+                        "success": False,
+                        "error": "SyntaxError",
+                        "context": {"error_type": "SyntaxError", "traceback": "SyntaxError: invalid syntax"},
+                    }
+                elif "nan" in code:
+                    payload = {"success": False, "error": "non_serializable_result"}
+                elif arguments.get("result_type") == "NONE":
+                    payload = {"success": True, "error": None, "context": {"output": "", "result": ""}}
+                elif arguments.get("result_type") == "VALUE":
+                    payload = {"success": True, "context": {"result": "{'a': True}"}}
+                elif code == "None":
+                    payload = {"success": True, "error": None, "context": {"output": "null", "result": None}}
+                elif code == "'ok'":
+                    payload = {"success": True, "error": None, "context": {"output": '"ok"', "result": "ok"}}
+                else:
+                    value = {"label": "中文", "ok": True, "items": [1, None]}
+                    payload = {
+                        "success": True,
+                        "error": None,
+                        "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+                    }
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+                        "structuredContent": native,
+                    },
+                }
+            raw = json.dumps(payload, ensure_ascii=False)
+            return 200, raw, json.loads(raw), {}
+
+        return fake
+
+    value = {"label": "中文", "ok": True, "items": [1, None]}
+    for native in (
+        {"context": {"output": json.dumps(value, ensure_ascii=False)}},  # missing result
+        {"context": {"result": value, "output": None}},  # wrong output
+        {"context": {"result": "wrong", "output": json.dumps(value, ensure_ascii=False)}},
+    ):
+        monkeypatch.setattr(vr, "_do_request", make_fake(native))
+        trace = str(repo_root / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl")
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
