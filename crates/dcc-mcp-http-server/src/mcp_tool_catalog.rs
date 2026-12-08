@@ -499,7 +499,17 @@ pub fn resolve_action_by_id(
             .into_iter()
             .find(|m| {
                 extract_bare_tool_name(skill_part, &m.name) == bare_tool
-                    && dcc_scope.is_none_or(|scope| m.dcc.eq_ignore_ascii_case(scope))
+                    && dcc_scope.is_none_or(|scope| {
+                        // Universal actions are discoverable on every host, so
+                        // an empty/"any" scope must stay resolvable under a
+                        // host scope. Requiring an exact match here would hide
+                        // untyped skill tools (e.g. a Skill with no declared
+                        // DCC) from describe/call whenever the sidecar sets a
+                        // host DCC type.
+                        m.dcc.is_empty()
+                            || m.dcc.eq_ignore_ascii_case("any")
+                            || m.dcc.eq_ignore_ascii_case(scope)
+                    })
             });
     }
     None
@@ -711,5 +721,29 @@ mod tests {
         let blender = resolve_action_by_id(&registry, "shared-scene__inspect", Some("blender"))
             .expect("blender alias resolves");
         assert_eq!(blender.description, "Blender inspect");
+    }
+
+    /// A Skill with no declared DCC registers an untyped action. It must stay
+    /// resolvable when the sidecar sets a host DCC type, otherwise describe
+    /// and tools/call fail for otherwise discoverable untyped tools.
+    #[test]
+    fn resolve_action_by_id_keeps_untyped_skill_tool_under_host_scope() {
+        use dcc_mcp_actions::registry::{ToolMeta, ToolRegistry};
+        let registry = ToolRegistry::new();
+        registry.register_action(ToolMeta {
+            name: "dcc_skills_preflight__list_scene_objects".into(),
+            description: "Read objects".into(),
+            dcc: "".into(),
+            skill_name: Some("dcc-skills-preflight".into()),
+            ..Default::default()
+        });
+
+        let resolved = resolve_action_by_id(
+            &registry,
+            "dcc-skills-preflight__list_scene_objects",
+            Some("blender"),
+        )
+        .expect("untyped skill tool resolves under a host scope");
+        assert_eq!(resolved.description, "Read objects");
     }
 }
