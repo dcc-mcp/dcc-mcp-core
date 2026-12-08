@@ -728,24 +728,6 @@ async fn handle_tools_call(
     let is_search_tool = matches!(tool, "search" | "search_tools");
     let is_call_tool = matches!(tool, "call" | "call_tool" | "call_tools");
 
-    let args_raw = req
-        .params
-        .as_ref()
-        .and_then(|params| params.get("arguments"))
-        .cloned();
-    let args = match dcc_mcp_jsonrpc::coerce_tool_arguments_object(args_raw) {
-        Ok(v) => v,
-        Err(message) => {
-            return json!({
-                "jsonrpc": "2.0", "id": id,
-                "error": {
-                    "code": dcc_mcp_jsonrpc::error_codes::INVALID_PARAMS,
-                    "message": message
-                }
-            });
-        }
-    };
-
     let meta = req
         .params
         .as_ref()
@@ -773,6 +755,38 @@ async fn handle_tools_call(
         headers,
         id_str.to_string(),
     );
+
+    // Emit a terminal failure pair at early-return boundaries. Details are
+    // intentionally omitted here: the arguments have not passed redaction, so
+    // their raw values must never reach the buddy event stream.
+    let emit_buddy_failure = || {
+        if is_search_tool || is_call_tool {
+            crate::gateway::buddy::emit_failed_without_detail(
+                &gs.buddy,
+                buddy_session.as_deref(),
+                is_search_tool,
+            );
+        }
+    };
+
+    let args_raw = req
+        .params
+        .as_ref()
+        .and_then(|params| params.get("arguments"))
+        .cloned();
+    let args = match dcc_mcp_jsonrpc::coerce_tool_arguments_object(args_raw) {
+        Ok(v) => v,
+        Err(message) => {
+            emit_buddy_failure();
+            return json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": {
+                    "code": dcc_mcp_jsonrpc::error_codes::INVALID_PARAMS,
+                    "message": message
+                }
+            });
+        }
+    };
     let first_batch_slug = || {
         args.get("calls")
             .and_then(Value::as_array)
@@ -851,6 +865,7 @@ async fn handle_tools_call(
         if let Err(after_err) = gs.middleware_chain.run_after(&ctx, &mut rejected).await {
             tracing::warn!(error = %after_err, "gateway middleware after-call failed for rejected MCP call");
         }
+        emit_buddy_failure();
         return json!({
             "jsonrpc": "2.0", "id": id,
             "result": {"content": [{"type": "text", "text": msg}], "isError": true}
@@ -881,7 +896,10 @@ async fn handle_tools_call(
         .or_else(|| effective_args.get("dcc"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let is_batch_call = is_call_tool
+    // Mirror dispatcher classification in `aggregator::route_tools_call`: a
+    // `calls` array selects the batch path only for `call`/`call_tools`;
+    // `call_tool` always dispatches a single call even if `calls` is present.
+    let is_batch_call = matches!(tool, "call" | "call_tools")
         && effective_args
             .get("calls")
             .and_then(Value::as_array)

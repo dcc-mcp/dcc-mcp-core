@@ -54,6 +54,30 @@ class SkillQueryClient:
             logger.debug("[%s] list_skills failed: %s", self._dcc_name, exc)
             return []
 
+    def search_skills_with_status(
+        self,
+        query: str | None = None,
+        tags: list[str] | None = None,
+        dcc: str | None = None,
+        scope: str | None = None,
+        limit: int | None = None,
+    ) -> tuple[list[Any], bool]:
+        """Search and report whether the backend call succeeded.
+
+        A successful search that yields zero hits is still a success; only a
+        backend exception is reported as failure. This lets lifecycle hooks
+        emit an accurate terminal buddy status without changing the tolerant
+        ``search_skills`` return contract.
+        """
+        try:
+            return (
+                list(self._server.search_skills(query=query, tags=tags or [], dcc=dcc, scope=scope, limit=limit)),
+                True,
+            )
+        except Exception as exc:
+            logger.debug("[%s] search_skills failed: %s", self._dcc_name, exc)
+            return [], False
+
     def search_skills(
         self,
         query: str | None = None,
@@ -62,19 +86,22 @@ class SkillQueryClient:
         scope: str | None = None,
         limit: int | None = None,
     ) -> list[Any]:
-        try:
-            return list(self._server.search_skills(query=query, tags=tags or [], dcc=dcc, scope=scope, limit=limit))
-        except Exception as exc:
-            logger.debug("[%s] search_skills failed: %s", self._dcc_name, exc)
-            return []
+        return self.search_skills_with_status(query, tags, dcc, scope, limit)[0]
 
-    def load_skill(self, name: str) -> bool:
+    def load_skill_with_status(self, name: str) -> tuple[bool, bool]:
+        """Load a skill and return ``(loaded, backend_call_succeeded)``.
+
+        The second flag distinguishes a real backend failure from an ordinary
+        false ``load_skill`` return so callers can emit a terminal buddy status.
+        """
         try:
-            self._server.load_skill(name)
-            return True
+            return bool(self._server.load_skill(name)), True
         except Exception as exc:
             logger.debug("[%s] load_skill(%r) failed: %s", self._dcc_name, name, exc)
-            return False
+            return False, False
+
+    def load_skill(self, name: str) -> bool:
+        return self.load_skill_with_status(name)[0]
 
     def get_skill(self, name: str) -> Any | None:
         """Return a detached mutable ``SkillMetadata`` object, if present."""
@@ -84,14 +111,17 @@ class SkillQueryClient:
             logger.debug("[%s] get_skill(%r) failed: %s", self._dcc_name, name, exc)
             return None
 
-    def load_skill_object(self, skill: Any) -> bool:
-        """Load a caller-supplied ``SkillMetadata`` object through core."""
+    def load_skill_object_with_status(self, skill: Any) -> tuple[bool, bool]:
+        """Load a caller-supplied skill and return ``(loaded, call_succeeded)``."""
         try:
-            self._server.load_skill_object(skill)
-            return True
+            return bool(self._server.load_skill_object(skill)), True
         except Exception as exc:
             logger.debug("[%s] load_skill_object failed: %s", self._dcc_name, exc)
-            return False
+            return False, False
+
+    def load_skill_object(self, skill: Any) -> bool:
+        """Load a caller-supplied ``SkillMetadata`` object through core."""
+        return self.load_skill_object_with_status(skill)[0]
 
     def set_skill_load_transform(self, transform: Callable[[Any], Any] | None) -> bool:
         """Register a pre-load metadata transform on the inner skill catalog."""

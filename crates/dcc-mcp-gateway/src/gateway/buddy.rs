@@ -182,6 +182,39 @@ pub(crate) fn emit_call_end(
     });
 }
 
+/// Emit terminal failure events without any detail, for operations that were
+/// rejected before policy-processed arguments were available.
+#[inline]
+pub(crate) fn emit_failed_without_detail(
+    buddy: &BuddyClient,
+    session_id: Option<&str>,
+    search: bool,
+) {
+    if !buddy.is_connected() {
+        return;
+    }
+    let session = resolve_session(session_id).to_owned();
+    let phase = if search {
+        OravPhase::Observe
+    } else {
+        OravPhase::Verify
+    };
+    buddy.emit_with(|| BuddyEvent::Status {
+        session: session.clone(),
+        status: BuddyStatus::Failed,
+        detail: None,
+        progress: None,
+        target: None,
+    });
+    buddy.emit_with(|| BuddyEvent::Orav {
+        session,
+        phase,
+        ok: Some(false),
+        detail: None,
+        target: None,
+    });
+}
+
 /// Emit `Status(Connecting)` when a skill starts loading. The companion shows voxels
 /// assembling into its body. `detail` carries only the skill name; display text is
 /// localized by the companion / agent, never hard-coded here.
@@ -518,6 +551,260 @@ mod tests {
                 ok: Some(true),
                 ..
             } if session == "agent-search-1"
+        ));
+    }
+
+    struct RejectBefore;
+
+    impl crate::gateway::middleware::BeforeCallMiddleware for RejectBefore {
+        fn before_call<'a>(
+            &'a self,
+            _ctx: &'a mut crate::gateway::middleware::CallContext,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<(), crate::gateway::middleware::MiddlewareError>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async {
+                Err(
+                    crate::gateway::middleware::MiddlewareError::PolicyViolation(
+                        "denied".to_string(),
+                    ),
+                )
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_rejected_call_emits_failure_without_unredacted_detail() {
+        let (client, frames) = connected_test_client();
+        let (_dir, mut gs) = make_test_gateway_state(client);
+        gs.middleware_chain = Arc::new(
+            crate::gateway::middleware::MiddlewareChain::new().with_before(Arc::new(RejectBefore)),
+        );
+        let app = crate::gateway::router::build_gateway_router(gs);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("mcp-session-id", "agent-reject-1")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "call",
+                                "arguments": {
+                                    "tool_slug": "maya.abcdef00.poly_cube",
+                                    "arguments": {"secret": "raw-value"}
+                                }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let events = collect_events(&frames, 2).await;
+        assert_eq!(events.len(), 2, "expected 2 events, got {events:?}");
+        assert!(matches!(
+            &events[0],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Failed,
+                detail,
+                ..
+            } if session == "agent-reject-1" && detail.is_none()
+        ));
+        assert!(matches!(
+            &events[1],
+            BuddyEvent::Orav {
+                session,
+                phase: OravPhase::Verify,
+                ok: Some(false),
+                detail,
+                ..
+            } if session == "agent-reject-1" && detail.is_none()
+        ));
+    }
+
+    #[tokio::test]
+    async fn mcp_invalid_arguments_emit_failure() {
+        let (client, frames) = connected_test_client();
+        let (_dir, gs) = make_test_gateway_state(client);
+        let app = crate::gateway::router::build_gateway_router(gs);
+
+        // `arguments` is a JSON string, which cannot be coerced to an object.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("mcp-session-id", "agent-badargs-1")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "search",
+                                "arguments": "not-an-object"
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let events = collect_events(&frames, 2).await;
+        assert_eq!(events.len(), 2, "expected 2 events, got {events:?}");
+        assert!(matches!(
+            &events[0],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Failed,
+                ..
+            } if session == "agent-badargs-1"
+        ));
+        assert!(matches!(
+            &events[1],
+            BuddyEvent::Orav {
+                session,
+                phase: OravPhase::Observe,
+                ok: Some(false),
+                ..
+            } if session == "agent-badargs-1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn mcp_call_tool_with_calls_array_is_single_dispatch() {
+        let backend_app = axum::Router::new()
+            .route(
+                "/v1/call",
+                axum::routing::post(|headers: axum::http::HeaderMap| async move {
+                    let req_id = headers
+                        .get("x-request-id")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let mut resp = Json(json!({
+                        "success": true,
+                        "request_id": req_id,
+                        "result": {"created": "pCube1"}
+                    }))
+                    .into_response();
+                    if let Ok(val) = axum::http::HeaderValue::from_str(&req_id) {
+                        resp.headers_mut().insert("x-request-id", val);
+                    }
+                    resp
+                }),
+            )
+            .route(
+                "/mcp",
+                axum::routing::post(|Json(body): Json<Value>| async move {
+                    let id = body.get("id").cloned().unwrap_or(Value::Null);
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{"type": "text", "text": "{\"success\":true}"}],
+                            "isError": false
+                        }
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, backend_app).await.ok() });
+
+        let (client, frames) = connected_test_client();
+        let (_dir, gs) = make_test_gateway_state(client);
+        let entry = ServiceEntry::new("maya", "127.0.0.1", port);
+        let slug = tool_slug("maya", &entry.instance_id, "poly_cube");
+        gs.registry.register(entry.clone()).unwrap();
+        gs.capability_index.upsert_instance(
+            entry.instance_id,
+            vec![CapabilityRecord::new(
+                slug.clone(),
+                "poly_cube".into(),
+                "poly_cube".into(),
+                Some("modeling".into()),
+                "Create cube",
+                vec!["geo".into()],
+                "maya".into(),
+                entry.instance_id,
+                true,
+                true,
+                None,
+            )],
+            InstanceFingerprint(1),
+        );
+        let app = crate::gateway::router::build_gateway_router(gs);
+
+        // `call_tool` with both a valid tool_slug and a `calls` array still
+        // dispatches a single call (see tool_call_tool in tools/mod.rs).
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("mcp-session-id", "agent-single-1")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "call_tool",
+                                "arguments": {
+                                    "tool_slug": slug,
+                                    "calls": [],
+                                    "arguments": {}
+                                }
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let events = collect_events(&frames, 4).await;
+        assert_eq!(events.len(), 4, "expected 4 events, got {events:?}");
+        assert!(matches!(
+            &events[0],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Busy,
+                detail: Some(d),
+                ..
+            } if session == "agent-single-1" && d.contains("poly_cube")
+        ));
+        assert!(matches!(
+            &events[2],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Done,
+                ..
+            } if session == "agent-single-1"
         ));
     }
 

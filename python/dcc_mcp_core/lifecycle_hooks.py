@@ -187,7 +187,9 @@ def emit_buddy_for_hook(context: HookContext) -> None:
             )
             _buddy.emit_orav(session_id, "observe", detail=str(query) if query else None)
         elif context.event == HookEvent.AFTER_SEARCH:
-            ok = not bool(payload.get("zero_results", False))
+            # An empty result set from a successful backend call is still a
+            # success; only an explicit failure signal marks the operation failed.
+            ok = bool(payload.get("ok", True))
             query = payload.get("query")
             _buddy.emit_status(
                 session_id,
@@ -204,9 +206,10 @@ def emit_buddy_for_hook(context: HookContext) -> None:
             )
         elif context.event == HookEvent.AFTER_SKILL_LOAD:
             skill_name = payload.get("skill_name")
+            ok = bool(payload.get("ok", True))
             _buddy.emit_status(
                 session_id,
-                "busy",
+                ("busy" if ok else "failed"),
                 detail=str(skill_name) if skill_name else None,
             )
     except Exception:

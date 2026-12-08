@@ -640,7 +640,7 @@ class DccServerBase(HostCapabilityRegistrationMixin):
         effective_tags = before.get("tags", tags)
         if effective_tags is not None and not isinstance(effective_tags, list):
             effective_tags = list(effective_tags)
-        results = self._skill_client.search_skills(
+        results, search_ok = self._skill_client.search_skills_with_status(
             query=before.get("query", query),
             tags=effective_tags,
             dcc=before.get("dcc", dcc),
@@ -653,19 +653,34 @@ class DccServerBase(HostCapabilityRegistrationMixin):
                 **before,
                 "result_count": len(results),
                 "zero_results": len(results) == 0,
+                "ok": search_ok,
             },
             session_id=session_id,
         )
         return results
 
     def load_skill(self, name: str) -> bool:
-        return self._skill_client.load_skill(name)
+        loaded, call_ok = self._skill_client.load_skill_with_status(name)
+        if not call_ok:
+            # The success-only after-load hook does not run when the catalog
+            # rejects the load, so close the buddy operation here.
+            self.dispatch_lifecycle_event(
+                "after_skill_load",
+                {"skill_name": name, "ok": False},
+            )
+        return loaded
 
     def get_skill(self, name: str) -> Any | None:
         return self._skill_client.get_skill(name)
 
     def load_skill_object(self, skill: Any) -> bool:
-        return self._skill_client.load_skill_object(skill)
+        loaded, call_ok = self._skill_client.load_skill_object_with_status(skill)
+        if not call_ok:
+            self.dispatch_lifecycle_event(
+                "after_skill_load",
+                {"skill_name": getattr(skill, "name", None), "ok": False},
+            )
+        return loaded
 
     def set_skill_load_transform(self, transform: Callable[[Any], Any] | None) -> bool:
         return self._skill_client.set_skill_load_transform(transform)

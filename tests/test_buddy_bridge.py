@@ -336,7 +336,7 @@ def test_search_and_skill_load_hooks_emit_buddy_events() -> None:
             event=HookEvent.AFTER_SEARCH,
             dcc_name="blender",
             session_id="s-search",
-            payload={"query": "bevel", "result_count": 0, "zero_results": True},
+            payload={"query": "bevel", "result_count": 0, "zero_results": True, "ok": True},
         )
     )
     hooks.dispatch(
@@ -361,12 +361,12 @@ def test_search_and_skill_load_hooks_emit_buddy_events() -> None:
     assert events == [
         {"type": "status", "session": "s-search", "status": "search", "detail": "bevel"},
         {"type": "orav", "session": "s-search", "phase": "observe", "detail": "bevel"},
-        {"type": "status", "session": "s-search", "status": "failed", "detail": "bevel"},
+        {"type": "status", "session": "s-search", "status": "done", "detail": "bevel"},
         {
             "type": "orav",
             "session": "s-search",
             "phase": "observe",
-            "ok": False,
+            "ok": True,
             "detail": "bevel",
         },
         {
@@ -377,6 +377,65 @@ def test_search_and_skill_load_hooks_emit_buddy_events() -> None:
         },
         {"type": "status", "session": "s-skill", "status": "busy", "detail": "blender-modeling"},
     ]
+
+
+def test_search_status_distinguishes_empty_success_from_failure() -> None:
+    from _support import make_test_server
+
+    transport = _RecordingTransport()
+    client = _buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport)
+    _buddy.set_buddy_client_for_tests(client)
+
+    class _Inner:
+        def __init__(self) -> None:
+            self.raise_on_search = False
+
+        def search_skills(self, **_kwargs: Any) -> list:
+            if self.raise_on_search:
+                raise RuntimeError("backend down")
+            return []
+
+    inner = _Inner()
+    server = make_test_server(server=inner, dcc_name="blender")
+
+    # Empty result from a successful backend call must be reported as done.
+    assert server.search_skills("nothing", session_id="s-empty") == []
+    # A backend exception is a real failure, despite the same empty list result.
+    inner.raise_on_search = True
+    assert server.search_skills("nothing", session_id="s-failed") == []
+
+    events = [f["event"] for f in transport.wait_for_frames(8)]
+    assert events == [
+        {"type": "status", "session": "s-empty", "status": "search", "detail": "nothing"},
+        {"type": "orav", "session": "s-empty", "phase": "observe", "detail": "nothing"},
+        {"type": "status", "session": "s-empty", "status": "done", "detail": "nothing"},
+        {"type": "orav", "session": "s-empty", "phase": "observe", "ok": True, "detail": "nothing"},
+        {"type": "status", "session": "s-failed", "status": "search", "detail": "nothing"},
+        {"type": "orav", "session": "s-failed", "phase": "observe", "detail": "nothing"},
+        {"type": "status", "session": "s-failed", "status": "failed", "detail": "nothing"},
+        {"type": "orav", "session": "s-failed", "phase": "observe", "ok": False, "detail": "nothing"},
+    ]
+
+
+def test_failed_skill_load_emits_terminal_failure() -> None:
+    from _support import make_test_server
+
+    transport = _RecordingTransport()
+    client = _buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport)
+    _buddy.set_buddy_client_for_tests(client)
+
+    class _FailingInner:
+        def load_skill(self, _name: str) -> bool:
+            raise RuntimeError("missing dependency")
+
+    server = make_test_server(server=_FailingInner(), dcc_name="maya")
+    assert server.load_skill("maya-rigging") is False
+
+    events = [f["event"] for f in transport.wait_for_frames(1)]
+    assert len(events) == 1
+    assert events[0]["type"] == "status"
+    assert events[0]["status"] == "failed"
+    assert events[0]["detail"] == "maya-rigging"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Named Pipe transport test")
