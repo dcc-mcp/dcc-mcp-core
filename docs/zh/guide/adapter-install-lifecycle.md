@@ -4,6 +4,12 @@
 
 对于必须保持导入轻量级的安装程序和卸载程序代码，请使用 `dcc_mcp_core.deployment`。该命名空间仅使用 Python 标准库，不会导入 `_core`；`dcc_mcp_core.install_lifecycle` 保留为兼容别名。
 
+## 面板绑定前确认本宿主的 sidecar
+
+宿主每次启动 sidecar 时，通过 `build_sidecar_command(instance_id=...)` 提供新的完整 UUID，保留启动契约和实际子进程的 `Popen` 句柄。请求的 UUID 不等于已注册。后台线程调用 `dcc_mcp_core.deployment.confirm_sidecar_registration(contract, process)`，只接受启动时指定注册目录中的唯一匹配行：UUID、DCC 类型、角色、宿主和子进程 PID、宿主 RPC、调度就绪状态、进程存活和 30 秒内的心跳（含 Rust 的独立心跳文件）都必须匹配。证据不足时返回 `None`，不搜索旧目录或按焦点、PID 猜测。
+
+这是一次性路由提示，不是授权。仅使用宿主监督器持有的启动信息，不接受网页提交的路径或句柄；回到 UI 时再次核对启动代次，丢弃已卸载或替换的回调。工具执行前仍由 Gateway 重新验证实例与授权。
+
 ## Rez 部署布局
 
 启动 DCC 前，先在当前 Rez 环境中解析 `dcc_mcp_core`、`dcc_mcp_server` 和适配器包。Rez 会通过 `REZ_<PACKAGE>_ROOT` 发布每个包的根目录；引导辅助函数会将这些根目录转换为 sidecar 或网关所需的 `PYTHONPATH` 与 `PATH`：
