@@ -719,3 +719,75 @@ def test_both_traces_fail_on_json_error_and_empty_probe_bodies(tmp_path, monkeyp
         for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
             trace = str(repo_root / "tests" / "vrs" / "traces" / name)
             assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
+
+
+def test_json_subset_unordered_matches_enum_members_regardless_of_order():
+    """P2: schema enums are unordered; index-wise matching wrongly rejects a valid tool."""
+    vr = _load_replay_module()
+    raw = json.dumps(
+        {"tool": {"inputSchema": {"properties": {"result_type": {"enum": ["JSON", "REPR", "NONE", "VALUE"]}}}}}
+    )
+    parsed = json.loads(raw)
+    want = {"tool": {"inputSchema": {"properties": {"result_type": {"enum": ["NONE", "VALUE", "JSON", "REPR"]}}}}}
+    assert vr._json_subset_match(parsed, want) is False
+    assert vr._json_subset_unordered(parsed, want) is True
+    # A member that is actually absent still fails.
+    missing = {"tool": {"inputSchema": {"properties": {"result_type": {"enum": ["NONE", "BOGUS"]}}}}}
+    assert vr._json_subset_unordered(json.loads(raw), missing) is False
+
+
+def test_probe_name_only_tool_fails_both_traces(tmp_path, monkeypatch):
+    """P2 neg control: a describe response with only tool.name is not a valid declaration."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+    name_only = {"tool": {"name": "maya_scripting__execute_python"}}
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            return 200, json.dumps(name_only), name_only, {}
+        else:
+            payload = {}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
+
+
+def test_traces_accept_reordered_enum_past_discovery(tmp_path, monkeypatch):
+    """P2: reordering the same enum members must not skip an eligible tool."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+    seen_calls = []
+    described = {
+        "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+        "tool": {
+            "name": "maya_scripting__execute_python",
+            "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "REPR", "NONE", "VALUE"]}}},
+        },
+    }
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = described
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            seen_calls.append(path or base)
+            payload = {"success": True, "error": None, "context": {"output": "null", "result": None}}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        seen_calls.clear()
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False)
+        # Discovery and describe passed: the trace reached the tool-call steps.
+        assert any("mcp" in p or "call" in p for p in seen_calls), name
