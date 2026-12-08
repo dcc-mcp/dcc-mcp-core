@@ -291,9 +291,16 @@ impl ToolDispatcher {
 
     /// Remove a DCC-scoped handler. Returns `true` if one existed.
     pub fn remove_handler_for_dcc(&self, dcc: &str, action_name: &str) -> bool {
-        self.scoped_handlers
+        match self
+            .scoped_handlers
             .remove(&(dcc.to_string(), action_name.to_string()))
-            .is_some()
+        {
+            Some((_, removed)) => {
+                self.reconcile_name_only_after_removal(action_name, &removed);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Remove DCC-scoped handlers for `action_name` that have no backing
@@ -315,9 +322,56 @@ impl ToolDispatcher {
             })
             .map(|entry| entry.key().clone())
             .collect();
-        keys.into_iter()
-            .filter(|key| self.scoped_handlers.remove(key).is_some())
-            .count()
+        let mut removed_count = 0;
+        for key in keys {
+            if let Some((_, removed)) = self.scoped_handlers.remove(&key) {
+                self.reconcile_name_only_after_removal(action_name, &removed);
+                removed_count += 1;
+            }
+        }
+        removed_count
+    }
+
+    /// Keep the name-only fallback consistent when a scoped handler is
+    /// retired. `register_handler_for_dcc` copies each scoped binding into
+    /// the name-only map as an unscoped fallback, so removing the scoped
+    /// entry alone can leave a stale callback there. When the name-only map
+    /// still points at the retired handler, refresh it from the surviving
+    /// scoped binding matching the registry's current unscoped winner, or
+    /// drop it when none survives. A genuine name-only override installed
+    /// through [`Self::register_handler`] has a different handle and is left
+    /// untouched.
+    fn reconcile_name_only_after_removal(&self, action_name: &str, removed: &HandlerFn) {
+        let points_at_removed = self
+            .handlers
+            .get(action_name)
+            .map(|entry| Arc::ptr_eq(entry.value(), removed))
+            .unwrap_or(false);
+        if !points_at_removed {
+            return;
+        }
+        let winner_dcc = self
+            .registry
+            .get_action_arc(action_name, None)
+            .map(|meta| meta.dcc.clone());
+        let replacement = winner_dcc
+            .as_deref()
+            .and_then(|dcc| self.handler_for_scope(dcc, action_name))
+            .or_else(|| {
+                self.scoped_handlers
+                    .iter()
+                    .filter(|entry| entry.key().1 == action_name)
+                    .min_by(|a, b| a.key().0.cmp(&b.key().0))
+                    .map(|entry| Arc::clone(entry.value()))
+            });
+        match replacement {
+            Some(arc) => {
+                self.handlers.insert(action_name.to_string(), arc);
+            }
+            None => {
+                self.handlers.remove(action_name);
+            }
+        }
     }
 
     /// Return `true` if a handler is registered for `(dcc, action_name)`.

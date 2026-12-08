@@ -337,3 +337,48 @@ fn default_skill_reload_releases_old_host_handler() {
     assert_eq!(catalog.load_skill("scene-preflight").unwrap(), vec![name]);
     assert_eq!(invoke().unwrap().output, "fresh_script");
 }
+
+/// After unloading a default-scope Skill, an unscoped dispatch must use the
+/// handler paired with the surviving same-name registration, not a stale
+/// name-only copy of a removed host override.
+#[test]
+fn unload_keeps_unscoped_call_on_surviving_registration() {
+    let (catalog, dispatcher) = make_catalog_with_dispatcher();
+    let name = "scene_preflight__read_objects";
+    let mut skill = make_test_skill("scene-preflight", "python", &[]);
+    skill.scripts = vec!["/fake/read_objects.py".to_string()];
+    catalog.add_skill(skill);
+    catalog.set_in_process_executor(|_, _, _| Ok(serde_json::json!("script")));
+    assert_eq!(catalog.load_skill("scene-preflight").unwrap(), vec![name]);
+
+    dispatcher.registry().register_action(ToolMeta {
+        name: name.into(),
+        dcc: "maya".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    dispatcher.register_handler_for_dcc("maya", name, |_| Ok(serde_json::json!("maya")));
+    dispatcher.register_handler_for_dcc("blender", name, |_| {
+        Ok(serde_json::json!("old_blender_callback"))
+    });
+    let blender = dispatcher.dispatch(
+        name,
+        serde_json::json!({}),
+        Some(serde_json::json!({"dcc": {"scope": "blender"}})),
+    );
+    assert_eq!(blender.unwrap().output, "old_blender_callback");
+
+    assert_eq!(catalog.unload_skill("scene-preflight").unwrap(), 1);
+    assert!(!dispatcher.has_handler_for_dcc("blender", name));
+    assert_eq!(
+        dispatcher.registry().get_action(name, None).unwrap().dcc,
+        "maya"
+    );
+    assert_eq!(
+        dispatcher
+            .dispatch(name, serde_json::json!({}), None)
+            .unwrap()
+            .output,
+        "maya"
+    );
+}
