@@ -40,6 +40,27 @@ pub(crate) use service_internals::{
 };
 pub use service_internals::{default_sources_disabled, env_sources, path_component};
 
+/// Keep only entries that pass per-entry validation. Display paths use this so
+/// one bad entry never hides the rest of a catalog.
+fn filter_valid_entries(
+    source: &MarketplaceSource,
+    entries: Vec<CatalogEntry>,
+) -> Vec<CatalogEntry> {
+    let mut valid = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match dcc_mcp_catalog::validate_entry(&entry) {
+            Ok(()) => valid.push(entry),
+            Err(err) => {
+                eprintln!(
+                    "warning: skipping invalid marketplace entry from '{}': {err}",
+                    source.name
+                );
+            }
+        }
+    }
+    valid
+}
+
 #[derive(Debug, Clone)]
 pub struct MarketplaceService {
     /// Root directory for marketplace data (installed packages, state).
@@ -1110,6 +1131,11 @@ impl MarketplaceService {
     /// Same as [`load_source_entries`] but validates entries against the
     /// marketplace-v1 JSON Schema. When `validate` is true, invalid entries
     /// cause a hard error. When false, invalid entries are silently filtered out.
+    ///
+    /// This is for catalog/display paths. Install and update use
+    /// [`Self::load_source_entries_for_operation`] so an unrelated entry with
+    /// invalid optional display metadata cannot block an otherwise valid
+    /// operation.
     async fn load_source_entries_validated(
         &self,
         source: &MarketplaceSource,
@@ -1120,20 +1146,32 @@ impl MarketplaceService {
             dcc_mcp_catalog::validate_catalog_entries(&entries)?;
             Ok(entries)
         } else {
-            let mut valid = Vec::with_capacity(entries.len());
-            for entry in entries {
-                match dcc_mcp_catalog::validate_entry(&entry) {
-                    Ok(()) => valid.push(entry),
-                    Err(err) => {
-                        eprintln!(
-                            "warning: skipping invalid marketplace entry from '{}': {err}",
-                            source.name
-                        );
-                    }
-                }
-            }
-            Ok(valid)
+            Ok(filter_valid_entries(source, entries))
         }
+    }
+
+    /// Load entries for an install or update candidate.
+    ///
+    /// Only the named entry is kept; host/target filtering stays in the
+    /// resolver so its existing `DccMismatch` diagnostics are preserved.
+    /// Unrelated entries (including ones with invalid optional `releaseNotes`)
+    /// never affect operation eligibility. The selected entry is validated
+    /// with [`Self::validate_operation_entry`] before any files change.
+    async fn load_source_entries_for_operation(
+        &self,
+        source: &MarketplaceSource,
+        name: &str,
+    ) -> Result<Vec<CatalogEntry>, MarketplaceError> {
+        let entries = self.load_source_entries(source).await?;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| entry.name == name)
+            .collect())
+    }
+
+    /// Validate only the candidate an operation will actually install.
+    fn validate_operation_entry(entry: &CatalogEntry) -> Result<(), MarketplaceError> {
+        dcc_mcp_catalog::validate_entry(entry).map_err(Into::into)
     }
 
     async fn resolve_install_hit(
@@ -1148,9 +1186,10 @@ impl MarketplaceService {
         // "not found": keep searching later sources, but surface the host
         // mismatch (never `NotFound`) when no source has a matching host.
         let mut dcc_mismatch: Option<MarketplaceError> = None;
+        let mut collected: Vec<MarketplaceHit> = Vec::new();
         for source in sources {
             let entries = self
-                .load_source_entries_validated(&source, !skip_validation)
+                .load_source_entries_for_operation(&source, name)
                 .await?;
             if let Some(entry) = dcc_mcp_catalog::describe(&entries, name) {
                 // `any`/`all` request the shared landing spot, which is
@@ -1170,7 +1209,7 @@ impl MarketplaceService {
                     }
                     continue;
                 }
-                return Ok(MarketplaceHit {
+                collected.push(MarketplaceHit {
                     detail: Some(detail_view_unchecked_notes(
                         &entry,
                         &source.name,
@@ -1181,7 +1220,19 @@ impl MarketplaceService {
                 });
             }
         }
-        Err(dcc_mismatch.unwrap_or_else(|| MarketplaceError::NotFound(name.to_string())))
+        // Apply the same source-trust preference as search/inspect so the
+        // entry the user sees in a search result is the one that gets installed.
+        // An explicit single-source query still selects exactly that source.
+        let mut matches = dedupe_by_trusted_source(collected);
+        let Some(hit) = matches.drain(..).next() else {
+            return Err(
+                dcc_mismatch.unwrap_or_else(|| MarketplaceError::NotFound(name.to_string()))
+            );
+        };
+        if !skip_validation {
+            Self::validate_operation_entry(&hit.entry)?;
+        }
+        Ok(hit)
     }
 
     async fn resolve_install_hit_for_target(
@@ -1192,16 +1243,17 @@ impl MarketplaceService {
         skip_validation: bool,
     ) -> Result<MarketplaceHit, MarketplaceError> {
         let sources = self.sources_for_query(explicit_sources).await?;
+        let mut collected: Vec<MarketplaceHit> = Vec::new();
         for source in sources {
             let entries = self
-                .load_source_entries_validated(&source, !skip_validation)
+                .load_source_entries_for_operation(&source, name)
                 .await?;
             if let Some(entry) = dcc_mcp_catalog::describe(&entries, name)
                 && entry_targets(&entry)
                     .iter()
                     .any(|candidate| candidate == target)
             {
-                return Ok(MarketplaceHit {
+                collected.push(MarketplaceHit {
                     detail: Some(detail_view_unchecked_notes(
                         &entry,
                         &source.name,
@@ -1211,6 +1263,13 @@ impl MarketplaceService {
                     entry,
                 });
             }
+        }
+        let mut matches = dedupe_by_trusted_source(collected);
+        if let Some(hit) = matches.drain(..).next() {
+            if !skip_validation {
+                Self::validate_operation_entry(&hit.entry)?;
+            }
+            return Ok(hit);
         }
         Err(MarketplaceError::NotFound(name.to_string()))
     }
@@ -1460,3 +1519,7 @@ mod service_tests;
 #[cfg(test)]
 #[path = "service_inline_tests.rs"]
 mod inline_tests;
+
+#[cfg(test)]
+#[path = "service_regression_tests.rs"]
+mod regression_tests;

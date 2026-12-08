@@ -466,6 +466,9 @@ fn marketplace_v1_entry_value(entry: &CatalogEntry) -> Result<Value, Marketplace
     if let Some(package) = entry.package.as_ref() {
         object.insert("package".into(), serde_json::to_value(package).unwrap());
     }
+    if let Some(notes) = entry.release_notes.as_ref() {
+        object.insert("releaseNotes".into(), serde_json::to_value(notes).unwrap());
+    }
     Ok(value)
 }
 
@@ -502,7 +505,64 @@ fn upsert_entry_value(
     Ok("created".to_string())
 }
 
+/// Candidate identity used to decide whether old release notes still apply.
+/// Notes describe a specific version and immutable source pin; carrying them
+/// over to a new version or pin would show stale information.
+type CandidateIdentity = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn candidate_identity(entry: &CatalogEntry) -> CandidateIdentity {
+    let install = entry.install.as_ref();
+    (
+        entry.version.clone(),
+        install.map(|install| install.install_type.clone()),
+        install.and_then(|install| install.ref_.clone()),
+        install.and_then(|install| install.sha256.clone()),
+    )
+}
+
+fn candidate_identity_value(entry: &Value) -> CandidateIdentity {
+    let source = entry.get("source");
+    (
+        entry
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        source
+            .and_then(|source| source.get("type"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        source
+            .and_then(|source| source.get("ref"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        source
+            .and_then(|source| source.get("sha256"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    )
+}
+
+fn keep_existing_notes(
+    incoming_has_notes: bool,
+    incoming: &CandidateIdentity,
+    existing: &CandidateIdentity,
+) -> bool {
+    !incoming_has_notes && incoming == existing
+}
+
 fn preserve_marketplace_v1_metadata(entry: &mut Value, existing: &Value) {
+    let preserve_notes = keep_existing_notes(
+        entry.get("releaseNotes").is_some(),
+        &candidate_identity_value(entry),
+        &candidate_identity_value(existing),
+    )
+    .then(|| existing.get("releaseNotes").cloned())
+    .flatten();
     let Some(entry_object) = entry.as_object_mut() else {
         return;
     };
@@ -510,11 +570,13 @@ fn preserve_marketplace_v1_metadata(entry: &mut Value, existing: &Value) {
         return;
     };
     preserve_requirement_fields(entry_object, existing_object);
+    if let Some(notes) = preserve_notes {
+        entry_object.insert("releaseNotes".to_string(), notes);
+    }
     for key in [
         "minCoreVersion",
         "maintainer",
         "category",
-        "releaseNotes",
         "policy",
         "requires",
         "docs",
@@ -592,6 +654,16 @@ fn upsert_entry(entries: &mut Vec<CatalogEntry>, entry: CatalogEntry) -> String 
             preserve_requirements(&mut entry.requires, existing.requires.as_ref());
             if entry.showcase.is_none() {
                 entry.showcase.clone_from(&existing.showcase);
+            }
+            // Keep notes only for an unchanged candidate with no new notes.
+            if entry.release_notes.is_none()
+                && keep_existing_notes(
+                    false,
+                    &candidate_identity(&entry),
+                    &candidate_identity(existing),
+                )
+            {
+                entry.release_notes.clone_from(&existing.release_notes);
             }
             *existing = entry;
             return "updated".to_string();
@@ -761,6 +833,107 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn notes_entry(version: &str, ref_: &str) -> CatalogEntry {
+        CatalogEntry {
+            name: "with-notes".into(),
+            description: "fixture".into(),
+            dcc: vec!["maya".into()],
+            targets: vec![],
+            url: None,
+            issues_url: None,
+            tags: vec!["test".into()],
+            version: Some(version.into()),
+            min_core_version: None,
+            core_requirement: None,
+            install: Some(CatalogInstall {
+                install_type: "git".into(),
+                url: Some("https://example.com/repo.git".into()),
+                ref_: Some(ref_.into()),
+                sha256: None,
+                skill_roots: None,
+                pip_package: None,
+                pip_extras: None,
+                python_path: None,
+                entry_point: None,
+                probe_tool: None,
+                instructions_url: None,
+                adobe: None,
+                sop_version: None,
+                sop_schema_digest: None,
+            }),
+            package: None,
+            maintainer: None,
+            category: None,
+            release_notes: Some(dcc_mcp_catalog::CatalogReleaseNotes {
+                summary: "Preserved notes".into(),
+                url: "https://example.com/notes".into(),
+            }),
+            policy: Some(CatalogPolicy {
+                installation: "available".into(),
+                reason: None,
+            }),
+            requires: None,
+            icon: None,
+            showcase: None,
+        }
+    }
+
+    #[test]
+    fn typed_upsert_preserves_notes_for_unchanged_candidate() {
+        let existing = notes_entry("1.0.0", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let mut incoming = existing.clone();
+        incoming.release_notes = None;
+        let mut entries = vec![existing];
+        assert_eq!(upsert_entry(&mut entries, incoming), "updated");
+        assert_eq!(
+            entries[0]
+                .release_notes
+                .as_ref()
+                .map(|notes| notes.summary.as_str()),
+            Some("Preserved notes")
+        );
+    }
+
+    #[test]
+    fn typed_upsert_drops_notes_when_candidate_pin_changes() {
+        let existing = notes_entry("1.0.0", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let mut incoming = existing.clone();
+        incoming.release_notes = None;
+        incoming.install.as_mut().unwrap().ref_ =
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
+        let mut entries = vec![existing];
+        assert_eq!(upsert_entry(&mut entries, incoming), "updated");
+        assert!(entries[0].release_notes.is_none());
+    }
+
+    #[test]
+    fn v1_preserve_keeps_notes_only_for_unchanged_candidate() {
+        let existing = notes_entry("1.0.0", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let existing_value = marketplace_v1_entry_value(&existing).unwrap();
+        let incoming_value = marketplace_v1_entry_value(&existing).unwrap();
+        let incoming_no_notes = {
+            let mut value = incoming_value.clone();
+            value.as_object_mut().unwrap().remove("releaseNotes");
+            value
+        };
+        let mut preserved = incoming_no_notes.clone();
+        preserve_marketplace_v1_metadata(&mut preserved, &existing_value);
+        assert_eq!(
+            preserved
+                .get("releaseNotes")
+                .and_then(|notes| notes.get("summary"))
+                .and_then(Value::as_str),
+            Some("Preserved notes")
+        );
+
+        let mut changed = existing_value.clone();
+        changed["version"] = Value::String("2.0.0".into());
+        changed.as_object_mut().unwrap().remove("releaseNotes");
+        let mut changed = changed;
+        preserve_marketplace_v1_metadata(&mut changed, &existing_value);
+        assert!(changed.get("releaseNotes").is_none());
+    }
 
     #[test]
     fn pack_skips_vcs_and_writes_hash() {
