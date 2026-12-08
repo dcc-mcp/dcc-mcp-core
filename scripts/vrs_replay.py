@@ -474,6 +474,44 @@ def _check_expect(
         # script JSON result without allowing trailing garbage in arrays.
         if not _json_equal(value, spec["equals"]):
             return f"json_value_at {spec['pointer']!r} decoded {value!r} != expected {spec['equals']!r}"
+    if "json_text_at_if_present" in expect:
+        # Same decoded-JSON checks as json_text_at, but skipped when the
+        # representation is absent. Used where a tool may emit either a flat
+        # result, native structuredContent, or an MCP content-text envelope.
+        spec = expect["json_text_at_if_present"]
+        if not isinstance(spec, dict) or "pointer" not in spec:
+            return "json_text_at_if_present must be an object with 'pointer'"
+        text = _json_text_at_pointer(parsed, str(spec["pointer"]))
+        if text is not _MISSING:
+            if not isinstance(text, str):
+                return f"json_text_at_if_present pointer {spec['pointer']!r} is not a string"
+            try:
+                decoded = _strict_json_loads(text)
+            except (ValueError, TypeError) as exc:
+                return f"json_text_at_if_present pointer {spec['pointer']!r} is not valid JSON: {exc}"
+            compared = decoded
+            if "value_pointer" in spec:
+                compared = _get_by_pointer_strict(decoded, str(spec["value_pointer"]))
+                if compared is _MISSING:
+                    return f"json_text_at_if_present {spec['value_pointer']!r} is missing"
+            if "value_subset" in spec:
+                options = spec["value_subset"]
+                if not isinstance(options, list) or not any(_json_equal(compared, option) for option in options):
+                    return f"json_text_at_if_present value {compared!r} not in {options!r}"
+            if "value_pointers" in spec:
+                for nested in spec["value_pointers"]:
+                    value = _get_by_pointer_strict(decoded, str(nested["pointer"]))
+                    if value is _MISSING or not _json_equal(value, nested["equals"]):
+                        return f"json_text_at_if_present {nested['pointer']!r} missing or wrong"
+            if "contains_all" in spec:
+                needles = spec["contains_all"]
+                if not isinstance(needles, list) or not needles:
+                    return "json_text_at_if_present contains_all must be a non-empty list"
+                missing = [str(needle) for needle in needles if str(needle) not in text]
+                if missing:
+                    return f"json_text_at_if_present missing diagnostic(s) {missing!r}"
+            if "subset" in spec and not _json_subset_match(decoded, spec["subset"]):
+                return f"json_text_at_if_present subset mismatch; got {decoded!r}"
     if "json_text_at" in expect:
         spec = expect["json_text_at"]
         if not isinstance(spec, dict) or "pointer" not in spec:
