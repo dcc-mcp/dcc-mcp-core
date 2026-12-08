@@ -311,6 +311,42 @@ def _check_expect(
                 return "json_subset_unordered_at_any subset must be a list of accepted values"
             if not any(_json_equal(value, option) for option in options):
                 return f"json_subset_unordered_at_any {nested['pointer']!r} mismatch; got {value!r}"
+    if "json_require_at_if_envelope" in expect:
+        # When one of the envelope's fields is actually emitted, every listed
+        # field must be present and equal to its expected value. Unlike the
+        # `*_if_present` checks, a missing field on an emitted envelope is a
+        # failure, so a correct text/native representation cannot excuse an
+        # incomplete flat result. When none of the marker fields exists (a
+        # different declared representation), the check is skipped.
+        spec = expect["json_require_at_if_envelope"]
+        if not isinstance(spec, dict) or "markers" not in spec or "fields" not in spec:
+            return "json_require_at_if_envelope needs 'markers' and 'fields'"
+        markers = spec["markers"]
+        if not isinstance(markers, list) or not markers:
+            return "json_require_at_if_envelope markers must be a non-empty list"
+        if any(_get_by_pointer_strict(parsed, str(marker)) is not _MISSING for marker in markers):
+            fields = spec["fields"]
+            if not isinstance(fields, list) or not fields:
+                return "json_require_at_if_envelope fields must be a non-empty list"
+            for nested in fields:
+                if not isinstance(nested, dict) or "pointer" not in nested:
+                    return "each json_require_at_if_envelope field needs 'pointer' and a value expectation"
+                has_equals = "equals" in nested
+                has_equals_any = "equals_any" in nested
+                if has_equals == has_equals_any:
+                    return "each json_require_at_if_envelope field needs exactly one of 'equals' or 'equals_any'"
+                if has_equals_any and not isinstance(nested["equals_any"], list):
+                    return "json_require_at_if_envelope equals_any must be a list"
+                value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
+                if value is _MISSING:
+                    return f"json_require_at_if_envelope pointer {nested['pointer']!r} is missing"
+                if has_equals:
+                    if not _json_equal(value, nested["equals"]):
+                        return f"json_require_at_if_envelope {nested['pointer']!r} {value!r} != {nested['equals']!r}"
+                elif not any(_json_equal(value, option) for option in nested["equals_any"]):
+                    return (
+                        f"json_require_at_if_envelope {nested['pointer']!r} {value!r} not in {nested['equals_any']!r}"
+                    )
     if "json_equals" in expect:
         # Whole-document strict equality: an extra list item or object key fails.
         try:

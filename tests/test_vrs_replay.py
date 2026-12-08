@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import sys
 
+import pytest
+
 
 def _load_replay_module():
     root = Path(__file__).resolve().parents[1]
@@ -2708,14 +2710,15 @@ def test_syntax_error_trace_rejects_cross_envelope_masking(monkeypatch):
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
 
 
-def _flat_good_native_variant_fake(step_matcher, native, text=None, flat_error=None):
+def _flat_good_native_variant_fake(step_matcher, native, text=None, flat_error=None, drop_flat_field=None):
     """Return a valid direct-MCP fake where one late step emits a flat error
     alongside a contradicting native envelope or content text.
 
-    ``flat_error`` overrides the flat error code on the named step so a correct
-    text/native envelope cannot mask a contradictory flat error. Every other
-    step returns a fully valid representation so a failing replay proves the
-    named step's assertions, not an earlier one.
+    ``flat_error`` overrides the flat error code and ``drop_flat_field`` omits
+    a field from the flat envelope, so a correct text/native envelope cannot
+    mask a contradictory or incomplete flat error. Every other step returns a
+    fully valid representation so a failing replay proves the named step's
+    assertions, not an earlier one.
     """
 
     def fake(base, method, path, body, headers, timeout):
@@ -2750,6 +2753,8 @@ def _flat_good_native_variant_fake(step_matcher, native, text=None, flat_error=N
                     result["error"] = "non_serializable_result"
                 else:
                     result.update({"error": "SyntaxError", "message": "SyntaxError: invalid syntax"})
+                if drop_flat_field is not None:
+                    result.pop(drop_flat_field, None)
                 if native is not None:
                     result["structuredContent"] = dict(native)
                 if text is not None:
@@ -2844,5 +2849,29 @@ def test_syntax_step_flat_wrong_error_with_good_envelopes_is_rejected(monkeypatc
         native=dict(good),
         text=dict(good),
         flat_error="permission_denied",
+    )
+    assert _run_direct_trace(vr, monkeypatch, fake) == 1
+
+
+@pytest.mark.parametrize(
+    ("step", "matcher", "good"),
+    [
+        ("nan", lambda code: "nan" in code, {"success": False, "error": "non_serializable_result"}),
+        (
+            "syntax",
+            lambda code: code.startswith("def broken"),
+            {"success": False, "error": "SyntaxError", "message": "SyntaxError: invalid syntax"},
+        ),
+    ],
+)
+@pytest.mark.parametrize("missing", ["success", "error"])
+def test_late_step_incomplete_flat_result_is_rejected(monkeypatch, step, matcher, good, missing):
+    """A correct text/native envelope must not excuse a flat result missing success or error."""
+    vr = _load_replay_module()
+    fake = _flat_good_native_variant_fake(
+        matcher,
+        native=dict(good),
+        text=dict(good),
+        drop_flat_field=missing,
     )
     assert _run_direct_trace(vr, monkeypatch, fake) == 1
