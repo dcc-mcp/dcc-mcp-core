@@ -1349,23 +1349,16 @@ jobs:
       matrix:
         include:
           - blender-version: "2.83.20"
-            blender-url: "https://download.blender.org/release/Blender2.83/blender-2.83.20-linux-x64.tar.xz"
-            blender-dir: "blender-2.83.20-linux-x64"
-          - blender-version: "3.6.21"
-            blender-url: "https://download.blender.org/release/Blender3.6/blender-3.6.21-linux-x64.tar.xz"
-            blender-dir: "blender-3.6.21-linux-x64"
+          - blender-version: "3.6.23"
             mcp-skills-preflight: true
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - name: Install Blender from tarball
-        run: |
-          wget -q "${{ matrix.blender-url }}" -O /tmp/blender.tar.xz
-          tar -xf /tmp/blender.tar.xz -C /opt
-          sudo ln -sf /opt/${{ matrix.blender-dir }}/blender /usr/local/bin/blender
-        shell: bash
+      - uses: ./.github/actions/setup-blender-linux
+        with:
+          version: ${{ matrix.blender-version }}
       - uses: actions/download-artifact@v8
         with:
           name: wheel-ubuntu-latest
