@@ -288,12 +288,34 @@ const MARKETPLACE_V2_SCHEMA_JSON: &str = r##"{
 /// [`CatalogValidationError::ValidationFailed`] with a human-readable message
 /// describing what failed.
 pub fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogValidationError> {
-    let value = serde_json::to_value(entry).map_err(|e| {
+    validate_entry_contract(entry, true)
+}
+
+/// Validate the install-relevant contract of an entry.
+///
+/// This runs the same schema, integrity, and core-bound checks as
+/// [`validate_entry`] but skips the optional `releaseNotes` boundary check.
+/// Display metadata must never decide whether an otherwise valid package can
+/// be installed or updated.
+pub fn validate_entry_for_install(entry: &CatalogEntry) -> Result<(), CatalogValidationError> {
+    validate_entry_contract(entry, false)
+}
+
+fn validate_entry_contract(
+    entry: &CatalogEntry,
+    include_release_notes: bool,
+) -> Result<(), CatalogValidationError> {
+    let mut value = serde_json::to_value(entry).map_err(|e| {
         CatalogValidationError::SchemaError(format!(
             "failed to serialize entry '{}' for validation: {e}",
             entry.name
         ))
     })?;
+    if !include_release_notes {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("releaseNotes");
+        }
+    }
 
     let schema = entry_schema()?;
     let validation = schema.validate(&value);
@@ -311,7 +333,9 @@ pub fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogValidationError
         validate_pip_artifact_binding(entry, install)?;
     }
     validate_core_requirement(entry)?;
-    validate_entry_release_notes(entry)?;
+    if include_release_notes {
+        validate_entry_release_notes(entry)?;
+    }
     Ok(())
 }
 

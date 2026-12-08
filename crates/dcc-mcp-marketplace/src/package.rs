@@ -507,44 +507,56 @@ fn upsert_entry_value(
 
 /// Candidate identity used to decide whether old release notes still apply.
 /// Notes describe a specific version and immutable source pin; carrying them
-/// over to a new version or pin would show stale information.
-type CandidateIdentity = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+/// over to a new version, source, or pin would show stale information.
+#[derive(Debug, PartialEq, Eq)]
+struct CandidateIdentity {
+    version: Option<String>,
+    install_type: Option<String>,
+    source_url: Option<String>,
+    pin: Option<String>,
+}
 
 fn candidate_identity(entry: &CatalogEntry) -> CandidateIdentity {
     let install = entry.install.as_ref();
-    (
-        entry.version.clone(),
-        install.map(|install| install.install_type.clone()),
-        install.and_then(|install| install.ref_.clone()),
-        install.and_then(|install| install.sha256.clone()),
-    )
+    CandidateIdentity {
+        version: entry.version.clone(),
+        install_type: install.map(|install| install.install_type.clone()),
+        source_url: install.and_then(|install| install.url.clone()),
+        pin: install.and_then(|install| match install.install_type.as_str() {
+            "git" => install.ref_.clone(),
+            "zip" | "pip" => install.sha256.clone(),
+            _ => None,
+        }),
+    }
 }
 
 fn candidate_identity_value(entry: &Value) -> CandidateIdentity {
     let source = entry.get("source");
-    (
-        entry
+    let install_type = source
+        .and_then(|source| source.get("type"))
+        .and_then(Value::as_str);
+    CandidateIdentity {
+        version: entry
             .get("version")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        source
-            .and_then(|source| source.get("type"))
+        install_type: install_type.map(str::to_owned),
+        source_url: source
+            .and_then(|source| source.get("url"))
             .and_then(Value::as_str)
             .map(str::to_owned),
-        source
-            .and_then(|source| source.get("ref"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        source
-            .and_then(|source| source.get("sha256"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    )
+        pin: match install_type {
+            Some("git") => source
+                .and_then(|source| source.get("ref"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            Some("zip" | "pip") => source
+                .and_then(|source| source.get("sha256"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            _ => None,
+        },
+    }
 }
 
 fn keep_existing_notes(
@@ -905,6 +917,28 @@ mod tests {
         let mut entries = vec![existing];
         assert_eq!(upsert_entry(&mut entries, incoming), "updated");
         assert!(entries[0].release_notes.is_none());
+    }
+
+    #[test]
+    fn typed_upsert_drops_notes_when_install_source_changes() {
+        let existing = notes_entry("1.0.0", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let mut incoming = existing.clone();
+        incoming.release_notes = None;
+        incoming.install.as_mut().unwrap().url = Some("https://example.com/other-repo.git".into());
+        let mut entries = vec![existing];
+        assert_eq!(upsert_entry(&mut entries, incoming), "updated");
+        assert!(entries[0].release_notes.is_none());
+    }
+
+    #[test]
+    fn v1_preserve_drops_notes_when_install_source_changes() {
+        let existing = notes_entry("1.0.0", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let existing_value = marketplace_v1_entry_value(&existing).unwrap();
+        let mut changed = existing_value.clone();
+        changed["source"]["url"] = Value::String("https://example.com/other-repo.git".into());
+        changed.as_object_mut().unwrap().remove("releaseNotes");
+        preserve_marketplace_v1_metadata(&mut changed, &existing_value);
+        assert!(changed.get("releaseNotes").is_none());
     }
 
     #[test]

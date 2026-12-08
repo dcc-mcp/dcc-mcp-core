@@ -28,7 +28,7 @@ pub use error::{CatalogError, CatalogValidationError};
 mod validation;
 pub use validation::{
     RELEASE_NOTES_SUMMARY_MAX, RELEASE_NOTES_URL_MAX, ReleaseNotesIssue, validate_catalog_entries,
-    validate_entry, validate_release_notes_length,
+    validate_entry, validate_entry_for_install, validate_release_notes_length,
 };
 
 mod core_bounds;
