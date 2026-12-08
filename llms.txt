@@ -695,6 +695,7 @@ tools:
 - `create_dcc_server(*, instance_holder, lock, server_class, port=None, register_builtins=True, extra_skill_paths=None, include_bundled=True, enable_hot_reload=False, hot_reload_env_var=None, **server_kwargs) -> McpServerHandle` — create-or-return a singleton DCC MCP server; `None` resolves an explicit DCC override or uses an OS-assigned port
 - `make_start_stop(server_class, hot_reload_env_var=None) -> (start_fn, stop_fn)` — generate a `(start_server, stop_server)` function pair
 - `get_server_instance(instance_holder) -> server | None` — return the current singleton instance
+- `dcc_mcp_core.factory.snapshot_instance_id(get_ready_server, *, lock) -> str | None` — non-blocking snapshot of an adapter-owned registered UUID; routing hint only, never discovery or authorization.
 
 ### WebView System (`dcc_mcp_core`)
 
