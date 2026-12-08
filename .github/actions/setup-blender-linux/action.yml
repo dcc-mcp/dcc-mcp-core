@@ -1,0 +1,19 @@
+name: Install a pinned Blender Linux archive
+description: Cache and verify the official Blender tarball, then put the exact host on PATH.
+inputs:
+  version:
+    description: Blender patch version with a reviewed SHA-256 record.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Cache the compressed Blender archive
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/blender-archives/blender-${{ inputs.version }}-linux-x64.tar.xz
+        key: blender-linux-x64-${{ inputs.version }}-${{ hashFiles(format('.github/actions/setup-blender-linux/checksums/{0}.sha256', inputs.version)) }}
+    - name: Verify and install Blender
+      shell: bash
+      env:
+        BLENDER_VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh" "$BLENDER_VERSION"

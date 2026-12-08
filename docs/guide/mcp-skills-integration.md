@@ -92,9 +92,13 @@ size and SHA-256 digest. It checks directory listing when advertised, loads
 the Skill, and reads the factory scene on Blender's main thread. The legacy
 client must negotiate its requested revision and return the same objects.
 
-The PR and release DCC workflows run this command on Blender 3.6 with the
-wheel built by the workflow. The Blender 2.83 geometry lane continues to run
-on its Python 3.7 host. The preflight also accepts a running adapter on a
+The PR and release DCC workflows run this command on Blender 3.6 LTS with the
+wheel built by the workflow. The separate Blender 2.83 geometry lane retains
+its Python 3.7 host. Both jobs cache only the Linux archive and verify its
+pinned SHA-256 before every extraction. To change a patch version, update both
+matrices and copy the matching Linux x64 line from Blender's official
+`blender-<version>.sha256` file into the shared action's `checksums/` directory.
+Keep the 3.6 Skills preflight enabled. The preflight also accepts a running adapter on a
 loopback endpoint for studio-managed DCC hosts.
 
 ```sh
