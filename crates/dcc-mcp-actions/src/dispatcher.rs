@@ -399,6 +399,23 @@ impl ToolDispatcher {
             .any(|entry| entry.key().1 == action_name)
     }
 
+    /// If `handler` is a name-only fallback copied from a scoped registration,
+    /// return the DCC scope it was copied from. An explicit name-only override
+    /// installed through [`Self::register_handler`] has no matching scoped
+    /// binding and returns `None`.
+    ///
+    /// `register_handler_for_dcc` copies each scoped binding into the flat
+    /// name-only map, so that copy can outlive a registry change that promotes
+    /// a different host to the unscoped winner. Dispatch uses this to detect a
+    /// stale copy and re-resolve it against the selected metadata instead of
+    /// running the wrong host's callback.
+    fn name_only_fallback_owner(&self, action_name: &str, handler: &HandlerFn) -> Option<String> {
+        self.scoped_handlers
+            .iter()
+            .find(|entry| entry.key().1 == action_name && Arc::ptr_eq(entry.value(), handler))
+            .map(|entry| entry.key().0.clone())
+    }
+
     /// Register multiple handlers at once from an iterator.
     pub fn register_handlers<I, F>(&self, iter: I)
     where
@@ -546,12 +563,14 @@ impl ToolDispatcher {
                 .get(action_name)
                 .map(|r| Arc::clone(r.value()))
         };
-        let handler = if dcc_scope.is_none() {
-            global_handler()
-        } else {
-            None
-        }
-        .or_else(|| {
+        // A name-only entry copied by `register_handler_for_dcc` is only a
+        // fallback for the registration that owned it. After metadata changes
+        // (a skill unload promoting another host), that copy can point at a
+        // different host than the unscoped registry winner. Re-resolve it
+        // against the winner's own scoped handler so list, describe and call
+        // stay paired. A genuine name-only override has no matching scoped
+        // binding and is preserved as authoritative.
+        let scoped_handler = || {
             meta_opt
                 .as_deref()
                 .and_then(|meta| {
@@ -567,14 +586,46 @@ impl ToolDispatcher {
                         .or_else(|| self.handler_for_scope(meta.dcc.as_str(), action_name))
                 })
                 .or_else(|| {
-                    let scoped_request = dcc_scope.is_some();
-                    if scoped_request && self.has_scoped_handlers_for(action_name) {
+                    if self.has_scoped_handlers_for(action_name) {
                         None
                     } else {
                         global_handler()
                     }
                 })
-        });
+        };
+        let handler = if dcc_scope.is_some() {
+            // A scoped call keeps its scoped handler; same-name tools stay
+            // paired with the registration discovery selected.
+            scoped_handler()
+        } else {
+            // Unscoped: a genuine name-only override is authoritative, but
+            // a copy left by `register_handler_for_dcc` must follow the
+            // current metadata winner's own callback (or fail if it has none).
+            match global_handler() {
+                Some(fallback) => {
+                    let owner = self.name_only_fallback_owner(action_name, &fallback);
+                    let winner = meta_opt
+                        .as_deref()
+                        .map(|meta| meta.dcc.as_str())
+                        .unwrap_or("");
+                    let is_copied_fallback = owner.is_some();
+                    let follows_winner = winner.is_empty()
+                        || winner == ANY_DCC
+                        || winner == DEFAULT_DCC_SCOPE
+                        || owner.as_deref() == Some(winner);
+                    if !is_copied_fallback || follows_winner {
+                        Some(fallback)
+                    } else {
+                        // Only re-pair when the metadata winner owns its own
+                        // callback. Legacy entries whose winner has no scoped
+                        // handler keep the existing fallback behaviour.
+                        self.handler_for_scope(winner, action_name)
+                            .or(Some(fallback))
+                    }
+                }
+                None => None,
+            }
+        };
         let Some(handler) = handler else {
             let err = DispatchError::HandlerNotFound(action_name.to_string());
             if emit_events {

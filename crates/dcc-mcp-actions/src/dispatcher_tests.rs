@@ -438,3 +438,65 @@ fn concurrent_scoped_removals_do_not_republish_retired_callback() {
         "a retired callback was re-published as the unscoped fallback"
     );
 }
+
+/// After a metadata-only registration is unloaded, the registry promotes a
+/// different host to the unscoped winner. The name-only fallback is a copy of
+/// the last scoped registration (Maya), so it no longer matches the selected
+/// metadata (Blender). An unscoped call must run the winner's own callback,
+/// not a different host's same-name function.
+#[test]
+fn unscoped_dispatch_uses_the_metadata_winner_after_unload() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "scene_read_objects".into(),
+        dcc: "blender".into(),
+        skill_name: Some("blender-scene".into()),
+        ..Default::default()
+    });
+    registry.register_action(ToolMeta {
+        name: "scene_read_objects".into(),
+        dcc: "maya".into(),
+        skill_name: Some("maya-scene".into()),
+        ..Default::default()
+    });
+    let dispatcher = ToolDispatcher::new(registry.clone());
+    dispatcher.register_handler_for_dcc("blender", "scene_read_objects", |_| {
+        Ok(json!({"handler": "blender"}))
+    });
+    dispatcher.register_handler_for_dcc("maya", "scene_read_objects", |_| {
+        Ok(json!({"handler": "maya"}))
+    });
+
+    // Metadata-only Houdini registration with no callback. It is the last
+    // global winner, so the name-only fallback now points at Maya's callback
+    // (the last scoped registration) while Houdini owns the metadata.
+    registry.register_action(ToolMeta {
+        name: "scene_read_objects".into(),
+        dcc: "houdini".into(),
+        skill_name: Some("houdini-scene".into()),
+        ..Default::default()
+    });
+
+    // Catalog cleanup order: unregister the Houdini skill, retire its scoped
+    // callback (none), then remove orphaned scoped handlers.
+    assert!(registry.unregister_skill("houdini-scene") > 0);
+    dispatcher.remove_handler_for_dcc("houdini", "scene_read_objects");
+    dispatcher.remove_orphaned_scoped_handlers_for("scene_read_objects");
+
+    // Blender is now the global metadata winner (lexicographically smallest
+    // surviving DCC). Both Blender and Maya scoped callbacks survive.
+    assert_eq!(
+        registry.get_action("scene_read_objects", None).unwrap().dcc,
+        "blender"
+    );
+    assert!(dispatcher.has_handler_for_dcc("blender", "scene_read_objects"));
+    assert!(dispatcher.has_handler_for_dcc("maya", "scene_read_objects"));
+
+    let result = dispatcher
+        .dispatch("scene_read_objects", json!({}), None)
+        .unwrap();
+    assert_eq!(
+        result.output["handler"], "blender",
+        "unscoped call must run the metadata winner's callback"
+    );
+}
