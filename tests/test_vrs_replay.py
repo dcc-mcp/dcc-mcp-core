@@ -2708,12 +2708,14 @@ def test_syntax_error_trace_rejects_cross_envelope_masking(monkeypatch):
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
 
 
-def _flat_good_native_variant_fake(step_matcher, native, text=None):
+def _flat_good_native_variant_fake(step_matcher, native, text=None, flat_error=None):
     """Return a valid direct-MCP fake where one late step emits a flat error
     alongside a contradicting native envelope or content text.
 
-    Every other step returns a fully valid representation so a failing replay
-    proves the named step's assertions, not an earlier one.
+    ``flat_error`` overrides the flat error code on the named step so a correct
+    text/native envelope cannot mask a contradictory flat error. Every other
+    step returns a fully valid representation so a failing replay proves the
+    named step's assertions, not an earlier one.
     """
 
     def fake(base, method, path, body, headers, timeout):
@@ -2734,7 +2736,17 @@ def _flat_good_native_variant_fake(step_matcher, native, text=None):
             code = arguments.get("code", "")
             if step_matcher(code):
                 result = {"success": False}
-                if "nan" in code:
+                if flat_error is not None:
+                    # Keep every other field a valid syntax-error envelope so
+                    # only the error code itself contradicts the text/native.
+                    result.update(
+                        {
+                            "error": flat_error,
+                            "message": f"{flat_error}: invalid syntax",
+                            "context": {"traceback": "SyntaxError: invalid syntax"},
+                        }
+                    )
+                elif "nan" in code:
                     result["error"] = "non_serializable_result"
                 else:
                     result.update({"error": "SyntaxError", "message": "SyntaxError: invalid syntax"})
@@ -2806,5 +2818,31 @@ def test_syntax_step_wrong_native_error_is_rejected(monkeypatch):
     fake = _flat_good_native_variant_fake(
         lambda code: code.startswith("def broken"),
         native={"success": False, "error": "permission_denied", "message": "invalid syntax"},
+    )
+    assert _run_direct_trace(vr, monkeypatch, fake) == 1
+
+
+def test_nan_step_flat_wrong_error_with_good_envelopes_is_rejected(monkeypatch):
+    """A correct text/native envelope must not excuse a flat permission error."""
+    vr = _load_replay_module()
+    good = {"success": False, "error": "non_serializable_result"}
+    fake = _flat_good_native_variant_fake(
+        lambda code: "nan" in code,
+        native=dict(good),
+        text=dict(good),
+        flat_error="permission_denied",
+    )
+    assert _run_direct_trace(vr, monkeypatch, fake) == 1
+
+
+def test_syntax_step_flat_wrong_error_with_good_envelopes_is_rejected(monkeypatch):
+    """A correct text/native envelope must not excuse a flat permission error."""
+    vr = _load_replay_module()
+    good = {"success": False, "error": "SyntaxError", "message": "SyntaxError: invalid syntax"}
+    fake = _flat_good_native_variant_fake(
+        lambda code: code.startswith("def broken"),
+        native=dict(good),
+        text=dict(good),
+        flat_error="permission_denied",
     )
     assert _run_direct_trace(vr, monkeypatch, fake) == 1

@@ -292,6 +292,25 @@ def _check_expect(
             return "json_subset_unordered_at subset must be a list of accepted values"
         if not any(_json_equal(value, option) for option in options):
             return f"json_subset_unordered_at {spec['pointer']!r} mismatch; got {value!r}"
+    if "json_subset_unordered_at_any" in expect:
+        # Several representations of the same error code may coexist (a flat
+        # result and native structuredContent). Each listed pointer that is
+        # present must carry an accepted value, so a correct envelope cannot
+        # mask a contradictory error code in another one.
+        specs = expect["json_subset_unordered_at_any"]
+        if not isinstance(specs, list) or not specs:
+            return "json_subset_unordered_at_any must be a non-empty list"
+        for nested in specs:
+            if not isinstance(nested, dict) or "pointer" not in nested or "subset" not in nested:
+                return "each json_subset_unordered_at_any entry needs 'pointer' and 'subset'"
+            value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
+            if value is _MISSING:
+                continue
+            options = nested["subset"]
+            if not isinstance(options, list):
+                return "json_subset_unordered_at_any subset must be a list of accepted values"
+            if not any(_json_equal(value, option) for option in options):
+                return f"json_subset_unordered_at_any {nested['pointer']!r} mismatch; got {value!r}"
     if "json_equals" in expect:
         # Whole-document strict equality: an extra list item or object key fails.
         try:
