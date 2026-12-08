@@ -646,3 +646,49 @@ def test_capture_where_verifies_candidates_and_skips_when_none_eligible(tmp_path
     monkeypatch.setattr(vr, "_do_request", all_bad)
     assert vr.run_trace("http://gateway.invalid", _write_trace(tmp_path, [discover, call]), False, False) == 0
     assert probes == ["dcc.bad.bad_tool"]
+
+
+def test_capture_verify_proberror_fails_instead_of_skip(tmp_path, monkeypatch):
+    """P2: a failed describe probe is a fault, not 'no eligible tool' -> skip."""
+    vr = _load_replay_module()
+    discover = {
+        "id": "discover",
+        "http": {"method": "POST", "path": "/v1/search", "json": {"query": "execute_python"}},
+        "expect": {"status": 200},
+        "capture": {
+            "json_pointer": "/hits",
+            "where": {"json_pointer": "/has_schema", "json_subset": True},
+            "select_json_pointer": "/tool_slug",
+            "as": "slug",
+            "optional": True,
+            "verify": {
+                "http": {"method": "POST", "path": "/v1/describe", "json": {"tool_slug": "{{capture:slug}}"}},
+                "expect": {
+                    "status": 200,
+                    "json_subset": {"tool": {"inputSchema": {"properties": {"result_type": {}}}}},
+                },
+            },
+        },
+    }
+    call = {
+        "id": "call",
+        "http": {"method": "POST", "path": "/v1/call", "json": {"tool_slug": "{{capture:slug}}"}},
+        "expect": {"status": 200, "json_subset": {"ok": True}},
+    }
+    trace = _write_trace(tmp_path, [discover, call])
+
+    for probe in (
+        (502, '{"error":{"kind":"backend-error"}}', {"error": {"kind": "backend-error"}}),
+        (200, "<html>502 Bad Gateway</html>", None),
+    ):
+
+        def fake(base, method, path, body, headers, timeout, probe=probe):
+            if path == "/v1/search":
+                payload = {"total": 1, "hits": [{"tool_slug": "dcc.abc.execute_python", "has_schema": True}]}
+            else:
+                return probe[0], probe[1], probe[2], {}
+            raw = json.dumps(payload)
+            return 200, raw, json.loads(raw), {}
+
+        monkeypatch.setattr(vr, "_do_request", fake)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
