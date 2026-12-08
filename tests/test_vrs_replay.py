@@ -680,6 +680,8 @@ def test_capture_verify_proberror_fails_instead_of_skip(tmp_path, monkeypatch):
     for probe in (
         (502, '{"error":{"kind":"backend-error"}}', {"error": {"kind": "backend-error"}}),
         (200, "<html>502 Bad Gateway</html>", None),
+        (200, '{"error":{"kind":"unknown-slug"}}', {"error": {"kind": "unknown-slug"}}),
+        (200, "{}", {}),
     ):
 
         def fake(base, method, path, body, headers, timeout, probe=probe):
@@ -692,3 +694,28 @@ def test_capture_verify_proberror_fails_instead_of_skip(tmp_path, monkeypatch):
 
         monkeypatch.setattr(vr, "_do_request", fake)
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
+
+
+def test_both_traces_fail_on_json_error_and_empty_probe_bodies(tmp_path, monkeypatch):
+    """P2 neg control: HTTP 200 JSON error/empty probe bodies must fail both traces."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+    for probe in (
+        (200, '{"error":{"kind":"unknown-slug"}}', {"error": {"kind": "unknown-slug"}}),
+        (200, "{}", {}),
+    ):
+
+        def fake(base, method, path, body, headers, timeout, probe=probe):
+            if path == "/v1/search":
+                payload = {
+                    "total": 1,
+                    "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}],
+                }
+                raw = json.dumps(payload)
+                return 200, raw, json.loads(raw), {}
+            return probe[0], probe[1], probe[2], {}
+
+        monkeypatch.setattr(vr, "_do_request", fake)
+        for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+            trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+            assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
