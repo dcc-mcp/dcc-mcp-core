@@ -999,6 +999,13 @@ impl SkillCatalog {
                 if !self.registry.has_scoped_action(name) {
                     dispatcher.remove_handler(name);
                 }
+                // A host adapter may replace this action's handler under its
+                // own DCC scope, which the skill never owned and the owned
+                // scopes above do not include. Once the registration is gone
+                // that override is orphaned and would run stale code after a
+                // reload. Clear only bindings with no surviving registration
+                // so other hosts' valid scoped handlers stay intact.
+                dispatcher.remove_orphaned_scoped_handlers_for(name);
             }
         }
 

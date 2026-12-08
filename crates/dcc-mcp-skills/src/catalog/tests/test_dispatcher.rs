@@ -306,3 +306,34 @@ fn test_default_python_skill_tools_are_visible_to_another_host() {
         "default-scope tool is missing from Blender's scoped listing"
     );
 }
+
+/// A host replacement registered under a concrete DCC must be released when
+/// the Skill that owns the action is unloaded. Otherwise a later reload
+/// dispatches to the previous generation's stale callback.
+#[test]
+fn default_skill_reload_releases_old_host_handler() {
+    let (catalog, dispatcher) = make_catalog_with_dispatcher();
+    let name = "scene_preflight__read_objects";
+    let mut skill = make_test_skill("scene-preflight", "python", &[]);
+    skill.scripts = vec!["/fake/read_objects.py".to_string()];
+    catalog.add_skill(skill);
+    catalog.set_in_process_executor(|_, _, _| Ok(serde_json::json!("fresh_script")));
+
+    let invoke = || {
+        dispatcher.dispatch(
+            name,
+            serde_json::json!({}),
+            Some(serde_json::json!({"dcc": {"scope": "blender"}})),
+        )
+    };
+    assert_eq!(catalog.load_skill("scene-preflight").unwrap(), vec![name]);
+    dispatcher.register_handler_for_dcc("blender", name, |_| {
+        Ok(serde_json::json!("old_host_callback"))
+    });
+    assert_eq!(invoke().unwrap().output, "old_host_callback");
+
+    assert_eq!(catalog.unload_skill("scene-preflight").unwrap(), 1);
+    assert!(invoke().is_err());
+    assert_eq!(catalog.load_skill("scene-preflight").unwrap(), vec![name]);
+    assert_eq!(invoke().unwrap().output, "fresh_script");
+}

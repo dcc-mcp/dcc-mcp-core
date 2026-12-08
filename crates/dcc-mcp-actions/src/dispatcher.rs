@@ -296,6 +296,30 @@ impl ToolDispatcher {
             .is_some()
     }
 
+    /// Remove DCC-scoped handlers for `action_name` that have no backing
+    /// registration in the registry for their scope. An adapter's host
+    /// replacement is registered under a concrete DCC that the Skill itself
+    /// never owned, so skill unload cannot discover it via owned scopes.
+    /// Clearing only orphaned bindings preserves other hosts' valid scoped
+    /// registrations. Returns the number of handlers removed.
+    pub fn remove_orphaned_scoped_handlers_for(&self, action_name: &str) -> usize {
+        let keys: Vec<(String, String)> = self
+            .scoped_handlers
+            .iter()
+            .filter(|entry| {
+                entry.key().1 == action_name
+                    && self
+                        .registry
+                        .get_action_arc(action_name, Some(entry.key().0.as_str()))
+                        .is_none()
+            })
+            .map(|entry| entry.key().clone())
+            .collect();
+        keys.into_iter()
+            .filter(|key| self.scoped_handlers.remove(key).is_some())
+            .count()
+    }
+
     /// Return `true` if a handler is registered for `(dcc, action_name)`.
     #[must_use]
     pub fn has_handler_for_dcc(&self, dcc: &str, action_name: &str) -> bool {
