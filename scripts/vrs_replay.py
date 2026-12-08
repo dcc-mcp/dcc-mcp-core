@@ -326,8 +326,13 @@ def _check_expect(
             decoded = json.loads(text)
         except (ValueError, TypeError) as exc:
             return f"json_text_at {spec['pointer']!r} is not valid JSON: {exc}; got {text[:500]!r}"
-        if "equals" in spec and not _json_equal(decoded, spec["equals"]):
-            return f"json_text_at {spec['pointer']!r} decoded {decoded!r} != expected {spec['equals']!r}"
+        compared = decoded
+        if "value_pointer" in spec:
+            compared = _get_by_pointer_strict(decoded, str(spec["value_pointer"]))
+            if compared is _MISSING:
+                return f"json_text_at {spec['pointer']!r} has no value at {spec['value_pointer']!r}"
+        if "equals" in spec and not _json_equal(compared, spec["equals"]):
+            return f"json_text_at {spec['pointer']!r} value {compared!r} != expected {spec['equals']!r}"
         if "not_equals" in spec and _json_equal(decoded, spec["not_equals"]):
             return f"json_text_at {spec['pointer']!r} decoded to forbidden value {spec['not_equals']!r}"
         if "subset" in spec and not _json_subset_match(decoded, spec["subset"]):
