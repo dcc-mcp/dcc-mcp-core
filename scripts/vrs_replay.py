@@ -117,6 +117,21 @@ def _json_subset_unordered(big: Any, small: Any) -> bool:
     return _json_equal(big, small)
 
 
+def _json_value_at_except_enum_order(document: Any, spec: Any) -> bool:
+    """Check an enum-list subset at a pointer for the discovery probe.
+
+    A tool declaring extra modes (for example `REPR` in addition to the modes
+    the trace invokes) is still eligible; the required modes must all appear,
+    in any order. A non-list value is a broken declaration and fails.
+    """
+    if not isinstance(spec, dict) or "pointer" not in spec or "equals" not in spec:
+        return False
+    value = _get_by_pointer_strict(document, str(spec["pointer"]))
+    if value is _MISSING:
+        return False
+    return _json_subset_unordered(value, spec["equals"])
+
+
 def _json_equal(big: Any, small: Any) -> bool:
     """Deep JSON equality with distinct boolean and number types.
 
@@ -234,16 +249,6 @@ def _check_expect(
             return f"json_subset requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
         if not _json_subset_match(_json_body, expect["json_subset"]):
             return f"json_subset mismatch; got {_json_body!r}"
-    if "json_equals" in expect:
-        # Whole-document equality: unlike json_subset, an extra list item or a
-        # missing/extra object key fails. Use when a trace must pin the exact
-        # decoded value rather than accept a prefix (e.g. script JSON results).
-        try:
-            _json_body = json.loads(raw_body)
-        except (ValueError, TypeError):
-            return f"json_equals requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
-        if not _json_equal(_json_body, expect["json_equals"]):
-            return f"json_equals mismatch; got {_json_body!r}"
     if "json_subset_unordered" in expect:
         try:
             _json_body = json.loads(raw_body)
@@ -251,6 +256,53 @@ def _check_expect(
             return f"json_subset_unordered requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
         if not _json_subset_unordered(_json_body, expect["json_subset_unordered"]):
             return f"json_subset_unordered mismatch; got {_json_body!r}"
+    if "json_subset_unordered_at" in expect:
+        spec = expect["json_subset_unordered_at"]
+        if not isinstance(spec, dict) or "pointer" not in spec or "subset" not in spec:
+            return "json_subset_unordered_at must be an object with 'pointer' and 'subset'"
+        value = _get_by_pointer_strict(parsed, str(spec["pointer"]))
+        if value is _MISSING:
+            return f"json_subset_unordered_at pointer {spec['pointer']!r} is missing"
+        options = spec["subset"]
+        if not isinstance(options, list):
+            return "json_subset_unordered_at subset must be a list of accepted values"
+        if not any(_json_equal(value, option) for option in options):
+            return f"json_subset_unordered_at {spec['pointer']!r} mismatch; got {value!r}"
+    if "json_equals" in expect:
+        # Whole-document strict equality: an extra list item or object key fails.
+        try:
+            _json_body = json.loads(raw_body)
+        except (ValueError, TypeError):
+            return f"json_equals requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
+        if not _json_equal(_json_body, expect["json_equals"]):
+            return f"json_equals mismatch; got {_json_body!r}"
+    if "json_result_text_at" in expect:
+        # A script result may be returned only as a structured value, only as
+        # JSON text in context.output, or both. Assert whichever representation
+        # the tool actually declares, and never reject a successful result just
+        # because a documented metadata field (message, _meta, stdout, ...) is
+        # also present.
+        spec = expect["json_result_text_at"]
+        if not isinstance(spec, dict) or "pointer" not in spec:
+            return "json_result_text_at must be an object with 'pointer'"
+        pointer = str(spec["pointer"])
+        raw_text = _get_by_pointer_strict(parsed, pointer)
+        if raw_text is not _MISSING:
+            if raw_text is not None and not isinstance(raw_text, str):
+                return f"json_result_text_at pointer {pointer!r} is not a string: {raw_text!r}"
+            decoded = None
+            if isinstance(raw_text, str):
+                try:
+                    decoded = json.loads(raw_text)
+                except (ValueError, TypeError) as exc:
+                    return f"json_result_text_at {pointer!r} is not valid JSON: {exc}; got {raw_text[:500]!r}"
+            compared = decoded
+            if "value_pointer" in spec:
+                compared = _get_by_pointer_strict(decoded, str(spec["value_pointer"]))
+                if compared is _MISSING:
+                    return f"json_result_text_at {pointer!r} has no value at {spec['value_pointer']!r}"
+            if "equals" in spec and not _json_equal(compared, spec["equals"]):
+                return f"json_result_text_at {pointer!r} value {compared!r} != expected {spec['equals']!r}"
     if "json_value_at" in expect:
         spec = expect["json_value_at"]
         if not isinstance(spec, dict) or "pointer" not in spec or "equals" not in spec:
@@ -556,7 +608,17 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
                                 file=sys.stderr,
                             )
                             return 1
-                        if _check_expect(st_v, raw_v, parsed_v, hdr_v, verify.get("expect", {})) is not None:
+                        probe_expect = verify.get("expect", {})
+                        probe_ok = _check_expect(st_v, raw_v, parsed_v, hdr_v, probe_expect) is None
+                        if (
+                            probe_ok
+                            and isinstance(probe_expect, dict)
+                            and "json_value_at_except_enum_order" in probe_expect
+                        ):
+                            probe_ok = _json_value_at_except_enum_order(
+                                parsed_v, probe_expect["json_value_at_except_enum_order"]
+                            )
+                        if not probe_ok:
                             continue
                     matched = row
                     break

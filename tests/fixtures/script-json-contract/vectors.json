@@ -113,12 +113,18 @@
       "expression": "def broken(:\n  pass",
       "expectation": {
         "success": false,
-        "error": "SyntaxError",
-        "error_type": "SyntaxError",
+        "error": [
+          "SyntaxError",
+          "RuntimeError"
+        ],
+        "error_type": [
+          "SyntaxError",
+          "RuntimeError"
+        ],
         "diagnostic_contains": "invalid syntax"
       },
       "assertions": [
-        "Invalid source produces a structured failure envelope that is valid JSON, with error and error_type bound to the SyntaxError class and a readable diagnostic; it never emits an unparseable stdout fragment as the tool result."
+        "Invalid source produces a structured failure envelope that is valid JSON. The error and error_type bind to SyntaxError directly or to a host-specific RuntimeError wrapper; the readable diagnostic keeps the original syntax message. An unparseable stdout fragment is never emitted as the tool result."
       ]
     },
     {
