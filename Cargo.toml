@@ -188,9 +188,10 @@ jsonwebtoken = { version = "10.3", default-features = false, features = ["rust_c
 # via modelcontextprotocol/rust-sdk.
 rmcp = { version = "3.12.0", features = ["transport-streamable-http-server"] }
 
-# Visual companion IPC protocol & client (`dcc-buddy`).
+# Visual companion IPC protocol & client (`dcc-buddy`) and local sidecar lifecycle (`sidecarkit`).
 dcc-buddy-protocol = "0.2.2"
 dcc-buddy-client = "0.2.2"
+sidecarkit = "0.2.1"
 
 # Type-stub generation (opt-in via `stub-gen` feature). Used only by the
 # `stub_gen` binary target — never pulled into wheels or library consumers.

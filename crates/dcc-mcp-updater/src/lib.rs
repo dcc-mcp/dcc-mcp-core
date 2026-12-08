@@ -24,6 +24,11 @@ mod update_set;
 
 const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 
+pub use sidecarkit::{
+    AtomicBinarySwap, AutoUpdateConfig, AutoUpdateOutcome, AutoUpdater, ReleaseSource, SwapReceipt,
+    apply_verify_and_takeover,
+};
+
 pub use update_set::{
     CheckedPackage, PackageFile, PackageIdentity, PackagePreconditions, UpdateSetSource,
     UpdateTarget, apply_staged_binary_update, apply_staged_update_set, clear_staged_binary_update,
