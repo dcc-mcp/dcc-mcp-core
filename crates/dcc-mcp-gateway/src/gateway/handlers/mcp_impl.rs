@@ -746,60 +746,6 @@ async fn handle_tools_call(
         }
     };
 
-    let buddy_session = super::rest_support::session_id_from_headers(headers);
-    let raw_query = args.get("query").and_then(Value::as_str).map(str::to_owned);
-    let raw_dcc = args
-        .get("dcc_type")
-        .or_else(|| args.get("dcc"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let is_batch_call = is_call_tool && args.get("calls").and_then(Value::as_array).is_some();
-    let call_detail = if is_batch_call {
-        "call_batch".to_owned()
-    } else {
-        args.get("tool_slug")
-            .and_then(Value::as_str)
-            .unwrap_or(tool)
-            .to_owned()
-    };
-    let call_dcc_type = parse_slug(&call_detail)
-        .map(|(dcc, _, _)| dcc.to_owned())
-        .or_else(|| raw_dcc.clone());
-    if is_search_tool {
-        crate::gateway::buddy::emit_search_begin(
-            &gs.buddy,
-            buddy_session.as_deref(),
-            raw_query.as_deref(),
-            raw_dcc.as_deref(),
-        );
-    } else if is_call_tool {
-        crate::gateway::buddy::emit_call_begin(
-            &gs.buddy,
-            buddy_session.as_deref(),
-            &call_detail,
-            call_dcc_type.as_deref(),
-        );
-    }
-    let emit_buddy_end = |ok: bool| {
-        if is_search_tool {
-            crate::gateway::buddy::emit_search_end(
-                &gs.buddy,
-                buddy_session.as_deref(),
-                ok,
-                raw_query.as_deref(),
-                raw_dcc.as_deref(),
-            );
-        } else if is_call_tool {
-            crate::gateway::buddy::emit_call_end(
-                &gs.buddy,
-                buddy_session.as_deref(),
-                &call_detail,
-                ok,
-                call_dcc_type.as_deref(),
-            );
-        }
-    };
-
     let meta = req
         .params
         .as_ref()
@@ -815,6 +761,14 @@ async fn handle_tools_call(
         .client_attribution
         .augment_mcp_context(session_id, agent_context)
         .await;
+    // Match REST's session resolution exactly: a real session header wins,
+    // otherwise fall back to the caller's AgentContext session id. The invented
+    // `gw-*` correlation id must never become a buddy session.
+    let buddy_session = super::rest_support::session_id_from_headers(headers).or_else(|| {
+        agent_context
+            .as_ref()
+            .and_then(|ctx| ctx.session_id.clone())
+    });
     let trace_context = crate::gateway::admin::trace::TraceContext::from_headers_with_request_id(
         headers,
         id_str.to_string(),
@@ -897,7 +851,6 @@ async fn handle_tools_call(
         if let Err(after_err) = gs.middleware_chain.run_after(&ctx, &mut rejected).await {
             tracing::warn!(error = %after_err, "gateway middleware after-call failed for rejected MCP call");
         }
-        emit_buddy_end(false);
         return json!({
             "jsonrpc": "2.0", "id": id,
             "result": {"content": [{"type": "text", "text": msg}], "isError": true}
@@ -916,6 +869,70 @@ async fn handle_tools_call(
     } else {
         ctx.args.clone()
     };
+
+    // Build buddy event details from the policy-processed (potentially redacted)
+    // args so a configured RedactionMiddleware cannot be bypassed by this path.
+    let raw_query = effective_args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let raw_dcc = effective_args
+        .get("dcc_type")
+        .or_else(|| effective_args.get("dcc"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let is_batch_call = is_call_tool
+        && effective_args
+            .get("calls")
+            .and_then(Value::as_array)
+            .is_some();
+    let call_detail = if is_batch_call {
+        "call_batch".to_owned()
+    } else {
+        effective_args
+            .get("tool_slug")
+            .and_then(Value::as_str)
+            .unwrap_or(tool)
+            .to_owned()
+    };
+    let call_dcc_type = parse_slug(&call_detail)
+        .map(|(dcc, _, _)| dcc.to_owned())
+        .or_else(|| raw_dcc.clone());
+    if is_search_tool {
+        crate::gateway::buddy::emit_search_begin(
+            &gs.buddy,
+            buddy_session.as_deref(),
+            raw_query.as_deref(),
+            raw_dcc.as_deref(),
+        );
+    } else if is_call_tool {
+        crate::gateway::buddy::emit_call_begin(
+            &gs.buddy,
+            buddy_session.as_deref(),
+            &call_detail,
+            call_dcc_type.as_deref(),
+        );
+    }
+    let emit_buddy_end = |ok: bool| {
+        if is_search_tool {
+            crate::gateway::buddy::emit_search_end(
+                &gs.buddy,
+                buddy_session.as_deref(),
+                ok,
+                raw_query.as_deref(),
+                raw_dcc.as_deref(),
+            );
+        } else if is_call_tool {
+            crate::gateway::buddy::emit_call_end(
+                &gs.buddy,
+                buddy_session.as_deref(),
+                &call_detail,
+                ok,
+                call_dcc_type.as_deref(),
+            );
+        }
+    };
+
     emit_mcp_traffic_frame(
         gs,
         &ctx,

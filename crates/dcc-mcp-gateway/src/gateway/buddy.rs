@@ -522,6 +522,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mcp_search_without_session_header_uses_agent_context_session() {
+        let (client, frames) = connected_test_client();
+        let (_dir, gs) = make_test_gateway_state(client);
+        let app = crate::gateway::router::build_gateway_router(gs);
+
+        // No `mcp-session-id` header: the invented `gw-*` correlation id must
+        // not become the buddy session; the caller's AgentContext session wins.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "search",
+                                "arguments": {"query": "bevel", "dcc_type": "maya"},
+                                "_meta": {"agentContext": {"sessionId": "caller-session-1"}}
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let events = collect_events(&frames, 4).await;
+        assert_eq!(events.len(), 4, "expected 4 events, got {events:?}");
+        for event in &events {
+            match event {
+                BuddyEvent::Status { session, .. } | BuddyEvent::Orav { session, .. } => {
+                    assert_eq!(session, "caller-session-1", "unexpected event: {event:?}");
+                }
+                other => panic!("unexpected event type: {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_search_buddy_detail_uses_redacted_args() {
+        let (client, frames) = connected_test_client();
+        let (_dir, mut gs) = make_test_gateway_state(client);
+        gs.middleware_chain = std::sync::Arc::new(
+            crate::gateway::middleware::MiddlewareChain::new().with_before(std::sync::Arc::new(
+                crate::gateway::middleware::RedactionMiddleware::new(vec!["query"]),
+            )),
+        );
+        let app = crate::gateway::router::build_gateway_router(gs);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("mcp-session-id", "agent-redacted-1")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "search",
+                                "arguments": {"query": "secret-keyword", "dcc_type": "maya"}
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let events = collect_events(&frames, 4).await;
+        assert_eq!(events.len(), 4, "expected 4 events, got {events:?}");
+        for event in &events {
+            match event {
+                BuddyEvent::Status {
+                    session, detail, ..
+                }
+                | BuddyEvent::Orav {
+                    session, detail, ..
+                } => {
+                    assert_eq!(session, "agent-redacted-1");
+                    assert_eq!(
+                        detail.as_deref(),
+                        Some("[REDACTED]"),
+                        "raw query leaked: {event:?}"
+                    );
+                }
+                other => panic!("unexpected event type: {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn mcp_tools_call_search_emits_same_events_as_rest() {
         let (client, frames) = connected_test_client();
         let (_dir, gs) = make_test_gateway_state(client);
