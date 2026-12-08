@@ -31,6 +31,8 @@ import urllib.request
 
 def _get_by_pointer(data: Any, pointer: str) -> Any:
     """Resolve a /-separated pointer (JSON Pointer-like, no escapes). Empty returns root."""
+    if data is _PARSE_FAILED:
+        return None
     if not pointer or pointer == "/":
         return data
     cur: Any = data
@@ -53,10 +55,13 @@ def _get_by_pointer(data: Any, pointer: str) -> Any:
 
 
 _MISSING = object()
+_PARSE_FAILED = object()
 
 
 def _get_by_pointer_strict(document: Any, pointer: str) -> Any:
     """Like ``_get_by_pointer``, but distinguish a missing path from JSON null."""
+    if document is _PARSE_FAILED:
+        return _MISSING
     if not pointer.startswith("/"):
         return _get_by_pointer(document, pointer)
     cur = document
@@ -129,6 +134,11 @@ def _json_value_at_except_enum_order(document: Any, spec: Any) -> bool:
     value = _get_by_pointer_strict(document, str(spec["pointer"]))
     if value is _MISSING:
         return False
+    if not isinstance(value, list):
+        # A malformed enum is a broken tool declaration, not "this tool lacks
+        # the required modes": fail the probe loudly instead of letting the
+        # candidate be silently skipped.
+        raise ValueError("enum declaration is not a list at " + str(spec["pointer"]))
     return _json_subset_unordered(value, spec["equals"])
 
 
@@ -196,16 +206,19 @@ def _do_request(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             try:
-                parsed: Any = json.loads(raw)
-            except json.JSONDecodeError:
-                parsed = None
+                parsed: Any = _strict_json_loads(raw)
+            except (ValueError, TypeError):
+                # Distinguish a non-JSON body from a legitimate JSON `null`:
+                # pointer assertions must reject HTML/error pages rather than
+                # treating them as a valid empty value.
+                parsed = _PARSE_FAILED
             return resp.status, raw, parsed, {k.lower(): v for k, v in resp.headers.items()}
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", errors="replace")
         try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError:
-            parsed = None
+            parsed = _strict_json_loads(raw)
+        except (ValueError, TypeError):
+            parsed = _PARSE_FAILED
         return e.code, raw, parsed, {k.lower(): v for k, v in e.headers.items()}
 
 
@@ -376,6 +389,16 @@ def _check_expect(
                 break
         if not matched:
             return "json_value_at_any: none of the expected representations found"
+    if "json_value_at_if_present" in expect:
+        # MCP native structuredContent may coexist with content text. When it
+        # is emitted it must agree with the text result; when absent, the text
+        # representation alone is sufficient.
+        nested = expect["json_value_at_if_present"]
+        if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
+            return "json_value_at_if_present needs 'pointer' and 'equals'"
+        value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
+        if value is not _MISSING and not _json_equal(value, nested["equals"]):
+            return f"json_value_at_if_present {nested['pointer']!r} {value!r} != {nested['equals']!r}"
     if "json_value_at" in expect:
         spec = expect["json_value_at"]
         if not isinstance(spec, dict) or "pointer" not in spec or "equals" not in spec:
@@ -785,14 +808,28 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
                             and isinstance(probe_expect, dict)
                             and "json_value_at_except_enum_order" in probe_expect
                         ):
-                            probe_ok = _json_value_at_except_enum_order(
-                                parsed_v, probe_expect["json_value_at_except_enum_order"]
-                            )
+                            try:
+                                probe_ok = _json_value_at_except_enum_order(
+                                    parsed_v, probe_expect["json_value_at_except_enum_order"]
+                                )
+                            except ValueError as exc:
+                                print(f"FAIL step {sid}: {exc}", file=sys.stderr)
+                                return 1
                         if not probe_ok:
                             continue
                     matched = row
                     break
-                got = _get_by_pointer(matched, str(cap.get("select_json_pointer", ""))) if matched is not None else None
+                if matched is not None:
+                    select_ptr = str(cap.get("select_json_pointer", ""))
+                    if not select_ptr:
+                        print(f"FAIL step {sid}: capture with 'where' requires 'select_json_pointer'", file=sys.stderr)
+                        return 1
+                    got = _get_by_pointer(matched, select_ptr)
+                    if got is None:
+                        print(f"FAIL step {sid}: selected pointer {select_ptr!r} resolved to None", file=sys.stderr)
+                        return 1
+                else:
+                    got = None
             if got is None:
                 if cap.get("optional") is True:
                     print(f"SKIP: optional capture {key!r} found no matching value. Trace not applicable.")
