@@ -72,6 +72,11 @@ fn print_staged(info: &dcc_mcp_updater::UpdateInfo, downloaded: &[PathBuf]) -> a
 
 /// Apply a staged update and report whether the process must re-exec.
 pub(crate) fn apply_staged_update() -> anyhow::Result<bool> {
+    sidecarkit::cleanup_old_binary();
+    if sidecarkit::is_suppressed("DCC_MCP_SERVER") {
+        tracing::debug!("skipping automatic staged server update in suppressed/test environment");
+        return Ok(false);
+    }
     match dcc_mcp_updater::Updater::apply_staged_update(SERVER_BINARY_NAME) {
         Ok(true) => {
             tracing::info!("staged server update applied; restarting into the new executable");
@@ -89,12 +94,11 @@ pub(crate) fn apply_staged_update() -> anyhow::Result<bool> {
     }
 }
 
-/// Spawn the just-installed executable with the exact current arguments.
+/// Spawn the just-installed executable detached with the exact current arguments.
 pub(crate) fn restart_after_update() -> anyhow::Result<()> {
     let executable = std::env::current_exe()?;
-    let mut command = std::process::Command::new(&executable);
-    command.args(std::env::args_os().skip(1));
-    command.spawn()?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    sidecarkit::spawn_detached_silent(&executable, &args)?;
     tracing::info!(path = %executable.display(), "spawned updated server executable");
     Ok(())
 }

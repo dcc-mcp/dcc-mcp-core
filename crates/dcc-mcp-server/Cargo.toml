@@ -29,6 +29,7 @@ dcc-mcp-catalog.workspace = true
 dcc-mcp-capture.workspace = true
 dcc-mcp-jsonrpc = { workspace = true }
 dcc-mcp-updater.workspace = true
+sidecarkit.workspace = true
 dcc-mcp-sidecar = { path = "../dcc-mcp-sidecar", default-features = false, optional = true }
 serde.workspace = true
 serde_json.workspace = true
