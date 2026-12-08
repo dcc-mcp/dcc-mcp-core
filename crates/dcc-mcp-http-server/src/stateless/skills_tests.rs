@@ -94,7 +94,6 @@ fn harness(skills: &[(&str, &str)], features: FeatureFlags) -> Harness {
     let context = Arc::new(RegistryContext {
         skill_provider: None,
         resource_provider: None,
-        skill_provider: None,
         prompt_provider: None,
         readiness: Arc::new(StaticReadiness::fully_ready()),
         on_skill_catalog_mutated: Arc::new(|| {}),
@@ -818,7 +817,6 @@ fn harness_with_tree(tree: SkillTree, skills: &[(&str, &str)]) -> Harness {
     let context = Arc::new(RegistryContext {
         skill_provider: None,
         resource_provider: None,
-        skill_provider: None,
         prompt_provider: None,
         readiness: Arc::new(StaticReadiness::fully_ready()),
         on_skill_catalog_mutated: Arc::new(|| {}),

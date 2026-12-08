@@ -18,7 +18,9 @@ use crate::executor::InProcessExecutor;
 use crate::mcp_tool_list_builder::{assemble_full_tool_list, group_stub_name};
 // Shared with the `handlers/*_tests.rs` modules; they live in `helpers` so
 // this file stays under the production file-size gate.
-use crate::rmcp_tool_call_dispatch::helpers::{ready_context, result_text, result_text_json};
+use crate::rmcp_tool_call_dispatch::helpers::{
+    dispatch_err_result, dispatch_json_result, ready_context, result_text, result_text_json,
+};
 
 fn skill_tool_meta(name: &str, skill_name: &str) -> ToolMeta {
     ToolMeta {

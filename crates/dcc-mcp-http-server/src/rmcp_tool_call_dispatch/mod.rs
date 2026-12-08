@@ -40,9 +40,8 @@ use handlers::{
 #[cfg(feature = "mcp-2026-07-28")]
 pub(crate) use helpers::project_mcp_task_result;
 use helpers::{
-    attach_next_tools_meta, call_dcc_scope, capability_gate_result, dispatch_err_result,
-    dispatch_json_result, handle_stub_tool, project_registry_result, readiness_gate_result,
-    resolve_action_name, with_dispatch_dcc_scope,
+    call_dcc_scope, capability_gate_result, handle_stub_tool, project_registry_result,
+    readiness_gate_result, resolve_action_name, with_dispatch_dcc_scope,
 };
 use thread_route::execute_threaded_dispatch;
 
@@ -133,13 +132,13 @@ pub(crate) async fn dispatch_tool_call(
         "list_actions" if state.features.lazy_actions => {
             handle_list_actions(state, &arguments_value)
         }
-        "describe_action" if state.features.lazy_actions => Ok(handle_describe_action(
+        "describe_action" if state.features.lazy_actions => handle_describe_action(
             state,
             &arguments_value,
             session_id,
             call_dcc_scope(call_meta, Some(&arguments_value))
                 .or_else(|| state.host_dcc_type.clone()),
-        )),
+        ),
         name => {
             return dispatch_non_core_tool(
                 state,

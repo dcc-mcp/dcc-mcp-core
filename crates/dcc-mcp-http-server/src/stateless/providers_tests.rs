@@ -181,7 +181,6 @@ fn service_with(
         resource_provider: provider
             .clone()
             .map(|value| value as Arc<dyn ResourceProvider>),
-        skill_provider: None,
         prompt_provider: provider.map(|value| value as Arc<dyn PromptProvider>),
         readiness: Arc::new(StaticReadiness::fully_ready()),
         on_skill_catalog_mutated: Arc::new(|| {}),
