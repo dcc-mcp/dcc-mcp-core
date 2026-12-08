@@ -25,6 +25,7 @@ from typing import Mapping
 from typing import Optional
 from typing import Tuple
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -37,7 +38,13 @@ def _get_by_pointer(data: Any, pointer: str) -> Any:
         if cur is None:
             return None
         if isinstance(cur, list):
-            cur = cur[int(part)]
+            try:
+                index = int(part)
+            except ValueError:
+                return None
+            if index < 0 or index >= len(cur):
+                return None
+            cur = cur[index]
         elif isinstance(cur, dict):
             cur = cur.get(part)
         else:
@@ -56,6 +63,20 @@ def _json_subset_match(big: Any, small: Any) -> bool:
             return False
         return all(_json_subset_match(big[i], small[i]) for i in range(len(small)))
     return big == small
+
+
+def _json_text_at_pointer(parsed: Any, pointer: str) -> Optional[str]:
+    """Return a JSON-encoded string field addressed by a JSON pointer.
+
+    Script-tool results carry a JSON document inside a string field (for
+    example an MCP ``content[0].text`` envelope, or ``context.output``).
+    Asserting on the raw substring of an error message is not enough: a
+    JSON-RPC error may mention the same words. Decoding the string first
+    lets a trace pin the *value* a tool actually returned. Returns ``None``
+    when the pointer is missing or the field is not a string.
+    """
+    value = _get_by_pointer(parsed, pointer)
+    return value if isinstance(value, str) else None
 
 
 def _substitute_captures(obj: Any, captures: Mapping[str, str]) -> Any:
@@ -137,6 +158,27 @@ def _check_expect(
             return f"body contains forbidden substring(s) {present!r}"
     if "json_subset" in expect and parsed is not None and not _json_subset_match(parsed, expect["json_subset"]):
         return f"json_subset mismatch; got {parsed!r}"
+    if "json_text_at" in expect:
+        spec = expect["json_text_at"]
+        if not isinstance(spec, dict) or "pointer" not in spec:
+            return "json_text_at must be an object with 'pointer'"
+        text = _json_text_at_pointer(parsed, str(spec["pointer"]))
+        if text is None:
+            return f"json_text_at pointer {spec['pointer']!r} is not a string field"
+        try:
+            decoded = json.loads(text)
+        except (ValueError, TypeError) as exc:
+            return f"json_text_at {spec['pointer']!r} is not valid JSON: {exc}; got {text[:500]!r}"
+        if "equals" in spec and decoded != spec["equals"]:
+            return f"json_text_at {spec['pointer']!r} decoded {decoded!r} != expected {spec['equals']!r}"
+        if "not_equals" in spec and decoded == spec["not_equals"]:
+            return f"json_text_at {spec['pointer']!r} decoded to forbidden value {spec['not_equals']!r}"
+        if "subset" in spec and not _json_subset_match(decoded, spec["subset"]):
+            return f"json_text_at {spec['pointer']!r} subset mismatch; got {decoded!r}"
+        if spec.get("is_null") is True and decoded is not None:
+            return f"json_text_at {spec['pointer']!r} expected JSON null, got {decoded!r}"
+        if spec.get("is_object") is True and not isinstance(decoded, dict):
+            return f"json_text_at {spec['pointer']!r} expected a JSON object, got {decoded!r}"
     if "headers_present" in expect:
         names = expect["headers_present"]
         if not isinstance(names, list):
@@ -279,6 +321,15 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
             print(f"Step {sid}: missing 'http'", file=sys.stderr)
             return 1
         method = str(http.get("method", "GET")).upper()
+        # A step may target a different origin than --base-url. This is how
+        # a trace distinguishes the gateway's own MCP surface from a live
+        # host endpoint discovered via an earlier capture (direct MCP calls
+        # must reach the host, not the gateway proxy). Captures are
+        # substituted here too so the value can come from a prior step.
+        step_base = _substitute_captures(http.get("base_url"), captures) if "base_url" in http else base_url
+        if not isinstance(step_base, str) or not step_base:
+            print(f"Step {sid}: base_url must be a non-empty string", file=sys.stderr)
+            return 1
         # Captures are step-scoped template variables. They are substituted
         # everywhere they can legally appear — path, body, headers *and* the
         # assertions — so a trace can pin "the row I captured earlier must now
@@ -292,12 +343,13 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
         if dry_run:
             suffix = json.dumps(body) if body else ""
             header_suffix = f" headers={json.dumps(headers)}" if headers else ""
-            print(f"[dry-run] {method} {path}{header_suffix} {suffix}")
+            base_suffix = f" base={step_base}" if step_base != base_url else ""
+            print(f"[dry-run] {method} {path}{header_suffix}{base_suffix} {suffix}")
             continue
 
-        st, raw, parsed, response_headers = _do_request(base_url, method, path, body, headers, timeout)
+        st, raw, parsed, response_headers = _do_request(step_base, method, path, body, headers, timeout)
         if verbose:
-            print(f"--- step {sid} {method} {path} -> {st}")
+            print(f"--- step {sid} {method} {step_base}{path} -> {st}")
 
         expect = _substitute_captures(step.get("expect") or {}, captures)
         expect_any = step.get("expect_any")
@@ -316,8 +368,14 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
             print(f"  status={st} body={raw[:2000]!r}", file=sys.stderr)
             return 1
 
-        cap = step.get("capture")
-        if isinstance(cap, dict):
+        cap_specs = step.get("captures")
+        if cap_specs is not None and not isinstance(cap_specs, list):
+            print(f"FAIL step {sid}: captures must be a list", file=sys.stderr)
+            return 1
+        if cap_specs is None:
+            single = step.get("capture")
+            cap_specs = [single] if isinstance(single, dict) else []
+        for cap in cap_specs:
             ptr = str(cap.get("json_pointer", ""))
             key = str(cap.get("as", ""))
             if not key:
@@ -327,7 +385,22 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
             if got is None:
                 print(f"FAIL step {sid}: capture pointer {ptr!r} resolved to None", file=sys.stderr)
                 return 1
-            captures[key] = str(got)
+            value = str(got)
+            # A capture may derive a smaller value from the raw pointer, e.g.
+            # the origin ("scheme://host[:port]") of a captured "mcp_url" so a
+            # later step can target the host with path="/mcp".
+            transform = cap.get("transform")
+            if transform == "origin":
+                parsed_url = urllib.parse.urlsplit(value)
+                if parsed_url.scheme and parsed_url.netloc:
+                    value = parsed_url.scheme + "://" + parsed_url.netloc
+                else:
+                    print(f"FAIL step {sid}: capture {key!r} is not an absolute URL: {value!r}", file=sys.stderr)
+                    return 1
+            elif transform is not None:
+                print(f"FAIL step {sid}: unknown capture transform {transform!r}", file=sys.stderr)
+                return 1
+            captures[key] = value
             if verbose:
                 print(f"  capture {key} = {captures[key]!r}")
 
