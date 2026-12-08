@@ -236,7 +236,7 @@ pub(crate) async fn handle_gateway_mcp(
     };
 
     if let Some(response) =
-        super::modern_mcp::dispatch(service, &headers, &body_value, body.clone()).await
+        super::modern_mcp::dispatch(&gs, service, &headers, &body_value, body.clone()).await
     {
         log_gateway_mcp_slow_dispatch(dispatch_started, "stateless");
         return response;
