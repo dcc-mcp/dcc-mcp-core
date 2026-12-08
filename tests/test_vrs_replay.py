@@ -1525,3 +1525,69 @@ def test_both_traces_accept_structured_only_none_and_value(tmp_path, monkeypatch
     for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
         trace = str(repo_root / "tests" / "vrs" / "traces" / name)
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0, name
+
+
+def test_value_mode_requires_result_when_text_is_missing(tmp_path, monkeypatch):
+    """P2: VALUE success without text must carry the correct structured result."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def make_fake(value_payload):
+        def fake(base, method, path, body, headers, timeout):
+            if path == "/v1/search":
+                payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+            elif path == "/v1/describe":
+                payload = {
+                    "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                    "tool": {
+                        "name": "execute_python",
+                        "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                    },
+                }
+            elif path.endswith("/context"):
+                payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+            else:
+                arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+                code = arguments.get("code", "")
+                if code.startswith("def broken"):
+                    payload = {
+                        "success": False,
+                        "error": "SyntaxError",
+                        "context": {"error_type": "SyntaxError", "traceback": "SyntaxError: invalid syntax"},
+                    }
+                elif "nan" in code:
+                    payload = {"success": False, "error": "non_serializable_result"}
+                elif arguments.get("result_type") == "NONE":
+                    payload = {"success": True, "error": None, "context": {"output": "", "result": ""}}
+                elif arguments.get("result_type") == "VALUE":
+                    payload = value_payload
+                elif code == "None":
+                    payload = {"success": True, "error": None, "context": {"output": "null", "result": None}}
+                elif code == "'ok'":
+                    payload = {"success": True, "error": None, "context": {"output": '"ok"', "result": "ok"}}
+                else:
+                    value = {"label": "中文", "ok": True, "items": [1, None]}
+                    payload = {
+                        "success": True,
+                        "error": None,
+                        "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+                    }
+                if "/tunnel/one/mcp" in base:
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]},
+                    }
+            raw = json.dumps(payload, ensure_ascii=False)
+            return 200, raw, json.loads(raw), {}
+
+        return fake
+
+    for bad in (
+        {"success": True},
+        {"success": True, "context": {"result": 42}},
+    ):
+        monkeypatch.setattr(vr, "_do_request", make_fake(bad))
+        for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+            trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+            assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
