@@ -68,8 +68,21 @@ def _json_subset_match(big: Any, small: Any) -> bool:
         if not isinstance(big, list) or len(big) < len(small):
             return False
         return all(_json_subset_match(big[i], small[i]) for i in range(len(small)))
+    return _json_equal(big, small)
+
+
+def _json_equal(big: Any, small: Any) -> bool:
+    """Deep JSON equality with distinct boolean and number types.
+
+    Python's ``True == 1`` would otherwise let a numeric ``1`` in a decoded
+    JSON document satisfy an expected boolean ``true``.
+    """
     if isinstance(small, bool) != isinstance(big, bool):
         return False
+    if isinstance(small, dict) and isinstance(big, dict):
+        return small.keys() == big.keys() and all(_json_equal(big[k], v) for k, v in small.items())
+    if isinstance(small, list) and isinstance(big, list):
+        return len(small) == len(big) and all(_json_equal(big[i], v) for i, v in enumerate(small))
     return big == small
 
 
@@ -186,9 +199,9 @@ def _check_expect(
             decoded = json.loads(text)
         except (ValueError, TypeError) as exc:
             return f"json_text_at {spec['pointer']!r} is not valid JSON: {exc}; got {text[:500]!r}"
-        if "equals" in spec and decoded != spec["equals"]:
+        if "equals" in spec and not _json_equal(decoded, spec["equals"]):
             return f"json_text_at {spec['pointer']!r} decoded {decoded!r} != expected {spec['equals']!r}"
-        if "not_equals" in spec and decoded == spec["not_equals"]:
+        if "not_equals" in spec and _json_equal(decoded, spec["not_equals"]):
             return f"json_text_at {spec['pointer']!r} decoded to forbidden value {spec['not_equals']!r}"
         if "subset" in spec and not _json_subset_match(decoded, spec["subset"]):
             return f"json_text_at {spec['pointer']!r} subset mismatch; got {decoded!r}"
@@ -402,7 +415,49 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
                 print(f"FAIL step {sid}: capture missing 'as'", file=sys.stderr)
                 return 1
             got = _get_by_pointer(parsed, ptr)
+            # `where` selects the first array item (at `json_pointer`) whose
+            # value at `where.json_pointer` matches `where.json_subset`, then
+            # captures `select_json_pointer` from that item. Discovery can
+            # therefore pick an *eligible* tool instead of blindly /hits/0
+            # when an incompatible tool ranks first.
+            where = cap.get("where")
+            if where is not None:
+                if not isinstance(where, dict) or "json_pointer" not in where:
+                    print(f"FAIL step {sid}: capture where must have 'json_pointer'", file=sys.stderr)
+                    return 1
+                rows = got if isinstance(got, list) else []
+                verify = cap.get("verify")
+                matched = None
+                for row in rows:
+                    field = _get_by_pointer(row, str(where["json_pointer"]))
+                    predicate = where.get("json_subset", {})
+                    if field is None or not _json_subset_match(field, predicate):
+                        continue
+                    if isinstance(verify, dict):
+                        # Probe each candidate through a real endpoint (e.g.
+                        # /v1/describe) and keep the first one that declares
+                        # the required contract. Search ranking alone cannot
+                        # see a tool's input schema properties.
+                        vhttp = verify.get("http", {})
+                        slug = _get_by_pointer(row, str(vhttp.get("tool_slug_pointer", "/tool_slug")))
+                        vbody = _substitute_captures(vhttp.get("json"), {"slug": str(slug)})
+                        st_v, raw_v, parsed_v, hdr_v = _do_request(
+                            base_url,
+                            str(vhttp.get("method", "POST")),
+                            str(vhttp.get("path", "/v1/describe")),
+                            vbody,
+                            None,
+                            timeout,
+                        )
+                        if _check_expect(st_v, raw_v, parsed_v, hdr_v, verify.get("expect", {})) is not None:
+                            continue
+                    matched = row
+                    break
+                got = _get_by_pointer(matched, str(cap.get("select_json_pointer", ""))) if matched is not None else None
             if got is None:
+                if cap.get("optional") is True:
+                    print(f"SKIP: optional capture {key!r} found no matching value. Trace not applicable.")
+                    return 0
                 print(f"FAIL step {sid}: capture pointer {ptr!r} resolved to None", file=sys.stderr)
                 return 1
             value = str(got)
