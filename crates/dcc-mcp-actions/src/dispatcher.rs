@@ -48,7 +48,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dashmap::DashMap;
+use dashmap::{DashMap, Entry};
 use serde_json::{Map, Value, json};
 
 use dcc_mcp_models::ThreadAffinity;
@@ -336,18 +336,23 @@ impl ToolDispatcher {
     /// retired. `register_handler_for_dcc` copies each scoped binding into
     /// the name-only map as an unscoped fallback, so removing the scoped
     /// entry alone can leave a stale callback there. When the name-only map
-    /// still points at the retired handler, refresh it from the surviving
-    /// scoped binding matching the registry's current unscoped winner, or
-    /// drop it when none survives. A genuine name-only override installed
-    /// through [`Self::register_handler`] has a different handle and is left
+    /// still points at the retired handler, refresh it from the scoped
+    /// binding of the registry's current unscoped winner, or drop it when
+    /// that winner has no callback. The fallback must stay paired with the
+    /// winning host's metadata: borrowing a different host's same-name
+    /// callback would pair one host's registration with another host's
+    /// function. A genuine name-only override installed through
+    /// [`Self::register_handler`] has a different handle and is left
     /// untouched.
+    ///
+    /// The whole check-and-update runs under a single DashMap entry lock so
+    /// concurrent removals cannot re-publish a callback that a later removal
+    /// already retired, nor overwrite a concurrent explicit override.
     fn reconcile_name_only_after_removal(&self, action_name: &str, removed: &HandlerFn) {
-        let points_at_removed = self
-            .handlers
-            .get(action_name)
-            .map(|entry| Arc::ptr_eq(entry.value(), removed))
-            .unwrap_or(false);
-        if !points_at_removed {
+        let Entry::Occupied(mut slot) = self.handlers.entry(action_name.to_string()) else {
+            return;
+        };
+        if !Arc::ptr_eq(slot.get(), removed) {
             return;
         }
         let winner_dcc = self
@@ -356,20 +361,16 @@ impl ToolDispatcher {
             .map(|meta| meta.dcc.clone());
         let replacement = winner_dcc
             .as_deref()
-            .and_then(|dcc| self.handler_for_scope(dcc, action_name))
-            .or_else(|| {
-                self.scoped_handlers
-                    .iter()
-                    .filter(|entry| entry.key().1 == action_name)
-                    .min_by(|a, b| a.key().0.cmp(&b.key().0))
-                    .map(|entry| Arc::clone(entry.value()))
-            });
+            .and_then(|dcc| self.handler_for_scope(dcc, action_name));
         match replacement {
+            // Only publish the winner's own callback. Never fall back to a
+            // different host's surviving scoped binding: that would execute
+            // a handler that does not match the selected registration.
             Some(arc) => {
-                self.handlers.insert(action_name.to_string(), arc);
+                slot.insert(arc);
             }
             None => {
-                self.handlers.remove(action_name);
+                slot.remove();
             }
         }
     }
