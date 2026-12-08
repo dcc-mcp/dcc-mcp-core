@@ -785,6 +785,27 @@ def test_same_version_keeps_schema_digest_and_does_not_invent_a_release_declarat
     assert "sop_version" not in item["catalog_entry"]["install"]
 
 
+def test_verified_refresh_preserves_curated_install_sop_metadata():
+    """A refreshed pin must not drop the install-contract fields it inherited."""
+    index, catalog, transport, _ = fixture()
+    index["sources"][0]["automatic"] = True
+    entry = catalog["entries"][0]
+    entry["install"]["sop_version"] = 1
+    entry["install"]["sop_schema_digest"] = "c" * 64
+
+    report = candidates.prepare_candidates(
+        index, catalog, {}, 1234567, transport, automatic_only=True, provenance_verifier=lambda *args: None
+    )
+    item = report["candidates"][0]
+    assert item["blockers"] == []
+    assert item["catalog_entry"]["install"]["sop_version"] == 1
+    assert item["catalog_entry"]["install"]["sop_schema_digest"] == "c" * 64
+
+    updated = candidates.export_automatic_catalog(report, catalog)
+    assert updated["entries"][0]["install"]["sop_version"] == 1
+    assert updated["entries"][0]["install"]["sop_schema_digest"] == "c" * 64
+
+
 @pytest.mark.parametrize("version", [True, "1", 1.0, 2])
 def test_index_version_is_strict_integer_one(version):
     index, catalog, transport, _ = fixture()
