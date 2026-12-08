@@ -441,14 +441,27 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
                         vhttp = verify.get("http", {})
                         slug = _get_by_pointer(row, str(vhttp.get("tool_slug_pointer", "/tool_slug")))
                         vbody = _substitute_captures(vhttp.get("json"), {"slug": str(slug)})
+                        path_v = str(vhttp.get("path", "/v1/describe"))
                         st_v, raw_v, parsed_v, hdr_v = _do_request(
                             base_url,
                             str(vhttp.get("method", "POST")),
-                            str(vhttp.get("path", "/v1/describe")),
+                            path_v,
                             vbody,
                             None,
                             timeout,
                         )
+                        # A probe that fails at the transport/HTTP layer (502,
+                        # HTML body, 5xx) is a fault, not evidence that the
+                        # tool lacks the contract. Keep the error and fail the
+                        # trace; only a *successful* describe that does not
+                        # declare the contract means "candidate not eligible".
+                        if st_v >= 400 or parsed_v is None:
+                            print(
+                                f"FAIL step {sid}: candidate probe {path_v} for {slug!r} failed "
+                                f"(status={st_v}, body={raw_v[:200]!r})",
+                                file=sys.stderr,
+                            )
+                            return 1
                         if _check_expect(st_v, raw_v, parsed_v, hdr_v, verify.get("expect", {})) is not None:
                             continue
                     matched = row
