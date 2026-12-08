@@ -333,6 +333,27 @@ def _check_expect(
                 return f"json_text_at {spec['pointer']!r} has no value at {spec['value_pointer']!r}"
         if "equals" in spec and not _json_equal(compared, spec["equals"]):
             return f"json_text_at {spec['pointer']!r} value {compared!r} != expected {spec['equals']!r}"
+        if "value_subset" in spec:
+            # Order-insensitive membership check inside the decoded document,
+            # e.g. accept either SyntaxError or a wrapper error code.
+            value = compared if "value_pointer" in spec else decoded
+            options = spec["value_subset"]
+            if not isinstance(options, list) or not any(_json_equal(value, option) for option in options):
+                return f"json_text_at {spec['pointer']!r} value {value!r} not in {options!r}"
+        if "value_pointers" in spec:
+            # Several independent strict checks inside one decoded document,
+            # e.g. success flag and result value on an MCP content-text envelope.
+            specs = spec["value_pointers"]
+            if not isinstance(specs, list):
+                return "json_text_at value_pointers must be a list"
+            for nested in specs:
+                if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
+                    return "each value_pointers entry needs 'pointer' and 'equals'"
+                value = _get_by_pointer_strict(decoded, str(nested["pointer"]))
+                if value is _MISSING:
+                    return f"json_text_at {spec['pointer']!r} has no value at {nested['pointer']!r}"
+                if not _json_equal(value, nested["equals"]):
+                    return f"json_text_at {spec['pointer']!r} {nested['pointer']!r} {value!r} != {nested['equals']!r}"
         if "not_equals" in spec and _json_equal(decoded, spec["not_equals"]):
             return f"json_text_at {spec['pointer']!r} decoded to forbidden value {spec['not_equals']!r}"
         if "subset" in spec and not _json_subset_match(decoded, spec["subset"]):
