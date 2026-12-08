@@ -474,6 +474,33 @@ def _check_expect(
         # script JSON result without allowing trailing garbage in arrays.
         if not _json_equal(value, spec["equals"]):
             return f"json_value_at {spec['pointer']!r} decoded {value!r} != expected {spec['equals']!r}"
+    if "json_contains_any_if_present" in expect:
+        # When an envelope is actually present (its status pointer matches),
+        # at least one candidate field must carry the diagnostic. This lets a
+        # flat or native error be validated on its own terms instead of
+        # borrowing the diagnostic from a different representation.
+        spec = expect["json_contains_any_if_present"]
+        if not isinstance(spec, dict) or "when" not in spec or "candidates" not in spec:
+            return "json_contains_any_if_present needs 'when' and 'candidates'"
+        when = spec["when"]
+        if not isinstance(when, dict) or "pointer" not in when or "equals" not in when:
+            return "json_contains_any_if_present when needs 'pointer' and 'equals'"
+        candidates = spec["candidates"]
+        if not isinstance(candidates, list) or not candidates:
+            return "json_contains_any_if_present candidates must be a non-empty list"
+        for candidate in candidates:
+            if not isinstance(candidate, dict) or "pointer" not in candidate or "contains" not in candidate:
+                return "each json_contains_any_if_present candidate needs 'pointer' and 'contains'"
+        trigger = _get_by_pointer_strict(parsed, str(when["pointer"]))
+        if trigger is not _MISSING and _json_equal(trigger, when["equals"]):
+            matched = False
+            for candidate in candidates:
+                value = _get_by_pointer_strict(parsed, str(candidate["pointer"]))
+                if isinstance(value, str) and str(candidate["contains"]) in value:
+                    matched = True
+                    break
+            if not matched:
+                return f"json_contains_any_if_present no candidate contains {spec['candidates']!r}"
     if "json_text_at_if_present" in expect:
         # Same decoded-JSON checks as json_text_at, but skipped when the
         # representation is absent. Used where a tool may emit either a flat
@@ -481,7 +508,7 @@ def _check_expect(
         spec = expect["json_text_at_if_present"]
         if not isinstance(spec, dict) or "pointer" not in spec:
             return "json_text_at_if_present must be an object with 'pointer'"
-        text = _json_text_at_pointer(parsed, str(spec["pointer"]))
+        text = _get_by_pointer_strict(parsed, str(spec["pointer"]))
         if text is not _MISSING:
             if not isinstance(text, str):
                 return f"json_text_at_if_present pointer {spec['pointer']!r} is not a string"
