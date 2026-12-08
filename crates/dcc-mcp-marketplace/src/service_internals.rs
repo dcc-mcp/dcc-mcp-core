@@ -24,6 +24,27 @@ use crate::types::{
     is_shared_dcc_request,
 };
 
+/// Keep only entries that pass per-entry validation. Display paths use this so
+/// one bad entry never hides the rest of a catalog.
+pub(crate) fn filter_valid_entries(
+    source: &MarketplaceSource,
+    entries: Vec<CatalogEntry>,
+) -> Vec<CatalogEntry> {
+    let mut valid = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match dcc_mcp_catalog::validate_entry(&entry) {
+            Ok(()) => valid.push(entry),
+            Err(err) => {
+                eprintln!(
+                    "warning: skipping invalid marketplace entry from '{}': {err}",
+                    source.name
+                );
+            }
+        }
+    }
+    valid
+}
+
 pub const ENV_MARKETPLACE_SOURCES: &str = "DCC_MCP_MARKETPLACE_SOURCES";
 pub const ENV_MARKETPLACE_NO_DEFAULT_SOURCES: &str = "DCC_MCP_MARKETPLACE_NO_DEFAULT_SOURCES";
 

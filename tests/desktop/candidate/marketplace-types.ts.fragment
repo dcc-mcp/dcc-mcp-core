@@ -1,0 +1,7 @@
+  detail?: {
+    identity: { source_name: string; source_url: string; package: string; version: string | null; commit: string | null };
+    release_notes?: { version: string | null; summary: string; url: string } | null;
+    publisher?: { kind: string; basis: string; declared_maintainer?: string | null; source_url?: string | null };
+    maturity?: string;
+    install_policy?: string | null;
+  };

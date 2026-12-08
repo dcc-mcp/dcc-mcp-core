@@ -1482,7 +1482,89 @@ export type MarketplaceEntry = {
     ref?: string | null;
     skillRoots?: string[] | null;
   } | null;
+  /// Shared read-only detail payload from Core; identical to CLI JSON.
+  detail?: MarketplaceEntryDetail | null;
 };
+
+/// CLI JSON shape emitted by Core's `MarketplaceDetailView`.
+export type MarketplaceDetailView = {
+  name: string;
+  version?: string | null;
+  /// Candidate this metadata belongs to: source/package/version/commit.
+  identity: {
+    source_name: string;
+    source_url: string;
+    package: string;
+    version?: string | null;
+    commit?: string | null;
+  };
+  publisher: {
+    kind: 'first_party' | 'third_party' | 'unknown';
+    basis: 'trusted_repository_rule' | 'external_repository' | 'no_install_source';
+    declared_maintainer?: string | null;
+    source_url?: string | null;
+  };
+  maturity: 'stable' | 'experimental' | 'unknown';
+  install_policy?: string | null;
+  release_notes?: {
+    version: string;
+    summary: string;
+    url: string;
+  } | null;
+};
+
+/// Publisher provenance and version-scoped release notes.
+///
+/// `publisher_kind` is derived from a project-owned trust rule in Core, not
+/// from the entry's `maintainer` string, a tag, or a catalog attestation.
+export type MarketplaceEntryDetail = {
+  /// Candidate this metadata belongs to; notes are never shown for another version/commit.
+  identity: {
+    source_name: string;
+    source_url: string;
+    package: string;
+    version?: string | null;
+    commit?: string | null;
+  };
+  publisher_kind: 'first_party' | 'third_party' | 'unknown';
+  provenance_basis: 'trusted_repository_rule' | 'external_repository' | 'no_install_source';
+  declared_maintainer?: string | null;
+  source_url?: string | null;
+  maturity: 'stable' | 'experimental' | 'unknown';
+  install_policy?: string | null;
+  release_notes?: {
+    /// Catalog version these notes describe; NEVER the installed version.
+    version: string;
+    /// Plain text — render as text, not HTML/Markdown.
+    summary: string;
+    /// Absolute HTTPS link; do not fetch remote content here.
+    url: string;
+  } | null;
+};
+
+/// Map the Core-emitted detail wire shape into the Desktop read-only detail view.
+///
+/// This is the single production mapping used by both the UI and tests. It is a
+/// pure, side-effect-free projection: no network fetch, no install, and notes
+/// stay bound to the candidate's version/commit.
+export function toMarketplaceEntryDetail(wire: MarketplaceDetailView): MarketplaceEntryDetail {
+  return {
+    identity: wire.identity,
+    publisher_kind: wire.publisher.kind,
+    provenance_basis: wire.publisher.basis,
+    declared_maintainer: wire.publisher.declared_maintainer,
+    source_url: wire.publisher.source_url,
+    maturity: wire.maturity,
+    install_policy: wire.install_policy,
+    release_notes: wire.release_notes
+      ? {
+          version: wire.release_notes.version,
+          summary: wire.release_notes.summary,
+          url: wire.release_notes.url,
+        }
+      : null,
+  };
+}
 
 export function marketplacePackageSkills(entry: MarketplaceEntry): string[] {
   if (entry.package?.skills.length) return entry.package.skills;

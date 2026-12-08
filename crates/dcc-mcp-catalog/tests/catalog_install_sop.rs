@@ -39,6 +39,7 @@ fn sop_entry(version: Option<u32>, digest: Option<&str>) -> CatalogEntry {
         package: None,
         maintainer: Some("dcc-mcp".into()),
         category: None,
+        release_notes: None,
         policy: None,
         requires: None,
         install: Some(CatalogInstall {

@@ -495,6 +495,114 @@ see newly installed CLI packages after startup or an explicit
 `dccmcp reload-skills --dcc-type <dcc>`. The Admin UI triggers that reload
 automatically when its backend reports `reload_required`.
 
+## Shared detail metadata for CLI and Desktop consumers
+
+Core exposes one read-only detail DTO so the CLI JSON output and a Desktop
+detail panel show the same publisher provenance and version notes. The shared
+`detail` is attached to the real `MarketplaceHit` (search/inspect) and
+`OutdatedMarketplacePackage` (outdated) service results, so any client that
+serializes those results — including the CLI's `marketplace inspect` and
+`marketplace outdated` output — emits the metadata automatically. A non-MCP
+Desktop client consumes the same JSON shape (the Admin API embeds it under each
+catalog entry's `detail` field). Neither path performs an install, a network
+fetch for release content, or a trust decision on behalf of the host.
+
+Minimal JSON example (first-party entry with version-scoped notes):
+
+```json
+{
+  "name": "dcc-mcp-maya-mgear",
+  "version": "0.4.3",
+  "identity": {
+    "source_name": "dcc-mcp/marketplace",
+    "source_url": "https://raw.githubusercontent.com/dcc-mcp/marketplace/main/marketplace.json",
+    "package": "dcc-mcp-maya-mgear",
+    "version": "0.4.3",
+    "commit": "9c45b87b0dda501f5d53f71ad7b39f5905a81b4c"
+  },
+  "publisher": {
+    "kind": "first_party",
+    "basis": "trusted_repository_rule",
+    "declared_maintainer": "community-volunteer",
+    "source_url": "https://github.com/dcc-mcp/dcc-mcp-maya-mgear"
+  },
+  "maturity": "stable",
+  "install_policy": "available",
+  "release_notes": {
+    "version": "0.4.3",
+    "summary": "Fixed rig import on Maya 2022",
+    "url": "https://github.com/dcc-mcp/dcc-mcp-maya-mgear/releases/tag/0.4.3"
+  }
+}
+```
+
+The four concepts are independent:
+
+- **Catalog inclusion** — any entry returned by `search` / `inspect` is present
+  in a fetched catalog. Inclusion proves nothing about who published it.
+- **Publisher provenance** (`publisher.kind`) — `first_party` requires **two
+  independent pieces of evidence**: the entry came from the trusted official
+  catalog source, *and* its immutable git install source points at a
+  project-owned repository. A `github.com/dcc-mcp/...` URL declared by an
+  external catalog is **not** evidence and is reported as `third_party`; absence
+  of an install source is `unknown`. The `declared_maintainer` value, tags such
+  as `official`, and catalog attestations are *display data only* and never
+  change the classification — an attestation authenticates catalog bytes, not a
+  publisher signature.
+- **Maturity** (`maturity`) — an explicit `experimental` / `stable` tag hint;
+  absent tags yield `unknown`. It never widens the existing install policy.
+- **Install policy** (`install_policy`) — the catalog's own `policy.installation`
+  value. Existing opt-in defaults and resolution rules are unchanged; installing
+  still requires the normal policy and core-floor checks.
+
+Version safety: `release_notes.version` always mirrors the **catalog** entry's
+`version`, and `identity` binds the notes to one source, package, version, and
+immutable pin (full git ref for git installs, SHA-256 digest for zip/pip). An
+invalid notes field on an unrelated entry never blocks `outdated` / `update`
+selection; such notes are simply omitted from the read-only view. When the
+same name and version move to a new pin with no notes, the new candidate shows
+no notes — old notes are never inherited. Same-name collisions are resolved by
+**catalog source trust**, not
+publisher claims or traversal order: an entry from the canonical official
+catalog URL wins over any external catalog regardless of which source was
+queried first. Publisher provenance and catalog trust are reported separately.
+
+Missing fields and error behavior:
+
+- Old entries without `releaseNotes`, `policy`, or version remain fully valid;
+  the corresponding DTO fields are `null` or omitted.
+- `releaseNotes.summary` is plain text (1–500 bytes); render it as text, never
+  as HTML or Markdown. `releaseNotes.url` must be an absolute HTTPS link
+  (8–2048 bytes) without credentials, query, or fragment. No remote content is
+  fetched by Core; a consumer that follows the link does so on its own.
+- A structurally malformed `releaseNotes` object (missing/wrong-typed fields)
+  is dropped to `None` at parse time: it never breaks catalog loading or blocks
+  `outdated` / `update` for that package. A well-formed but invalid value
+  (non-HTTPS URL, over-length text) fails that entry's validation; every detail
+  projection path — catalog listing, `search`, `inspect`, `outdated`, and the
+  Admin/detail response — uses the same validated notes gate and omits invalid
+  notes rather than displaying them.
+- A `releaseNotes` entry whose version is missing produces no notes view; notes
+  are never emitted without a version to attach them to.
+
+### Cross-repository integration order
+
+1. **Core (this repository)** — publishes `CatalogEntry.releaseNotes`, the
+   `dcc_mcp_marketplace` provenance helpers, and the `MarketplaceDetailView`
+   DTO with catalog/schema validation and tests.
+2. **CLI** — serialize the detail DTO directly into marketplace `inspect` JSON;
+   no new fetch or trust logic is needed.
+3. **Desktop / Admin UI** — consume the same JSON shape read-only; display the
+   provenance label and version-scoped notes, and keep install/policy behavior
+   in Core.
+4. **Marketplace catalog repository** — may add `releaseNotes` only after the
+   Core release that validates it is published; older clients must be verified
+   against the schema before writing the field to the official catalog. Core
+   does not write to the official catalog from this change.
+
+Thumbnail/showcase display assets remain an independent follow-up; no new
+image field is introduced here.
+
 ## See Also
 
 - [cli-reference.md](cli-reference.md) — CLI command reference with full flag

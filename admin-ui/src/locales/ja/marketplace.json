@@ -99,5 +99,14 @@
   "error.networkError": "ネットワークリクエストに失敗しました。接続を確認してください。",
   "error.adminHtml": "Marketplace API が JSON ではなく HTML ページを返しました。ゲートウェイが /admin/api を提供していることを確認し、パネルを更新してください。",
   "error.generic": "{kind}: {message}",
-  "error.unknown": "不明なエラーが発生しました。"
+  "error.unknown": "不明なエラーが発生しました。",
+  "detail.publisher": "発行者",
+  "detail.publisherFirstParty": "ファーストパーティ（プロジェクト所有リポジトリ）",
+  "detail.publisherThirdParty": "サードパーティ（プロジェクト未検証のリポジトリ）",
+  "detail.publisherUnknown": "発行者不明",
+  "detail.maturity": "成熟度",
+  "detail.maturityExperimental": "実験的",
+  "detail.maturityStable": "安定",
+  "detail.releaseNotes": "リリースノート",
+  "detail.releaseNotesFor": "バージョン {version} のノート"
 }
