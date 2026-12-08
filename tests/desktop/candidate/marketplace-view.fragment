@@ -1,2 +1,2 @@
-        {(active.detail?.release_notes?.summary ?? active.entry.description) && <p className="text-xs leading-relaxed text-[#d2d3d4]">{active.detail?.release_notes?.summary ?? active.entry.description}</p>}
+        {active.detail?.release_notes?.summary && <p aria-label="candidate-release-notes" className="text-xs leading-relaxed text-[#d2d3d4]">{active.detail.release_notes.summary}</p>}
         {active.detail?.identity.commit && <p aria-label="candidate-commit" className="font-mono text-[11px] text-[var(--dcc-muted)]">{active.detail.identity.commit}</p>}

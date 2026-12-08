@@ -20,9 +20,11 @@ function insertAfter(file, anchor, fragmentFile) {
   writeFileSync(target, source);
 }
 
+// Core serializes `detail` at the hit level (MarketplaceHit.detail), next to
+// `source` and `entry`; the type must match that exact shape.
 insertAfter(
   'src/types/marketplace.ts',
-  '    package?: { skills?: string[] };',
+  '  source: { name: string; url: string };',
   'marketplace-types.ts.fragment',
 );
 insertAfter(
