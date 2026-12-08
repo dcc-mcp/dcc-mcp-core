@@ -402,12 +402,35 @@ def _check_expect(
             if not isinstance(fields, list) or not fields:
                 return "json_fields_if_present fields must be a non-empty list"
             for nested in fields:
-                if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
-                    return "each json_fields_if_present field needs 'pointer' and 'equals'"
+                if not isinstance(nested, dict) or "pointer" not in nested:
+                    return "each json_fields_if_present field needs 'pointer' and a value expectation"
+                has_equals = "equals" in nested
+                has_equals_json = "equals_json" in nested
+                if has_equals == has_equals_json:
+                    return "each json_fields_if_present field needs exactly one of 'equals' or 'equals_json'"
                 value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
                 if value is _MISSING:
                     return f"json_fields_if_present pointer {nested['pointer']!r} is missing"
-                if not _json_equal(value, nested["equals"]):
+                if has_equals_json:
+                    # A native structuredContent field may carry the same JSON
+                    # document as a string with different whitespace or key
+                    # order. Decode it with strict JSON rules and compare the
+                    # value, while still requiring the field to be present.
+                    if not isinstance(value, str):
+                        return f"json_fields_if_present {nested['pointer']!r} is not a string: {value!r}"
+                    try:
+                        decoded = _strict_json_loads(value)
+                    except (ValueError, TypeError) as exc:
+                        return (
+                            f"json_fields_if_present {nested['pointer']!r} is not valid JSON: "
+                            f"{exc}; got {value[:500]!r}"
+                        )
+                    expected = nested["equals_json"]
+                    if not _json_equal(decoded, expected):
+                        return (
+                            f"json_fields_if_present {nested['pointer']!r} decoded {decoded!r} != expected {expected!r}"
+                        )
+                elif not _json_equal(value, nested["equals"]):
                     return f"json_fields_if_present {nested['pointer']!r} {value!r} != {nested['equals']!r}"
     if "json_value_at_if_present" in expect:
         # MCP native structuredContent may coexist with content text. When it
