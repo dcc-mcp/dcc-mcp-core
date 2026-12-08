@@ -1047,7 +1047,12 @@ def test_both_traces_fail_when_source_error_lacks_exception_identity(tmp_path, m
         if "nan" in code:
             return {"success": False, "error": "non_serializable_result"}
         if code.startswith("def broken"):
-            return {"success": False, "error": "RuntimeError", "context": {"error_type": "RuntimeError"}}
+            return {
+                "success": False,
+                "error": "RuntimeError",
+                "message": "RuntimeError",
+                "context": {"error_type": "RuntimeError", "traceback": "RuntimeError"},
+            }
         if arguments.get("result_type") == "NONE":
             return {"success": True, "error": None, "context": {"output": "", "result": ""}}
         if arguments.get("result_type") == "VALUE":
@@ -1208,7 +1213,12 @@ def test_invalid_source_traces_reject_error_without_syntax_diagnostic(tmp_path, 
 
     def result_for(code, arguments):
         if code.startswith("def broken"):
-            return {"success": False, "error": "RuntimeError", "context": {"error_type": "RuntimeError"}}
+            return {
+                "success": False,
+                "error": "RuntimeError",
+                "message": "RuntimeError",
+                "context": {"error_type": "RuntimeError", "traceback": "RuntimeError"},
+            }
         if "nan" in code:
             return {"success": False, "error": "non_serializable_result"}
         if arguments.get("result_type") == "NONE":
@@ -1553,6 +1563,7 @@ def test_value_mode_requires_result_when_text_is_missing(tmp_path, monkeypatch):
                     payload = {
                         "success": False,
                         "error": "SyntaxError",
+                        "message": "SyntaxError: invalid syntax",
                         "context": {"error_type": "SyntaxError", "traceback": "SyntaxError: invalid syntax"},
                     }
                 elif "nan" in code:
@@ -1806,6 +1817,7 @@ def test_direct_trace_rejects_incomplete_structured_content(tmp_path, monkeypatc
                     payload = {
                         "success": False,
                         "error": "SyntaxError",
+                        "message": "SyntaxError: invalid syntax",
                         "context": {"error_type": "SyntaxError", "traceback": "SyntaxError: invalid syntax"},
                     }
                 elif "nan" in code:
@@ -1923,6 +1935,7 @@ def test_direct_trace_accepts_equivalent_native_output_text(tmp_path, monkeypatc
                     payload = {
                         "success": False,
                         "error": "SyntaxError",
+                        "message": "SyntaxError: invalid syntax",
                         "context": {"error_type": "SyntaxError", "traceback": "SyntaxError: invalid syntax"},
                     }
                 elif "nan" in code:
@@ -1947,6 +1960,8 @@ def test_direct_trace_accepts_equivalent_native_output_text(tmp_path, monkeypatc
                 context = payload.get("context", {})
                 native = {
                     "success": payload.get("success", True),
+                    "error": payload.get("error"),
+                    "message": payload.get("message") or payload.get("context", {}).get("traceback"),
                     "context": {
                         "result": context.get("result", ""),
                         "output": native_output if "items" in code else context.get("output", ""),
@@ -2055,6 +2070,8 @@ def test_direct_trace_accepts_structured_only_and_legacy_native_values(monkeypat
     value = {"label": "中文", "ok": True, "items": [1, None]}
 
     def native(code, arguments, payload):
+        if "nan" in code:
+            return {"success": False, "error": "non_serializable_result"}
         if code.startswith("def broken"):
             return {
                 "success": False,
@@ -2157,3 +2174,113 @@ def test_invalid_source_rejects_false_text_with_true_native_status(monkeypatch):
         "message": diagnostic,
     }
     assert _run_direct_trace(vr, monkeypatch, _direct_trace_fake(native, source_error=envelope)) == 1
+
+
+def test_error_trace_rejects_conflicting_statuses_and_unscoped_diagnostics(monkeypatch):
+    """Error traces must validate each envelope's own status and diagnostic."""
+    vr = _load_replay_module()
+    value = {"label": "中文", "ok": True, "items": [1, None]}
+    diagnostic = "SyntaxError: invalid syntax"
+
+    def make_fake(syntax_text, native, nan_native_success=False):
+        def fake(base, method, path, body, headers, timeout):
+            if path == "/v1/search":
+                payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+            elif path == "/v1/describe":
+                payload = {
+                    "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                    "tool": {
+                        "name": "execute_python",
+                        "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                    },
+                }
+            elif path.endswith("/context"):
+                payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+            else:
+                args = body.get("params", {}).get("arguments", body.get("arguments", {}))
+                code = args.get("code", "")
+                if "nan" in code:
+                    inner = {"success": False, "error": "non_serializable_result"}
+                    result = {
+                        "content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}],
+                        "structuredContent": {"success": nan_native_success},
+                    }
+                    payload = {"jsonrpc": "2.0", "id": 1, "result": result}
+                elif code.startswith("def broken"):
+                    result = {
+                        "content": [{"type": "text", "text": json.dumps(syntax_text, ensure_ascii=False)}],
+                        "structuredContent": native,
+                    }
+                    payload = {"jsonrpc": "2.0", "id": 1, "result": result}
+                elif args.get("result_type") == "VALUE":
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "success": True,
+                            "context": {"output": "{'a': True}", "result": {"a": True}},
+                        },
+                    }
+                elif args.get("result_type") == "NONE":
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "success": True,
+                            "context": {"output": "", "result": ""},
+                        },
+                    }
+                elif code == "None":
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "success": True,
+                            "context": {"output": "null", "result": None},
+                        },
+                    }
+                elif code == "'ok'":
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "success": True,
+                            "context": {"output": '"ok"', "result": "ok"},
+                        },
+                    }
+                else:
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "success": True,
+                            "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+                        },
+                    }
+            raw = json.dumps(payload, ensure_ascii=False)
+            return 200, raw, json.loads(raw), {}
+
+        return fake
+
+    valid_text = {"success": False, "error": "SyntaxError", "message": diagnostic}
+    valid_native = {"success": False, "error": "SyntaxError", "message": diagnostic, "context": {}}
+    assert _run_direct_trace(vr, monkeypatch, make_fake(valid_text, valid_native)) == 0
+    # A native envelope without its own status and diagnostic is not excused by valid text.
+    for text, native in ((valid_text, {}), (valid_text, {"success": False}), ({}, valid_native)):
+        assert _run_direct_trace(vr, monkeypatch, make_fake(text, native)) == 1, (text, native)
+
+    # Contradictory status in either direction must fail.
+    assert (
+        _run_direct_trace(
+            vr, monkeypatch, make_fake({"success": True, "error": "SyntaxError", "message": diagnostic}, valid_native)
+        )
+        == 1
+    )
+    assert _run_direct_trace(vr, monkeypatch, make_fake(valid_text, dict(valid_native, success=True))) == 1
+    # A diagnostic in only the text envelope cannot validate a native error.
+    # A native error class without a readable diagnostic must be rejected by
+    # the native branch; the text branch still needs its own diagnostic.
+    no_diagnostic_native = {"success": False, "error": "RuntimeError", "context": {"error_type": "RuntimeError"}}
+    assert _run_direct_trace(vr, monkeypatch, make_fake(no_diagnostic_native, no_diagnostic_native)) == 1
+    # Nonfinite errors reject a contradictory native success flag.
+    assert _run_direct_trace(vr, monkeypatch, make_fake(valid_text, valid_native, nan_native_success=True)) == 1
