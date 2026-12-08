@@ -2055,6 +2055,12 @@ def test_direct_trace_accepts_structured_only_and_legacy_native_values(monkeypat
     value = {"label": "中文", "ok": True, "items": [1, None]}
 
     def native(code, arguments, payload):
+        if code.startswith("def broken"):
+            return {
+                "success": False,
+                "error": payload["error"],
+                "context": {"error_type": "SyntaxError", "traceback": "SyntaxError: invalid syntax"},
+            }
         if arguments.get("result_type") == "VALUE":
             return {"success": True, "context": {"result": {"a": True}}}
         if code in ("None", "'ok'") or arguments.get("result_type") == "NONE":
@@ -2133,3 +2139,21 @@ def test_json_fields_optional_and_equals_any_contract(monkeypatch):
     assert check({"context": {"result": {"a": True}}}) is not None
     assert check({"success": True, "context": {"result": 42}}) is not None
     assert check({"success": True, "context": {"result": {"a": True}, "output": '{"a": false}'}}) is not None
+
+
+def test_invalid_source_rejects_false_text_with_true_native_status(monkeypatch):
+    """A correct error text must not hide a contradictory native success flag."""
+    vr = _load_replay_module()
+    diagnostic = "SyntaxError: invalid syntax"
+
+    def native(code, arguments, payload):
+        if not code.startswith("def broken"):
+            return None
+        return {"success": True, "error": "RuntimeError", "context": {"traceback": diagnostic}}
+
+    envelope = {
+        "success": False,
+        "error": "RuntimeError",
+        "message": diagnostic,
+    }
+    assert _run_direct_trace(vr, monkeypatch, _direct_trace_fake(native, source_error=envelope)) == 1
