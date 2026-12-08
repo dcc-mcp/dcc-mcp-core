@@ -341,7 +341,8 @@ def test_script_json_traces_pass_on_contract_compliant_host(tmp_path, monkeypatc
             },
         }
 
-    def result_for(code):
+    def result_for(code, arguments=None):
+        arguments = arguments or {}
         if "nan" in code:
             return {"success": False, "error": "non_serializable_result"}
         if code.startswith("def broken"):
@@ -350,6 +351,10 @@ def test_script_json_traces_pass_on_contract_compliant_host(tmp_path, monkeypatc
                 "error": "RuntimeError",
                 "context": {"error_type": "RuntimeError", "stderr": "SyntaxError: invalid syntax"},
             }
+        if arguments.get("result_type") == "NONE":
+            return {"success": True, "error": None, "context": {"output": "", "result": ""}}
+        if arguments.get("result_type") == "VALUE":
+            return {"success": True, "error": None, "context": {"output": "{'a': True}"}}
         if code == "None":
             return {"success": True, "error": None, "context": {"output": "null", "result": None}}
         if code == "'ok'":
@@ -378,7 +383,7 @@ def test_script_json_traces_pass_on_contract_compliant_host(tmp_path, monkeypatc
             arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
             code = arguments.get("code", "")
             is_direct = "/tunnel/one/mcp" in base
-            payload = envelope(result_for(code)) if is_direct else result_for(code)
+            payload = envelope(result_for(code, arguments)) if is_direct else result_for(code, arguments)
         raw = json.dumps(payload, ensure_ascii=False)
         return 200, raw, json.loads(raw), {}
 
@@ -494,3 +499,45 @@ def test_gateway_trace_fails_on_html_200_responses(tmp_path, monkeypatch):
 
     monkeypatch.setattr(vr, "_do_request", fake_request)
     assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
+
+
+def test_json_subset_rejects_number_for_boolean():
+    """P2: Python's True == 1 must not let a numeric value satisfy a boolean expectation."""
+    vr = _load_replay_module()
+    raw = json.dumps({"context": {"result": {"ok": 1, "yes": 0}}})
+    parsed = json.loads(raw)
+    assert vr._json_subset_match(parsed, {"context": {"result": {"ok": True}}}) is False
+    assert vr._json_subset_match(parsed, {"context": {"result": {"yes": False}}}) is False
+    # Correct booleans still match.
+    good = json.loads('{"context":{"result":{"ok":true,"yes":false}}}')
+    assert vr._json_subset_match(good, {"context": {"result": {"ok": True, "yes": False}}})
+    # Numbers still match numbers.
+    assert vr._json_subset_match(parsed, {"context": {"result": {"ok": 1}}})
+
+
+def test_direct_trace_uses_mcp_2026_envelope_and_name_header():
+    """P1: every direct MCP tools/call step must carry the 2026-07-28 request fields."""
+    repo_root = Path(__file__).resolve().parents[1]
+    trace = repo_root / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl"
+    records = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines() if line.strip()]
+    calls = [r for r in records if r.get("http", {}).get("headers", {}).get("Mcp-Method") == "tools/call"]
+    assert len(calls) >= 5
+    for step in calls:
+        headers = step["http"]["headers"]
+        params = step["http"]["json"]["params"]
+        assert headers.get("Mcp-Protocol-Version") == "2026-07-28"
+        assert headers.get("Mcp-Method") == "tools/call"
+        assert headers.get("Mcp-Name") == "{{capture:tool_name}}"
+        assert params["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+        assert params["_meta"]["io.modelcontextprotocol/clientCapabilities"] == {}
+
+
+def test_traces_exercise_none_and_value_result_modes():
+    """P2: the shared fixture's NONE and legacy VALUE modes must be replayed on both paths."""
+    repo_root = Path(__file__).resolve().parents[1]
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = repo_root / "tests" / "vrs" / "traces" / name
+        records = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines() if line.strip()]
+        bodies = [json.dumps(r.get("http", {}).get("json", {})) for r in records]
+        assert any('"result_type": "NONE"' in b or '"result_type":"NONE"' in b for b in bodies), name
+        assert any('"result_type": "VALUE"' in b or '"result_type":"VALUE"' in b for b in bodies), name
