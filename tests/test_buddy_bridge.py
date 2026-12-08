@@ -317,6 +317,68 @@ def test_lifecycle_hooks_and_server_dispatch_emit_status_events() -> None:
     ]
 
 
+def test_search_and_skill_load_hooks_emit_buddy_events() -> None:
+    transport = _RecordingTransport()
+    client = _buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport)
+    _buddy.set_buddy_client_for_tests(client)
+
+    hooks = LifecycleHooks()
+    hooks.dispatch(
+        HookContext(
+            event=HookEvent.BEFORE_SEARCH,
+            dcc_name="blender",
+            session_id="s-search",
+            payload={"query": "bevel"},
+        )
+    )
+    hooks.dispatch(
+        HookContext(
+            event=HookEvent.AFTER_SEARCH,
+            dcc_name="blender",
+            session_id="s-search",
+            payload={"query": "bevel", "result_count": 0, "zero_results": True},
+        )
+    )
+    hooks.dispatch(
+        HookContext(
+            event=HookEvent.BEFORE_SKILL_LOAD,
+            dcc_name="blender",
+            session_id="s-skill",
+            payload={"skill_name": "blender-modeling"},
+        )
+    )
+    hooks.dispatch(
+        HookContext(
+            event=HookEvent.AFTER_SKILL_LOAD,
+            dcc_name="blender",
+            session_id="s-skill",
+            payload={"skill_name": "blender-modeling", "registered_actions": ["bevel"]},
+        )
+    )
+
+    frames = transport.wait_for_frames(6)
+    events = [f["event"] for f in frames]
+    assert events == [
+        {"type": "status", "session": "s-search", "status": "search", "detail": "bevel"},
+        {"type": "orav", "session": "s-search", "phase": "observe", "detail": "bevel"},
+        {"type": "status", "session": "s-search", "status": "failed", "detail": "bevel"},
+        {
+            "type": "orav",
+            "session": "s-search",
+            "phase": "observe",
+            "ok": False,
+            "detail": "bevel",
+        },
+        {
+            "type": "status",
+            "session": "s-skill",
+            "status": "connecting",
+            "detail": "blender-modeling",
+        },
+        {"type": "status", "session": "s-skill", "status": "busy", "detail": "blender-modeling"},
+    ]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Named Pipe transport test")
 def test_windows_named_pipe_transport_connects_and_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     import ctypes

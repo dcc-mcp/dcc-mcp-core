@@ -522,6 +522,205 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mcp_tools_call_search_emits_same_events_as_rest() {
+        let (client, frames) = connected_test_client();
+        let (_dir, gs) = make_test_gateway_state(client);
+        let app = crate::gateway::router::build_gateway_router(gs);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("mcp-session-id", "agent-mcp-search-1")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "search",
+                                "arguments": {"query": "bevel", "dcc_type": "maya"}
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let events = collect_events(&frames, 4).await;
+        assert_eq!(events.len(), 4, "expected 4 events, got {events:?}");
+        assert!(matches!(
+            &events[0],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Search,
+                detail: Some(d),
+                ..
+            } if session == "agent-mcp-search-1" && d == "bevel"
+        ));
+        assert!(matches!(
+            &events[1],
+            BuddyEvent::Orav {
+                session,
+                phase: OravPhase::Observe,
+                ok: None,
+                ..
+            } if session == "agent-mcp-search-1"
+        ));
+        assert!(matches!(
+            &events[2],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Done,
+                ..
+            } if session == "agent-mcp-search-1"
+        ));
+        assert!(matches!(
+            &events[3],
+            BuddyEvent::Orav {
+                session,
+                phase: OravPhase::Observe,
+                ok: Some(true),
+                ..
+            } if session == "agent-mcp-search-1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn mcp_tools_call_call_emits_busy_act_then_done() {
+        let backend_app = axum::Router::new()
+            .route(
+                "/v1/call",
+                axum::routing::post(|headers: axum::http::HeaderMap| async move {
+                    let req_id = headers
+                        .get("x-request-id")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let mut resp = Json(json!({
+                        "success": true,
+                        "request_id": req_id,
+                        "result": {"created": "pCube1"}
+                    }))
+                    .into_response();
+                    if let Ok(val) = axum::http::HeaderValue::from_str(&req_id) {
+                        resp.headers_mut().insert("x-request-id", val);
+                    }
+                    resp
+                }),
+            )
+            .route(
+                "/mcp",
+                axum::routing::post(|Json(body): Json<Value>| async move {
+                    let id = body.get("id").cloned().unwrap_or(Value::Null);
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{"type": "text", "text": "{\"success\":true}"}],
+                            "isError": false
+                        }
+                    }))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, backend_app).await.ok() });
+
+        let (client, frames) = connected_test_client();
+        let (_dir, gs) = make_test_gateway_state(client);
+
+        let entry = ServiceEntry::new("maya", "127.0.0.1", port);
+        let slug = tool_slug("maya", &entry.instance_id, "poly_cube");
+        gs.registry.register(entry.clone()).unwrap();
+        gs.capability_index.upsert_instance(
+            entry.instance_id,
+            vec![CapabilityRecord::new(
+                slug.clone(),
+                "poly_cube".into(),
+                "poly_cube".into(),
+                Some("modeling".into()),
+                "Create cube",
+                vec!["geo".into()],
+                "maya".into(),
+                entry.instance_id,
+                true,
+                true,
+                None,
+            )],
+            InstanceFingerprint(1),
+        );
+
+        let app = crate::gateway::router::build_gateway_router(gs);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("mcp-session-id", "agent-mcp-call-1")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "call",
+                                "arguments": {"tool_slug": slug, "arguments": {}}
+                            }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let events = collect_events(&frames, 4).await;
+        assert_eq!(events.len(), 4, "expected 4 events, got {events:?}");
+        assert!(matches!(
+            &events[0],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Busy,
+                ..
+            } if session == "agent-mcp-call-1"
+        ));
+        assert!(matches!(
+            &events[1],
+            BuddyEvent::Orav {
+                session,
+                phase: OravPhase::Act,
+                ok: None,
+                ..
+            } if session == "agent-mcp-call-1"
+        ));
+        assert!(matches!(
+            &events[2],
+            BuddyEvent::Status {
+                session,
+                status: BuddyStatus::Done,
+                ..
+            } if session == "agent-mcp-call-1"
+        ));
+        assert!(matches!(
+            &events[3],
+            BuddyEvent::Orav {
+                session,
+                phase: OravPhase::Verify,
+                ok: Some(true),
+                ..
+            } if session == "agent-mcp-call-1"
+        ));
+    }
+
+    #[tokio::test]
     async fn emit_search_end_failed_emits_failed_status_before_orav_observe() {
         let (client, frames) = connected_test_client();
         emit_search_end(

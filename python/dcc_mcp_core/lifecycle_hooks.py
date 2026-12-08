@@ -178,6 +178,37 @@ def emit_buddy_for_hook(context: HookContext) -> None:
                 "done" if ok else "failed",
                 detail=str(tool_name) if tool_name else None,
             )
+        elif context.event == HookEvent.BEFORE_SEARCH:
+            query = payload.get("query")
+            _buddy.emit_status(
+                session_id,
+                "search",
+                detail=str(query) if query else None,
+            )
+            _buddy.emit_orav(session_id, "observe", detail=str(query) if query else None)
+        elif context.event == HookEvent.AFTER_SEARCH:
+            ok = not bool(payload.get("zero_results", False))
+            query = payload.get("query")
+            _buddy.emit_status(
+                session_id,
+                "done" if ok else "failed",
+                detail=str(query) if query else None,
+            )
+            _buddy.emit_orav(session_id, "observe", ok=ok, detail=str(query) if query else None)
+        elif context.event == HookEvent.BEFORE_SKILL_LOAD:
+            skill_name = payload.get("skill_name")
+            _buddy.emit_status(
+                session_id,
+                "connecting",
+                detail=str(skill_name) if skill_name else None,
+            )
+        elif context.event == HookEvent.AFTER_SKILL_LOAD:
+            skill_name = payload.get("skill_name")
+            _buddy.emit_status(
+                session_id,
+                "busy",
+                detail=str(skill_name) if skill_name else None,
+            )
     except Exception:
         pass
 
