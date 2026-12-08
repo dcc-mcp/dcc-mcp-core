@@ -111,15 +111,37 @@ pub struct ReleaseNotesView {
     pub url: String,
 }
 
+/// Identity of the candidate a detail view describes.
+///
+/// A detail view is bound to exactly one source, package, version, and commit so
+/// a consumer can never attach release notes to a different artifact. All four
+/// values come from the catalog entry / source that produced the view.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CandidateIdentity {
+    /// Catalog source name (which marketplace the entry came from).
+    pub source_name: String,
+    /// Catalog source URL.
+    pub source_url: String,
+    /// Package name.
+    pub package: String,
+    /// Catalog version, when declared.
+    pub version: Option<String>,
+    /// Immutable install pin (full git object id or artifact digest), when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
 /// Minimal shared detail DTO for CLI JSON and Desktop read-only consumption.
 ///
 /// The CLI serializes this DTO directly; a non-MCP client can consume the same
 /// shape. It intentionally contains no local paths, credentials, or install
-/// side effects.
+/// side effects. `identity` binds the notes to one source/package/version/commit.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MarketplaceDetailView {
     pub name: String,
     pub version: Option<String>,
+    /// Source/package/version/commit the metadata belongs to.
+    pub identity: CandidateIdentity,
     /// Provenance classification derived from a trusted rule, not from the catalog.
     pub publisher: PublisherProvenance,
     /// Publisher-advertised maturity hint; never widens install policy.
@@ -214,30 +236,48 @@ pub fn maturity_hint(entry: &CatalogEntry) -> MaturityHint {
 /// An entry without notes, or notes without a version, produces `None`: notes
 /// can never be presented as describing a version they were not declared for.
 /// All notes reaching this function have already passed the single boundary
-/// validation in `dcc_mcp_catalog::validate_entry`.
+/// validation in `dcc_mcp_catalog::validate_entry`. This renderer deliberately
+/// does not re-validate: validation lives at exactly one boundary.
 pub fn release_notes_view(entry: &CatalogEntry) -> Option<ReleaseNotesView> {
     let version = entry.version.as_deref()?;
     if version.trim().is_empty() {
         return None;
     }
     let CatalogReleaseNotes { summary, url } = entry.release_notes.as_ref()?;
-    let view = ReleaseNotesView {
+    Some(ReleaseNotesView {
         version: version.to_owned(),
         summary: summary.clone(),
         url: url.clone(),
-    };
-    // Defense at the reuse boundary: never emit a view that failed validation,
-    // even if a caller skipped catalog validation and passed the entry here.
-    dcc_mcp_catalog::validate_release_notes_length(&view.summary, &view.url)
-        .ok()
-        .map(|()| view)
+    })
 }
 
-/// Build the shared detail view for a validated catalog entry.
-pub fn detail_view(entry: &CatalogEntry) -> MarketplaceDetailView {
+/// Build the shared detail view for a validated catalog entry from a known source.
+///
+/// The source name/URL are supplied by the caller because a `CatalogEntry`
+/// itself carries no source identity. Passing them explicitly makes the
+/// candidate binding impossible to forge from entry data alone.
+pub fn detail_view_for_source(
+    entry: &CatalogEntry,
+    source_name: &str,
+    source_url: &str,
+) -> MarketplaceDetailView {
+    let commit = entry.install.as_ref().and_then(|install| {
+        install
+            .ref_
+            .clone()
+            .or_else(|| install.sha256.clone())
+            .or_else(|| install.pip_package.clone())
+    });
     MarketplaceDetailView {
         name: entry.name.clone(),
         version: entry.version.clone(),
+        identity: CandidateIdentity {
+            source_name: source_name.to_owned(),
+            source_url: source_url.to_owned(),
+            package: entry.name.clone(),
+            version: entry.version.clone(),
+            commit,
+        },
         publisher: classify_publisher(entry),
         maturity: maturity_hint(entry),
         install_policy: entry
@@ -248,16 +288,56 @@ pub fn detail_view(entry: &CatalogEntry) -> MarketplaceDetailView {
     }
 }
 
-/// A non-official source must not silently substitute for an official entry.
+/// Build a detail view without source identity (for entry-only consumers).
+pub fn detail_view(entry: &CatalogEntry) -> MarketplaceDetailView {
+    detail_view_for_source(entry, "", "")
+}
+
+/// Whether a catalog *source* is trusted for name-collision resolution.
 ///
-/// Search/inspect order already prefers earlier sources; this guard stops a
-/// later third-party source from shadowing a first-party entry with the same
-/// name by returning `true` when the newcomer claims the name of an already
-/// accepted first-party entry.
-pub fn would_shadow_first_party(accepted: &CatalogEntry, candidate: &CatalogEntry) -> bool {
-    accepted.name.eq_ignore_ascii_case(&candidate.name)
-        && classify_publisher(accepted).kind == PublisherKind::FirstParty
-        && classify_publisher(candidate).kind != PublisherKind::FirstParty
+/// This is about catalog trust, not publisher identity: only the canonical
+/// official marketplace URL qualifies. A third-party catalog cannot promote
+/// itself by ordering, maintainer claims, tags, or attestations.
+pub fn is_trusted_catalog_source(source_url: &str) -> bool {
+    source_url == crate::types::OFFICIAL_MARKETPLACE_SOURCE
+}
+
+/// Resolve same-name collisions across catalog sources, independent of source order.
+///
+/// Given all hits that share a package name, exactly one is kept:
+/// 1. a hit from the trusted official catalog source wins, regardless of where
+///    that source appeared in the query;
+/// 2. if several trusted hits exist, the first is kept (catalog-internal order);
+/// 3. if none are trusted, the first hit is kept (existing behavior).
+///
+/// Publisher provenance is deliberately *not* used here: a first-party package
+/// can be legitimately listed by a third-party catalog, and a third-party
+/// package can appear in the official catalog. Catalog trust and publisher
+/// identity are separate questions.
+pub fn dedupe_by_trusted_source(
+    hits: Vec<crate::types::MarketplaceHit>,
+) -> Vec<crate::types::MarketplaceHit> {
+    let mut best: std::collections::HashMap<String, (bool, usize, crate::types::MarketplaceHit)> =
+        std::collections::HashMap::new();
+    for (index, hit) in hits.into_iter().enumerate() {
+        let name = hit.entry.name.to_ascii_lowercase();
+        let trusted = is_trusted_catalog_source(&hit.source.url);
+        let replace = match best.get(&name) {
+            None => true,
+            Some((best_trusted, best_index, _)) => {
+                trusted && (!*best_trusted || index < *best_index)
+            }
+        };
+        if replace {
+            best.insert(name, (trusted, index, hit));
+        }
+    }
+    let mut ordered: Vec<(usize, crate::types::MarketplaceHit)> = best
+        .into_values()
+        .map(|(_, index, hit)| (index, hit))
+        .collect();
+    ordered.sort_by_key(|(index, _)| *index);
+    ordered.into_iter().map(|(_, hit)| hit).collect()
 }
 
 #[cfg(test)]
@@ -369,22 +449,56 @@ mod tests {
     }
 
     #[test]
-    fn rejected_notes_never_reach_the_view() {
-        let mut entry = entry(None, None, None);
-        entry.release_notes = Some(CatalogReleaseNotes {
-            summary: "ok".into(),
-            url: "javascript:alert(1)".into(),
-        });
-        assert!(release_notes_view(&entry).is_none());
+    fn notes_are_validated_only_at_the_catalog_boundary() {
+        // The renderer deliberately does not re-validate; the single boundary
+        // check is what rejects malformed notes before a view is ever built.
         assert!(validate_release_notes_length("ok", "javascript:alert(1)").is_err());
+        assert!(validate_release_notes_length("ok", "https://example.com/r").is_ok());
     }
 
     #[test]
-    fn shadow_guard_protects_an_official_name() {
-        let official = entry(Some("git"), Some("https://github.com/dcc-mcp/demo"), None);
-        let impostor = entry(Some("git"), Some("https://github.com/stranger/demo"), None);
-        assert!(would_shadow_first_party(&official, &impostor));
-        assert!(!would_shadow_first_party(&impostor, &official));
+    fn collision_resolution_prefers_trusted_catalog_source_in_any_order() {
+        use crate::types::{MarketplaceHit, MarketplaceSource, MarketplaceSourceOrigin};
+
+        let mut official_entry = entry(Some("git"), Some("https://github.com/dcc-mcp/demo"), None);
+        official_entry.version = Some("1.0.0".into());
+        let mut impostor_entry = entry(Some("git"), Some("https://github.com/stranger/demo"), None);
+        impostor_entry.version = Some("9.9.9".into());
+        let official_source = MarketplaceSource {
+            name: "official".into(),
+            url: crate::OFFICIAL_MARKETPLACE_SOURCE.into(),
+            origin: MarketplaceSourceOrigin::Builtin,
+        };
+        let external_source = MarketplaceSource {
+            name: "external".into(),
+            url: "https://example.invalid/marketplace.json".into(),
+            origin: MarketplaceSourceOrigin::Config,
+        };
+        let make_hit = |entry: &CatalogEntry, source: &MarketplaceSource| MarketplaceHit {
+            detail: None,
+            source: source.clone(),
+            entry: entry.clone(),
+        };
+
+        // Official source listed first.
+        let ordered = vec![
+            make_hit(&official_entry, &official_source),
+            make_hit(&impostor_entry, &external_source),
+        ];
+        // External source listed first — must still resolve to the official.
+        let reversed = vec![
+            make_hit(&impostor_entry, &external_source),
+            make_hit(&official_entry, &official_source),
+        ];
+        for hits in [ordered, reversed] {
+            let resolved = dedupe_by_trusted_source(hits);
+            assert_eq!(resolved.len(), 1);
+            assert_eq!(resolved[0].entry.version.as_deref(), Some("1.0.0"));
+            assert_eq!(resolved[0].source.url, crate::OFFICIAL_MARKETPLACE_SOURCE);
+        }
+        // No trusted source: first hit wins (existing behavior).
+        let only_external = vec![make_hit(&impostor_entry, &external_source)];
+        assert_eq!(dedupe_by_trusted_source(only_external).len(), 1);
     }
 
     #[test]

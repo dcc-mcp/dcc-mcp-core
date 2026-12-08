@@ -10,6 +10,13 @@ describe('marketplace detail DTO contract', () => {
   const cliJson: MarketplaceDetailView = {
     name: 'first-party-tool',
     version: '1.2.0',
+    identity: {
+      source_name: 'dcc-mcp/marketplace',
+      source_url: 'https://raw.githubusercontent.com/dcc-mcp/marketplace/main/marketplace.json',
+      package: 'first-party-tool',
+      version: '1.2.0',
+      commit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    },
     publisher: {
       kind: 'first_party',
       basis: 'trusted_repository_rule',
@@ -28,6 +35,7 @@ describe('marketplace detail DTO contract', () => {
   it('maps the CLI JSON shape into the Desktop detail shape without mutation', () => {
     const wire = JSON.parse(JSON.stringify(cliJson));
     const desktop: MarketplaceEntryDetail = {
+      identity: wire.identity,
       publisher_kind: wire.publisher.kind,
       provenance_basis: wire.publisher.basis,
       declared_maintainer: wire.publisher.declared_maintainer,
@@ -46,14 +54,16 @@ describe('marketplace detail DTO contract', () => {
     expect(desktop.publisher_kind).toBe('first_party');
     // A maintainer claim cannot change the trust classification.
     expect(desktop.declared_maintainer).toBe('community-volunteer');
-    expect(desktop.release_notes?.version).toBe(cliJson.version);
+    expect(desktop.identity.package).toBe('first-party-tool');
+    expect(desktop.identity.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(desktop.release_notes?.version).toBe(desktop.identity.version);
     expect(desktop.release_notes?.url).toMatch(/^https:\/\//);
   });
 
   it('accepts legacy entries with no detail or release notes', () => {
     const legacy = JSON.parse(JSON.stringify({ name: 'legacy', version: '0.9.0' }));
     expect(legacy.detail).toBeUndefined();
-    const detail: MarketplaceEntryDetail | undefined = legacy.detail;
+    const detail: MarketplaceDetailView | undefined = legacy.detail;
     expect(detail?.release_notes ?? null).toBeNull();
   });
 });

@@ -1490,6 +1490,14 @@ export type MarketplaceEntry = {
 export type MarketplaceDetailView = {
   name: string;
   version?: string | null;
+  /// Candidate this metadata belongs to: source/package/version/commit.
+  identity: {
+    source_name: string;
+    source_url: string;
+    package: string;
+    version?: string | null;
+    commit?: string | null;
+  };
   publisher: {
     kind: 'first_party' | 'third_party' | 'unknown';
     basis: 'trusted_repository_rule' | 'external_repository' | 'no_install_source';
@@ -1510,6 +1518,14 @@ export type MarketplaceDetailView = {
 /// `publisher_kind` is derived from a project-owned trust rule in Core, not
 /// from the entry's `maintainer` string, a tag, or a catalog attestation.
 export type MarketplaceEntryDetail = {
+  /// Candidate this metadata belongs to; notes are never shown for another version/commit.
+  identity: {
+    source_name: string;
+    source_url: string;
+    package: string;
+    version?: string | null;
+    commit?: string | null;
+  };
   publisher_kind: 'first_party' | 'third_party' | 'unknown';
   provenance_basis: 'trusted_repository_rule' | 'external_repository' | 'no_install_source';
   declared_maintainer?: string | null;

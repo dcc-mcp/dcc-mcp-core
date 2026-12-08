@@ -41,6 +41,8 @@ pub struct MarketplaceEntryResponse {
 /// Read-only detail payload shared with CLI JSON and Desktop consumers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MarketplaceDetailResponse {
+    /// Source/package/version/commit this detail is bound to.
+    pub identity: MarketplaceCandidateIdentityResponse,
     pub publisher_kind: String,
     pub provenance_basis: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,6 +54,17 @@ pub struct MarketplaceDetailResponse {
     pub install_policy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<MarketplaceReleaseNotesResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MarketplaceCandidateIdentityResponse {
+    pub source_name: String,
+    pub source_url: String,
+    pub package: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

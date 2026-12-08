@@ -51,6 +51,11 @@ pub struct MarketplaceSourceConfig {
 pub struct MarketplaceHit {
     pub source: MarketplaceSource,
     pub entry: CatalogEntry,
+    /// Shared read-only detail bound to this source/entry. The CLI serializes
+    /// the hit directly, so this field is what makes candidate metadata appear
+    /// in real `inspect` / `search` JSON output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<crate::provenance::MarketplaceDetailView>,
 }
 
 // ── search / inspect ──────────────────────────────────────────────────────────
@@ -239,6 +244,10 @@ pub struct OutdatedMarketplacePackage {
     pub installed_commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_commit: Option<String>,
+    /// Shared read-only detail for the candidate release, bound to this source,
+    /// package, version, and commit. Present in real `outdated` CLI JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<crate::provenance::MarketplaceDetailView>,
     pub path: String,
 }
 

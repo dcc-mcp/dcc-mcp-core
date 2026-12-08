@@ -12,9 +12,14 @@ pub enum ReleaseNotesIssue {
     MissingUrl,
     UrlTooLong,
     UrlNotHttps,
-    UrlHasCredentials,
     UrlHasFragmentOrQuery,
     UrlHasWhitespace,
+    /// The URL did not parse as an absolute URL at all.
+    UrlInvalid,
+    /// The parsed URL has no host.
+    UrlHostMissing,
+    /// The URL embeds userinfo credentials.
+    UrlHasCredentials,
 }
 
 impl ReleaseNotesIssue {
@@ -26,9 +31,11 @@ impl ReleaseNotesIssue {
             Self::MissingUrl => "url_empty",
             Self::UrlTooLong => "url_too_long",
             Self::UrlNotHttps => "url_not_https",
-            Self::UrlHasCredentials => "url_has_credentials",
             Self::UrlHasFragmentOrQuery => "url_has_fragment_or_query",
             Self::UrlHasWhitespace => "url_has_whitespace",
+            Self::UrlInvalid => "url_invalid",
+            Self::UrlHostMissing => "url_host_missing",
+            Self::UrlHasCredentials => "url_has_credentials",
         }
     }
 }
@@ -66,10 +73,19 @@ pub fn validate_release_notes_length(summary: &str, url: &str) -> Result<(), Rel
     if url.contains('#') || url.contains('?') {
         return Err(ReleaseNotesIssue::UrlHasFragmentOrQuery);
     }
-    let Some(rest) = url.strip_prefix("https://") else {
+    if !url.starts_with("https://") {
         return Err(ReleaseNotesIssue::UrlNotHttps);
-    };
-    if rest.is_empty() || rest.starts_with('/') || rest.contains('@') {
+    }
+    // Parse with a real URL parser so malformed authorities (bad ports, empty
+    // registrable names, stray characters) cannot slip through a regex.
+    let parsed = url::Url::parse(url).map_err(|_| ReleaseNotesIssue::UrlInvalid)?;
+    if parsed.scheme() != "https" || !url.starts_with("https://") {
+        return Err(ReleaseNotesIssue::UrlNotHttps);
+    }
+    if parsed.host_str().unwrap_or_default().is_empty() {
+        return Err(ReleaseNotesIssue::UrlHostMissing);
+    }
+    if parsed.username() != "" || parsed.password().is_some() {
         return Err(ReleaseNotesIssue::UrlHasCredentials);
     }
     Ok(())
@@ -132,7 +148,7 @@ const MARKETPLACE_V2_SCHEMA_JSON: &str = r##"{
           "required": ["summary", "url"],
           "properties": {
             "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
-            "url": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https://[^\\s/?#@\\\\]+(?:/[^\\s/?#@\\\\]*)*$" }
+            "url": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https://" }
           },
           "additionalProperties": false
         },

@@ -1,7 +1,7 @@
 //! Shared [`MarketplaceService`] — catalog fetch, install/uninstall, source
 //! management, installed state persistence, and integrity verification.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,7 +13,7 @@ use dcc_mcp_catalog::{
 use crate::bundle::bundle_package_dir;
 use crate::error::MarketplaceError;
 use crate::handler::{InstallRequest, UninstallRequest, handler_for};
-use crate::provenance::would_shadow_first_party;
+use crate::provenance::{dedupe_by_trusted_source, detail_view_for_source};
 use crate::source::{builtin_source, dedupe_sources, normalise_source};
 use crate::types::{
     InstalledMarketplacePackage, MarketplaceActivation, MarketplaceHit, MarketplaceInspectResult,
@@ -169,6 +169,7 @@ impl MarketplaceService {
             let entries = self.load_source_entries(source).await?;
             for entry in entries {
                 all_hits.push(MarketplaceHit {
+                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
                     source: source.clone(),
                     entry,
                 });
@@ -192,8 +193,7 @@ impl MarketplaceService {
         skip_validation: bool,
     ) -> Result<MarketplaceSearchResult, MarketplaceError> {
         let sources = self.sources_for_query(explicit_sources).await?;
-        let mut hits: Vec<MarketplaceHit> = Vec::new();
-        let mut seen = HashSet::new();
+        let mut collected: Vec<MarketplaceHit> = Vec::new();
         for source in sources {
             let entries = self
                 .load_source_entries_validated(&source, !skip_validation)
@@ -204,22 +204,16 @@ impl MarketplaceService {
                 {
                     continue;
                 }
-                // Reject a later non-official source that tries to shadow an
-                // already accepted first-party entry with the same name.
-                if hits
-                    .iter()
-                    .any(|hit| would_shadow_first_party(&hit.entry, &entry))
-                {
-                    continue;
-                }
-                if seen.insert(entry.name.clone()) {
-                    hits.push(MarketplaceHit {
-                        source: source.clone(),
-                        entry,
-                    });
-                }
+                collected.push(MarketplaceHit {
+                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
+                    source: source.clone(),
+                    entry,
+                });
             }
         }
+        // Resolve same-name collisions by catalog trust, not traversal order:
+        // the official catalog entry wins regardless of source ordering.
+        let mut hits = dedupe_by_trusted_source(collected);
 
         if let Some(query) = query.as_deref().filter(|query| !query.trim().is_empty()) {
             let entries = hits.iter().map(|hit| hit.entry.clone()).collect::<Vec<_>>();
@@ -276,22 +270,20 @@ impl MarketplaceService {
         skip_validation: bool,
     ) -> Result<MarketplaceInspectResult, MarketplaceError> {
         let sources = self.sources_for_query(explicit_sources).await?;
-        let mut matches: Vec<MarketplaceHit> = Vec::new();
+        let mut collected: Vec<MarketplaceHit> = Vec::new();
         for source in sources {
             let entries = self
                 .load_source_entries_validated(&source, !skip_validation)
                 .await?;
-            if let Some(entry) = dcc_mcp_catalog::describe(&entries, &name)
-                && !matches
-                    .iter()
-                    .any(|hit| would_shadow_first_party(&hit.entry, &entry))
-            {
-                matches.push(MarketplaceHit {
+            if let Some(entry) = dcc_mcp_catalog::describe(&entries, &name) {
+                collected.push(MarketplaceHit {
+                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
                     source: source.clone(),
                     entry,
                 });
             }
         }
+        let matches = dedupe_by_trusted_source(collected);
         if matches.is_empty() {
             return Err(MarketplaceError::NotFound(name));
         }
@@ -901,7 +893,9 @@ impl MarketplaceService {
                     url: pkg.source_url.clone(),
                     origin: MarketplaceSourceOrigin::Explicit,
                 });
-            let entries = self.load_source_entries(&source).await?;
+            // Use the validated loader so notes pass the single catalog boundary
+            // check before any detail projection is built from them.
+            let entries = self.load_source_entries_validated(&source, true).await?;
             catalogs_by_url.insert(pkg.source_url.clone(), entries);
         }
         let mut outdated = Vec::new();
@@ -912,6 +906,8 @@ impl MarketplaceService {
             let (is_outdated, latest_commit) = is_entry_outdated(entry.as_ref(), &pkg);
             if is_outdated && let Some(entry) = entry {
                 let latest_install = entry.install.as_ref();
+                // Build the detail view before moving fields out of entry/pkg.
+                let detail = detail_view_for_source(&entry, &pkg.source_name, &pkg.source_url);
                 outdated.push(OutdatedMarketplacePackage {
                     name: pkg.name,
                     dcc: pkg.dcc,
@@ -928,6 +924,7 @@ impl MarketplaceService {
                     install_ref: latest_install
                         .and_then(|i| i.ref_.clone())
                         .or(pkg.install_ref),
+                    detail: Some(detail),
                     installed_commit: pkg.resolved_commit,
                     latest_commit,
                     path: pkg.path,
@@ -1159,7 +1156,11 @@ impl MarketplaceService {
                     }
                     continue;
                 }
-                return Ok(MarketplaceHit { source, entry });
+                return Ok(MarketplaceHit {
+                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
+                    source,
+                    entry,
+                });
             }
         }
         Err(dcc_mismatch.unwrap_or_else(|| MarketplaceError::NotFound(name.to_string())))
@@ -1182,7 +1183,11 @@ impl MarketplaceService {
                     .iter()
                     .any(|candidate| candidate == target)
             {
-                return Ok(MarketplaceHit { source, entry });
+                return Ok(MarketplaceHit {
+                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
+                    source,
+                    entry,
+                });
             }
         }
         Err(MarketplaceError::NotFound(name.to_string()))
@@ -1431,82 +1436,5 @@ fn install_from_path_component(
 mod service_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn path_component_rejects_empty() {
-        assert!(path_component("name", "").is_err());
-    }
-
-    #[test]
-    fn path_component_rejects_dot_dot() {
-        assert!(path_component("name", "..").is_err());
-    }
-
-    #[test]
-    fn path_component_rejects_special_chars() {
-        assert!(path_component("name", "bad/name").is_err());
-    }
-
-    #[test]
-    fn path_component_allows_valid_name() {
-        let result = path_component("name", "my-package_v1.0").unwrap();
-        assert_eq!(result, "my-package_v1.0");
-    }
-
-    #[test]
-    fn path_component_trims_whitespace() {
-        let result = path_component("name", "  hello  ").unwrap();
-        assert_eq!(result, "hello");
-    }
-
-    #[test]
-    fn installed_state_round_trip() {
-        let tmp = tempfile::tempdir().unwrap();
-        let svc = MarketplaceService::new(tmp.path().to_path_buf());
-        let pkg = InstalledMarketplacePackage {
-            name: "test-skill".into(),
-            dcc: "maya".into(),
-            target: CatalogTarget {
-                kind: CatalogTargetKind::Dcc,
-                id: "maya".into(),
-            },
-            components: Vec::new(),
-            package_format: None,
-            version: Some("1.0.0".into()),
-            path: "/tmp/test".into(),
-            source_name: "dcc-mcp/marketplace".into(),
-            source_url: "https://example.com".into(),
-            install_type: "git".into(),
-            install_url: None,
-            install_ref: None,
-            resolved_commit: None,
-            installed_at_ms: 1000,
-        };
-        svc.upsert_installed(pkg.clone()).unwrap();
-        let list = svc.list_installed(None).unwrap();
-        assert_eq!(list.count, 1);
-        assert_eq!(list.packages[0].name, "test-skill");
-    }
-
-    #[test]
-    fn default_sources_disabled_false_when_unset() {
-        let _guard = dcc_mcp_test_utils::EnvVarGuard::set(ENV_MARKETPLACE_NO_DEFAULT_SOURCES, None);
-        assert!(!default_sources_disabled());
-    }
-
-    #[test]
-    fn default_sources_disabled_respects_truthy_values() {
-        for v in ["1", "true", "TRUE", "yes", "YES"] {
-            let _g =
-                dcc_mcp_test_utils::EnvVarGuard::set(ENV_MARKETPLACE_NO_DEFAULT_SOURCES, Some(v));
-            assert!(default_sources_disabled(), "expected true for '{v}'");
-        }
-        for v in ["0", "false", "no", "", "FALSE", "NO"] {
-            let _g =
-                dcc_mcp_test_utils::EnvVarGuard::set(ENV_MARKETPLACE_NO_DEFAULT_SOURCES, Some(v));
-            assert!(!default_sources_disabled(), "expected false for '{v}'");
-        }
-    }
-}
+#[path = "service_inline_tests.rs"]
+mod inline_tests;

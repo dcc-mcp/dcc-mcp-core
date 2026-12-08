@@ -498,11 +498,14 @@ automatically when its backend reports `reload_required`.
 ## Shared detail metadata for CLI and Desktop consumers
 
 Core exposes one read-only detail DTO so the CLI JSON output and a Desktop
-detail panel show the same publisher provenance and version notes. The CLI consumes
-the Rust `MarketplaceDetailView` from `dcc_mcp_marketplace`; a non-MCP Desktop
-client consumes the same JSON shape (the Admin API embeds it under each catalog
-entry's `detail` field). Neither path performs an install, a network fetch for
-release content, or a trust decision on behalf of the host.
+detail panel show the same publisher provenance and version notes. The shared
+`detail` is attached to the real `MarketplaceHit` (search/inspect) and
+`OutdatedMarketplacePackage` (outdated) service results, so any client that
+serializes those results — including the CLI's `marketplace inspect` and
+`marketplace outdated` output — emits the metadata automatically. A non-MCP
+Desktop client consumes the same JSON shape (the Admin API embeds it under each
+catalog entry's `detail` field). Neither path performs an install, a network
+fetch for release content, or a trust decision on behalf of the host.
 
 Minimal JSON example (first-party entry with version-scoped notes):
 
@@ -510,6 +513,13 @@ Minimal JSON example (first-party entry with version-scoped notes):
 {
   "name": "dcc-mcp-maya-mgear",
   "version": "0.4.3",
+  "identity": {
+    "source_name": "dcc-mcp/marketplace",
+    "source_url": "https://raw.githubusercontent.com/dcc-mcp/marketplace/main/marketplace.json",
+    "package": "dcc-mcp-maya-mgear",
+    "version": "0.4.3",
+    "commit": "9c45b87b0dda501f5d53f71ad7b39f5905a81b4c"
+  },
   "publisher": {
     "kind": "first_party",
     "basis": "trusted_repository_rule",
@@ -543,9 +553,12 @@ The four concepts are independent:
   still requires the normal policy and core-floor checks.
 
 Version safety: `release_notes.version` always mirrors the **catalog** entry's
-`version`. Do not display catalog notes as the notes of a different installed
-version. A name collision where a later third-party source reuses a first-party
-name is filtered out by `search` / `inspect`; the official entry wins.
+`version`, and `identity` binds the notes to one source, package, version, and
+commit. Do not display catalog notes as the notes of a different installed
+version. Same-name collisions are resolved by **catalog source trust**, not
+publisher claims or traversal order: an entry from the canonical official
+catalog URL wins over any external catalog regardless of which source was
+queried first. Publisher provenance and catalog trust are reported separately.
 
 Missing fields and error behavior:
 

@@ -61,9 +61,10 @@ pub use package::{
 };
 pub use path::{default_config_path, home_dir, marketplace_root, marketplace_root_or_default};
 pub use provenance::{
-    MarketplaceDetailView, MaturityHint, ProvenanceBasis, PublisherKind, PublisherProvenance,
-    ReleaseNotesView, classify_publisher, detail_view, maturity_hint, release_notes_view,
-    would_shadow_first_party,
+    CandidateIdentity, MarketplaceDetailView, MaturityHint, ProvenanceBasis, PublisherKind,
+    PublisherProvenance, ReleaseNotesView, classify_publisher, dedupe_by_trusted_source,
+    detail_view, detail_view_for_source, is_trusted_catalog_source, maturity_hint,
+    release_notes_view,
 };
 pub use service::{MarketplaceService, default_sources_disabled, env_sources, path_component};
 pub use source::{builtin_source, dedupe_sources, normalise_source, resolve_catalog_asset_url};

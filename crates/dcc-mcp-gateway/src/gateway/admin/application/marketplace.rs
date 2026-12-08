@@ -22,12 +22,12 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use dcc_mcp_gateway_admin::{
     AddSourceRequest, InstallMetadataResponse, InstallRequestBody, InstallResultResponse,
-    InstalledPackageResponse, MarketplaceDetailResponse, MarketplaceEntryResponse,
-    MarketplaceReleaseNotesResponse, MarketplaceSourceResponse, OutdatedPackageResponse,
-    OutdatedQueryParams, UninstallRequestBody, UninstallResultResponse, UpdateRequest,
-    UpdateResultItem, resolve_marketplace_icon_url,
+    InstalledPackageResponse, MarketplaceCandidateIdentityResponse, MarketplaceDetailResponse,
+    MarketplaceEntryResponse, MarketplaceReleaseNotesResponse, MarketplaceSourceResponse,
+    OutdatedPackageResponse, OutdatedQueryParams, UninstallRequestBody, UninstallResultResponse,
+    UpdateRequest, UpdateResultItem, resolve_marketplace_icon_url,
 };
-use dcc_mcp_marketplace::{MarketplaceService, detail_view};
+use dcc_mcp_marketplace::{MarketplaceService, detail_view_for_source};
 use serde::Serialize;
 use serde_json::json;
 
@@ -99,7 +99,8 @@ pub async fn handle_marketplace_catalog(State(_s): State<AdminState>) -> impl In
             let entries: Vec<MarketplaceEntryResponse> = hits
                 .into_iter()
                 .map(|hit| {
-                    let detail = detail_view(&hit.entry);
+                    let detail =
+                        detail_view_for_source(&hit.entry, &hit.source.name, &hit.source.url);
                     MarketplaceEntryResponse {
                         name: hit.entry.name,
                         description: hit.entry.description,
@@ -127,6 +128,13 @@ pub async fn handle_marketplace_catalog(State(_s): State<AdminState>) -> impl In
                             ref_: i.ref_.clone(),
                         }),
                         detail: Some(MarketplaceDetailResponse {
+                            identity: MarketplaceCandidateIdentityResponse {
+                                source_name: hit.source.name.clone(),
+                                source_url: hit.source.url.clone(),
+                                package: detail.identity.package.clone(),
+                                version: detail.identity.version.clone(),
+                                commit: detail.identity.commit.clone(),
+                            },
                             publisher_kind: detail.publisher.kind.as_str().to_owned(),
                             provenance_basis: detail.publisher.basis.as_str().to_owned(),
                             declared_maintainer: detail.publisher.declared_maintainer,

@@ -104,6 +104,19 @@ async fn service_inspect_shadows_and_legacy_entries() {
         Some("1.2.0"),
         "the official version, not the impostor's 9.9.9"
     );
+    // The real CLI serializes this result directly: detail must be present with
+    // source/package/version/commit identity bound to the candidate.
+    let detail = result.matches[0]
+        .detail
+        .as_ref()
+        .expect("real inspect JSON must carry shared detail");
+    assert_eq!(detail.identity.package, "first-party-tool");
+    assert_eq!(detail.identity.version.as_deref(), Some("1.2.0"));
+    assert_eq!(
+        detail.identity.commit.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    assert!(!detail.identity.source_url.is_empty());
 
     let legacy = service
         .inspect("legacy-no-fields".into(), vec![source.clone()], true)
@@ -127,6 +140,34 @@ async fn same_version_with_a_different_pin_is_reported_outdated() {
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().to_path_buf();
+    // A clean single-entry catalog: the shared fixture deliberately contains an
+    // invalid-link entry, which the validated outdated path must reject.
+    let clean_catalog = temp.path().join("clean-marketplace.json");
+    std::fs::write(
+        &clean_catalog,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "version": "1",
+            "entries": [{
+                "name": "same-version-new-pin",
+                "description": "Pinned release",
+                "version": "1.0.0",
+                "dcc": ["maya"],
+                "tags": ["skills"],
+                "source": {
+                    "type": "git",
+                    "url": "https://github.com/dcc-mcp/same-version-new-pin",
+                    "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                },
+                "releaseNotes": {
+                    "summary": "Security fix at a new pinned commit",
+                    "url": "https://github.com/dcc-mcp/same-version-new-pin/releases/tag/v1.0.0"
+                },
+                "policy": { "installation": "available" }
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let state = MarketplaceInstalledState {
         packages: vec![InstalledMarketplacePackage {
             name: "same-version-new-pin".into(),
@@ -141,7 +182,7 @@ async fn same_version_with_a_different_pin_is_reported_outdated() {
             path: temp.path().join("installed").display().to_string(),
             // The outdated path reloads the catalog by source URL.
             source_name: "fixture".into(),
-            source_url: fixture_path().display().to_string(),
+            source_url: clean_catalog.display().to_string(),
             install_type: "git".into(),
             install_url: None,
             install_ref: None,
