@@ -99,5 +99,14 @@
   "error.networkError": "网络请求失败，请检查连接。",
   "error.adminHtml": "应用市场 API 返回了 HTML 页面而不是 JSON。请确认网关正在提供 /admin/api，然后刷新面板。",
   "error.generic": "{kind}：{message}",
-  "error.unknown": "发生未知错误。"
+  "error.unknown": "发生未知错误。",
+  "detail.publisher": "发布方",
+  "detail.publisherFirstParty": "第一方（项目自有仓库）",
+  "detail.publisherThirdParty": "第三方（外部仓库）",
+  "detail.publisherUnknown": "发布方未知",
+  "detail.maturity": "成熟度",
+  "detail.maturityExperimental": "实验性",
+  "detail.maturityStable": "稳定",
+  "detail.releaseNotes": "版本说明",
+  "detail.releaseNotesFor": "版本 {version} 的说明"
 }

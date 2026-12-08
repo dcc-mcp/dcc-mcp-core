@@ -13,6 +13,7 @@ use dcc_mcp_catalog::{
 use crate::bundle::bundle_package_dir;
 use crate::error::MarketplaceError;
 use crate::handler::{InstallRequest, UninstallRequest, handler_for};
+use crate::provenance::would_shadow_first_party;
 use crate::source::{builtin_source, dedupe_sources, normalise_source};
 use crate::types::{
     InstalledMarketplacePackage, MarketplaceActivation, MarketplaceHit, MarketplaceInspectResult,
@@ -191,7 +192,7 @@ impl MarketplaceService {
         skip_validation: bool,
     ) -> Result<MarketplaceSearchResult, MarketplaceError> {
         let sources = self.sources_for_query(explicit_sources).await?;
-        let mut hits = Vec::new();
+        let mut hits: Vec<MarketplaceHit> = Vec::new();
         let mut seen = HashSet::new();
         for source in sources {
             let entries = self
@@ -200,6 +201,14 @@ impl MarketplaceService {
             for entry in entries {
                 if let Some(dcc) = dcc.as_deref()
                     && !entry_targets_dcc(&entry, dcc)
+                {
+                    continue;
+                }
+                // Reject a later non-official source that tries to shadow an
+                // already accepted first-party entry with the same name.
+                if hits
+                    .iter()
+                    .any(|hit| would_shadow_first_party(&hit.entry, &entry))
                 {
                     continue;
                 }
@@ -267,12 +276,16 @@ impl MarketplaceService {
         skip_validation: bool,
     ) -> Result<MarketplaceInspectResult, MarketplaceError> {
         let sources = self.sources_for_query(explicit_sources).await?;
-        let mut matches = Vec::new();
+        let mut matches: Vec<MarketplaceHit> = Vec::new();
         for source in sources {
             let entries = self
                 .load_source_entries_validated(&source, !skip_validation)
                 .await?;
-            if let Some(entry) = dcc_mcp_catalog::describe(&entries, &name) {
+            if let Some(entry) = dcc_mcp_catalog::describe(&entries, &name)
+                && !matches
+                    .iter()
+                    .any(|hit| would_shadow_first_party(&hit.entry, &entry))
+            {
                 matches.push(MarketplaceHit {
                     source: source.clone(),
                     entry,

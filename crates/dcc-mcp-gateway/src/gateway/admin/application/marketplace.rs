@@ -22,11 +22,12 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use dcc_mcp_gateway_admin::{
     AddSourceRequest, InstallMetadataResponse, InstallRequestBody, InstallResultResponse,
-    InstalledPackageResponse, MarketplaceEntryResponse, MarketplaceSourceResponse,
-    OutdatedPackageResponse, OutdatedQueryParams, UninstallRequestBody, UninstallResultResponse,
-    UpdateRequest, UpdateResultItem, resolve_marketplace_icon_url,
+    InstalledPackageResponse, MarketplaceDetailResponse, MarketplaceEntryResponse,
+    MarketplaceReleaseNotesResponse, MarketplaceSourceResponse, OutdatedPackageResponse,
+    OutdatedQueryParams, UninstallRequestBody, UninstallResultResponse, UpdateRequest,
+    UpdateResultItem, resolve_marketplace_icon_url,
 };
-use dcc_mcp_marketplace::MarketplaceService;
+use dcc_mcp_marketplace::{MarketplaceService, detail_view};
 use serde::Serialize;
 use serde_json::json;
 
@@ -97,32 +98,50 @@ pub async fn handle_marketplace_catalog(State(_s): State<AdminState>) -> impl In
         Ok(hits) => {
             let entries: Vec<MarketplaceEntryResponse> = hits
                 .into_iter()
-                .map(|hit| MarketplaceEntryResponse {
-                    name: hit.entry.name,
-                    description: hit.entry.description,
-                    dcc: hit.entry.dcc,
-                    url: hit.entry.url,
-                    tags: hit.entry.tags,
-                    version: hit.entry.version,
-                    min_core_version: hit.entry.min_core_version,
-                    core_requirement: hit.entry.core_requirement,
-                    maintainer: hit.entry.maintainer,
-                    requires: hit.entry.requires,
-                    icon: resolve_marketplace_icon_url(
-                        hit.entry.icon.as_deref(),
-                        Some(hit.source.url.as_str()),
-                    ),
-                    showcase: dcc_mcp_marketplace::resolve_catalog_asset_url(
-                        hit.entry.showcase.as_deref(),
-                        hit.entry.install.as_ref(),
-                    ),
-                    source_name: Some(hit.source.name),
-                    source_url: Some(hit.source.url),
-                    install: hit.entry.install.as_ref().map(|i| InstallMetadataResponse {
-                        install_type: i.install_type.clone(),
-                        url: i.url.clone(),
-                        ref_: i.ref_.clone(),
-                    }),
+                .map(|hit| {
+                    let detail = detail_view(&hit.entry);
+                    MarketplaceEntryResponse {
+                        name: hit.entry.name,
+                        description: hit.entry.description,
+                        dcc: hit.entry.dcc,
+                        url: hit.entry.url,
+                        tags: hit.entry.tags,
+                        version: hit.entry.version,
+                        min_core_version: hit.entry.min_core_version,
+                        core_requirement: hit.entry.core_requirement,
+                        maintainer: hit.entry.maintainer,
+                        requires: hit.entry.requires,
+                        icon: resolve_marketplace_icon_url(
+                            hit.entry.icon.as_deref(),
+                            Some(hit.source.url.as_str()),
+                        ),
+                        showcase: dcc_mcp_marketplace::resolve_catalog_asset_url(
+                            hit.entry.showcase.as_deref(),
+                            hit.entry.install.as_ref(),
+                        ),
+                        source_name: Some(hit.source.name),
+                        source_url: Some(hit.source.url),
+                        install: hit.entry.install.as_ref().map(|i| InstallMetadataResponse {
+                            install_type: i.install_type.clone(),
+                            url: i.url.clone(),
+                            ref_: i.ref_.clone(),
+                        }),
+                        detail: Some(MarketplaceDetailResponse {
+                            publisher_kind: detail.publisher.kind.as_str().to_owned(),
+                            provenance_basis: detail.publisher.basis.as_str().to_owned(),
+                            declared_maintainer: detail.publisher.declared_maintainer,
+                            source_url: detail.publisher.source_url,
+                            maturity: detail.maturity.as_str().to_owned(),
+                            install_policy: detail.install_policy,
+                            release_notes: detail.release_notes.map(|notes| {
+                                MarketplaceReleaseNotesResponse {
+                                    version: notes.version,
+                                    summary: notes.summary,
+                                    url: notes.url,
+                                }
+                            }),
+                        }),
+                    }
                 })
                 .collect();
             Json(json!({ "entries": entries })).into_response()
@@ -358,6 +377,7 @@ mod tests {
             package: None,
             maintainer: None,
             category: None,
+            release_notes: None,
             policy: None,
             requires: None,
             icon: None,

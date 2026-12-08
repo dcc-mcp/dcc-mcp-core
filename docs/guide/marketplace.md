@@ -495,6 +495,90 @@ see newly installed CLI packages after startup or an explicit
 `dccmcp reload-skills --dcc-type <dcc>`. The Admin UI triggers that reload
 automatically when its backend reports `reload_required`.
 
+## Shared detail metadata for CLI and Desktop consumers
+
+Core exposes one read-only detail DTO so the CLI JSON output and a Desktop
+detail panel show the same publisher provenance and version notes. The CLI consumes
+the Rust `MarketplaceDetailView` from `dcc_mcp_marketplace`; a non-MCP Desktop
+client consumes the same JSON shape (the Admin API embeds it under each catalog
+entry's `detail` field). Neither path performs an install, a network fetch for
+release content, or a trust decision on behalf of the host.
+
+Minimal JSON example (first-party entry with version-scoped notes):
+
+```json
+{
+  "name": "dcc-mcp-maya-mgear",
+  "version": "0.4.3",
+  "publisher": {
+    "kind": "first_party",
+    "basis": "trusted_repository_rule",
+    "declared_maintainer": "community-volunteer",
+    "source_url": "https://github.com/dcc-mcp/dcc-mcp-maya-mgear"
+  },
+  "maturity": "stable",
+  "install_policy": "available",
+  "release_notes": {
+    "version": "0.4.3",
+    "summary": "Fixed rig import on Maya 2022",
+    "url": "https://github.com/dcc-mcp/dcc-mcp-maya-mgear/releases/tag/0.4.3"
+  }
+}
+```
+
+The four concepts are independent:
+
+- **Catalog inclusion** — any entry returned by `search` / `inspect` is present
+  in a fetched catalog. Inclusion proves nothing about who published it.
+- **Publisher provenance** (`publisher.kind`) — `first_party` only when the
+  immutable git install source points at a project-owned repository. An entry
+  is `third_party` for any external repository and `unknown` when it declares no
+  install source. The `declared_maintainer` value and tags such as `official`
+  are *display data only* and never change the classification. A catalog
+  attestation authenticates catalog bytes, not a publisher signature.
+- **Maturity** (`maturity`) — an explicit `experimental` / `stable` tag hint;
+  absent tags yield `unknown`. It never widens the existing install policy.
+- **Install policy** (`install_policy`) — the catalog's own `policy.installation`
+  value. Existing opt-in defaults and resolution rules are unchanged; installing
+  still requires the normal policy and core-floor checks.
+
+Version safety: `release_notes.version` always mirrors the **catalog** entry's
+`version`. Do not display catalog notes as the notes of a different installed
+version. A name collision where a later third-party source reuses a first-party
+name is filtered out by `search` / `inspect`; the official entry wins.
+
+Missing fields and error behavior:
+
+- Old entries without `releaseNotes`, `policy`, or version remain fully valid;
+  the corresponding DTO fields are `null` or omitted.
+- `releaseNotes.summary` is plain text (1–500 bytes); render it as text, never
+  as HTML or Markdown. `releaseNotes.url` must be an absolute HTTPS link
+  (8–2048 bytes) without credentials, query, or fragment. No remote content is
+  fetched by Core; a consumer that follows the link does so on its own.
+- A catalog with an invalid `releaseNotes` value fails validation as a whole
+  (fail closed). Clients using `skip-validation` behavior filter the invalid
+  entry and keep the rest.
+- A `releaseNotes` entry whose version is missing produces no notes view; notes
+  are never emitted without a version to attach them to.
+
+### Cross-repository integration order
+
+1. **Core (this repository)** — publishes `CatalogEntry.releaseNotes`, the
+   `dcc_mcp_marketplace` provenance helpers, and the `MarketplaceDetailView`
+   DTO with catalog/schema validation and tests.
+2. **CLI** — serialize the detail DTO directly into marketplace `inspect` JSON;
+   no new fetch or trust logic is needed.
+3. **Desktop / Admin UI** — consume the same JSON shape read-only; display the
+   provenance label and version-scoped notes, and keep install/policy behavior
+   in Core.
+4. **Marketplace catalog repository** — may add `releaseNotes` only after the
+   Core release that validates it is published; older clients must be verified
+   against the schema before writing the field to the official catalog. Core
+   does not write to the official catalog from this change.
+
+Thumbnail/showcase display assets remain an independent follow-up; no new
+image field is introduced here.
+
 ## See Also
 
 - [cli-reference.md](cli-reference.md) — CLI command reference with full flag

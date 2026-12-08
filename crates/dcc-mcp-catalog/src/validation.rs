@@ -2,6 +2,79 @@ use super::{CatalogEntry, CatalogInstall};
 use crate::CatalogValidationError;
 use crate::core_bounds::{CoreBoundPolicy, derive_requirement, evaluate};
 
+// ── release-notes boundary ────────────────────────────────────────────────────
+
+/// Reason a `releaseNotes` value is not safe to expose to consumers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseNotesIssue {
+    MissingSummary,
+    SummaryTooLong,
+    MissingUrl,
+    UrlTooLong,
+    UrlNotHttps,
+    UrlHasCredentials,
+    UrlHasFragmentOrQuery,
+    UrlHasWhitespace,
+}
+
+impl ReleaseNotesIssue {
+    /// Stable machine-readable code for CLI / Desktop error reporting.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::MissingSummary => "summary_empty",
+            Self::SummaryTooLong => "summary_too_long",
+            Self::MissingUrl => "url_empty",
+            Self::UrlTooLong => "url_too_long",
+            Self::UrlNotHttps => "url_not_https",
+            Self::UrlHasCredentials => "url_has_credentials",
+            Self::UrlHasFragmentOrQuery => "url_has_fragment_or_query",
+            Self::UrlHasWhitespace => "url_has_whitespace",
+        }
+    }
+}
+
+/// Maximum length of the plain-text `summary`, in bytes.
+pub const RELEASE_NOTES_SUMMARY_MAX: usize = 500;
+/// Maximum length of the absolute HTTPS `url`, in bytes.
+pub const RELEASE_NOTES_URL_MAX: usize = 2048;
+
+/// Validate release notes at the single external-directory boundary.
+///
+/// Entries without notes are valid. Notes are pure metadata: this check does
+/// not fetch the URL and does not attest that a publisher signed the release.
+/// Length limits are byte limits so oversized multibyte input cannot inflate a
+/// catalog response or a Desktop detail panel.
+pub fn validate_release_notes_length(summary: &str, url: &str) -> Result<(), ReleaseNotesIssue> {
+    if summary.trim().is_empty() {
+        return Err(ReleaseNotesIssue::MissingSummary);
+    }
+    if summary.len() > RELEASE_NOTES_SUMMARY_MAX {
+        return Err(ReleaseNotesIssue::SummaryTooLong);
+    }
+    if url.len() > RELEASE_NOTES_URL_MAX {
+        return Err(ReleaseNotesIssue::UrlTooLong);
+    }
+    if url.is_empty() {
+        return Err(ReleaseNotesIssue::MissingUrl);
+    }
+    if url
+        .bytes()
+        .any(|byte| byte.is_ascii_whitespace() || byte == b'\\')
+    {
+        return Err(ReleaseNotesIssue::UrlHasWhitespace);
+    }
+    if url.contains('#') || url.contains('?') {
+        return Err(ReleaseNotesIssue::UrlHasFragmentOrQuery);
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err(ReleaseNotesIssue::UrlNotHttps);
+    };
+    if rest.is_empty() || rest.starts_with('/') || rest.contains('@') {
+        return Err(ReleaseNotesIssue::UrlHasCredentials);
+    }
+    Ok(())
+}
+
 // ── schema validation ─────────────────────────────────────────────────────────
 
 /// JSON Schema (Draft 2020-12) for marketplace-v2 catalog entries.
@@ -54,6 +127,15 @@ const MARKETPLACE_V2_SCHEMA_JSON: &str = r##"{
         "core_requirement": { "type": "string", "minLength": 1 },
         "maintainer":       { "type": "string" },
         "category":         { "type": "string" },
+        "releaseNotes": {
+          "type": "object",
+          "required": ["summary", "url"],
+          "properties": {
+            "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "url": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https://[^\\s/?#@\\\\]+(?:/[^\\s/?#@\\\\]*)*$" }
+          },
+          "additionalProperties": false
+        },
         "policy": {
           "type": "object",
           "required": ["installation"],
@@ -213,7 +295,21 @@ pub fn validate_entry(entry: &CatalogEntry) -> Result<(), CatalogValidationError
         validate_pip_artifact_binding(entry, install)?;
     }
     validate_core_requirement(entry)?;
+    validate_entry_release_notes(entry)?;
     Ok(())
+}
+
+/// Apply the byte-length and URL boundary check once, after the schema pass.
+fn validate_entry_release_notes(entry: &CatalogEntry) -> Result<(), CatalogValidationError> {
+    let Some(notes) = entry.release_notes.as_ref() else {
+        return Ok(());
+    };
+    validate_release_notes_length(&notes.summary, &notes.url).map_err(|issue| {
+        CatalogValidationError::ValidationFailed {
+            name: entry.name.clone(),
+            message: format!("  - /releaseNotes: {}", issue.code()),
+        }
+    })
 }
 
 fn validate_pip_artifact_binding(

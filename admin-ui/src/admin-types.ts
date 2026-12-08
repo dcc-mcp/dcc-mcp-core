@@ -1482,6 +1482,48 @@ export type MarketplaceEntry = {
     ref?: string | null;
     skillRoots?: string[] | null;
   } | null;
+  /// Shared read-only detail payload from Core; identical to CLI JSON.
+  detail?: MarketplaceEntryDetail | null;
+};
+
+/// CLI JSON shape emitted by Core's `MarketplaceDetailView`.
+export type MarketplaceDetailView = {
+  name: string;
+  version?: string | null;
+  publisher: {
+    kind: 'first_party' | 'third_party' | 'unknown';
+    basis: 'trusted_repository_rule' | 'external_repository' | 'no_install_source';
+    declared_maintainer?: string | null;
+    source_url?: string | null;
+  };
+  maturity: 'stable' | 'experimental' | 'unknown';
+  install_policy?: string | null;
+  release_notes?: {
+    version: string;
+    summary: string;
+    url: string;
+  } | null;
+};
+
+/// Publisher provenance and version-scoped release notes.
+///
+/// `publisher_kind` is derived from a project-owned trust rule in Core, not
+/// from the entry's `maintainer` string, a tag, or a catalog attestation.
+export type MarketplaceEntryDetail = {
+  publisher_kind: 'first_party' | 'third_party' | 'unknown';
+  provenance_basis: 'trusted_repository_rule' | 'external_repository' | 'no_install_source';
+  declared_maintainer?: string | null;
+  source_url?: string | null;
+  maturity: 'stable' | 'experimental' | 'unknown';
+  install_policy?: string | null;
+  release_notes?: {
+    /// Catalog version these notes describe; NEVER the installed version.
+    version: string;
+    /// Plain text — render as text, not HTML/Markdown.
+    summary: string;
+    /// Absolute HTTPS link; do not fetch remote content here.
+    url: string;
+  } | null;
 };
 
 export function marketplacePackageSkills(entry: MarketplaceEntry): string[] {

@@ -203,6 +203,7 @@ pub fn publish_marketplace_package(
                 .or_else(|| string_at(&skill_meta, &["maintainer"]))
         }),
         category: Some("Skills".into()),
+        release_notes: None,
         policy: Some(CatalogPolicy {
             installation: "available".into(),
             reason: None,
@@ -513,6 +514,7 @@ fn preserve_marketplace_v1_metadata(entry: &mut Value, existing: &Value) {
         "minCoreVersion",
         "maintainer",
         "category",
+        "releaseNotes",
         "policy",
         "requires",
         "docs",

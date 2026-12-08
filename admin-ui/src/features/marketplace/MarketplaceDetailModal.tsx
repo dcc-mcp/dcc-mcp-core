@@ -52,6 +52,24 @@ export function MarketplaceDetailModal({
   ];
   const packageSkills = marketplacePackageSkills(entry);
   const packageFormat = marketplacePackageFormat(entry);
+  // Provenance comes from Core's project-owned trust rule, never from the
+  // catalog's own maintainer/tag claims. Missing detail stays silently absent.
+  const detail = entry.detail ?? null;
+  const publisherLabel =
+    detail?.publisher_kind === 'first_party'
+      ? t('marketplace.detail.publisherFirstParty')
+      : detail?.publisher_kind === 'third_party'
+        ? t('marketplace.detail.publisherThirdParty')
+        : detail?.publisher_kind === 'unknown'
+          ? t('marketplace.detail.publisherUnknown')
+          : null;
+  const maturityLabel =
+    detail?.maturity === 'experimental'
+      ? t('marketplace.detail.maturityExperimental')
+      : detail?.maturity === 'stable'
+        ? t('marketplace.detail.maturityStable')
+        : null;
+  const releaseNotes = detail?.release_notes ?? null;
 
   // Compatibility check: warn if min_core_version > current core version
   const compatWarning =
@@ -148,6 +166,33 @@ export function MarketplaceDetailModal({
               <span className="marketplace-detail-kv-value muted">{t('marketplace.detail.noMaintainer')}</span>
             </div>
           )}
+
+          {publisherLabel ? (
+            <div className="marketplace-detail-kv-item">
+              <span className="marketplace-detail-kv-label">{t('marketplace.detail.publisher')}</span>
+              <span className="marketplace-detail-kv-value">{publisherLabel}</span>
+            </div>
+          ) : null}
+
+          {maturityLabel ? (
+            <div className="marketplace-detail-kv-item">
+              <span className="marketplace-detail-kv-label">{t('marketplace.detail.maturity')}</span>
+              <span className="marketplace-detail-kv-value">{maturityLabel}</span>
+            </div>
+          ) : null}
+
+          {releaseNotes ? (
+            <div className="marketplace-detail-kv-item">
+              <span className="marketplace-detail-kv-label">{t('marketplace.detail.releaseNotes')}</span>
+              <span className="marketplace-detail-kv-value">
+                <a href={releaseNotes.url} target="_blank" rel="noreferrer noopener">
+                  {t('marketplace.detail.releaseNotesFor', { version: releaseNotes.version })}
+                </a>
+                {' — '}
+                {releaseNotes.summary}
+              </span>
+            </div>
+          ) : null}
 
           {installType ? (
             <div className="marketplace-detail-kv-item">

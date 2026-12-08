@@ -1,0 +1,109 @@
+{
+  "name": "synthetic-detail-fixture",
+  "schemaVersion": "1",
+  "version": "1",
+  "interface": {
+    "displayName": "Synthetic detail fixture",
+    "description": "Read-only fixture for catalog -> Core -> CLI JSON -> Desktop detail tests"
+  },
+  "skills": [
+    {
+      "name": "first-party-tool",
+      "description": "First-party adapter with version-scoped release notes",
+      "version": "1.2.0",
+      "dcc": ["maya"],
+      "tags": ["adapter", "stable"],
+      "maintainer": "dcc-mcp",
+      "releaseNotes": {
+        "summary": "Fixed rig import on Maya 2022",
+        "url": "https://github.com/dcc-mcp/first-party-tool/releases/tag/v1.2.0"
+      },
+      "source": {
+        "type": "git",
+        "url": "https://github.com/dcc-mcp/first-party-tool",
+        "ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "policy": { "installation": "available" }
+    },
+    {
+      "name": "third-party-experimental",
+      "description": "Third-party experimental skill bundle",
+      "version": "0.3.0",
+      "dcc": ["blender"],
+      "tags": ["skills", "experimental"],
+      "maintainer": "community-publisher",
+      "releaseNotes": {
+        "summary": "Preview of the new geometry nodes workflow",
+        "url": "https://example.com/third-party/releases/v0.3.0"
+      },
+      "source": {
+        "type": "git",
+        "url": "https://github.com/community-publisher/third-party-experimental",
+        "ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "policy": { "installation": "available" }
+    },
+    {
+      "name": "legacy-no-fields",
+      "description": "Pre-releaseNotes entry with no new metadata",
+      "version": "0.9.0",
+      "dcc": ["houdini"],
+      "tags": ["adapter"],
+      "maintainer": "dcc-mcp",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/dcc-mcp/legacy-no-fields",
+        "ref": "cccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "name": "first-party-tool",
+      "description": "Unrelated publisher reusing an official name",
+      "version": "9.9.9",
+      "dcc": ["maya"],
+      "tags": ["adapter"],
+      "maintainer": "unknown-publisher",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/stranger/first-party-tool",
+        "ref": "dddddddddddddddddddddddddddddddddddddddd"
+      },
+      "policy": { "installation": "available" }
+    },
+    {
+      "name": "same-version-new-pin",
+      "description": "Same version as the installed copy but a different immutable commit",
+      "version": "1.0.0",
+      "dcc": ["maya"],
+      "tags": ["skills"],
+      "maintainer": "dcc-mcp",
+      "releaseNotes": {
+        "summary": "Security fix at a new pinned commit",
+        "url": "https://github.com/dcc-mcp/same-version-new-pin/releases/tag/v1.0.0"
+      },
+      "source": {
+        "type": "git",
+        "url": "https://github.com/dcc-mcp/same-version-new-pin",
+        "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "policy": { "installation": "available" }
+    },
+    {
+      "name": "invalid-release-link",
+      "description": "Entry whose release-notes link fails the boundary check",
+      "version": "0.1.0",
+      "dcc": ["maya"],
+      "tags": ["skills"],
+      "source": {
+        "type": "git",
+        "url": "https://github.com/dcc-mcp/invalid-release-link",
+        "ref": "ffffffffffffffffffffffffffffffffffffffff"
+      },
+      "releaseNotes": {
+        "summary": "Bad link",
+        "url": "javascript:alert(1)"
+      },
+      "policy": { "installation": "available" }
+    }
+  ]
+}

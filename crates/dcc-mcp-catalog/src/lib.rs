@@ -26,7 +26,10 @@ use uuid::Uuid;
 mod error;
 pub use error::{CatalogError, CatalogValidationError};
 mod validation;
-pub use validation::{validate_catalog_entries, validate_entry};
+pub use validation::{
+    RELEASE_NOTES_SUMMARY_MAX, RELEASE_NOTES_URL_MAX, ReleaseNotesIssue, validate_catalog_entries,
+    validate_entry, validate_release_notes_length,
+};
 
 mod core_bounds;
 pub use core_bounds::{
@@ -97,6 +100,18 @@ pub struct CatalogEntry {
     /// Marketplace category used for curation and browse UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Human-readable notes describing a specific `version` of this package.
+    ///
+    /// The notes are metadata from the catalog only: consumers must pair them
+    /// with the version they describe and must never present them as evidence
+    /// that an artifact was signed by its publisher.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "releaseNotes",
+        alias = "release_notes"
+    )]
+    pub release_notes: Option<CatalogReleaseNotes>,
     /// Installation availability policy declared by the marketplace publisher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<CatalogPolicy>,
@@ -194,6 +209,19 @@ pub struct CatalogPolicy {
     /// Publisher explanation for a curated version hold or installation withdrawal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// Short, version-scoped release notes advertised by a catalog entry.
+///
+/// `summary` is plain text: consumers must not render it as markup. `url` must
+/// be an absolute HTTPS link. Neither field is fetched or verified here —
+/// validation is a single boundary check performed when the catalog is loaded.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatalogReleaseNotes {
+    /// Plain-text, human-readable summary (1–500 characters).
+    pub summary: String,
+    /// Absolute HTTPS URL to the full release notes (8–2048 characters).
+    pub url: String,
 }
 
 /// External prerequisites needed to use a marketplace package.
@@ -695,6 +723,7 @@ entries:
             package: None,
             maintainer: None,
             category: None,
+            release_notes: None,
             policy: None,
             requires: None,
             icon: None,
@@ -892,6 +921,7 @@ entries:
             package: None,
             maintainer: None,
             category: None,
+            release_notes: None,
             policy: None,
             requires: None,
             icon: None,
@@ -903,6 +933,63 @@ entries:
     fn test_validate_entry_minimal_valid() {
         let entry = make_entry("my-skill", "A useful skill");
         assert!(validate_entry(&entry).is_ok());
+    }
+
+    #[test]
+    fn release_notes_validate_at_the_catalog_boundary() {
+        use crate::{CatalogReleaseNotes, validate_release_notes_length};
+
+        let mut entry = make_entry("my-skill", "A useful skill");
+        entry.version = Some("0.1.0".into());
+        entry.release_notes = Some(CatalogReleaseNotes {
+            summary: "Fixed rig import".into(),
+            url: "https://github.com/dcc-mcp/demo/releases/tag/v0.1.0".into(),
+        });
+        assert!(validate_entry(&entry).is_ok());
+
+        for (summary, url) in [
+            ("", "https://example.com/release"),
+            ("ok", "http://example.com/release"),
+            ("ok", "javascript:alert(1)"),
+            ("ok", "https://user@example.com/release"),
+            ("ok", "https://example.com/r?x=1"),
+            ("ok", "https://example.com/r#frag"),
+            ("ok", "https://exa mple.com/r"),
+            ("x".repeat(501).as_str(), "https://example.com/release"),
+        ] {
+            entry.release_notes = Some(CatalogReleaseNotes {
+                summary: summary.into(),
+                url: url.into(),
+            });
+            assert!(
+                validate_entry(&entry).is_err(),
+                "invalid notes ({summary:?}, {url:?}) must be rejected"
+            );
+            assert!(validate_release_notes_length(summary, url).is_err());
+        }
+    }
+
+    #[test]
+    fn release_notes_alias_and_round_trip() {
+        use crate::CatalogReleaseNotes;
+
+        let json = r#"{
+            "name": "demo",
+            "description": "desc",
+            "version": "0.1.0",
+            "releaseNotes": {"summary": "Hi", "url": "https://example.com/r"}
+        }"#;
+        let entry: CatalogEntry = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            entry
+                .release_notes
+                .as_ref()
+                .map(|notes| notes.summary.as_str()),
+            Some("Hi")
+        );
+        let round = serde_json::to_value(&entry).unwrap();
+        assert_eq!(round["releaseNotes"]["summary"], "Hi");
+        assert!(round.get("release_notes").is_none());
     }
 
     #[test]
@@ -952,6 +1039,7 @@ entries:
             package: None,
             maintainer: Some("dcc-mcp".into()),
             category: None,
+            release_notes: None,
             policy: None,
             requires: None,
             install: Some(CatalogInstall {
@@ -1044,6 +1132,7 @@ entries:
             package: None,
             maintainer: Some("dcc-mcp".into()),
             category: None,
+            release_notes: None,
             policy: None,
             requires: None,
             install: Some(CatalogInstall {
@@ -1138,6 +1227,7 @@ entries:
             package: None,
             maintainer: None,
             category: None,
+            release_notes: None,
             policy: None,
             requires: None,
             install: Some(CatalogInstall {
@@ -1192,6 +1282,7 @@ entries:
             package: None,
             maintainer: None,
             category: None,
+            release_notes: None,
             policy: None,
             requires: None,
             icon: Some("icon.png".into()),

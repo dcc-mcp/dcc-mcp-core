@@ -99,5 +99,14 @@
   "error.networkError": "Network request failed. Check your connection.",
   "error.adminHtml": "Marketplace API returned an HTML page instead of JSON. Check that the gateway is serving /admin/api and refresh the panel.",
   "error.generic": "{kind}: {message}",
-  "error.unknown": "An unknown error occurred."
+  "error.unknown": "An unknown error occurred.",
+  "detail.publisher": "Publisher",
+  "detail.publisherFirstParty": "First-party (project-owned repository)",
+  "detail.publisherThirdParty": "Third-party (external repository)",
+  "detail.publisherUnknown": "Unknown publisher",
+  "detail.maturity": "Maturity",
+  "detail.maturityExperimental": "Experimental",
+  "detail.maturityStable": "Stable",
+  "detail.releaseNotes": "Release notes",
+  "detail.releaseNotesFor": "Notes for version {version}"
 }
