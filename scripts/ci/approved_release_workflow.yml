@@ -456,6 +456,23 @@ jobs:
           python .workflow-tools/scripts/release/windows_authenticode.py verify-zip "${{ steps.server-bundle.outputs.bundle_path }}" --require-signing
           python .workflow-tools/scripts/release/windows_authenticode.py verify-wheel pkg/dcc-mcp-server-bin/wheels/*.whl --require-signing
 
+      # Run after signing/retagging, on the files about to be uploaded. A
+      # core-only historical backfill does not enter this binary job.
+      - name: Verify Server artwork in published Windows payloads
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        env:
+          SERVER_EXE: ${{ matrix.artifact_name }}
+          SERVER_ZIP: ${{ steps.server-bundle.outputs.bundle_path }}
+        run: |
+          set -euo pipefail
+          wheels=(pkg/dcc-mcp-server-bin/wheels/*.whl)
+          for wheel in "${wheels[@]}"; do
+            python scripts/release/verify_windows_artwork.py "$SERVER_EXE" \
+              "${SERVER_ZIP}!dcc-mcp-server.exe" \
+              "${wheel}!*.data/scripts/dcc-mcp-server.exe"
+          done
+
       - name: Upload raw binary artefact (for cross-job collection)
         uses: actions/upload-artifact@v4
         with:
