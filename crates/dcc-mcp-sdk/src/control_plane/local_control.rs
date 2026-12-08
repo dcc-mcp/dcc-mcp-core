@@ -19,6 +19,12 @@ use crate::control_plane::types::{
 const DEFAULT_REQUIRED_READINESS_FIELDS: &[&str] =
     &["process", "dcc", "skill_catalog", "dispatcher"];
 
+/// Upper bound on the optional `tools/list` enrichment of an otherwise usable
+/// `search_tools` result. Primary hits already satisfy the query, so a slow
+/// sidecar must never stall the whole search behind the client's default
+/// per-request timeout (30 seconds), repeated once per instance.
+const ENRICHMENT_TIMEOUT: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Error)]
 enum DirectDiscoveryError {
     #[error("searching local {dcc_type} instance {instance_short} failed: {detail}")]
@@ -146,7 +152,7 @@ async fn search_entry_with_query(
             if !is_error && existing_len >= limit {
                 return Ok(payload);
             }
-            if let Ok(tools) = list_mcp_tools(&discovery_url).await {
+            if let Ok(tools) = list_mcp_tools_bounded(&discovery_url).await {
                 let matched = filter_mcp_tools_by_query(tools, query, limit, &entry.dcc_type);
                 if is_error {
                     return Ok(json!({ "tools": matched }));
@@ -813,6 +819,18 @@ async fn list_mcp_tools(mcp_url: &str) -> anyhow::Result<Vec<Value>> {
         .into_iter()
         .map(|tool| serde_json::to_value(tool).map_err(Into::into))
         .collect()
+}
+
+/// `tools/list` as an optional enrichment of primary search results.
+///
+/// Unlike the primary call, this is best-effort: cap both the per-request
+/// timeout and the total time so a slow or unresponsive discovery endpoint
+/// cannot block usable hits for `ENRICHMENT_TIMEOUT`, repeated per instance.
+async fn list_mcp_tools_bounded(mcp_url: &str) -> anyhow::Result<Vec<Value>> {
+    match tokio::time::timeout(ENRICHMENT_TIMEOUT, list_mcp_tools(mcp_url)).await {
+        Ok(result) => result,
+        Err(elapsed) => Err(elapsed.into()),
+    }
 }
 
 async fn mcp_call_tool(

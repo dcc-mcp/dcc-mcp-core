@@ -262,3 +262,47 @@ fn unload_untyped_skill_clears_empty_scope_handler() {
         .unwrap();
     assert_eq!(result.output["handler"], "replacement");
 }
+
+/// A Skill that omits `dcc` gets the default `python` scope from serde.
+/// Its tools must still be discoverable under an embedded Blender host:
+/// the real preflight fixture loads it this way and lists it via tools/list.
+#[test]
+fn test_default_python_skill_tools_are_visible_to_another_host() {
+    // Parse a real SKILL.md with no declared DCC so this covers the loader's
+    // default-scope path, not just a hand-built empty scope.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join(crate::constants::SKILL_METADATA_FILE),
+        "---\nname: dcc-skills-preflight\ndescription: read scene\nmetadata:\n  dcc-mcp:\n    tools: tools.yaml\n---\n# Preflight\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("tools.yaml"),
+        "tools:\n  - name: list_scene_objects\n    source_file: scripts/list_scene_objects.py\n",
+    )
+    .unwrap();
+    let mut skill = crate::parse_skill_md(tmp.path()).expect("fixture skill parses");
+    assert_eq!(skill.dcc, "python", "undeclared DCC uses the serde default");
+    skill.scripts = vec!["/fake/list_scene_objects.py".to_string()];
+
+    let (catalog, _dispatcher) = make_catalog_with_dispatcher();
+    catalog.add_skill(skill);
+
+    let actions = catalog
+        .load_skill("dcc-skills-preflight")
+        .expect("default-scope skill loads");
+    assert_eq!(actions, vec!["dcc_skills_preflight__list_scene_objects"]);
+
+    let registry = catalog.registry();
+    let action = registry
+        .get_action("dcc_skills_preflight__list_scene_objects", Some("blender"))
+        .expect("default-scope tool remains resolvable under Blender");
+    assert_eq!(action.dcc, "python");
+    assert!(
+        registry
+            .list_actions_arc(Some("blender"))
+            .iter()
+            .any(|meta| meta.name == "dcc_skills_preflight__list_scene_objects"),
+        "default-scope tool is missing from Blender's scoped listing"
+    );
+}

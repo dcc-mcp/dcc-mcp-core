@@ -39,6 +39,13 @@ pub use meta::ToolMeta;
 
 pub(crate) const ANY_DCC: &str = "any";
 
+/// A Skill with no declared DCC gets the serde default `python` scope. Such
+/// tools are host-agnostic: embedded hosts such as Blender or Maya must still
+/// discover and resolve them. Treat this default scope as universal in scoped
+/// lookups; skills that explicitly declare `dcc: python` share the generic
+/// Python bucket, which is deliberately visible to every host.
+pub(crate) const DEFAULT_DCC_SCOPE: &str = dcc_mcp_naming::DEFAULT_DCC;
+
 /// Thread-safe Action registry.
 ///
 /// Each registry instance is independent, eliminating cross-DCC pollution.
@@ -159,17 +166,28 @@ impl ToolRegistry {
                 .dcc_actions
                 .get(dcc)
                 .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())));
-            if exact.is_some() || dcc == ANY_DCC {
+            if exact.is_some() {
                 return exact;
             }
+            // Universal buckets are advertised to every host by
+            // `list_actions_arc`; a scoped name lookup must agree. A Skill
+            // with no declared DCC gets the default `python` scope, so a
+            // Blender or Maya sidecar must also resolve it.
             return self
                 .dcc_actions
                 .get(ANY_DCC)
                 .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())))
                 .or_else(|| {
-                    self.dcc_actions
-                        .get("")
-                        .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())))
+                    for bucket in ["", DEFAULT_DCC_SCOPE] {
+                        if let Some(found) = self
+                            .dcc_actions
+                            .get(bucket)
+                            .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())))
+                        {
+                            return Some(found);
+                        }
+                    }
+                    None
                 });
         }
         self.actions.get(name).map(|r| Arc::clone(r.value()))
@@ -201,15 +219,16 @@ impl ToolRegistry {
 
     /// Get all actions as shared `Arc<ToolMeta>` references without deep-cloning.
     ///
-    /// A scoped lookup includes actions registered for `any`; DCC-specific
-    /// metadata wins when both scopes contain the same action name.
+    /// A scoped lookup includes universal actions (`any`, untyped and the
+    /// default `python` scope); DCC-specific metadata wins when both scopes
+    /// contain the same action name.
     #[must_use]
     pub fn list_actions_arc(&self, dcc_name: Option<&str>) -> Vec<Arc<ToolMeta>> {
         if let Some(dcc) = dcc_name {
             let mut actions = HashMap::new();
-            // Lowest precedence first: untyped actions are universal, then
-            // `any`, then the exact DCC host overrides both.
-            for bucket in ["", ANY_DCC] {
+            // Lowest precedence first: universal actions are visible on
+            // every host, then `any`, then the exact DCC host overrides both.
+            for bucket in ["", DEFAULT_DCC_SCOPE, ANY_DCC] {
                 if let Some(dcc_map) = self.dcc_actions.get(bucket) {
                     actions.extend(
                         dcc_map
@@ -234,8 +253,9 @@ impl ToolRegistry {
 
     /// Get all actions as metadata list.
     ///
-    /// A scoped lookup includes actions registered for `any`; DCC-specific
-    /// metadata wins when both scopes contain the same action name.
+    /// A scoped lookup includes universal actions (`any`, untyped and the
+    /// default `python` scope); DCC-specific metadata wins when both scopes
+    /// contain the same action name.
     #[must_use]
     pub fn list_actions(&self, dcc_name: Option<&str>) -> Vec<ToolMeta> {
         self.list_actions_arc(dcc_name)
