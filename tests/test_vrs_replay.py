@@ -2203,7 +2203,10 @@ def test_error_trace_rejects_conflicting_statuses_and_unscoped_diagnostics(monke
                     inner = {"success": False, "error": "non_serializable_result"}
                     result = {
                         "content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}],
-                        "structuredContent": {"success": nan_native_success},
+                        "structuredContent": {
+                            "success": nan_native_success,
+                            "error": "permission_denied" if nan_native_success else "non_serializable_result",
+                        },
                     }
                     payload = {"jsonrpc": "2.0", "id": 1, "result": result}
                 elif code.startswith("def broken"):
