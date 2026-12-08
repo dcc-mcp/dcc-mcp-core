@@ -390,9 +390,12 @@ def _check_expect(
         if not matched:
             return "json_value_at_any: none of the expected representations found"
     if "json_fields_if_present" in expect:
-        # When an MCP native container (structuredContent) is emitted, every
-        # listed field must exist and match. A missing field is a broken
-        # result, not permission to fall back to the text representation.
+        # When an MCP native container (structuredContent) is emitted, the
+        # status flag is mandatory and every listed context field is checked.
+        # A listed field may be marked optional (structured-only tools need
+        # not emit context.output), but an emitted field must have the right
+        # value. A missing status is a broken result, not permission to fall
+        # back to the text representation.
         spec = expect["json_fields_if_present"]
         if not isinstance(spec, dict) or "container" not in spec or "fields" not in spec:
             return "json_fields_if_present needs 'container' and 'fields'"
@@ -406,10 +409,17 @@ def _check_expect(
                     return "each json_fields_if_present field needs 'pointer' and a value expectation"
                 has_equals = "equals" in nested
                 has_equals_json = "equals_json" in nested
-                if has_equals == has_equals_json:
-                    return "each json_fields_if_present field needs exactly one of 'equals' or 'equals_json'"
+                has_equals_any = "equals_any" in nested
+                if sum((has_equals, has_equals_json, has_equals_any)) != 1:
+                    return (
+                        "each json_fields_if_present field needs exactly one of 'equals', 'equals_json' or 'equals_any'"
+                    )
+                if has_equals_any and not isinstance(nested["equals_any"], list):
+                    return "json_fields_if_present equals_any must be a list"
                 value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
                 if value is _MISSING:
+                    if nested.get("optional"):
+                        continue
                     return f"json_fields_if_present pointer {nested['pointer']!r} is missing"
                 if has_equals_json:
                     # A native structuredContent field may carry the same JSON
@@ -430,6 +440,9 @@ def _check_expect(
                         return (
                             f"json_fields_if_present {nested['pointer']!r} decoded {decoded!r} != expected {expected!r}"
                         )
+                elif has_equals_any:
+                    if not any(_json_equal(value, option) for option in nested["equals_any"]):
+                        return f"json_fields_if_present {nested['pointer']!r} {value!r} not in {nested['equals_any']!r}"
                 elif not _json_equal(value, nested["equals"]):
                     return f"json_fields_if_present {nested['pointer']!r} {value!r} != {nested['equals']!r}"
     if "json_value_at_if_present" in expect:

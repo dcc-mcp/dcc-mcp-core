@@ -1946,10 +1946,11 @@ def test_direct_trace_accepts_equivalent_native_output_text(tmp_path, monkeypatc
                     }
                 context = payload.get("context", {})
                 native = {
+                    "success": payload.get("success", True),
                     "context": {
                         "result": context.get("result", ""),
                         "output": native_output if "items" in code else context.get("output", ""),
-                    }
+                    },
                 }
                 payload = {
                     "jsonrpc": "2.0",
@@ -1971,3 +1972,164 @@ def test_direct_trace_accepts_equivalent_native_output_text(tmp_path, monkeypatc
     ):
         monkeypatch.setattr(vr, "_do_request", make_fake(native_output))
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0
+
+
+def _direct_trace_fake(native_for_call, *, success=True, source_error=None):
+    """Build a deterministic direct-MCP fake whose native envelope is variable."""
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+            code = arguments.get("code", "")
+            if code.startswith("def broken") and source_error is not None:
+                payload = source_error
+            elif code.startswith("def broken"):
+                payload = {
+                    "success": False,
+                    "error": "SyntaxError",
+                    "context": {"error_type": "SyntaxError", "traceback": "SyntaxError: invalid syntax"},
+                }
+            elif "nan" in code:
+                payload = {"success": False, "error": "non_serializable_result"}
+            elif arguments.get("result_type") == "NONE":
+                payload = {"success": True, "error": None, "context": {"output": "", "result": ""}}
+            elif arguments.get("result_type") == "VALUE":
+                payload = {
+                    "success": True,
+                    "error": None,
+                    "context": {"output": "{'a': True}", "result": {"a": True}},
+                }
+            elif code == "None":
+                payload = {"success": True, "error": None, "context": {"output": "null", "result": None}}
+            elif code == "'ok'":
+                payload = {"success": True, "error": None, "context": {"output": '"ok"', "result": "ok"}}
+            else:
+                value = {"label": "中文", "ok": True, "items": [1, None]}
+                payload = {
+                    "success": True,
+                    "error": None,
+                    "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+                }
+            native = native_for_call(code, arguments, payload)
+            if native is not None:
+                native = dict(native)
+                if "success" not in native:
+                    native["success"] = success
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+                        "structuredContent": native,
+                    },
+                }
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    return fake
+
+
+def _run_direct_trace(vr, monkeypatch, fake):
+    monkeypatch.setattr(vr, "_do_request", fake)
+    trace = str(
+        Path(__file__).resolve().parents[1] / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl"
+    )
+    return vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False)
+
+
+def test_direct_trace_accepts_structured_only_and_legacy_native_values(monkeypatch):
+    """Structured-only results and decoded VALUE objects remain valid natively."""
+    vr = _load_replay_module()
+    value = {"label": "中文", "ok": True, "items": [1, None]}
+
+    def native(code, arguments, payload):
+        if arguments.get("result_type") == "VALUE":
+            return {"success": True, "context": {"result": {"a": True}}}
+        if code in ("None", "'ok'") or arguments.get("result_type") == "NONE":
+            return {"success": True, "context": {"result": payload["context"]["result"]}}
+        return {"success": True, "context": {"result": value}}
+
+    assert _run_direct_trace(vr, monkeypatch, _direct_trace_fake(native)) == 0
+
+
+def test_direct_trace_rejects_wrong_native_success(monkeypatch):
+    """A correct text envelope must not mask a false native success flag."""
+    vr = _load_replay_module()
+    value = {"label": "中文", "ok": True, "items": [1, None]}
+
+    for native in (
+        {"success": False, "context": {"result": value, "output": json.dumps(value, ensure_ascii=False)}},
+        {"context": {"result": value, "output": json.dumps(value, ensure_ascii=False)}},
+    ):
+
+        def native_fn(code, arguments, payload, native=native):
+            return (
+                native
+                if code not in ("None", "'ok'") and arguments.get("result_type") not in ("NONE", "VALUE")
+                else None
+            )
+
+        assert _run_direct_trace(vr, monkeypatch, _direct_trace_fake(native_fn)) == 1
+
+
+def test_direct_trace_rejects_successful_invalid_source_in_every_shape(monkeypatch):
+    """Malformed source must fail even if text or native envelope claims success."""
+    vr = _load_replay_module()
+    diagnostic = "SyntaxError: invalid syntax"
+
+    for envelope in (
+        {"success": True, "error": "RuntimeError", "message": diagnostic},
+        {"error": "SyntaxError", "context": {"traceback": diagnostic}},
+    ):
+
+        def native(code, arguments, payload):
+            if not code.startswith("def broken"):
+                return None
+            return {"success": True, "error": "RuntimeError", "context": {"traceback": diagnostic}}
+
+        assert _run_direct_trace(vr, monkeypatch, _direct_trace_fake(native, source_error=envelope)) == 1
+
+
+def test_json_fields_optional_and_equals_any_contract(monkeypatch):
+    """Optional fields stay optional; emitted values are still checked strictly."""
+    vr = _load_replay_module()
+    spec = {
+        "container": "/result/structuredContent",
+        "fields": [
+            {"pointer": "/result/structuredContent/success", "equals": True},
+            {
+                "pointer": "/result/structuredContent/context/result",
+                "equals_any": [{"a": True}, "{'a': True}"],
+            },
+            {
+                "pointer": "/result/structuredContent/context/output",
+                "equals_json": {"a": True},
+                "optional": True,
+            },
+        ],
+    }
+    expect = {"json_fields_if_present": spec}
+
+    def check(native):
+        payload = {"result": {"structuredContent": native}}
+        raw = json.dumps(payload, ensure_ascii=False)
+        return vr._check_expect(200, raw, payload, {}, expect)
+
+    assert check({"success": True, "context": {"result": {"a": True}}}) is None
+    assert check({"success": True, "context": {"result": "{'a': True}", "output": '{"a": true}'}}) is None
+    assert check({"success": False, "context": {"result": {"a": True}}}) is not None
+    assert check({"context": {"result": {"a": True}}}) is not None
+    assert check({"success": True, "context": {"result": 42}}) is not None
+    assert check({"success": True, "context": {"result": {"a": True}, "output": '{"a": false}'}}) is not None
