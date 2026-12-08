@@ -308,6 +308,20 @@ def _check_expect(
                         return f"json_result_text_at {pointer!r} has no value at {spec['value_pointer']!r}"
                 if "equals" in spec and not _json_equal(compared, spec["equals"]):
                     return f"json_result_text_at {pointer!r} value {compared!r} != expected {spec['equals']!r}"
+        elif "require_value_when_text_missing" in spec:
+            # A tool that emits only a structured result still needs a real
+            # value: plain `success: true` or a wrong value must not pass.
+            nested = spec["require_value_when_text_missing"]
+            if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
+                return "require_value_when_text_missing needs 'pointer' and 'equals'"
+            value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
+            if value is _MISSING:
+                return f"json_result_text_at {nested['pointer']!r} is missing when output text is absent"
+            if not _json_equal(value, nested["equals"]):
+                return (
+                    f"json_result_text_at {nested['pointer']!r} {value!r} "
+                    f"!= {nested['equals']!r} when output text is absent"
+                )
     if "json_value_at" in expect:
         spec = expect["json_value_at"]
         if not isinstance(spec, dict) or "pointer" not in spec or "equals" not in spec:
@@ -390,6 +404,22 @@ def _check_expect(
                 value = _get_by_pointer_strict(decoded, str(nested["pointer"]))
                 if value is not _MISSING and not _json_equal(value, nested["equals"]):
                     return f"json_text_at {spec['pointer']!r} {nested['pointer']!r} {value!r} != {nested['equals']!r}"
+        if "value_pointers_any" in spec:
+            # At least one of these nested fields must be present and correct.
+            # Used for legacy VALUE mode, which may carry text or a result.
+            specs = spec["value_pointers_any"]
+            if not isinstance(specs, list) or not specs:
+                return "json_text_at value_pointers_any must be a non-empty list"
+            matched = False
+            for nested in specs:
+                if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
+                    return "each value_pointers_any entry needs 'pointer' and 'equals'"
+                value = _get_by_pointer_strict(decoded, str(nested["pointer"]))
+                if value is not _MISSING and _json_equal(value, nested["equals"]):
+                    matched = True
+                    break
+            if not matched:
+                return f"json_text_at {spec['pointer']!r} has none of the expected value representations"
         if "not_equals" in spec and _json_equal(decoded, spec["not_equals"]):
             return f"json_text_at {spec['pointer']!r} decoded to forbidden value {spec['not_equals']!r}"
         if "subset" in spec and not _json_subset_match(decoded, spec["subset"]):
