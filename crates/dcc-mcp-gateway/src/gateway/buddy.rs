@@ -734,6 +734,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stateless_mcp_rejection_preserves_agent_context_session() {
+        let (client, frames) = connected_test_client();
+        let (_dir, gs) = make_test_gateway_state(client);
+        let app = crate::gateway::router::build_gateway_router(gs);
+        // No session header: a caller that only supplies its session in
+        // `_meta.agentContext` must keep ownership of the terminal failure
+        // events instead of having them grouped under the shared session.
+        let body = json!({
+            "jsonrpc": "2.0", "id": "s1", "method": "tools/call",
+            "params": {"name": "call",
+                "arguments": ["raw-secret", {"tool_slug": "maya.cube.poly_cube"}],
+                "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                          "io.modelcontextprotocol/clientCapabilities": {},
+                          "agentContext": {"sessionId": "stateless-badargs"}}}
+        });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("host", "127.0.0.1")
+                    .header("mcp-protocol-version", "2026-07-28")
+                    .header("mcp-method", "tools/call")
+                    .header("mcp-name", "call")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let events = collect_events(&frames, 2).await;
+        assert_eq!(events.len(), 2, "got {events:?}");
+        assert!(matches!(&events[0], BuddyEvent::Status {
+            status: BuddyStatus::Failed, detail: None, session, ..
+        } if session == "stateless-badargs"));
+        assert!(matches!(&events[1], BuddyEvent::Orav {
+            phase: OravPhase::Verify, ok: Some(false), detail: None, session, ..
+        } if session == "stateless-badargs"));
+        assert!(!frames.lock().unwrap().join("\n").contains("raw-secret"));
+    }
+
+    #[tokio::test]
     async fn mcp_call_tool_with_calls_array_is_single_dispatch() {
         let backend_app = axum::Router::new()
             .route(
