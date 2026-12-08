@@ -2287,3 +2287,104 @@ def test_error_trace_rejects_conflicting_statuses_and_unscoped_diagnostics(monke
     assert _run_direct_trace(vr, monkeypatch, make_fake(no_diagnostic_native, no_diagnostic_native)) == 1
     # Nonfinite errors reject a contradictory native success flag.
     assert _run_direct_trace(vr, monkeypatch, make_fake(valid_text, valid_native, nan_native_success=True)) == 1
+
+
+def test_direct_trace_validates_diagnostic_in_each_emitted_error_envelope(monkeypatch):
+    """A text envelope cannot supply the diagnostic missing from a flat/native error."""
+    vr = _load_replay_module()
+    diagnostic = "SyntaxError: invalid syntax"
+    valid_text = {"success": False, "error": "SyntaxError", "message": diagnostic}
+    valid_flat = dict(valid_text)
+    valid_native = dict(valid_text)
+    wrong_flat = {"success": False, "error": "SyntaxError", "message": "generic failure"}
+    wrong_native = {"success": False, "error": "SyntaxError", "message": "generic failure"}
+
+    def make_fake(flat, native, text=None):
+        def fake(base, method, path, body, headers, timeout):
+            if path == "/v1/search":
+                payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+            elif path == "/v1/describe":
+                payload = {
+                    "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                    "tool": {
+                        "name": "execute_python",
+                        "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                    },
+                }
+            elif path.endswith("/context"):
+                payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+            else:
+                args = body.get("params", {}).get("arguments", body.get("arguments", {}))
+                code = args.get("code", "")
+                if "nan" in code:
+                    inner = {"success": False, "error": "non_serializable_result"}
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}],
+                            "structuredContent": {
+                                "success": False,
+                                "error": "non_serializable_result",
+                            },
+                        },
+                    }
+                elif code.startswith("def broken"):
+                    result = {}
+                    if flat is not None:
+                        result.update(flat)
+                    envelopes = []
+                    if text is not None:
+                        envelopes.append({"type": "text", "text": json.dumps(text, ensure_ascii=False)})
+                    if envelopes:
+                        result["content"] = envelopes
+                    if native is not None:
+                        result["structuredContent"] = native
+                    payload = {"jsonrpc": "2.0", "id": 1, "result": result}
+                elif args.get("result_type") == "VALUE":
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"success": True, "context": {"output": "{'a': True}", "result": {"a": True}}},
+                    }
+                elif args.get("result_type") == "NONE":
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"success": True, "context": {"output": "", "result": ""}},
+                    }
+                elif code == "None":
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"success": True, "context": {"output": "null", "result": None}},
+                    }
+                elif code == "'ok'":
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {"success": True, "context": {"output": '"ok"', "result": "ok"}},
+                    }
+                else:
+                    value = {"label": "中文", "ok": True, "items": [1, None]}
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "success": True,
+                            "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+                        },
+                    }
+            raw = json.dumps(payload, ensure_ascii=False)
+            return 200, raw, json.loads(raw), {}
+
+        return fake
+
+    # Each single representation must validate on its own; no text is required.
+    assert _run_direct_trace(vr, monkeypatch, make_fake(valid_flat, None)) == 0
+    assert _run_direct_trace(vr, monkeypatch, make_fake(None, valid_native)) == 0
+    assert _run_direct_trace(vr, monkeypatch, make_fake(None, None, valid_text)) == 0
+    # A correct text envelope must not patch a missing diagnostic in flat/native results.
+    assert _run_direct_trace(vr, monkeypatch, make_fake(wrong_flat, None, valid_text)) == 1
+    assert _run_direct_trace(vr, monkeypatch, make_fake(None, wrong_native, valid_text)) == 1
+    assert _run_direct_trace(vr, monkeypatch, make_fake(valid_flat, valid_native, valid_text)) == 0
