@@ -577,7 +577,7 @@ def test_json_text_at_equals_distinguishes_bool_from_number():
 
 
 def test_capture_where_verifies_candidates_and_skips_when_none_eligible(tmp_path, monkeypatch):
-    """P2: discovery must probe each candidate and pick an eligible one, or skip cleanly."""
+    """P2: discovery must probe each candidate, select an eligible one, and reach the call."""
     vr = _load_replay_module()
     probes = []
 
@@ -607,6 +607,7 @@ def test_capture_where_verifies_candidates_and_skips_when_none_eligible(tmp_path
         return 200, raw, json.loads(raw), {}
 
     monkeypatch.setattr(vr, "_do_request", fake_request)
+    calls = []
     discover = {
         "id": "discover",
         "http": {"method": "POST", "path": "/v1/search", "json": {"query": "execute_python"}},
@@ -621,11 +622,21 @@ def test_capture_where_verifies_candidates_and_skips_when_none_eligible(tmp_path
                 "http": {"method": "POST", "path": "/v1/describe", "json": {"tool_slug": "{{capture:slug}}"}},
                 "expect": {
                     "status": 200,
-                    "json_subset": {"tool": {"inputSchema": {"properties": {"result_type": {"enum": ["JSON"]}}}}},
+                    "json_value_at_except_enum_order": {
+                        "pointer": "/tool/inputSchema/properties/result_type/enum",
+                        "equals": ["JSON"],
+                    },
                 },
             },
         },
     }
+
+    def recording_request(base, method, path, body, headers, timeout):
+        if path == "/v1/call":
+            calls.append(body["tool_slug"])
+        return fake_request(base, method, path, body, headers, timeout)
+
+    monkeypatch.setattr(vr, "_do_request", recording_request)
     call = {
         "id": "call",
         "http": {"method": "POST", "path": "/v1/call", "json": {"tool_slug": "{{capture:slug}}"}},
@@ -633,6 +644,8 @@ def test_capture_where_verifies_candidates_and_skips_when_none_eligible(tmp_path
     }
     assert vr.run_trace("http://gateway.invalid", _write_trace(tmp_path, [discover, call]), False, False) == 0
     assert probes == ["dcc.bad.bad_tool", "dcc.good.good_tool"]
+    # A successful mixed-candidate trace must actually place the call, not skip.
+    assert calls == ["dcc.good.good_tool"]
 
     # No eligible candidate -> explicit skip (exit 0), not a vacuous pass of later steps.
     probes.clear()
@@ -1035,6 +1048,169 @@ def test_both_traces_fail_when_source_error_lacks_exception_identity(tmp_path, m
             return {"success": False, "error": "non_serializable_result"}
         if code.startswith("def broken"):
             return {"success": False, "error": "RuntimeError", "context": {"error_type": "RuntimeError"}}
+        if arguments.get("result_type") == "NONE":
+            return {"success": True, "error": None, "context": {"output": "", "result": ""}}
+        if arguments.get("result_type") == "VALUE":
+            return {"success": True, "error": None, "context": {"output": "{'a': True}"}}
+        if code == "None":
+            return {"success": True, "error": None, "context": {"output": "null", "result": None}}
+        if code == "'ok'":
+            return {"success": True, "error": None, "context": {"output": '"ok"', "result": "ok"}}
+        value = {"label": "中文", "ok": True, "items": [1, None]}
+        return {
+            "success": True,
+            "error": None,
+            "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+        }
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+            payload = result_for(arguments.get("code", ""), arguments)
+            if "/tunnel/one/mcp" in base:
+                payload = envelope(payload)
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
+
+
+def test_success_assertions_tolerate_normal_metadata_and_absent_output():
+    """P2: documented success metadata (message, stdout, _meta) must not fail result checks."""
+    vr = _load_replay_module()
+    payload = {
+        "success": True,
+        "error": None,
+        "message": "Completed",
+        "stdout": "some output",
+        "_meta": {"dcc": {"duration_ms": 12}},
+        "context": {
+            "result": {"label": "中文", "items": [1, None]},
+            "output": '{"label": "中文", "items": [1, null]}',
+        },
+    }
+    raw = json.dumps(payload, ensure_ascii=False)
+    parsed = json.loads(raw)
+    expect = {
+        "status": 200,
+        "json_subset": {"success": True},
+        "json_value_at": {"pointer": "/context/result", "equals": {"label": "中文", "items": [1, None]}},
+        "json_result_text_at": {"pointer": "/context/output", "equals": {"label": "中文", "items": [1, None]}},
+    }
+    assert vr._check_expect(200, raw, parsed, {}, expect) is None
+    # A structured-only tool that omits context.output is still valid.
+    structured_only = {k: v for k, v in payload.items() if k != "context"}
+    structured_only["context"] = {"result": {"label": "中文", "items": [1, None]}}
+    raw2 = json.dumps(structured_only, ensure_ascii=False)
+    assert vr._check_expect(200, raw2, json.loads(raw2), {}, expect) is None
+    # A malformed output must still fail when the tool does emit it.
+    malformed = dict(payload)
+    malformed["context"] = dict(payload["context"])
+    malformed["context"]["output"] = "not json"
+    raw3 = json.dumps(malformed, ensure_ascii=False)
+    assert vr._check_expect(200, raw3, json.loads(raw3), {}, expect) is not None
+
+
+def test_both_traces_accept_wrapped_syntax_error_with_readable_diagnostic(tmp_path, monkeypatch):
+    """P2: adapter wrappers such as RuntimeError(SyntaxError) keep the syntax diagnostic."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def envelope(payload):
+        return {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]},
+        }
+
+    def result_for(code, arguments):
+        if "nan" in code:
+            return {"success": False, "error": "non_serializable_result"}
+        if code.startswith("def broken"):
+            return {
+                "success": False,
+                "error": "RuntimeError",
+                "message": "SyntaxError: invalid syntax (def broken(:)",
+                "context": {
+                    "error_type": "RuntimeError",
+                    "traceback": "Traceback ...\nSyntaxError: invalid syntax\n",
+                },
+            }
+        if arguments.get("result_type") == "NONE":
+            return {"success": True, "error": None, "context": {"output": "", "result": ""}}
+        if arguments.get("result_type") == "VALUE":
+            return {"success": True, "error": None, "context": {"output": "{'a': True}"}}
+        if code == "None":
+            return {"success": True, "error": None, "context": {"output": "null", "result": None}}
+        if code == "'ok'":
+            return {"success": True, "error": None, "context": {"output": '"ok"', "result": "ok"}}
+        value = {"label": "中文", "ok": True, "items": [1, None]}
+        return {
+            "success": True,
+            "error": None,
+            "message": "ok",
+            "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+        }
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+            payload = result_for(arguments.get("code", ""), arguments)
+            if "/tunnel/one/mcp" in base:
+                payload = envelope(payload)
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0, name
+
+
+def test_invalid_source_traces_reject_error_without_syntax_diagnostic(tmp_path, monkeypatch):
+    """P2 neg control: a generic failure with no syntax detail must still fail both traces."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def envelope(payload):
+        return {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]},
+        }
+
+    def result_for(code, arguments):
+        if code.startswith("def broken"):
+            return {"success": False, "error": "RuntimeError", "context": {"error_type": "RuntimeError"}}
+        if "nan" in code:
+            return {"success": False, "error": "non_serializable_result"}
         if arguments.get("result_type") == "NONE":
             return {"success": True, "error": None, "context": {"output": "", "result": ""}}
         if arguments.get("result_type") == "VALUE":
