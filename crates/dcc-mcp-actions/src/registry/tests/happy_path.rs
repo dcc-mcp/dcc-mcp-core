@@ -79,6 +79,30 @@ fn any_scoped_lookup_includes_untyped_registrations() {
 }
 
 #[test]
+fn scoped_list_and_lookup_pick_the_same_universal_variant() {
+    let reg = ToolRegistry::new();
+    // An empty scope and the default python scope both claim the same name.
+    reg.register_action(make_action("shared", ""));
+    reg.register_action(make_action("shared", "python"));
+
+    for scope in ["blender", "any"] {
+        let listed = reg
+            .list_actions_arc(Some(scope))
+            .into_iter()
+            .find(|meta| meta.name == "shared")
+            .expect("same-name tool is listed");
+        let looked_up = reg
+            .get_action_arc("shared", Some(scope))
+            .expect("same-name tool resolves");
+        assert_eq!(
+            listed.dcc, looked_up.dcc,
+            "list and lookup disagree for scope {scope}"
+        );
+        assert_eq!(listed.dcc, "python", "python wins over untyped");
+    }
+}
+
+#[test]
 fn test_registry_list_actions_for_dcc_names() {
     let reg = ToolRegistry::new();
     reg.register_action(make_action("x", "houdini"));

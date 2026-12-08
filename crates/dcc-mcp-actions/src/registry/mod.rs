@@ -46,6 +46,12 @@ pub(crate) const ANY_DCC: &str = "any";
 /// Python bucket, which is deliberately visible to every host.
 pub(crate) const DEFAULT_DCC_SCOPE: &str = dcc_mcp_naming::DEFAULT_DCC;
 
+/// Universal buckets in precedence order (lowest first): empty/untyped,
+/// default `python`, then `any`. A concrete host registration overrides all
+/// of them. Listing and name lookup both use this order so `tools/list`,
+/// describe and dispatch pick the same same-name variant.
+const UNIVERSAL_SCOPES: [&str; 3] = ["", DEFAULT_DCC_SCOPE, ANY_DCC];
+
 /// Thread-safe Action registry.
 ///
 /// Each registry instance is independent, eliminating cross-DCC pollution.
@@ -170,25 +176,20 @@ impl ToolRegistry {
                 return exact;
             }
             // Universal buckets are advertised to every host by
-            // `list_actions_arc`; a scoped name lookup must agree. A Skill
-            // with no declared DCC gets the default `python` scope, so a
-            // Blender or Maya sidecar must also resolve it.
-            return self
-                .dcc_actions
-                .get(ANY_DCC)
-                .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())))
-                .or_else(|| {
-                    for bucket in ["", DEFAULT_DCC_SCOPE] {
-                        if let Some(found) = self
-                            .dcc_actions
-                            .get(bucket)
-                            .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())))
-                        {
-                            return Some(found);
-                        }
-                    }
-                    None
-                });
+            // `list_actions_arc`; a scoped name lookup must use the same
+            // precedence so list, describe and dispatch pick one variant.
+            // Iterate from highest to lowest precedence, matching the
+            // insert order in `list_actions_arc`.
+            for bucket in UNIVERSAL_SCOPES.iter().rev() {
+                if let Some(found) = self
+                    .dcc_actions
+                    .get(*bucket)
+                    .and_then(|dcc_map| dcc_map.get(name).map(|r| Arc::clone(r.value())))
+                {
+                    return Some(found);
+                }
+            }
+            return None;
         }
         self.actions.get(name).map(|r| Arc::clone(r.value()))
     }
@@ -227,8 +228,8 @@ impl ToolRegistry {
         if let Some(dcc) = dcc_name {
             let mut actions = HashMap::new();
             // Lowest precedence first: universal actions are visible on
-            // every host, then `any`, then the exact DCC host overrides both.
-            for bucket in ["", DEFAULT_DCC_SCOPE, ANY_DCC] {
+            // every host, then `any`, then the exact DCC host overrides all.
+            for bucket in UNIVERSAL_SCOPES {
                 if let Some(dcc_map) = self.dcc_actions.get(bucket) {
                     actions.extend(
                         dcc_map

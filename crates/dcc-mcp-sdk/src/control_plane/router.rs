@@ -983,4 +983,94 @@ mod tests {
         assert_eq!(limit_one["total"], 1);
         assert_eq!(limit_one["hits"][0]["skill_name"], "maya-arnold");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn direct_cli_search_and_describe_include_default_python_scope_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sidecar_base, _h1) = spawn_axum(Router::new().route(
+            "/mcp",
+            dispatch_only_sidecar_app("preflight__list_scene_objects"),
+        ))
+        .await;
+        // The discovery endpoint advertises a Skill with no declared DCC; the
+        // server emits the default `python` scope for its tool.
+        let (discovery_base, _h2) = spawn_axum(Router::new().route(
+            "/mcp",
+            post(|Json(req): Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "initialize" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": { "listChanged": false } },
+                            "serverInfo": { "name": "blender-discovery", "version": "0.22.5" }
+                        }
+                    })),
+                    "tools/list" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": [{
+                            "name": "preflight__list_scene_objects",
+                            "description": "Read objects in the scene",
+                            "inputSchema": { "type": "object", "properties": {} },
+                            "_meta": { "dcc": { "scope": "python" } }
+                        }] }
+                    })),
+                    "tools/call" => {
+                        let payload = json!({
+                            "tools": [{
+                                "name": "preflight__list_scene_objects",
+                                "description": "Read objects in the scene",
+                                "dcc": "python"
+                            }]
+                        });
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": payload.to_string() }],
+                                "isError": false
+                            }
+                        }))
+                    }
+                    _ => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "not found" }
+                    })),
+                }
+            }),
+        ))
+        .await;
+        let (_reg, entry) =
+            register_sidecar(dir.path(), "blender", &sidecar_base, Some(&discovery_base));
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+
+        let hits = cp
+            .search(SearchRequest {
+                query: Some("scene".into()),
+                dcc_type: Some("blender".into()),
+                instance_id: None,
+                limit: Some(5),
+            })
+            .await
+            .expect("CLI keyword search finds default-scope tool");
+        assert_eq!(hits["total"], 1, "python-scope tool must not be filtered");
+        let slug = hits["hits"][0]["slug"].as_str().unwrap().to_string();
+
+        let described = cp
+            .describe(slug)
+            .await
+            .expect("CLI describe resolves default-scope tool on a Blender host");
+        assert_eq!(described["tool"]["name"], "preflight__list_scene_objects");
+        let _ = entry;
+    }
 }

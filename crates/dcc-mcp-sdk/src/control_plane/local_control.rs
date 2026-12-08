@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use dcc_mcp_client::{McpClientError, McpHttpClient};
+use dcc_mcp_naming::DEFAULT_DCC;
 use dcc_mcp_transport::discovery::types::ServiceEntry;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -152,7 +153,18 @@ async fn search_entry_with_query(
             if !is_error && existing_len >= limit {
                 return Ok(payload);
             }
-            if let Ok(tools) = list_mcp_tools_bounded(&discovery_url).await {
+            // When the primary search is unusable (zero hits or isError), a
+            // `tools/list` reply is the required recovery, not optional
+            // enrichment: give it the full client timeout. The short budget
+            // applies only when primary hits already satisfy the query and we
+            // are merely topping them up to `limit`.
+            let recovery = is_error || existing_len == 0;
+            let listed = if recovery {
+                list_mcp_tools(&discovery_url).await
+            } else {
+                list_mcp_tools_bounded(&discovery_url).await
+            };
+            if let Ok(tools) = listed {
                 let matched = filter_mcp_tools_by_query(tools, query, limit, &entry.dcc_type);
                 if is_error {
                     return Ok(json!({ "tools": matched }));
@@ -246,21 +258,41 @@ fn is_method_not_found_mcp_error(err: &anyhow::Error) -> bool {
 
 /// Return whether a listed tool is usable on `dcc_type`.
 ///
-/// A DCC scope of `""`, `"any"`, or a missing scope means the tool is
-/// universal and stays discoverable on every host. A scope naming another
-/// host is filtered out so a sidecar cannot report another host's tool as a
-/// hit on the selected instance. `tools/list` entries carry the scope in
-/// `_meta.dcc.scope` (or its `scopeType` alias); primary `search_tools` hits
-/// carry it in their top-level `dcc` field. Both spellings are read so the
-/// same predicate classifies every discovery path.
+/// A DCC scope of `""`, `"any"`, the default `python` scope, or a missing
+/// scope means the tool is universal and stays discoverable on every host.
+/// A Skill with no declared DCC gets the default scope, so CLI discovery
+/// must not filter it as foreign on a Blender or Maya instance. A scope
+/// naming another host is filtered out so a sidecar cannot report another
+/// host's tool as a hit on the selected instance. `tools/list` entries carry
+/// the scope in `_meta.dcc.scope` (or its `scopeType` alias); primary
+/// `search_tools` hits carry it in their top-level `dcc` field.
 fn tool_matches_dcc_scope(tool: &Value, dcc_type: &str) -> bool {
     tool_dcc_scope(tool)
-        .map(|scope| {
-            scope.is_empty()
-                || scope.eq_ignore_ascii_case("any")
-                || scope.eq_ignore_ascii_case(dcc_type)
-        })
+        .map(|scope| scope_is_universal(&scope) || scope.eq_ignore_ascii_case(dcc_type))
         .unwrap_or(true)
+}
+
+/// Whether a declared DCC scope is universal (visible on every host).
+fn scope_is_universal(scope: &str) -> bool {
+    scope.is_empty() || scope.eq_ignore_ascii_case("any") || scope.eq_ignore_ascii_case(DEFAULT_DCC)
+}
+
+/// Precedence for same-name variants during discovery: exact host, then
+/// `any`, then the default `python` scope, then the empty/untyped scope.
+/// This mirrors the registry's scoped view so the variant listed by search
+/// is the one describe and dispatch resolve.
+fn scope_rank(scope: &str, dcc_type: &str) -> u8 {
+    if scope.eq_ignore_ascii_case(dcc_type) {
+        0
+    } else if scope.eq_ignore_ascii_case("any") {
+        1
+    } else if scope.eq_ignore_ascii_case(DEFAULT_DCC) {
+        2
+    } else if scope.is_empty() {
+        3
+    } else {
+        4
+    }
 }
 
 /// Extract a tool's DCC scope from either discovery shape. An absent scope
@@ -323,13 +355,7 @@ fn filter_mcp_tools_by_query(
             continue;
         }
         let scope = tool_dcc_scope(&tool).unwrap_or_default();
-        let rank = if scope.eq_ignore_ascii_case(dcc_type) {
-            0
-        } else if scope.eq_ignore_ascii_case("any") {
-            1
-        } else {
-            2
-        };
+        let rank = scope_rank(&scope, dcc_type);
         match by_name.entry(name.to_string()) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert((rank, tool));
@@ -382,30 +408,21 @@ pub async fn describe_local(registry_dir: PathBuf, tool_slug: String) -> anyhow:
     let tools = list_mcp_tools(&local_instance::discovery_mcp_url(&route.entry)).await?;
     // Same-name tools from several hosts appear once each in `tools/list`.
     // Select the variant with the same precedence a scoped call uses in the
-    // registry: exact host, then universal (`any`), then untyped. Never fall
-    // back to a name-only match scoped to another host: that would describe a
-    // schema with a dispatch record for this instance while the call runs a
-    // different tool. When no compatible definition exists, report not found.
-    let named = |tool: &Value| {
-        tool.get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|name| name == route.backend_tool)
-    };
-    let scope_of = |tool: &Value| tool_dcc_scope(tool).unwrap_or_default();
+    // registry: exact host, then `any`, then default `python`, then untyped.
+    // Never fall back to a name-only match scoped to another host: that would
+    // describe a schema with a dispatch record for this instance while the
+    // call runs a different tool. When no compatible definition exists,
+    // report not found.
     let dcc = &route.entry.dcc_type;
     let tool = tools
         .iter()
-        .find(|tool| named(tool) && scope_of(tool).eq_ignore_ascii_case(dcc))
-        .or_else(|| {
-            tools
-                .iter()
-                .find(|tool| named(tool) && scope_of(tool).eq_ignore_ascii_case("any"))
+        .filter(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name == route.backend_tool)
         })
-        .or_else(|| {
-            tools
-                .iter()
-                .find(|tool| named(tool) && scope_of(tool).is_empty())
-        });
+        .filter(|tool| tool_matches_dcc_scope(tool, dcc))
+        .min_by_key(|tool| scope_rank(&tool_dcc_scope(tool).unwrap_or_default(), dcc));
     let Some(tool) = tool.cloned() else {
         anyhow::bail!(
             "tool '{}' was not found on local {} instance {}",
