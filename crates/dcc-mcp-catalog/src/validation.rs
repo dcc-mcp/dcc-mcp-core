@@ -311,10 +311,8 @@ fn validate_entry_contract(
             entry.name
         ))
     })?;
-    if !include_release_notes {
-        if let Some(object) = value.as_object_mut() {
-            object.remove("releaseNotes");
-        }
+    if !include_release_notes && let Some(object) = value.as_object_mut() {
+        object.remove("releaseNotes");
     }
 
     let schema = entry_schema()?;

@@ -319,7 +319,7 @@ pub fn detail_view_for_source(
             .policy
             .as_ref()
             .map(|policy| policy.installation.clone()),
-        release_notes: commit.as_ref().map(|_| release_notes_view(entry)).flatten(),
+        release_notes: commit.as_ref().and_then(|_| release_notes_view(entry)),
     }
 }
 

@@ -441,8 +441,6 @@ fn malformed_optional_notes_do_not_fail_catalog_parse() {
 
 #[test]
 fn release_notes_alias_and_round_trip() {
-    use crate::CatalogReleaseNotes;
-
     let json = r#"{
             "name": "demo",
             "description": "desc",
