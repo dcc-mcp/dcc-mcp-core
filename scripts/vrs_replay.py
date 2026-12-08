@@ -453,13 +453,32 @@ def _check_expect(
                 elif not _json_equal(value, nested["equals"]):
                     return f"json_fields_if_present {nested['pointer']!r} {value!r} != {nested['equals']!r}"
     if "json_any_of" in expect:
-        # At least one complete branch must match. Each branch remains
-        # responsible for validating every representation it actually emits;
-        # this only stops all-optional branches from accepting an empty result.
+        # At least one complete branch must match. A branch only counts as a
+        # match when it also pins a real result with a mandatory assertion, so
+        # an HTTP 200 with no tool result cannot satisfy every `*_if_present`
+        # check vacuously and report a false pass. A `json_subset` over a
+        # known error status/identity, a `json_value_at`, or a `json_text_at`
+        # proves the tool actually answered with an error result.
         branches = expect["json_any_of"]
         if not isinstance(branches, list) or not branches:
             return "json_any_of must be a non-empty list"
-        if not any(_check_expect(status, raw_body, parsed, headers, branch) is None for branch in branches):
+        mandatory = (
+            "json_subset",
+            "json_subset_unordered",
+            "json_subset_unordered_at",
+            "json_equals",
+            "json_value_at",
+            "json_text_at",
+        )
+
+        def _branch_matches(branch: Any) -> bool:
+            if not isinstance(branch, dict):
+                return False
+            if not any(key in branch for key in mandatory):
+                return False
+            return _check_expect(status, raw_body, parsed, headers, branch) is None
+
+        if not any(_branch_matches(branch) for branch in branches):
             return "json_any_of: no complete branch matched"
     if "json_value_at_if_present" in expect:
         # MCP native structuredContent may coexist with content text. When it
