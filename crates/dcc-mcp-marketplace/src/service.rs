@@ -13,9 +13,7 @@ use dcc_mcp_catalog::{
 use crate::bundle::bundle_package_dir;
 use crate::error::MarketplaceError;
 use crate::handler::{InstallRequest, UninstallRequest, handler_for};
-use crate::provenance::{
-    dedupe_by_trusted_source, detail_view_for_source, detail_view_unchecked_notes,
-};
+use crate::provenance::{dedupe_by_trusted_source, detail_view_unchecked_notes};
 use crate::source::{builtin_source, dedupe_sources, normalise_source};
 use crate::types::{
     InstalledMarketplacePackage, MarketplaceActivation, MarketplaceHit, MarketplaceInspectResult,
@@ -171,7 +169,11 @@ impl MarketplaceService {
             let entries = self.load_source_entries(source).await?;
             for entry in entries {
                 all_hits.push(MarketplaceHit {
-                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
+                    detail: Some(detail_view_unchecked_notes(
+                        &entry,
+                        &source.name,
+                        &source.url,
+                    )),
                     source: source.clone(),
                     entry,
                 });
@@ -207,7 +209,11 @@ impl MarketplaceService {
                     continue;
                 }
                 collected.push(MarketplaceHit {
-                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
+                    detail: Some(detail_view_unchecked_notes(
+                        &entry,
+                        &source.name,
+                        &source.url,
+                    )),
                     source: source.clone(),
                     entry,
                 });
@@ -279,7 +285,11 @@ impl MarketplaceService {
                 .await?;
             if let Some(entry) = dcc_mcp_catalog::describe(&entries, &name) {
                 collected.push(MarketplaceHit {
-                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
+                    detail: Some(detail_view_unchecked_notes(
+                        &entry,
+                        &source.name,
+                        &source.url,
+                    )),
                     source: source.clone(),
                     entry,
                 });
@@ -1161,7 +1171,11 @@ impl MarketplaceService {
                     continue;
                 }
                 return Ok(MarketplaceHit {
-                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
+                    detail: Some(detail_view_unchecked_notes(
+                        &entry,
+                        &source.name,
+                        &source.url,
+                    )),
                     source,
                     entry,
                 });
@@ -1188,7 +1202,11 @@ impl MarketplaceService {
                     .any(|candidate| candidate == target)
             {
                 return Ok(MarketplaceHit {
-                    detail: Some(detail_view_for_source(&entry, &source.name, &source.url)),
+                    detail: Some(detail_view_unchecked_notes(
+                        &entry,
+                        &source.name,
+                        &source.url,
+                    )),
                     source,
                     entry,
                 });

@@ -27,7 +27,7 @@ use dcc_mcp_gateway_admin::{
     OutdatedPackageResponse, OutdatedQueryParams, UninstallRequestBody, UninstallResultResponse,
     UpdateRequest, UpdateResultItem, resolve_marketplace_icon_url,
 };
-use dcc_mcp_marketplace::{MarketplaceService, detail_view_for_source};
+use dcc_mcp_marketplace::{MarketplaceService, detail_view_unchecked_notes};
 use serde::Serialize;
 use serde_json::json;
 
@@ -100,7 +100,7 @@ pub async fn handle_marketplace_catalog(State(_s): State<AdminState>) -> impl In
                 .into_iter()
                 .map(|hit| {
                     let detail =
-                        detail_view_for_source(&hit.entry, &hit.source.name, &hit.source.url);
+                        detail_view_unchecked_notes(&hit.entry, &hit.source.name, &hit.source.url);
                     MarketplaceEntryResponse {
                         name: hit.entry.name,
                         description: hit.entry.description,

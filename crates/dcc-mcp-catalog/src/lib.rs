@@ -105,11 +105,16 @@ pub struct CatalogEntry {
     /// The notes are metadata from the catalog only: consumers must pair them
     /// with the version they describe and must never present them as evidence
     /// that an artifact was signed by its publisher.
+    // `deserialize_with` keeps malformed optional presentation metadata from
+    // failing the whole catalog at parse time: a notes object missing required
+    // strings becomes `None`, leaving package loading / update selection intact.
+    // Content validity is still checked at the single validation boundary.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         rename = "releaseNotes",
-        alias = "release_notes"
+        alias = "release_notes",
+        deserialize_with = "deserialize_optional_release_notes"
     )]
     pub release_notes: Option<CatalogReleaseNotes>,
     /// Installation availability policy declared by the marketplace publisher.
@@ -222,6 +227,31 @@ pub struct CatalogReleaseNotes {
     pub summary: String,
     /// Absolute HTTPS URL to the full release notes (8–2048 characters).
     pub url: String,
+}
+
+/// Tolerant deserializer for optional release notes.
+///
+/// Optional presentation metadata must never break loading the package records
+/// needed for install/outdated/update decisions. A `releaseNotes` value that is
+/// not a well-formed `{summary: string, url: string}` object is dropped to
+/// `None` instead of failing deserialization. Content validity (HTTPS, lengths)
+/// is enforced separately at the single catalog validation boundary.
+fn deserialize_optional_release_notes<'de, D>(
+    deserializer: D,
+) -> Result<Option<CatalogReleaseNotes>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| {
+        let object = value.as_object()?;
+        let summary = object.get("summary")?.as_str()?;
+        let url = object.get("url")?.as_str()?;
+        Some(CatalogReleaseNotes {
+            summary: summary.to_owned(),
+            url: url.to_owned(),
+        })
+    }))
 }
 
 /// External prerequisites needed to use a marketplace package.

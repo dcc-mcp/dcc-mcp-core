@@ -398,6 +398,48 @@ fn release_notes_validate_at_the_catalog_boundary() {
 }
 
 #[test]
+fn malformed_optional_notes_do_not_fail_catalog_parse() {
+    // Optional presentation metadata must not break loading the package rows
+    // needed for install/outdated/update. A malformed notes object is dropped
+    // to None at deserialization; content validity is checked at validation.
+    let json = r#"{
+        "version": "1",
+        "entries": [
+            {
+                "name": "good",
+                "description": "desc",
+                "version": "1.0.0",
+                "releaseNotes": {"summary": "ok", "url": "https://example.com/r"}
+            },
+            {
+                "name": "malformed-notes",
+                "description": "desc",
+                "version": "1.0.0",
+                "releaseNotes": {"summary": 42}
+            },
+            {
+                "name": "no-notes",
+                "description": "desc",
+                "version": "1.0.0"
+            }
+        ]
+    }"#;
+    let entries = load_from_str(json).expect("malformed notes must not break parsing");
+    assert_eq!(entries.len(), 3);
+    assert!(by_name_local(&entries, "good").release_notes.is_some());
+    assert!(
+        by_name_local(&entries, "malformed-notes")
+            .release_notes
+            .is_none()
+    );
+    assert!(validate_entry(by_name_local(&entries, "malformed-notes")).is_ok());
+
+    fn by_name_local<'a>(entries: &'a [CatalogEntry], name: &str) -> &'a CatalogEntry {
+        entries.iter().find(|entry| entry.name == name).unwrap()
+    }
+}
+
+#[test]
 fn release_notes_alias_and_round_trip() {
     use crate::CatalogReleaseNotes;
 

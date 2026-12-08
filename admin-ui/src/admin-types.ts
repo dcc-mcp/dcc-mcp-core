@@ -1542,6 +1542,30 @@ export type MarketplaceEntryDetail = {
   } | null;
 };
 
+/// Map the Core-emitted detail wire shape into the Desktop read-only detail view.
+///
+/// This is the single production mapping used by both the UI and tests. It is a
+/// pure, side-effect-free projection: no network fetch, no install, and notes
+/// stay bound to the candidate's version/commit.
+export function toMarketplaceEntryDetail(wire: MarketplaceDetailView): MarketplaceEntryDetail {
+  return {
+    identity: wire.identity,
+    publisher_kind: wire.publisher.kind,
+    provenance_basis: wire.publisher.basis,
+    declared_maintainer: wire.publisher.declared_maintainer,
+    source_url: wire.publisher.source_url,
+    maturity: wire.maturity,
+    install_policy: wire.install_policy,
+    release_notes: wire.release_notes
+      ? {
+          version: wire.release_notes.version,
+          summary: wire.release_notes.summary,
+          url: wire.release_notes.url,
+        }
+      : null,
+  };
+}
+
 export function marketplacePackageSkills(entry: MarketplaceEntry): string[] {
   if (entry.package?.skills.length) return entry.package.skills;
   return (entry.install?.skillRoots ?? []).map((root) => root.split(/[\\/]/).at(-1)!).filter(Boolean);

@@ -575,9 +575,13 @@ Missing fields and error behavior:
   as HTML or Markdown. `releaseNotes.url` must be an absolute HTTPS link
   (8–2048 bytes) without credentials, query, or fragment. No remote content is
   fetched by Core; a consumer that follows the link does so on its own.
-- A catalog with an invalid `releaseNotes` value fails validation as a whole
-  (fail closed). Clients using `skip-validation` behavior filter the invalid
-  entry and keep the rest.
+- A structurally malformed `releaseNotes` object (missing/wrong-typed fields)
+  is dropped to `None` at parse time: it never breaks catalog loading or blocks
+  `outdated` / `update` for that package. A well-formed but invalid value
+  (non-HTTPS URL, over-length text) fails that entry's validation; every detail
+  projection path — catalog listing, `search`, `inspect`, `outdated`, and the
+  Admin/detail response — uses the same validated notes gate and omits invalid
+  notes rather than displaying them.
 - A `releaseNotes` entry whose version is missing produces no notes view; notes
   are never emitted without a version to attach them to.
 

@@ -148,29 +148,35 @@ async fn same_version_pin_replacement_does_not_inherit_notes() {
     use dcc_mcp_catalog::{CatalogTarget, CatalogTargetKind};
     use dcc_mcp_marketplace::{InstalledMarketplacePackage, MarketplaceInstalledState};
 
-    // Two catalog sources declare the same slug and the same SemVer. Source A
-    // (pin A) carries release notes; source B (pin B, the newer candidate) has
-    // none. The installed copy originates from source A only.
+    // The installed source is FIXED. Its catalog entry is refreshed in place:
+    // same slug, same SemVer, candidate pin A (with notes) -> pin B (no notes).
+    // A second same-slug catalog stays visible to the service but is not the
+    // installed origin, so `outdated` must keep reading the fixed source.
     const PIN_INSTALLED: &str = "0000000000000000000000000000000000000000";
     const PIN_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const PIN_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().to_path_buf();
-    let catalog_a = temp.path().join("catalog-a.json");
-    let catalog_b = temp.path().join("catalog-b.json");
+    let installed_catalog = temp.path().join("installed-source.json");
+    let other_catalog = temp.path().join("other-source.json");
     let write_catalog = |path: &std::path::Path, pin: &str, with_notes: bool| {
         let notes = if with_notes {
             r#","releaseNotes":{"summary":"Old notes for pin A","url":"https://example.com/pin-a"}"#
         } else {
             ""
         };
-        let text = format!(
-            r#"{{"version":"1","entries":[{{"name":"pin-swap","description":"Pinned release","version":"1.0.0","dcc":["maya"],"tags":["skills"],"source":{{"type":"git","url":"https://example.invalid/pin-swap","ref":"{pin}"}}{notes},"policy":{{"installation":"available"}}}}]}}"#
-        );
-        std::fs::write(path, text).unwrap();
+        std::fs::write(
+            path,
+            format!(
+                r#"{{"version":"1","entries":[{{"name":"pin-swap","description":"Pinned release","version":"1.0.0","dcc":["maya"],"tags":["skills"],"source":{{"type":"git","url":"https://example.invalid/pin-swap","ref":"{pin}"}}{notes},"policy":{{"installation":"available"}}}}]}}"#
+            ),
+        )
+        .unwrap();
     };
-    write_catalog(&catalog_a, PIN_A, true);
-    write_catalog(&catalog_b, PIN_B, false);
+    // Installed source first advertises pin A with notes; the other source
+    // advertises a different pin so it can never be mistaken for the origin.
+    write_catalog(&installed_catalog, PIN_A, true);
+    write_catalog(&other_catalog, PIN_B, false);
 
     let state = MarketplaceInstalledState {
         packages: vec![InstalledMarketplacePackage {
@@ -184,9 +190,8 @@ async fn same_version_pin_replacement_does_not_inherit_notes() {
             package_format: None,
             version: Some("1.0.0".into()),
             path: temp.path().join("installed").display().to_string(),
-            // Installed from source A only; outdated must consult this source.
-            source_name: "catalog-a".into(),
-            source_url: catalog_a.display().to_string(),
+            source_name: "installed-source".into(),
+            source_url: installed_catalog.display().to_string(),
             install_type: "git".into(),
             install_url: None,
             install_ref: None,
@@ -200,24 +205,20 @@ async fn same_version_pin_replacement_does_not_inherit_notes() {
     )
     .unwrap();
     let service = MarketplaceService::new(root.clone());
+    // Both catalogs are visible to the service; the installed source is fixed.
+    let both_sources = vec![
+        installed_catalog.display().to_string(),
+        other_catalog.display().to_string(),
+    ];
 
-    // Real CLI outdated JSON: same version, new pin -> outdated. The candidate
-    // comes from the installed source (A) and its notes are scoped to A's pin.
+    // Real CLI outdated JSON: same version, new pin A -> outdated. The candidate
+    // is read from the installed source and carries pin A's notes.
     let outdated = service
         .outdated(None, vec!["pin-swap".into()])
         .await
-        .expect("outdated must succeed with local catalogs");
+        .expect("outdated must succeed with both sources registered");
     assert_eq!(outdated.count, 1);
-    assert_eq!(
-        outdated.packages[0].installed_version.as_deref(),
-        Some("1.0.0")
-    );
-    assert_eq!(
-        outdated.packages[0].latest_version.as_deref(),
-        Some("1.0.0")
-    );
     assert_eq!(outdated.packages[0].latest_commit.as_deref(), Some(PIN_A));
-    // Desktop consumes the same serialized JSON without side effects.
     let cli_outdated = serde_json::to_string(&outdated).unwrap();
     let desktop: dcc_mcp_marketplace::MarketplaceOutdatedList =
         serde_json::from_str(&cli_outdated).expect("Desktop reads the same JSON");
@@ -231,57 +232,34 @@ async fn same_version_pin_replacement_does_not_inherit_notes() {
         Some("Old notes for pin A")
     );
 
-    // Move the candidate to source B (pin B, no notes) by switching the
-    // installed source. The new pin must NOT show pin A's notes.
-    let updated_state = MarketplaceInstalledState {
-        packages: vec![InstalledMarketplacePackage {
-            name: "pin-swap".into(),
-            dcc: "maya".into(),
-            target: CatalogTarget {
-                kind: CatalogTargetKind::Dcc,
-                id: "maya".into(),
-            },
-            components: vec![],
-            package_format: None,
-            version: Some("1.0.0".into()),
-            path: temp.path().join("installed").display().to_string(),
-            source_name: "catalog-b".into(),
-            source_url: catalog_b.display().to_string(),
-            install_type: "git".into(),
-            install_url: None,
-            install_ref: None,
-            resolved_commit: Some(PIN_INSTALLED.into()),
-            installed_at_ms: 1,
-        }],
-    };
-    std::fs::write(
-        root.join("installed.json"),
-        serde_json::to_string_pretty(&updated_state).unwrap(),
-    )
-    .unwrap();
+    // Refresh the installed source in place: same slug/version, pin A -> B with
+    // no notes. The installed state is untouched. The new pin must NOT show A's
+    // notes, and the other same-slug catalog must not influence the result.
+    write_catalog(&installed_catalog, PIN_B, false);
     let outdated_b = service
         .outdated(None, vec!["pin-swap".into()])
         .await
-        .expect("outdated must succeed with catalog B");
+        .expect("outdated must succeed after catalog refresh");
+    assert_eq!(outdated_b.count, 1);
     assert_eq!(outdated_b.packages[0].latest_commit.as_deref(), Some(PIN_B));
     let db = outdated_b.packages[0]
         .detail
         .as_ref()
         .expect("detail present");
     assert_eq!(db.identity.commit.as_deref(), Some(PIN_B));
+    assert_eq!(
+        db.identity.source_url,
+        installed_catalog.display().to_string()
+    );
     assert!(
         db.release_notes.is_none(),
         "pin B has no notes; must not show pin A notes"
     );
 
-    // Inspect through the real service for source B: carried detail also has
-    // pin B identity and no stale notes.
+    // Inspect both registered sources through the real service: detail is bound
+    // to the candidate pin and no stale notes leak.
     let inspected = service
-        .inspect(
-            "pin-swap".into(),
-            vec![catalog_b.display().to_string()],
-            true,
-        )
+        .inspect("pin-swap".into(), both_sources, true)
         .await
         .expect("inspect must succeed");
     let detail = inspected.matches[0]

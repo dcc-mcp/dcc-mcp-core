@@ -180,9 +180,16 @@ pub fn classify_publisher(entry: &CatalogEntry, catalog_source_url: &str) -> Pub
         is_project_owned_git_source(install.install_type.as_str(), install.url.as_deref())
     });
     let trusted_source = is_trusted_catalog_source(catalog_source_url);
+    // First-party also requires the validated immutable pin: a first_party
+    // label without a candidate commit cannot bind notes to a specific release.
+    let has_immutable_pin = install
+        .as_ref()
+        .is_some_and(|install| is_full_git_pin(install.ref_.as_deref().unwrap_or_default()));
     let basis = match (trusted_source, install) {
         (_, None) => ProvenanceBasis::NoInstallSource,
-        (true, Some(_)) if project_owned_install => ProvenanceBasis::TrustedRepositoryRule,
+        (true, Some(_)) if project_owned_install && has_immutable_pin => {
+            ProvenanceBasis::TrustedRepositoryRule
+        }
         (true, Some(_)) | (false, Some(_)) => ProvenanceBasis::ExternalRepository,
     };
     let kind = match basis {
@@ -444,15 +451,28 @@ mod tests {
         let official_url = crate::OFFICIAL_MARKETPLACE_SOURCE;
         let external_url = "https://example.invalid/marketplace.json";
 
-        // Both pieces of evidence present -> first_party.
-        let official = entry(
+        // Both pieces of evidence present -> first_party (with immutable pin).
+        let mut official = entry(
             Some("git"),
             Some("https://github.com/dcc-mcp/dcc-mcp-maya-mgear"),
             Some("someone-else"),
         );
+        official.install.as_mut().unwrap().ref_ =
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
         assert_eq!(
             classify_publisher(&official, official_url).kind,
             PublisherKind::FirstParty
+        );
+
+        // No immutable pin -> not first_party even with trusted source + owner.
+        let unpinned = entry(
+            Some("git"),
+            Some("https://github.com/dcc-mcp/dcc-mcp-maya-mgear"),
+            None,
+        );
+        assert_eq!(
+            classify_publisher(&unpinned, official_url).kind,
+            PublisherKind::ThirdParty
         );
 
         // Same declared dcc-mcp Git URL from an EXTERNAL catalog is NOT evidence:
@@ -573,6 +593,8 @@ mod tests {
     #[test]
     fn detail_view_keeps_policy_separate_from_provenance() {
         let mut entry = entry(Some("git"), Some("https://github.com/dcc-mcp/demo"), None);
+        entry.install.as_mut().unwrap().ref_ =
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into());
         entry.tags.push("experimental".into());
         entry.policy = Some(CatalogPolicy {
             installation: "not_available".into(),
