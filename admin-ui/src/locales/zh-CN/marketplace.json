@@ -102,7 +102,7 @@
   "error.unknown": "发生未知错误。",
   "detail.publisher": "发布方",
   "detail.publisherFirstParty": "第一方（项目自有仓库）",
-  "detail.publisherThirdParty": "第三方（外部仓库）",
+  "detail.publisherThirdParty": "第三方（仓库未经项目核验）",
   "detail.publisherUnknown": "发布方未知",
   "detail.maturity": "成熟度",
   "detail.maturityExperimental": "实验性",

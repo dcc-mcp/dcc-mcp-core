@@ -102,7 +102,7 @@
   "error.unknown": "An unknown error occurred.",
   "detail.publisher": "Publisher",
   "detail.publisherFirstParty": "First-party (project-owned repository)",
-  "detail.publisherThirdParty": "Third-party (external repository)",
+  "detail.publisherThirdParty": "Third-party (repository not verified by the project)",
   "detail.publisherUnknown": "Unknown publisher",
   "detail.maturity": "Maturity",
   "detail.maturityExperimental": "Experimental",

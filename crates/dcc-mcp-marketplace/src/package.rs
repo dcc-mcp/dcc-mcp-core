@@ -14,6 +14,7 @@ use zip::write::SimpleFileOptions;
 use crate::error::MarketplaceError;
 use crate::path_component;
 use crate::plugin::load_agent_plugin;
+use crate::provenance::{is_full_git_pin, is_sha256_pin};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MarketplacePackOptions {
@@ -566,10 +567,15 @@ fn keep_existing_notes(
 ) -> bool {
     // An immutable pin is required: a mutable or missing pin cannot bind the
     // old notes to a specific candidate.
+    let install_type = existing.install_type.as_deref().unwrap_or_default();
     let pinned = existing
         .pin
         .as_deref()
-        .is_some_and(|pin| !pin.trim().is_empty());
+        .is_some_and(|pin| match install_type {
+            "git" => is_full_git_pin(pin),
+            "zip" | "pip" => is_sha256_pin(pin),
+            _ => false,
+        });
     pinned && !incoming_has_notes && incoming == existing
 }
 
@@ -1026,6 +1032,22 @@ mod tests {
         incoming.as_object_mut().unwrap().remove("releaseNotes");
         preserve_marketplace_v1_metadata(&mut incoming, &existing_value);
         assert!(incoming.get("releaseNotes").is_none());
+    }
+
+    #[test]
+    fn mutable_git_ref_does_not_inherit_notes() {
+        let existing = notes_entry("1.0.0", "main");
+        let existing_value = marketplace_v1_entry_value(&existing).unwrap();
+        let mut incoming = existing_value.clone();
+        incoming.as_object_mut().unwrap().remove("releaseNotes");
+        preserve_marketplace_v1_metadata(&mut incoming, &existing_value);
+        assert!(incoming.get("releaseNotes").is_none());
+
+        let mut typed = existing.clone();
+        typed.release_notes = None;
+        let mut entries = vec![existing];
+        assert_eq!(upsert_entry(&mut entries, typed), "updated");
+        assert!(entries[0].release_notes.is_none());
     }
 
     #[test]

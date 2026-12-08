@@ -272,12 +272,12 @@ pub fn release_notes_view(entry: &CatalogEntry) -> Option<ReleaseNotesView> {
 }
 
 /// True for a full 40-character hex git object id.
-fn is_full_git_pin(value: &str) -> bool {
+pub fn is_full_git_pin(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// True for a SHA-256 digest, with or without the `sha256:` prefix.
-fn is_sha256_pin(value: &str) -> bool {
+pub fn is_sha256_pin(value: &str) -> bool {
     let hex = value.strip_prefix("sha256:").unwrap_or(value);
     hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -311,7 +311,7 @@ pub fn detail_view_for_source(
             source_url: source_url.to_owned(),
             package: entry.name.clone(),
             version: entry.version.clone(),
-            commit,
+            commit: commit.clone(),
         },
         publisher: classify_publisher(entry, source_url),
         maturity: maturity_hint(entry),
@@ -319,7 +319,7 @@ pub fn detail_view_for_source(
             .policy
             .as_ref()
             .map(|policy| policy.installation.clone()),
-        release_notes: release_notes_view(entry),
+        release_notes: commit.as_ref().map(|_| release_notes_view(entry)).flatten(),
     }
 }
 
@@ -375,7 +375,7 @@ pub fn dedupe_by_trusted_source(
     let mut best: std::collections::HashMap<String, (bool, usize, crate::types::MarketplaceHit)> =
         std::collections::HashMap::new();
     for (index, hit) in hits.into_iter().enumerate() {
-        let name = hit.entry.name.to_ascii_lowercase();
+        let name = hit.entry.name.clone();
         let trusted = is_trusted_catalog_source(&hit.source.url);
         let replace = match best.get(&name) {
             None => true,
@@ -588,6 +588,47 @@ mod tests {
         // No trusted source: first hit wins (existing behavior).
         let only_external = vec![make_hit(&impostor_entry, &external_source)];
         assert_eq!(dedupe_by_trusted_source(only_external).len(), 1);
+    }
+
+    #[test]
+    fn detail_notes_require_an_immutable_pin() {
+        let mut entry = entry(Some("git"), Some("https://github.com/dcc-mcp/demo"), None);
+        entry.version = Some("1.0.0".into());
+        entry.install.as_mut().unwrap().ref_ = Some("main".into());
+        entry.release_notes = Some(dcc_mcp_catalog::CatalogReleaseNotes {
+            summary: "Notes".into(),
+            url: "https://example.com/notes".into(),
+        });
+        let view = detail_view_for_source(&entry, "official", crate::OFFICIAL_MARKETPLACE_SOURCE);
+        assert!(view.identity.commit.is_none());
+        assert!(view.release_notes.is_none());
+    }
+
+    #[test]
+    fn case_different_package_names_stay_separate() {
+        use crate::types::{MarketplaceHit, MarketplaceSource, MarketplaceSourceOrigin};
+        let mut upper = entry(Some("git"), Some("https://github.com/dcc-mcp/demo"), None);
+        upper.name = "Demo".into();
+        let mut lower = upper.clone();
+        lower.name = "demo".into();
+        let source = MarketplaceSource {
+            name: "external".into(),
+            url: "https://example.invalid/marketplace.json".into(),
+            origin: MarketplaceSourceOrigin::Config,
+        };
+        let hits = vec![
+            MarketplaceHit {
+                detail: None,
+                source: source.clone(),
+                entry: upper,
+            },
+            MarketplaceHit {
+                detail: None,
+                source,
+                entry: lower,
+            },
+        ];
+        assert_eq!(dedupe_by_trusted_source(hits).len(), 2);
     }
 
     #[test]

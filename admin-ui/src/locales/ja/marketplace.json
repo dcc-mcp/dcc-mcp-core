@@ -102,7 +102,7 @@
   "error.unknown": "不明なエラーが発生しました。",
   "detail.publisher": "発行者",
   "detail.publisherFirstParty": "ファーストパーティ（プロジェクト所有リポジトリ）",
-  "detail.publisherThirdParty": "サードパーティ（外部リポジトリ）",
+  "detail.publisherThirdParty": "サードパーティ（プロジェクト未検証のリポジトリ）",
   "detail.publisherUnknown": "発行者不明",
   "detail.maturity": "成熟度",
   "detail.maturityExperimental": "実験的",

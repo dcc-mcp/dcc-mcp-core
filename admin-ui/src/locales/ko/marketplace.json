@@ -102,7 +102,7 @@
   "error.unknown": "알 수 없는 오류가 발생했습니다.",
   "detail.publisher": "게시자",
   "detail.publisherFirstParty": "자사(프로젝트 소유 저장소)",
-  "detail.publisherThirdParty": "타사(외부 저장소)",
+  "detail.publisherThirdParty": "타사(프로젝트가 확인하지 않은 저장소)",
   "detail.publisherUnknown": "게시자 불명",
   "detail.maturity": "성숙도",
   "detail.maturityExperimental": "실험적",
