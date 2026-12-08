@@ -63,6 +63,30 @@ def test_check_expect_any_one_matches():
     assert err is None
 
 
+def test_json_any_of_rejects_all_optional_branches():
+    """Each json_any_of branch must pin a real result, not only optional checks."""
+    vr = _load_replay_module()
+    raw = json.dumps({"result": {}})
+    parsed = json.loads(raw)
+    err = vr._check_expect(
+        200,
+        raw,
+        parsed,
+        {},
+        {
+            "json_any_of": [
+                {
+                    "status": 200,
+                    "json_value_at_if_present": {"pointer": "/result/success", "equals": False},
+                    "json_text_at_if_present": {"pointer": "/result/content/0/text", "subset": {"success": False}},
+                }
+            ]
+        },
+    )
+    assert err is not None
+    assert "no complete branch matched" in err
+
+
 def test_check_expect_body_contains_all():
     vr = _load_replay_module()
     raw = '{"instances":[{"port":0,"status":"booting"}]}'
@@ -2424,6 +2448,167 @@ def test_error_traces_reject_empty_result(monkeypatch):
         vr, "_do_request", _empty_result_trace_fake(vr, monkeypatch, {"jsonrpc": "2.0", "id": 1, "result": {}})
     )
     assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
+
+
+def _late_step_protocol_error_fake(error_message):
+    """Return a valid direct-MCP fake where only one late step is a protocol error.
+
+    The named error step answers HTTP 200 with a JSON-RPC error object and no
+    ``result`` envelope. Its message echoes the expected diagnostic so the only
+    thing missing is a real tool result. Every other step returns a valid result.
+    """
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+            code = arguments.get("code", "")
+            if error_message(code):
+                # HTTP 200, JSON-RPC error, no tool result at all.
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "error": {"code": -32602, "message": "non_serializable_result / invalid syntax"},
+                }
+            elif "nan" in code:
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"success": False, "error": "non_serializable_result"}, ensure_ascii=False
+                                ),
+                            }
+                        ],
+                        "structuredContent": {"success": False, "error": "non_serializable_result"},
+                    },
+                }
+            elif code.startswith("def broken"):
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {
+                                        "success": False,
+                                        "error": "SyntaxError",
+                                        "message": "SyntaxError: invalid syntax",
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ],
+                        "structuredContent": {
+                            "success": False,
+                            "error": "SyntaxError",
+                            "message": "SyntaxError: invalid syntax",
+                        },
+                    },
+                }
+            elif arguments.get("result_type") == "NONE":
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"success": True, "context": {"output": "", "result": ""}}, ensure_ascii=False
+                                ),
+                            }
+                        ]
+                    },
+                }
+            elif arguments.get("result_type") == "VALUE":
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"success": True, "context": {"output": "{'a': True}", "result": {"a": True}}},
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ]
+                    },
+                }
+            elif code in ("None", "'ok'"):
+                value = None if code == "None" else "ok"
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"success": True, "context": {"output": json.dumps(value), "result": value}},
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ]
+                    },
+                }
+            else:
+                value = {"label": "中文", "ok": True, "items": [1, None]}
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {
+                                        "success": True,
+                                        "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ]
+                    },
+                }
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    return fake
+
+
+def test_nan_step_protocol_error_without_result_is_rejected(monkeypatch):
+    """Only the NaN step returns a protocol error with no tool result; the trace must fail."""
+    vr = _load_replay_module()
+    assert _run_direct_trace(vr, monkeypatch, _late_step_protocol_error_fake(lambda code: "nan" in code)) == 1
+
+
+def test_invalid_source_step_protocol_error_without_result_is_rejected(monkeypatch):
+    """Only the malformed-source step returns a protocol error with no tool result; the trace must fail."""
+    vr = _load_replay_module()
+    assert (
+        _run_direct_trace(vr, monkeypatch, _late_step_protocol_error_fake(lambda code: code.startswith("def broken")))
+        == 1
+    )
 
 
 def test_syntax_error_trace_rejects_cross_envelope_masking(monkeypatch):

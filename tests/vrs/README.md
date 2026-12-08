@@ -42,7 +42,7 @@ Each trace is a UTF-8 `.jsonl` file:
 | `json_value_at_if_present` | A strict `{pointer, equals}` pair checked only when the pointer exists; used to reject a wrong MCP `structuredContent` result without rejecting text-only responses. |
 | `json_value_at_except_enum_order` | Discovery-probe assertion: an enum array at `pointer` must include every listed member (extra declared modes are allowed, order ignored). |
 | `json_value_at_any` | A list of strict `{pointer, equals}` pairs; at least one must match. Used where MCP may expose the result at `/result/context/...` or `/result/structuredContent/context/...`. |
-| `json_any_of` | A list of complete assertion objects; at least one must fully match. Unlike independent optional checks, an empty result cannot satisfy every branch by skipping all checks. |
+| `json_any_of` | A list of complete assertion objects; at least one must fully match. Each branch must include a mandatory result assertion (`json_subset`, `json_subset_unordered`, `json_subset_unordered_at`, `json_equals`, `json_value_at`, or `json_text_at`), so an HTTP 200 with no tool result cannot pass by skipping every `*_if_present` check. |
 | `json_contains_any_if_present` / `json_contains_any_if_present_2` | When the result addressed by `when.pointer` equals `when.equals`, at least one `candidates` entry (`{pointer, contains}`) must carry the expected diagnostic. The second key allows two independently scoped checks (for example flat and native envelopes) in one branch. |
 
 ### Script-result JSON traces
