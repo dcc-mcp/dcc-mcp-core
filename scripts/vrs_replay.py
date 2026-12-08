@@ -451,13 +451,21 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
                             timeout,
                         )
                         # A probe that fails at the transport/HTTP layer (502,
-                        # HTML body, 5xx) is a fault, not evidence that the
-                        # tool lacks the contract. Keep the error and fail the
-                        # trace; only a *successful* describe that does not
-                        # declare the contract means "candidate not eligible".
+                        # HTML body, 5xx) or returns an error/empty object is a
+                        # fault, not evidence that the tool lacks the contract.
+                        # Require a genuine tool declaration before treating
+                        # "no result_type" as "candidate not eligible".
                         if st_v >= 400 or parsed_v is None:
                             print(
                                 f"FAIL step {sid}: candidate probe {path_v} for {slug!r} failed "
+                                f"(status={st_v}, body={raw_v[:200]!r})",
+                                file=sys.stderr,
+                            )
+                            return 1
+                        declares = _get_by_pointer(parsed_v, str(verify.get("declares", "/tool")))
+                        if not isinstance(declares, dict) or not declares:
+                            print(
+                                f"FAIL step {sid}: candidate probe {path_v} for {slug!r} returned no tool declaration "
                                 f"(status={st_v}, body={raw_v[:200]!r})",
                                 file=sys.stderr,
                             )
