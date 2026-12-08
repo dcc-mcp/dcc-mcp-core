@@ -791,3 +791,37 @@ def test_traces_accept_reordered_enum_past_discovery(tmp_path, monkeypatch):
         vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False)
         # Discovery and describe passed: the trace reached the tool-call steps.
         assert any("mcp" in p or "call" in p for p in seen_calls), name
+
+
+def test_traces_accept_tool_without_unused_repr_mode(tmp_path, monkeypatch):
+    """P2: a tool declaring only the modes the trace invokes (JSON/NONE/VALUE) must qualify."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+    seen_calls = []
+    described = {
+        "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+        "tool": {
+            "name": "maya_scripting__execute_python",
+            "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+        },
+    }
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = described
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            seen_calls.append(path or base)
+            payload = {"success": True, "error": None, "context": {"output": "null", "result": None}}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        seen_calls.clear()
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False)
+        assert seen_calls, name  # discovery passed; a tool call was attempted
