@@ -6804,9 +6804,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sidecarkit"
-version = "0.2.1"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e360315b80ff271a43a71a289d107f355e3815306f7775d81db13c26a5b63c2"
+checksum = "13ffcc7094e0149e147c0bd208c37355173cebb8da2d5d2968ed9da219ecc0ca"
 dependencies = [
  "ipckit",
  "semver",

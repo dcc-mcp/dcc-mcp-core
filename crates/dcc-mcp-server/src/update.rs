@@ -72,10 +72,8 @@ fn print_staged(info: &dcc_mcp_updater::UpdateInfo, downloaded: &[PathBuf]) -> a
 
 /// Apply a staged update and report whether the process must re-exec.
 pub(crate) fn apply_staged_update() -> anyhow::Result<bool> {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = sidecarkit::AtomicBinarySwap::cleanup_old(&exe);
-    }
-    if sidecarkit::evaluate_suppression(Some("DCC_MCP_SERVER")).is_suppressed() {
+    sidecarkit::cleanup_old_binary();
+    if sidecarkit::is_suppressed("DCC_MCP_SERVER") {
         tracing::debug!("skipping automatic staged server update in suppressed/test environment");
         return Ok(false);
     }
