@@ -58,7 +58,7 @@ from typing import Any
 from typing import Callable
 from uuid import UUID
 
-from dcc_mcp_core._instance_identity import normalize_instance_id
+from dcc_mcp_core._runtime.instance_identity import normalize_instance_id
 from dcc_mcp_core.deployment.native_core import _error_message
 from dcc_mcp_core.deployment.native_core import _failure_report
 from dcc_mcp_core.deployment.native_core import _load_native_core

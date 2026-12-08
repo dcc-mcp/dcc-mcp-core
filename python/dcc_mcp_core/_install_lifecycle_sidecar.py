@@ -21,7 +21,7 @@ from typing import Optional
 from typing import Tuple
 from urllib.parse import urlsplit
 
-from dcc_mcp_core._instance_identity import normalize_instance_id as _normalize_instance_id
+from dcc_mcp_core._runtime.instance_identity import normalize_instance_id as _normalize_instance_id
 
 from ._install_lifecycle_runtime import default_registry_dir
 from ._path_util import to_resolved_path as _to_path
