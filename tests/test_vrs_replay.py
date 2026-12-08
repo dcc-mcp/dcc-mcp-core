@@ -1316,3 +1316,84 @@ def test_none_and_value_steps_pin_empty_and_legacy_output(tmp_path, monkeypatch)
         )
         is not None
     )
+
+
+def _contradictory_fixture(base, method, path, body, headers, timeout):
+    """Host that emits success=false on JSON calls and success=true on syntax errors."""
+    if path == "/v1/search":
+        payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+    elif path == "/v1/describe":
+        payload = {
+            "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+            "tool": {
+                "name": "execute_python",
+                "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+            },
+        }
+    elif path.endswith("/context"):
+        payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+    else:
+        arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+        code = arguments.get("code", "")
+        if code.startswith("def broken"):
+            payload = {
+                "success": True,
+                "error": "RuntimeError",
+                "context": {"error_type": "RuntimeError", "stderr": "SyntaxError: invalid syntax"},
+            }
+        elif "nan" in code:
+            payload = {"success": False, "error": "non_serializable_result"}
+        elif arguments.get("result_type") == "NONE":
+            payload = {"success": True, "error": None, "context": {"output": "", "result": ""}}
+        elif arguments.get("result_type") == "VALUE":
+            payload = {"success": True, "error": None, "context": {"output": "{'a': True}"}}
+        elif code == "None":
+            payload = {"success": True, "error": None, "context": {"output": "null", "result": None}}
+        elif code == "'ok'":
+            payload = {"success": True, "error": None, "context": {"output": '"ok"', "result": "ok"}}
+        else:
+            value = {"label": "中文", "ok": True, "items": [1, None]}
+            payload = {
+                "success": False,
+                "error": "backend-error",
+                "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+            }
+        if "/tunnel/one/mcp" in base:
+            payload = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]},
+            }
+    raw = json.dumps(payload, ensure_ascii=False)
+    return 200, raw, json.loads(raw), {}
+
+
+def test_traces_reject_contradictory_success_flags(tmp_path, monkeypatch):
+    """P2: a right result with success=false and a syntax error with success=true must fail."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(vr, "_do_request", _contradictory_fixture)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
+
+
+def test_json_text_at_value_pointers_check_multiple_nested_values():
+    """P2: nested decoded checks must verify both the success flag and result value."""
+    vr = _load_replay_module()
+    good = {"success": True, "error": None, "context": {"result": {"items": [1, None]}}}
+    raw = json.dumps({"content": [{"type": "text", "text": json.dumps(good, ensure_ascii=False)}]})
+    expect = {
+        "json_text_at": {
+            "pointer": "/content/0/text",
+            "value_pointers": [
+                {"pointer": "/success", "equals": True},
+                {"pointer": "/context/result", "equals": {"items": [1, None]}},
+            ],
+        }
+    }
+    assert vr._check_expect(200, raw, json.loads(raw), {}, expect) is None
+    bad = dict(good)
+    bad["success"] = False
+    bad_raw = json.dumps({"content": [{"type": "text", "text": json.dumps(bad, ensure_ascii=False)}]})
+    assert vr._check_expect(200, bad_raw, json.loads(bad_raw), {}, expect) is not None
