@@ -1649,3 +1649,41 @@ def test_direct_trace_rejects_wrong_legacy_text_even_with_matching_result(tmp_pa
     monkeypatch.setattr(vr, "_do_request", fake)
     trace = str(repo_root / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl")
     assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
+
+
+def test_top_level_skip_preflight_is_honored(tmp_path, monkeypatch):
+    """P1: skip_preflight at the header's top level must skip an inapplicable trace."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+    calls = []
+
+    def fake(base, method, path, body, headers, timeout):
+        calls.append(path)
+        return 200, '{"total": 0, "hits": []}', {"total": 0, "hits": []}, {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0, name
+    # Only the preflight search should run; no tool calls.
+    assert all(path == "/v1/search" for path in calls)
+
+
+def test_strict_json_loads_rejects_nan():
+    """P2: JSON assertions must reject NaN, which Python's json.loads accepts."""
+    vr = _load_replay_module()
+    assert vr._strict_json_loads('{"a": 1}') == {"a": 1}
+    for bad in ('{"a": NaN}', '{"a": Infinity}', '{"a": -Infinity}'):
+        try:
+            vr._strict_json_loads(bad)
+        except ValueError:
+            continue
+        raise AssertionError("accepted non-standard JSON: " + bad)
+
+
+def test_value_any_rejects_non_object_options():
+    """P2: value_any validates every option before inspecting pointers."""
+    vr = _load_replay_module()
+    raw = '{"context": {"output": "x"}}'
+    err = vr._check_expect(200, raw, json.loads(raw), {}, {"value_any": ["bad"]})
+    assert err is not None and "each value_any entry" in err

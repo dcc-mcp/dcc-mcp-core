@@ -157,7 +157,7 @@ def _json_text_at_pointer(parsed: Any, pointer: str) -> Optional[str]:
     lets a trace pin the *value* a tool actually returned. Returns ``None``
     when the pointer is missing or the field is not a string.
     """
-    value = _get_by_pointer(parsed, pointer)
+    value = _get_by_pointer_strict(parsed, pointer)
     return value if isinstance(value, str) else None
 
 
@@ -209,6 +209,17 @@ def _do_request(
         return e.code, raw, parsed, {k.lower(): v for k, v in e.headers.items()}
 
 
+def _strict_json_loads(text: str) -> Any:
+    """Parse JSON, rejecting non-standard constants such as NaN/Infinity.
+
+    Python's ``json.loads`` accepts ``NaN`` by default, which is not valid
+    JSON. A script contract that promises JSON must reject such a response.
+    """
+    return json.loads(
+        text, parse_constant=lambda value: (_ for _ in ()).throw(ValueError("invalid JSON constant: " + value))
+    )
+
+
 def _check_expect(
     status: int,
     raw_body: str,
@@ -244,14 +255,14 @@ def _check_expect(
         # backend returned five HTML 200 responses instead of tool results.
         # Re-parse the raw body so a legitimate JSON `null` is still valid.
         try:
-            _json_body = json.loads(raw_body)
+            _json_body = _strict_json_loads(raw_body)
         except (ValueError, TypeError):
             return f"json_subset requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
         if not _json_subset_match(_json_body, expect["json_subset"]):
             return f"json_subset mismatch; got {_json_body!r}"
     if "json_subset_unordered" in expect:
         try:
-            _json_body = json.loads(raw_body)
+            _json_body = _strict_json_loads(raw_body)
         except (ValueError, TypeError):
             return f"json_subset_unordered requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
         if not _json_subset_unordered(_json_body, expect["json_subset_unordered"]):
@@ -271,7 +282,7 @@ def _check_expect(
     if "json_equals" in expect:
         # Whole-document strict equality: an extra list item or object key fails.
         try:
-            _json_body = json.loads(raw_body)
+            _json_body = _strict_json_loads(raw_body)
         except (ValueError, TypeError):
             return f"json_equals requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
         if not _json_equal(_json_body, expect["json_equals"]):
@@ -283,17 +294,18 @@ def _check_expect(
         options = expect["value_any"]
         if not isinstance(options, list) or not options:
             return "value_any must be a non-empty list"
-        # When a text representation is emitted, it wins: a correct structured
-        # value must not mask a wrong legacy output string.
-        text_present = any(
-            isinstance(nested, dict) and _get_by_pointer_strict(parsed, str(nested.get("pointer"))) is not _MISSING
-            for nested in options
-            if str(nested.get("pointer", "")).endswith("/output")
-        )
-        matched = False
         for nested in options:
             if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
                 return "each value_any entry needs 'pointer' and 'equals'"
+        # When a text representation is emitted, it wins: a correct structured
+        # value must not mask a wrong legacy output string.
+        text_present = any(
+            str(nested["pointer"]).endswith("/output")
+            and _get_by_pointer_strict(parsed, str(nested["pointer"])) is not _MISSING
+            for nested in options
+        )
+        matched = False
+        for nested in options:
             pointer = str(nested["pointer"])
             value = _get_by_pointer_strict(parsed, pointer)
             if text_present and not pointer.endswith("/output"):
@@ -320,14 +332,12 @@ def _check_expect(
                 if raw_text != spec["text_equals"]:
                     return f"json_result_text_at {pointer!r} text {raw_text!r} != {spec['text_equals']!r}"
             else:
-                if raw_text is not None and not isinstance(raw_text, str):
+                if not isinstance(raw_text, str):
                     return f"json_result_text_at pointer {pointer!r} is not a string: {raw_text!r}"
-                decoded = None
-                if isinstance(raw_text, str):
-                    try:
-                        decoded = json.loads(raw_text)
-                    except (ValueError, TypeError) as exc:
-                        return f"json_result_text_at {pointer!r} is not valid JSON: {exc}; got {raw_text[:500]!r}"
+                try:
+                    decoded = _strict_json_loads(raw_text)
+                except (ValueError, TypeError) as exc:
+                    return f"json_result_text_at {pointer!r} is not valid JSON: {exc}; got {raw_text[:500]!r}"
                 compared = decoded
                 if "value_pointer" in spec:
                     compared = _get_by_pointer_strict(decoded, str(spec["value_pointer"]))
@@ -349,6 +359,23 @@ def _check_expect(
                     f"json_result_text_at {nested['pointer']!r} {value!r} "
                     f"!= {nested['equals']!r} when output text is absent"
                 )
+    if "json_value_at_any" in expect:
+        # MCP may expose the tool result directly under /result or as a native
+        # structuredContent payload. Both are valid representations.
+        options = expect["json_value_at_any"]
+        if not isinstance(options, list) or not options:
+            return "json_value_at_any must be a non-empty list"
+        for nested in options:
+            if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
+                return "each json_value_at_any entry needs 'pointer' and 'equals'"
+        matched = False
+        for nested in options:
+            value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
+            if value is not _MISSING and _json_equal(value, nested["equals"]):
+                matched = True
+                break
+        if not matched:
+            return "json_value_at_any: none of the expected representations found"
     if "json_value_at" in expect:
         spec = expect["json_value_at"]
         if not isinstance(spec, dict) or "pointer" not in spec or "equals" not in spec:
@@ -369,7 +396,7 @@ def _check_expect(
         if text is None:
             return f"json_text_at pointer {spec['pointer']!r} is not a string field"
         try:
-            decoded = json.loads(text)
+            decoded = _strict_json_loads(text)
         except (ValueError, TypeError) as exc:
             return f"json_text_at {spec['pointer']!r} is not valid JSON: {exc}; got {text[:500]!r}"
         compared = decoded
@@ -573,8 +600,13 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
             records.append(rec)
 
     sp = None
-    if header and isinstance(header.get("_vrs"), dict):
-        sp = header["_vrs"].get("skip_preflight")
+    if header:
+        # Accept skip_preflight at either the top level (how these traces are
+        # authored) or nested under _vrs. Reading only the nested form silently
+        # ignored the skip rule and made "no applicable host" look like a failure.
+        sp = header.get("skip_preflight")
+        if sp is None and isinstance(header.get("_vrs"), dict):
+            sp = header["_vrs"].get("skip_preflight")
     if isinstance(sp, dict) and not dry_run and _run_skip_preflight(base_url, sp, timeout):
         return 0
 
@@ -664,6 +696,9 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
             single = step.get("capture")
             cap_specs = [single] if isinstance(single, dict) else []
         for cap in cap_specs:
+            if not isinstance(cap, dict):
+                print(f"FAIL step {sid}: each capture must be an object", file=sys.stderr)
+                return 1
             ptr = str(cap.get("json_pointer", ""))
             key = str(cap.get("as", ""))
             if not key:
@@ -707,14 +742,21 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
                         slug = _get_by_pointer(row, str(vhttp.get("tool_slug_pointer", "/tool_slug")))
                         vbody = _substitute_captures(vhttp.get("json"), {"slug": str(slug)})
                         path_v = str(vhttp.get("path", "/v1/describe"))
-                        st_v, raw_v, parsed_v, hdr_v = _do_request(
-                            base_url,
-                            str(vhttp.get("method", "POST")),
-                            path_v,
-                            vbody,
-                            None,
-                            timeout,
-                        )
+                        try:
+                            st_v, raw_v, parsed_v, hdr_v = _do_request(
+                                base_url,
+                                str(vhttp.get("method", "POST")),
+                                path_v,
+                                vbody,
+                                None,
+                                timeout,
+                            )
+                        except (urllib.error.URLError, OSError) as exc:
+                            print(
+                                f"FAIL step {sid}: candidate probe {path_v} for {slug!r} transport error: {exc}",
+                                file=sys.stderr,
+                            )
+                            return 1
                         # A probe that fails at the transport/HTTP layer (502,
                         # HTML body, 5xx) or returns an error/empty object is a
                         # fault, not evidence that the tool lacks the contract.
@@ -763,7 +805,11 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
             # later step can target the host with path="/mcp".
             transform = cap.get("transform")
             if transform == "origin":
-                parsed_url = urllib.parse.urlsplit(value)
+                try:
+                    parsed_url = urllib.parse.urlsplit(value)
+                except ValueError as exc:
+                    print(f"FAIL step {sid}: capture {key!r} is not a valid URL: {exc}", file=sys.stderr)
+                    return 1
                 if parsed_url.scheme and parsed_url.netloc:
                     value = parsed_url.scheme + "://" + parsed_url.netloc
                 else:
