@@ -348,3 +348,93 @@ fn unscoped_call_prefers_explicit_global_handler_over_skill_script_handler() {
         .unwrap();
     assert_eq!(scoped.output["source"], "script");
 }
+
+/// Retiring a scoped handler must not publish another host's same-name
+/// callback as the unscoped fallback. When the unscoped registry winner owns
+/// no callback, an unscoped call fails with `HandlerNotFound` instead of
+/// silently running a different host's function with the winner's metadata.
+#[test]
+fn removing_a_scoped_handler_never_publishes_another_hosts_callback() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "shared_op".into(),
+        dcc: "blender".into(),
+        ..Default::default()
+    });
+    registry.register_action(ToolMeta {
+        name: "shared_op".into(),
+        dcc: "maya".into(),
+        ..Default::default()
+    });
+    let dispatcher = ToolDispatcher::new(registry);
+
+    // Two scoped callbacks for the same action, registered in this order.
+    dispatcher.register_handler_for_dcc("blender", "shared_op", |_| {
+        Ok(json!({"handler": "blender"}))
+    });
+    dispatcher.register_handler_for_dcc("houdini", "shared_op", |_| {
+        Ok(json!({"handler": "houdini"}))
+    });
+    // Unscoped winner is Maya, which has no scoped callback of its own.
+    // The name-only fallback currently points at the retired Houdini handler.
+    assert_eq!(
+        dispatcher
+            .dispatch("shared_op", json!({}), None)
+            .unwrap()
+            .output["handler"],
+        "houdini"
+    );
+
+    // Retire the fallback owner; no surviving scoped binding belongs to the
+    // Maya winner, so the name-only slot must be dropped rather than
+    // borrowing Blender's callback.
+    assert!(dispatcher.remove_handler_for_dcc("houdini", "shared_op"));
+
+    let err = dispatcher
+        .dispatch("shared_op", json!({}), None)
+        .unwrap_err();
+    assert!(
+        matches!(err, DispatchError::HandlerNotFound(_)),
+        "expected HandlerNotFound, got {err:?}"
+    );
+}
+
+/// Concurrent retirement of scoped handlers must not re-publish a callback
+/// that a later removal already retired. Two removals seeing the same
+/// name-only fallback must leave the map empty, never restore the loser.
+#[test]
+fn concurrent_scoped_removals_do_not_republish_retired_callback() {
+    let registry = ToolRegistry::new();
+    // No surviving registration for this name, so the fallback has no
+    // replacement once both scoped handlers are removed.
+    let dispatcher = Arc::new(ToolDispatcher::new(registry));
+
+    dispatcher.register_handler_for_dcc("blender", "shared_op", |_| {
+        Ok(json!({"handler": "blender"}))
+    });
+    dispatcher.register_handler_for_dcc("houdini", "shared_op", |_| {
+        Ok(json!({"handler": "houdini"}))
+    });
+
+    let start = Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for dcc in ["blender", "houdini"] {
+        let dispatcher = Arc::clone(&dispatcher);
+        let start = Arc::clone(&start);
+        handles.push(thread::spawn(move || {
+            start.wait();
+            dispatcher.remove_handler_for_dcc(dcc, "shared_op");
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+
+    // Both scoped handlers are gone and no fallback may survive.
+    assert!(!dispatcher.has_handler_for_dcc("blender", "shared_op"));
+    assert!(!dispatcher.has_handler_for_dcc("houdini", "shared_op"));
+    assert!(
+        dispatcher.dispatch("shared_op", json!({}), None).is_err(),
+        "a retired callback was re-published as the unscoped fallback"
+    );
+}
