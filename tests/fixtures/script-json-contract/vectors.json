@@ -15,7 +15,13 @@
       "expression": "{'label': '中文标签 🎨', 'nested': ['日本語', 'Русский']}",
       "expectation": {
         "success": true,
-        "result": {"label": "中文标签 🎨", "nested": ["日本語", "Русский"]}
+        "result": {
+          "label": "中文标签 🎨",
+          "nested": [
+            "日本語",
+            "Русский"
+          ]
+        }
       },
       "assertions": [
         "The output string must not contain the six-character escape sequences \\u4e2d or \\ud83c; non-ASCII text is emitted literally (ensure_ascii=False).",
@@ -27,7 +33,20 @@
       "expression": "{'names': ['立方体', '球体'], 'counts': [1, 2, 0], 'child': {'ok': True}}",
       "expectation": {
         "success": true,
-        "result": {"names": ["立方体", "球体"], "counts": [1, 2, 0], "child": {"ok": true}}
+        "result": {
+          "names": [
+            "立方体",
+            "球体"
+          ],
+          "counts": [
+            1,
+            2,
+            0
+          ],
+          "child": {
+            "ok": true
+          }
+        }
       },
       "assertions": [
         "json.loads(output) returns dict/list containers with the same values as the structured result.",
@@ -39,7 +58,14 @@
       "expression": "{'yes': True, 'no': False, 'items': [True, False]}",
       "expectation": {
         "success": true,
-        "result": {"yes": true, "no": false, "items": [true, false]}
+        "result": {
+          "yes": true,
+          "no": false,
+          "items": [
+            true,
+            false
+          ]
+        }
       },
       "assertions": [
         "JSON booleans are lower-case true/false, not Python True/False."
@@ -48,7 +74,10 @@
     {
       "id": "top_level_null",
       "expression": "None",
-      "expectation": {"success": true, "result": null},
+      "expectation": {
+        "success": true,
+        "result": null
+      },
       "assertions": [
         "A top-level None is a successful result whose output is the four-character JSON text 'null' and whose structured result is null.",
         "Do not collapse a successful null into an error or an empty output, and do not confuse it with 'no result' (the NONE result type)."
@@ -58,7 +87,11 @@
       "id": "no_result_distinguished",
       "expression": "x = 1",
       "result_type": "NONE",
-      "expectation": {"success": true, "output": "", "result": ""},
+      "expectation": {
+        "success": true,
+        "output": "",
+        "result": ""
+      },
       "assertions": [
         "A source with no trailing expression under result_type NONE yields an empty output and an empty structured result, not the JSON text 'null'."
       ]
@@ -78,9 +111,14 @@
     {
       "id": "malformed_source_structured_error",
       "expression": "def broken(:\n  pass",
-      "expectation": {"success": false},
+      "expectation": {
+        "success": false,
+        "error": "SyntaxError",
+        "error_type": "SyntaxError",
+        "diagnostic_contains": "invalid syntax"
+      },
       "assertions": [
-        "Invalid source produces a structured failure envelope that is valid JSON, with a readable error message; it never emits an unparseable stdout fragment as the tool result."
+        "Invalid source produces a structured failure envelope that is valid JSON, with error and error_type bound to the SyntaxError class and a readable diagnostic; it never emits an unparseable stdout fragment as the tool result."
       ]
     },
     {
@@ -99,7 +137,11 @@
     {
       "id": "top_level_scalar_not_repr",
       "expression": "'ok'",
-      "expectation": {"success": true, "output": "\"ok\"", "result": "ok"},
+      "expectation": {
+        "success": true,
+        "output": "\"ok\"",
+        "result": "ok"
+      },
       "assertions": [
         "A string result is serialized with double quotes as one JSON document, not as the bare Python repr 'ok'."
       ]

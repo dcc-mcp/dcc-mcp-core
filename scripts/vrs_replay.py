@@ -52,6 +52,33 @@ def _get_by_pointer(data: Any, pointer: str) -> Any:
     return cur
 
 
+_MISSING = object()
+
+
+def _get_by_pointer_strict(document: Any, pointer: str) -> Any:
+    """Like ``_get_by_pointer``, but distinguish a missing path from JSON null."""
+    if not pointer.startswith("/"):
+        return _get_by_pointer(document, pointer)
+    cur = document
+    for raw_part in pointer.split("/")[1:]:
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        if isinstance(cur, list):
+            try:
+                index = int(part)
+            except ValueError:
+                return _MISSING
+            if index < 0 or index >= len(cur):
+                return _MISSING
+            cur = cur[index]
+        elif isinstance(cur, dict):
+            if part not in cur:
+                return _MISSING
+            cur = cur[part]
+        else:
+            return _MISSING
+    return cur
+
+
 def _json_subset_match(big: Any, small: Any) -> bool:
     """Return whether *small* is a recursive subset of *big* (dict keys; list index-wise).
 
@@ -207,6 +234,16 @@ def _check_expect(
             return f"json_subset requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
         if not _json_subset_match(_json_body, expect["json_subset"]):
             return f"json_subset mismatch; got {_json_body!r}"
+    if "json_equals" in expect:
+        # Whole-document equality: unlike json_subset, an extra list item or a
+        # missing/extra object key fails. Use when a trace must pin the exact
+        # decoded value rather than accept a prefix (e.g. script JSON results).
+        try:
+            _json_body = json.loads(raw_body)
+        except (ValueError, TypeError):
+            return f"json_equals requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
+        if not _json_equal(_json_body, expect["json_equals"]):
+            return f"json_equals mismatch; got {_json_body!r}"
     if "json_subset_unordered" in expect:
         try:
             _json_body = json.loads(raw_body)
@@ -214,6 +251,18 @@ def _check_expect(
             return f"json_subset_unordered requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
         if not _json_subset_unordered(_json_body, expect["json_subset_unordered"]):
             return f"json_subset_unordered mismatch; got {_json_body!r}"
+    if "json_value_at" in expect:
+        spec = expect["json_value_at"]
+        if not isinstance(spec, dict) or "pointer" not in spec or "equals" not in spec:
+            return "json_value_at must be an object with 'pointer' and 'equals'"
+        value = _get_by_pointer_strict(parsed, str(spec["pointer"]))
+        if value is _MISSING:
+            return f"json_value_at pointer {spec['pointer']!r} is missing"
+        # Exact deep equality: a list with an extra element fails, unlike the
+        # prefix semantics of json_subset. This pins values such as a decoded
+        # script JSON result without allowing trailing garbage in arrays.
+        if not _json_equal(value, spec["equals"]):
+            return f"json_value_at {spec['pointer']!r} decoded {value!r} != expected {spec['equals']!r}"
     if "json_text_at" in expect:
         spec = expect["json_text_at"]
         if not isinstance(spec, dict) or "pointer" not in spec:
@@ -451,7 +500,17 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
                 if not isinstance(where, dict) or "json_pointer" not in where:
                     print(f"FAIL step {sid}: capture where must have 'json_pointer'", file=sys.stderr)
                     return 1
-                rows = got if isinstance(got, list) else []
+                if not isinstance(got, list):
+                    # An object/string/number under the discovery pointer is a
+                    # broken search response, not "no candidates": treating it
+                    # as an empty list let `optional` skip and exit 0 even when
+                    # the endpoint never returned a candidate array at all.
+                    print(
+                        f"FAIL step {sid}: capture pointer {ptr!r} must resolve to a list, got {type(got).__name__}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                rows = got
                 verify = cap.get("verify")
                 matched = None
                 for row in rows:
