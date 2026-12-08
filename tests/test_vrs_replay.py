@@ -1251,3 +1251,68 @@ def test_invalid_source_traces_reject_error_without_syntax_diagnostic(tmp_path, 
     for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
         trace = str(repo_root / "tests" / "vrs" / "traces" / name)
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
+
+
+def test_all_jsonrpc_errors_with_invalid_syntax_do_not_pass_direct_trace(tmp_path, monkeypatch):
+    """P1: seven JSON-RPC errors mentioning invalid syntax must fail the direct trace.
+
+    The prior revision let a missing `result` satisfy `json_result_text_at`, so
+    an entirely failing host was reported as a full pass (review negative control).
+    """
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {
+                "total": 1,
+                "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}],
+            }
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            payload = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {"code": -32602, "message": "invalid syntax"},
+            }
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    trace = str(repo_root / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl")
+    assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
+
+
+def test_none_and_value_steps_pin_empty_and_legacy_output(tmp_path, monkeypatch):
+    """P2: NONE must require an empty result, VALUE must require legacy text output."""
+    vr = _load_replay_module()
+    raw = json.dumps({"success": True, "error": None, "context": {"output": "null", "result": None}})
+    assert (
+        vr._check_expect(
+            200,
+            raw,
+            json.loads(raw),
+            {},
+            {"status": 200, "json_subset": {"success": True, "context": {"output": "", "result": ""}}},
+        )
+        is not None
+    )
+    assert (
+        vr._check_expect(
+            200,
+            raw,
+            json.loads(raw),
+            {},
+            {"status": 200, "json_subset": {"success": True, "context": {"output": "{'a': True}"}}},
+        )
+        is not None
+    )
