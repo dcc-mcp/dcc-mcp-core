@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "contract": "dcc-script-json-result-v1",
+  "description": "Shared, host-neutral vectors for script-tool JSON result contracts. A tool that exposes a JSON result mode must make the executed expression's value round-trip through exactly one strict json.loads; host-specific scene values are irrelevant. Reuse from Core and adapter repositories rather than copying expectations into each project.",
+  "envelope": {
+    "success_path": "/success",
+    "output_path": "/context/output",
+    "result_path": "/context/result",
+    "error_path": "/error",
+    "error_code_for_non_serializable": "non_serializable_result"
+  },
+  "vectors": [
+    {
+      "id": "unicode",
+      "expression": "{'label': '中文标签 🎨', 'nested': ['日本語', 'Русский']}",
+      "expectation": {
+        "success": true,
+        "result": {"label": "中文标签 🎨", "nested": ["日本語", "Русский"]}
+      },
+      "assertions": [
+        "The output string must not contain the six-character escape sequences \\u4e2d or \\ud83c; non-ASCII text is emitted literally (ensure_ascii=False).",
+        "json.loads(output) equals the structured result."
+      ]
+    },
+    {
+      "id": "object_and_array",
+      "expression": "{'names': ['立方体', '球体'], 'counts': [1, 2, 0], 'child': {'ok': True}}",
+      "expectation": {
+        "success": true,
+        "result": {"names": ["立方体", "球体"], "counts": [1, 2, 0], "child": {"ok": true}}
+      },
+      "assertions": [
+        "json.loads(output) returns dict/list containers with the same values as the structured result.",
+        "The output is one JSON document, not a Python repr with single quotes."
+      ]
+    },
+    {
+      "id": "booleans",
+      "expression": "{'yes': True, 'no': False, 'items': [True, False]}",
+      "expectation": {
+        "success": true,
+        "result": {"yes": true, "no": false, "items": [true, false]}
+      },
+      "assertions": [
+        "JSON booleans are lower-case true/false, not Python True/False."
+      ]
+    },
+    {
+      "id": "top_level_null",
+      "expression": "None",
+      "expectation": {"success": true, "result": null},
+      "assertions": [
+        "A top-level None is a successful result whose output is the four-character JSON text 'null' and whose structured result is null.",
+        "Do not collapse a successful null into an error or an empty output, and do not confuse it with 'no result' (the NONE result type)."
+      ]
+    },
+    {
+      "id": "no_result_distinguished",
+      "expression": "x = 1",
+      "result_type": "NONE",
+      "expectation": {"success": true, "output": "", "result": ""},
+      "assertions": [
+        "A source with no trailing expression under result_type NONE yields an empty output and an empty structured result, not the JSON text 'null'."
+      ]
+    },
+    {
+      "id": "non_serializable_structured_error",
+      "expression": "{'bad': float('nan')}",
+      "expectation": {
+        "success": false,
+        "error": "non_serializable_result"
+      },
+      "assertions": [
+        "Non-finite floats and host objects produce a structured failure with a string error code, never a partial or Python-repr success payload.",
+        "The error field stays a string; diagnostic detail belongs under _meta."
+      ]
+    },
+    {
+      "id": "malformed_source_structured_error",
+      "expression": "def broken(:\n  pass",
+      "expectation": {"success": false},
+      "assertions": [
+        "Invalid source produces a structured failure envelope that is valid JSON, with a readable error message; it never emits an unparseable stdout fragment as the tool result."
+      ]
+    },
+    {
+      "id": "value_legacy_compatibility",
+      "expression": "{'a': True}",
+      "result_type": "VALUE",
+      "expectation": {
+        "success": true,
+        "output": "{'a': True}"
+      },
+      "assertions": [
+        "Legacy VALUE mode keeps its historic Python str()/repr-style output so existing clients do not break.",
+        "A JSON payload must never be double-serialized into a quoted string such as \"{\\\"a\\\": true}\"."
+      ]
+    },
+    {
+      "id": "top_level_scalar_not_repr",
+      "expression": "'ok'",
+      "expectation": {"success": true, "output": "\"ok\"", "result": "ok"},
+      "assertions": [
+        "A string result is serialized with double quotes as one JSON document, not as the bare Python repr 'ok'."
+      ]
+    }
+  ]
+}
