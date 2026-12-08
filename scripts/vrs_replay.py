@@ -452,6 +452,15 @@ def _check_expect(
                         return f"json_fields_if_present {nested['pointer']!r} does not contain {nested['contains']!r}"
                 elif not _json_equal(value, nested["equals"]):
                     return f"json_fields_if_present {nested['pointer']!r} {value!r} != {nested['equals']!r}"
+    if "json_any_of" in expect:
+        # At least one complete branch must match. Each branch remains
+        # responsible for validating every representation it actually emits;
+        # this only stops all-optional branches from accepting an empty result.
+        branches = expect["json_any_of"]
+        if not isinstance(branches, list) or not branches:
+            return "json_any_of must be a non-empty list"
+        if not any(_check_expect(status, raw_body, parsed, headers, branch) is None for branch in branches):
+            return "json_any_of: no complete branch matched"
     if "json_value_at_if_present" in expect:
         # MCP native structuredContent may coexist with content text. When it
         # is emitted it must agree with the text result; when absent, the text
@@ -474,12 +483,13 @@ def _check_expect(
         # script JSON result without allowing trailing garbage in arrays.
         if not _json_equal(value, spec["equals"]):
             return f"json_value_at {spec['pointer']!r} decoded {value!r} != expected {spec['equals']!r}"
-    if "json_contains_any_if_present" in expect:
+    for key in ("json_contains_any_if_present", "json_contains_any_if_present_2"):
+        if key not in expect:
+            continue
         # When an envelope is actually present (its status pointer matches),
-        # at least one candidate field must carry the diagnostic. This lets a
-        # flat or native error be validated on its own terms instead of
-        # borrowing the diagnostic from a different representation.
-        spec = expect["json_contains_any_if_present"]
+        # at least one candidate field must carry the diagnostic. Each emitted
+        # representation is checked separately.
+        spec = expect[key]
         if not isinstance(spec, dict) or "when" not in spec or "candidates" not in spec:
             return "json_contains_any_if_present needs 'when' and 'candidates'"
         when = spec["when"]

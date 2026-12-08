@@ -2388,3 +2388,136 @@ def test_direct_trace_validates_diagnostic_in_each_emitted_error_envelope(monkey
     assert _run_direct_trace(vr, monkeypatch, make_fake(wrong_flat, None, valid_text)) == 1
     assert _run_direct_trace(vr, monkeypatch, make_fake(None, wrong_native, valid_text)) == 1
     assert _run_direct_trace(vr, monkeypatch, make_fake(valid_flat, valid_native, valid_text)) == 0
+
+
+def _empty_result_trace_fake(vr, monkeypatch, broken_payload):
+    """Feed an HTTP 200 with an empty result object for both error steps."""
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            payload = broken_payload
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    return fake
+
+
+def test_error_traces_reject_empty_result(monkeypatch):
+    """HTTP 200 with an empty MCP result must not satisfy any error alternative."""
+    vr = _load_replay_module()
+    trace = str(
+        Path(__file__).resolve().parents[1] / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl"
+    )
+    monkeypatch.setattr(
+        vr, "_do_request", _empty_result_trace_fake(vr, monkeypatch, {"jsonrpc": "2.0", "id": 1, "result": {}})
+    )
+    assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
+
+
+def test_syntax_error_trace_rejects_cross_envelope_masking(monkeypatch):
+    """A valid flat result must not excuse a native envelope with wrong status or diagnostic."""
+    vr = _load_replay_module()
+    trace = str(
+        Path(__file__).resolve().parents[1] / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl"
+    )
+    value = {"label": "中文", "ok": True, "items": [1, None]}
+    diagnostic = "SyntaxError: invalid syntax"
+
+    def make_fake(flat, native, text=None):
+        def fake(base, method, path, body, headers, timeout):
+            if path == "/v1/search":
+                payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+            elif path == "/v1/describe":
+                payload = {
+                    "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                    "tool": {
+                        "name": "execute_python",
+                        "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                    },
+                }
+            elif path.endswith("/context"):
+                payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+            else:
+                args = body.get("params", {}).get("arguments", body.get("arguments", {}))
+                code = args.get("code", "")
+                if code.startswith("def broken"):
+                    result = {}
+                    if flat is not None:
+                        result.update(flat)
+                    if text is not None:
+                        result["content"] = [{"type": "text", "text": json.dumps(text, ensure_ascii=False)}]
+                    if native is not None:
+                        result["structuredContent"] = native
+                    payload = {"jsonrpc": "2.0", "id": 1, "result": result}
+                elif "nan" in code:
+                    inner = {"success": False, "error": "non_serializable_result"}
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}],
+                            "structuredContent": {"success": False, "error": "non_serializable_result"},
+                        },
+                    }
+                else:
+                    inner = {
+                        "success": True,
+                        "error": None,
+                        "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+                    }
+                    if args.get("result_type") == "VALUE":
+                        inner = {"success": True, "context": {"output": "{'a': True}", "result": {"a": True}}}
+                    elif args.get("result_type") == "NONE":
+                        inner = {"success": True, "context": {"output": "", "result": ""}}
+                    elif code == "None":
+                        inner = {"success": True, "context": {"output": "null", "result": None}}
+                    elif code == "'ok'":
+                        inner = {"success": True, "context": {"output": '"ok"', "result": "ok"}}
+                    payload = {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}],
+                            "structuredContent": {
+                                "success": True,
+                                "context": {"result": inner.get("context", {}).get("result", "")},
+                            },
+                        },
+                    }
+            raw = json.dumps(payload, ensure_ascii=False)
+            return 200, raw, json.loads(raw), {}
+
+        return fake
+
+    valid_flat = {"success": False, "error": "SyntaxError", "message": diagnostic}
+    valid_text = dict(valid_flat)
+    valid_native = dict(valid_flat)
+    # Valid single representations remain accepted.
+    for flat, native, text in (
+        (valid_flat, None, None),
+        (None, valid_native, None),
+        (None, None, valid_text),
+        (valid_flat, valid_native, valid_text),
+    ):
+        monkeypatch.setattr(vr, "_do_request", make_fake(flat, native, text))
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0
+    # Flat success must not excuse a native failure with a missing or true status.
+    for bad_native in (
+        {"success": True, "error": "SyntaxError", "message": diagnostic},
+        {"error": "SyntaxError", "message": diagnostic},
+        {"success": False, "error": "SyntaxError", "message": "generic failure"},
+    ):
+        monkeypatch.setattr(vr, "_do_request", make_fake(valid_flat, bad_native, valid_text))
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
