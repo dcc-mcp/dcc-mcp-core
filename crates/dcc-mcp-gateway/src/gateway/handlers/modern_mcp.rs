@@ -236,11 +236,15 @@ pub(super) async fn dispatch(
                     .unwrap_or("");
                 let is_search = matches!(tool, "search" | "search_tools");
                 if is_search || matches!(tool, "call" | "call_tool" | "call_tools") {
-                    // Resolve the session the same way the accepted stateless
-                    // requests do: a real session header wins, otherwise the
-                    // caller's AgentContext session id is retained. The
-                    // rejected arguments are left untouched (only their detail
-                    // is omitted), so `_meta` remains safe to parse here.
+                    // Resolve the session exactly as accepted stateless
+                    // requests do: the stateless route drops the legacy
+                    // `Mcp-Session-Id` header, so a conflicting value in that
+                    // header must never steal ownership from the caller's
+                    // AgentContext session id. The rejected arguments are left
+                    // untouched (only their detail is omitted), so `_meta`
+                    // remains safe to parse here.
+                    let mut stateless_headers = headers.clone();
+                    stateless_headers.remove(MCP_SESSION_HEADER);
                     let meta = request
                         .params
                         .as_ref()
@@ -248,12 +252,12 @@ pub(super) async fn dispatch(
                         .cloned();
                     let agent_context =
                         crate::gateway::admin::trace::AgentContext::from_request_parts_with_server_network(
-                            headers,
+                            &stateless_headers,
                             request.params.as_ref(),
                             meta.as_ref(),
                         );
-                    let session =
-                        super::rest_support::session_id_from_headers(headers).or_else(|| {
+                    let session = super::rest_support::session_id_from_headers(&stateless_headers)
+                        .or_else(|| {
                             agent_context
                                 .as_ref()
                                 .and_then(|ctx| ctx.session_id.clone())
