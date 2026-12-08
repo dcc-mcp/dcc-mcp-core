@@ -204,3 +204,176 @@ def test_skip_preflight_body_not_contains(monkeypatch):
         },
         1.0,
     )
+
+
+def test_json_text_at_decodes_embedded_document():
+    """A JSON document nested inside a string field must be decoded before matching."""
+    vr = _load_replay_module()
+    raw = json.dumps({"result": {"content": [{"type": "text", "text": '{"context":{"output":"{\\"a\\": 1}"}}'}]}})
+    parsed = json.loads(raw)
+    expect = {
+        "json_text_at": {
+            "pointer": "/result/content/0/text",
+            "subset": {"context": {"output": '{"a": 1}'}},
+        }
+    }
+    assert vr._check_expect(200, raw, parsed, {}, expect) is None
+    wrong = {"json_text_at": {"pointer": "/result/content/0/text", "subset": {"context": {"output": "{}"}}}}
+    assert vr._check_expect(200, raw, parsed, {}, wrong) is not None
+
+
+def test_json_text_at_rejects_non_json_and_non_string():
+    """Malformed or missing embedded JSON must fail instead of silently passing."""
+    vr = _load_replay_module()
+    raw = json.dumps({"result": {"content": [{"type": "text", "text": "not json"}]}})
+    parsed = json.loads(raw)
+    expect = {"json_text_at": {"pointer": "/result/content/0/text", "equals": {"a": 1}}}
+    assert vr._check_expect(200, raw, parsed, {}, expect) is not None
+    missing = json.dumps({"result": {"content": [{"type": "text", "text": "{}"}]}})
+    err = vr._check_expect(
+        200,
+        missing,
+        json.loads(missing),
+        {},
+        {"json_text_at": {"pointer": "/result/content/99/text", "equals": {}}},
+    )
+    assert err is not None
+
+
+def test_step_base_url_override_and_capture_transform(tmp_path, monkeypatch):
+    """A step may target a captured host origin and derive origin from a URL."""
+    vr = _load_replay_module()
+    seen = []
+
+    def fake_request(base, method, path, body, headers, timeout):
+        seen.append((base, path))
+        payload = {"mcp_url": "http://host.invalid:1234/mcp"} if path == "/v1/context" else {"ok": True}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake_request)
+    trace = _write_trace(
+        tmp_path,
+        [
+            {
+                "id": "discover",
+                "http": {"method": "GET", "path": "/v1/context"},
+                "expect": {"status": 200},
+                "captures": [
+                    {"json_pointer": "/mcp_url", "as": "url"},
+                    {"json_pointer": "/mcp_url", "as": "origin", "transform": "origin"},
+                ],
+            },
+            {
+                "id": "direct",
+                "http": {"base_url": "{{capture:origin}}", "method": "POST", "path": "/mcp", "json": {}},
+                "expect": {"status": 200, "json_subset": {"ok": True}},
+            },
+        ],
+    )
+    assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0
+    assert seen == [
+        ("http://gateway.invalid", "/v1/context"),
+        ("http://host.invalid:1234", "/mcp"),
+    ]
+
+
+def test_script_json_traces_fail_on_error_envelopes(tmp_path, monkeypatch):
+    """Negative control: the JSON contract traces must not pass on pure errors.
+
+    The original traces used assertions such as ``body_contains: "success"``
+    and ``expect_any`` with 502 alternatives, which matched error responses.
+    Replaying them against a backend that only emits errors must fail.
+    """
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def fake_request(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python"}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "maya_scripting__execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["NONE", "VALUE", "JSON", "REPR"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid:1234/mcp"}
+        elif path == "/mcp":
+            # A pure JSON-RPC error mentioning "result_type" — the old
+            # trace's `body_contains` assertion passed on exactly this.
+            error = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {"code": -32602, "message": "bad result_type parameter"},
+            }
+            raw = json.dumps(error)
+            return 200, raw, error, {}
+        else:
+            # Gateway /v1/call returns success:false — the old expect_any
+            # accepted this as a pass.
+            error = {"success": False, "error": "backend-error"}
+            raw = json.dumps(error)
+            return 200, raw, error, {}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake_request)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
+
+
+def test_script_json_traces_pass_on_contract_compliant_host(tmp_path, monkeypatch):
+    """Positive control: the strict traces still pass when the host emits real JSON values."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def envelope(payload):
+        return {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+                "isError": False,
+            },
+        }
+
+    def result_for(code):
+        if "nan" in code:
+            return {"success": False, "error": "non_serializable_result"}
+        if code.startswith("def broken"):
+            return {"success": False, "error": "RuntimeError"}
+        if code == "None":
+            return {"success": True, "error": None, "context": {"output": "null"}}
+        if code == "'ok'":
+            return {"success": True, "error": None, "context": {"output": '"ok"'}}
+        value = {"label": "中文", "ok": True, "items": [1, None]}
+        return {"success": True, "error": None, "context": {"output": json.dumps(value, ensure_ascii=False)}}
+
+    def fake_request(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python"}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "maya_scripting__execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["NONE", "VALUE", "JSON", "REPR"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid:1234/mcp"}
+        else:
+            arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+            code = arguments.get("code", "")
+            payload = envelope(result_for(code)) if path == "/mcp" else result_for(code)
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake_request)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0, name

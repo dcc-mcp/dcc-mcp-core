@@ -17,9 +17,9 @@ Each trace is a UTF-8 `.jsonl` file:
 
 2. **Step lines** — each is a JSON object:
    - `id` — optional label for logs.
-   - `http` — `{ "method": "GET"|"POST", "path": "/v1/...", "headers": { ... }, "json": { ... } }` (`json` and `headers` optional).
-   - `expect` — assertions (all must pass), **or** `expect_any` — list of `expect` objects (at least one must pass).
-   - `capture` — optional `{ "json_pointer": "/hits/0/tool_slug", "as": "slug" }` after a successful step; substitutes `{{capture:slug}}` in later bodies.
+   - `http` — `{ "method": "GET"|"POST", "path": "/v1/...", "headers": { ... }, "json": { ... } }` (`json` and `headers` optional). An optional `base_url` overrides the `--base-url` root for **this step only** (captures are substituted); use it to send direct MCP calls to a discovered host endpoint instead of the gateway's own `/mcp`.
+   - `expect` — assertions (all must pass), **or** `expect_any` — list of `expect` objects (at least one must pass). Prefer asserting the **actual result value** over "an envelope came back": a JSON-RPC error or `success:false` readily satisfies a bare `body_contains`.
+   - `capture` — optional `{ "json_pointer": "/hits/0/tool_slug", "as": "slug" }` after a successful step; substitutes `{{capture:slug}}` in later bodies. `captures` takes a list of such objects for multiple values per step; `transform: "origin"` derives `scheme://host[:port]` from a captured absolute URL (e.g. to target a host's `/mcp` endpoint).
    - `sleep_ms` — optional delay step with no HTTP request; useful for observing health-loop effects.
 
 ### Expect fields
@@ -31,6 +31,7 @@ Each trace is a UTF-8 `.jsonl` file:
 | `body_contains_all` | List of substrings that must all appear in the raw body |
 | `body_not_contains` | Substring, or list of substrings, that must **not** appear in the raw body (e.g. leaked credentials) |
 | `json_subset` | Recursive partial match on parsed JSON (dict leaves must match) |
+| `json_text_at` | Decode a JSON document held in a **string** field at `pointer`, then assert `equals`, `subset`, `not_equals`, `is_null`, or `is_object`. Essential for MCP `content[0].text` envelopes and script tools whose JSON result lives in `context.output` — a substring check on the raw body cannot distinguish a real result from a similarly-worded error. |
 
 ### `skip_preflight.skip_when`
 
@@ -99,8 +100,8 @@ python scripts/vrs_replay.py --base-url http://127.0.0.1:1 --dry-run --trace tes
 | `traces/core-openapi-call-request-aliases.jsonl` | No | Per-DCC OpenAPI `CallRequest` declares canonical `arguments` and the backward-compatible `params` alias for generated clients. |
 | `traces/core-1153-rest-compact-errors.jsonl` | No | Compact TOON negotiation on `/v1/describe` and `/v1/call_batch` preserves bad-request details; `/v1/call` can still force JSON. |
 | `traces/core-1157-rest-compact-default.jsonl` | No | REST defaults to compact TOON, explicit JSON opt-out still works, and token accounting headers are present. |
-| `traces/core-6043-script-json-direct-mcp.jsonl` | Yes (any DCC with `execute_python`) | Direct per-DCC MCP `tools/call`: a JSON script result is emitted literally (Unicode, booleans, nested null) and invalid source stays inside a parseable envelope; no double serialization. Skips when no matching tool is registered. |
-| `traces/core-6043-script-json-gateway.jsonl` | Yes (any DCC with `execute_python`) | Gateway `/v1/call` preserves the same script JSON result shape across hosts, including a structured top-level null and a structured error for invalid source. Skips when no matching tool is registered. |
+| `traces/core-6043-script-json-direct-mcp.jsonl` | Yes (any DCC with `execute_python`) | Direct per-DCC MCP `tools/call` against the **discovered host endpoint** (not the gateway proxy): the decoded result value must be literal JSON (Unicode, booleans, nested null, single-decoded scalar) and malformed/non-finite source must yield a structured error. Skips unless a loaded, callable tool declaring `result_type` is registered; fails on error envelopes. |
+| `traces/core-6043-script-json-gateway.jsonl` | Yes (any DCC with `execute_python`) | Gateway `/v1/call` must preserve the exact script JSON result value (Unicode, top-level `null`, single-decoded scalar) and return structured errors for non-finite/malformed source. Skips unless a loaded, callable tool declaring `result_type` is registered; fails on `success:false` or 502. |
 | `traces/maya-215-execute-python-regression.jsonl` | Yes (Maya) | After harmless `execute_python`, triggers `TypeError` via bad `polySphere` arg; follow-up call must still succeed (maya#215 / #199 class). |
 | `traces/maya-235-capture-then-playblast-survives.jsonl` | Yes (Maya) | `capture_viewport` → `playblast` → `capture_viewport`; the third call MUST still return a JSON envelope (not transport error / instance-offline) — generalises the maya#215 watchdog to any `affinity:main` async action (maya#235). |
 | `traces/maya-export-fbx-describe-path-schema.jsonl` | Yes (Maya, minimal mode) | `export_fbx` MUST appear in `POST /v1/search` with `has_schema: true` before `load_skill`; `POST /v1/describe` MUST expose `inputSchema.properties.path` + `required: ["path"]`; `destination` alone MUST NOT succeed on `POST /v1/call`. |
