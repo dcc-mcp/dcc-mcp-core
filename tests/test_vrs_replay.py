@@ -300,7 +300,7 @@ def test_script_json_traces_fail_on_error_envelopes(tmp_path, monkeypatch):
                 },
             }
         elif path.endswith("/context"):
-            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid:1234/mcp"}
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid:1234/tunnel/one/mcp"}
         elif path == "/mcp":
             # A pure JSON-RPC error mentioning "result_type" — the old
             # trace's `body_contains` assertion passed on exactly this.
@@ -345,13 +345,21 @@ def test_script_json_traces_pass_on_contract_compliant_host(tmp_path, monkeypatc
         if "nan" in code:
             return {"success": False, "error": "non_serializable_result"}
         if code.startswith("def broken"):
-            return {"success": False, "error": "RuntimeError"}
+            return {
+                "success": False,
+                "error": "RuntimeError",
+                "context": {"error_type": "RuntimeError", "stderr": "SyntaxError: invalid syntax"},
+            }
         if code == "None":
-            return {"success": True, "error": None, "context": {"output": "null"}}
+            return {"success": True, "error": None, "context": {"output": "null", "result": None}}
         if code == "'ok'":
-            return {"success": True, "error": None, "context": {"output": '"ok"'}}
+            return {"success": True, "error": None, "context": {"output": '"ok"', "result": "ok"}}
         value = {"label": "中文", "ok": True, "items": [1, None]}
-        return {"success": True, "error": None, "context": {"output": json.dumps(value, ensure_ascii=False)}}
+        return {
+            "success": True,
+            "error": None,
+            "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+        }
 
     def fake_request(base, method, path, body, headers, timeout):
         if path == "/v1/search":
@@ -365,11 +373,12 @@ def test_script_json_traces_pass_on_contract_compliant_host(tmp_path, monkeypatc
                 },
             }
         elif path.endswith("/context"):
-            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid:1234/mcp"}
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid:1234/tunnel/one/mcp"}
         else:
             arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
             code = arguments.get("code", "")
-            payload = envelope(result_for(code)) if path == "/mcp" else result_for(code)
+            is_direct = "/tunnel/one/mcp" in base
+            payload = envelope(result_for(code)) if is_direct else result_for(code)
         raw = json.dumps(payload, ensure_ascii=False)
         return 200, raw, json.loads(raw), {}
 
@@ -377,3 +386,111 @@ def test_script_json_traces_pass_on_contract_compliant_host(tmp_path, monkeypatc
     for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
         trace = str(repo_root / "tests" / "vrs" / "traces" / name)
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0, name
+
+
+def test_json_subset_fails_on_non_json_body():
+    """P1: an HTML or empty body must fail json_subset, not pass vacuously."""
+    vr = _load_replay_module()
+    html = "<html><body>502 Bad Gateway</body></html>"
+    expect = {"status": 200, "json_subset": {"success": True}}
+    err = vr._check_expect(200, html, None, {}, expect)
+    assert err is not None
+    assert "non-JSON" in err
+    # A legitimate JSON null body is still parseable and fails on value, not parse.
+    err = vr._check_expect(200, "null", None, {}, expect)
+    assert err is not None
+    assert "mismatch" in err
+
+
+def test_direct_endpoint_preserves_path_prefix(tmp_path, monkeypatch):
+    """P2: a captured tunnel URL must be used whole, not reduced to its origin."""
+    vr = _load_replay_module()
+    seen = []
+
+    def fake_request(base, method, path, body, headers, timeout):
+        seen.append(base + path)
+        payload = {"mcp_url": "http://host.invalid/tunnel/one/mcp"} if path == "/v1/context" else {"ok": True}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake_request)
+    trace = _write_trace(
+        tmp_path,
+        [
+            {
+                "id": "discover",
+                "http": {"method": "GET", "path": "/v1/context"},
+                "expect": {"status": 200},
+                "capture": {"json_pointer": "/mcp_url", "as": "endpoint"},
+            },
+            {
+                "id": "direct",
+                "http": {"base_url": "{{capture:endpoint}}", "method": "POST", "json": {}},
+                "expect": {"status": 200, "json_subset": {"ok": True}},
+            },
+        ],
+    )
+    assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0
+    assert seen == ["http://gateway.invalid/v1/context", "http://host.invalid/tunnel/one/mcp"]
+
+
+def test_script_json_traces_fail_on_wrong_results_and_html(tmp_path, monkeypatch):
+    """P2/neg control: wrong result values or HTML 200 bodies must fail both traces."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+
+    def fake_request(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python"}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "maya_scripting__execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["NONE", "VALUE", "JSON", "REPR"]}}},
+                },
+            }
+        elif path == "/v1/context":
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid/tunnel/one/mcp"}
+        else:
+            # Success envelope with a structurally wrong result and no syntax detail.
+            wrong = {"success": True, "error": None, "context": {"output": "{}", "result": "wrong"}}
+            raw = json.dumps(wrong)
+            if base.endswith("/tunnel/one/mcp"):
+                wrong = {"jsonrpc": "2.0", "id": 1, "result": wrong}
+                raw = json.dumps(wrong)
+            return 200, raw, json.loads(raw), {}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake_request)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
+
+
+def test_gateway_trace_fails_on_html_200_responses(tmp_path, monkeypatch):
+    """P1 neg control: five HTTP 200 HTML error pages must fail the gateway trace."""
+    vr = _load_replay_module()
+    repo_root = Path(__file__).resolve().parents[1]
+    trace = str(repo_root / "tests" / "vrs" / "traces" / "core-6043-script-json-gateway.jsonl")
+
+    def fake_request(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.maya_scripting__execute_python"}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "maya_scripting__execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["NONE", "VALUE", "JSON", "REPR"]}}},
+                },
+            }
+        else:
+            html = "<html><body>502 Bad Gateway</body></html>"
+            return 200, html, None, {}
+        raw = json.dumps(payload)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake_request)
+    assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1

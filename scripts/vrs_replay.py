@@ -156,8 +156,17 @@ def _check_expect(
         present = [str(needle) for needle in needles if str(needle) in raw_body]
         if present:
             return f"body contains forbidden substring(s) {present!r}"
-    if "json_subset" in expect and parsed is not None and not _json_subset_match(parsed, expect["json_subset"]):
-        return f"json_subset mismatch; got {parsed!r}"
+    if "json_subset" in expect:
+        # A non-JSON body (HTML error page, empty response, proxy text) must
+        # fail the assertion. Silent success here made traces pass when the
+        # backend returned five HTML 200 responses instead of tool results.
+        # Re-parse the raw body so a legitimate JSON `null` is still valid.
+        try:
+            _json_body = json.loads(raw_body)
+        except (ValueError, TypeError):
+            return f"json_subset requires a JSON response body; got non-JSON body {raw_body[:500]!r}"
+        if not _json_subset_match(_json_body, expect["json_subset"]):
+            return f"json_subset mismatch; got {_json_body!r}"
     if "json_text_at" in expect:
         spec = expect["json_text_at"]
         if not isinstance(spec, dict) or "pointer" not in spec:
@@ -334,7 +343,10 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
         # everywhere they can legally appear — path, body, headers *and* the
         # assertions — so a trace can pin "the row I captured earlier must now
         # look like this" instead of only "some row must look like this".
-        path = _substitute_captures(str(http["path"]), captures)
+        # `path` may be empty when `base_url` already is the full endpoint
+        # (e.g. a captured tunnel URL such as /tunnel/<id>/mcp) — appending a
+        # hard-coded "/mcp" would silently drop its path prefix.
+        path = _substitute_captures(str(http.get("path", "")), captures)
         body = http.get("json")
         headers = http.get("headers")
         body = _substitute_captures(body, captures) if body is not None else None
