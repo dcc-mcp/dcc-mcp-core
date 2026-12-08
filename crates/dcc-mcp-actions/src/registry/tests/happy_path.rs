@@ -59,6 +59,26 @@ fn test_registry_list_actions_for_dcc() {
 }
 
 #[test]
+fn any_scoped_lookup_includes_untyped_registrations() {
+    let reg = ToolRegistry::new();
+    reg.register_action(make_action("untyped_tool", ""));
+
+    // `list_actions_arc(Some("any"))` advertises the untyped tool, so an
+    // `any`-scoped name lookup must resolve the same registration.
+    assert_eq!(
+        reg.list_actions_arc(Some("any")).len(),
+        1,
+        "untyped tool is advertised to any scope"
+    );
+    assert_eq!(
+        reg.get_action_arc("untyped_tool", Some("any"))
+            .expect("untyped tool resolves under any scope")
+            .dcc,
+        ""
+    );
+}
+
+#[test]
 fn test_registry_list_actions_for_dcc_names() {
     let reg = ToolRegistry::new();
     reg.register_action(make_action("x", "houdini"));

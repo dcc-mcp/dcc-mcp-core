@@ -501,12 +501,12 @@ pub fn resolve_action_by_id(
                 extract_bare_tool_name(skill_part, &m.name) == bare_tool
                     && dcc_scope.is_none_or(|scope| {
                         // Universal actions are discoverable on every host, so
-                        // an empty/"any" scope must stay resolvable under a
-                        // host scope. Requiring an exact match here would hide
-                        // untyped skill tools (e.g. a Skill with no declared
-                        // DCC) from describe/call whenever the sidecar sets a
-                        // host DCC type.
+                        // empty, "any" and the default "python" scope must
+                        // stay resolvable under a host scope. A Skill with no
+                        // declared DCC gets the default scope, and its tools
+                        // must remain usable when the sidecar sets a DCC type.
                         m.dcc.is_empty()
+                            || m.dcc.eq_ignore_ascii_case(dcc_mcp_naming::DEFAULT_DCC)
                             || m.dcc.eq_ignore_ascii_case("any")
                             || m.dcc.eq_ignore_ascii_case(scope)
                     })

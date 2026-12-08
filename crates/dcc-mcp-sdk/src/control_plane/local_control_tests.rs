@@ -670,3 +670,105 @@ async fn local_search_matches_query_against_the_callable_variant_description() {
     assert_eq!(hits[0]["summary"], "Host keyword hostsprite");
     srv.abort();
 }
+
+#[tokio::test]
+async fn local_search_does_not_wait_for_slow_tools_list_enrichment() {
+    use axum::Json;
+    use axum::Router;
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::post;
+    use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+    use tempfile::TempDir;
+
+    async fn mcp_handler(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+        let accept = headers
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
+            return StatusCode::NOT_ACCEPTABLE.into_response();
+        }
+        let method = body["method"].as_str().unwrap_or_default();
+        let id = body["id"].clone();
+        match method {
+            "initialize" => Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "slow-list-maya", "version": "0.1.0"}
+                }
+            }))
+            .into_response(),
+            "notifications/initialized" => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+            "tools/list" => {
+                // Optional enrichment hangs; primary hits alone must be enough.
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                StatusCode::REQUEST_TIMEOUT.into_response()
+            }
+            "tools/call" => {
+                let payload = json!({
+                    "tools": [{"kind": "tool", "name": "maya_ready", "dcc": "maya"}],
+                    "skill_candidates": []
+                });
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "isError": false,
+                        "content": [{"type": "text", "text": payload.to_string()}]
+                    }
+                }))
+                .into_response()
+            }
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/mcp", post(mcp_handler)))
+            .await
+            .unwrap()
+    });
+
+    let reg_dir = TempDir::new().unwrap();
+    let fr = FileRegistry::new(reg_dir.path()).unwrap();
+    let mut entry = ServiceEntry::new("maya", "127.0.0.1", addr.port());
+    entry
+        .metadata
+        .insert("mcp_url".to_string(), format!("http://{addr}/mcp"));
+    fr.register(entry).unwrap();
+
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        search_local(
+            reg_dir.path().to_path_buf(),
+            SearchRequest {
+                query: Some("ready".to_string()),
+                dcc_type: Some("maya".to_string()),
+                instance_id: None,
+                limit: Some(5),
+            },
+        ),
+    )
+    .await
+    .expect("search completes without waiting for the full tools/list timeout")
+    .expect("search succeeds");
+    let names: Vec<&str> = result["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h.get("backend_tool").and_then(Value::as_str))
+        .collect();
+    assert_eq!(names, vec!["maya_ready"]);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "search waited too long on optional tools/list enrichment"
+    );
+    srv.abort();
+}
