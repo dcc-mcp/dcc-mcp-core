@@ -54,7 +54,7 @@ use serde_json::{Map, Value, json};
 use dcc_mcp_models::ThreadAffinity;
 
 use crate::events::{EventBus, EventVeto};
-use crate::registry::{ANY_DCC, ToolMeta, ToolRegistry};
+use crate::registry::{ANY_DCC, DEFAULT_DCC_SCOPE, ToolMeta, ToolRegistry};
 use crate::validation_strategy::select_strategy;
 
 // ── Handler type aliases ──────────────────────────────────────────────────────
@@ -444,16 +444,18 @@ impl ToolDispatcher {
         //    a same-name tool owned by another host never supplies this call's
         //    function.
         //
-        //    If the resolved entry is universal (`any` or untyped) and the
-        //    caller carries a concrete host scope, a handler registered under
-        //    that host wins: a Python adapter replacing a universal action
-        //    installs its function under its own DCC scope, and the stale
-        //    universal binding must not keep executing (nor should dispatch
-        //    fail with HandlerNotFound when another host owns a same-name
-        //    scoped handler). Otherwise the resolved entry's own DCC key is
-        //    used. Legacy actions that registered only in the global map still
-        //    fall back to it, but a scoped call never borrows a different
-        //    host's global same-name handler once any scoped binding exists.
+        //    If the resolved entry is universal (empty, `any` or the default
+        //    `python` scope) and the caller carries a concrete host scope, a
+        //    handler registered under that host wins: an adapter replacing a
+        //    universal action installs its function under its own DCC scope,
+        //    and the stale universal binding must not keep executing (nor
+        //    should dispatch fail with HandlerNotFound when another host owns
+        //    a same-name scoped handler). A Skill with no declared DCC gets
+        //    the default `python` scope, so it must follow the same rule.
+        //    Otherwise the resolved entry's own DCC key is used. Legacy
+        //    actions that registered only in the global map still fall back
+        //    to it, but a scoped call never borrows a different host's global
+        //    same-name handler once any scoped binding exists.
         // For an unscoped call, a name-only handler installed by the host (for
         // example `McpHttpServer.register_handler` from Python) is authoritative:
         // it was registered after skill auto-registration and must not be
@@ -477,7 +479,10 @@ impl ToolDispatcher {
                     dcc_scope
                         .as_deref()
                         .filter(|scope| {
-                            (meta.dcc.is_empty() || meta.dcc == ANY_DCC) && *scope != meta.dcc
+                            (meta.dcc.is_empty()
+                                || meta.dcc == ANY_DCC
+                                || meta.dcc == DEFAULT_DCC_SCOPE)
+                                && *scope != meta.dcc
                         })
                         .and_then(|scope| self.handler_for_scope(scope, action_name))
                         .or_else(|| self.handler_for_scope(meta.dcc.as_str(), action_name))

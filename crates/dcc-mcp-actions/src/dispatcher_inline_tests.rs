@@ -703,3 +703,40 @@ fn scoped_call_after_unload_does_not_fall_back_to_global_from_another_host() {
     let result = dispatcher.dispatch("shared_op", json!({}), None).unwrap();
     assert_eq!(result.output["handler"], "blender");
 }
+
+/// A Skill with no declared DCC gets the default `python` scope. When the
+/// host adapter replaces its handler under its own DCC, a scoped call must
+/// run the replacement, not the stale original script binding.
+#[test]
+fn default_python_skill_uses_the_host_handler_override() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "scene_preflight__read_objects".into(),
+        dcc: dcc_mcp_naming::DEFAULT_DCC.into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        registry
+            .get_action("scene_preflight__read_objects", Some("blender"))
+            .unwrap()
+            .dcc,
+        "python"
+    );
+    let dispatcher = ToolDispatcher::new(registry);
+    dispatcher.register_handler_for_dcc("python", "scene_preflight__read_objects", |_| {
+        Ok(json!({"handler": "original_script"}))
+    });
+    dispatcher.register_handler_for_dcc("blender", "scene_preflight__read_objects", |_| {
+        Ok(json!({"handler": "host_replacement"}))
+    });
+
+    let output = dispatcher
+        .dispatch(
+            "scene_preflight__read_objects",
+            json!({}),
+            Some(json!({"dcc": {"scope": "blender"}})),
+        )
+        .unwrap()
+        .output;
+    assert_eq!(output["handler"], "host_replacement");
+}
