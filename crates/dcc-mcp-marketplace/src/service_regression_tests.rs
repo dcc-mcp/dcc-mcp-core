@@ -116,3 +116,64 @@ async fn install_uses_explicit_source_when_one_is_requested() {
         .expect("explicit source must be selected");
     assert_eq!(result.version.as_deref(), Some("2.0.0"));
 }
+
+#[tokio::test]
+async fn target_search_keeps_candidates_hidden_by_an_earlier_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let skill = temp.path().join("skill");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "# regression\n").unwrap();
+    let mut wrong_target = path_entry("shared", "1.0.0", &skill, None);
+    wrong_target["dcc"] = serde_json::json!(["blender"]);
+    let first = temp.path().join("first.json");
+    let second = temp.path().join("second.json");
+    write_catalog(&first, &[wrong_target]);
+    write_catalog(&second, &[path_entry("shared", "2.0.0", &skill, None)]);
+
+    let service = MarketplaceService::new(temp.path().join("root"));
+    let result = service
+        .search_for_target(
+            Some("shared".into()),
+            CatalogTarget {
+                kind: CatalogTargetKind::Dcc,
+                id: "maya".into(),
+            },
+            vec![first.display().to_string(), second.display().to_string()],
+            None,
+            true,
+        )
+        .await
+        .expect("target search should look past an incompatible earlier source");
+    assert_eq!(result.count, 1);
+    assert_eq!(result.hits[0].entry.version.as_deref(), Some("2.0.0"));
+}
+
+#[tokio::test]
+async fn explicit_source_install_does_not_read_other_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let skill = temp.path().join("skill");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "# regression
+",
+    )
+    .unwrap();
+    let selected = temp.path().join("selected.json");
+    write_catalog(&selected, &[path_entry("picked", "1.0.0", &skill, None)]);
+
+    let service = MarketplaceService::new(temp.path().join("root"));
+    // An explicit single-source query must resolve from that source alone;
+    // unrelated sources configured elsewhere are never consulted.
+    let result = service
+        .install(
+            "picked".into(),
+            Some("maya".into()),
+            vec![selected.display().to_string()],
+            false,
+            true,
+        )
+        .await
+        .expect("explicit source install must not depend on other sources");
+    assert_eq!(result.version.as_deref(), Some("1.0.0"));
+}

@@ -564,7 +564,21 @@ fn keep_existing_notes(
     incoming: &CandidateIdentity,
     existing: &CandidateIdentity,
 ) -> bool {
-    !incoming_has_notes && incoming == existing
+    // An immutable pin is required: a mutable or missing pin cannot bind the
+    // old notes to a specific candidate.
+    let pinned = existing
+        .pin
+        .as_deref()
+        .is_some_and(|pin| !pin.trim().is_empty());
+    pinned && !incoming_has_notes && incoming == existing
+}
+
+/// Preserve only notes that still satisfy the shared boundary check.
+fn valid_inherited_notes(notes: &Value) -> Option<Value> {
+    let candidate: dcc_mcp_catalog::CatalogReleaseNotes =
+        serde_json::from_value(notes.clone()).ok()?;
+    dcc_mcp_catalog::validate_release_notes_length(&candidate.summary, &candidate.url).ok()?;
+    Some(notes.clone())
 }
 
 fn preserve_marketplace_v1_metadata(entry: &mut Value, existing: &Value) {
@@ -573,7 +587,7 @@ fn preserve_marketplace_v1_metadata(entry: &mut Value, existing: &Value) {
         &candidate_identity_value(entry),
         &candidate_identity_value(existing),
     )
-    .then(|| existing.get("releaseNotes").cloned())
+    .then(|| existing.get("releaseNotes").and_then(valid_inherited_notes))
     .flatten();
     let Some(entry_object) = entry.as_object_mut() else {
         return;
@@ -676,6 +690,12 @@ fn upsert_entry(entries: &mut Vec<CatalogEntry>, entry: CatalogEntry) -> String 
                 )
             {
                 entry.release_notes.clone_from(&existing.release_notes);
+                if let Some(notes) = entry.release_notes.as_ref()
+                    && dcc_mcp_catalog::validate_release_notes_length(&notes.summary, &notes.url)
+                        .is_err()
+                {
+                    entry.release_notes = None;
+                }
             }
             *existing = entry;
             return "updated".to_string();
@@ -967,6 +987,45 @@ mod tests {
         let mut changed = changed;
         preserve_marketplace_v1_metadata(&mut changed, &existing_value);
         assert!(changed.get("releaseNotes").is_none());
+    }
+
+    #[test]
+    fn inherited_invalid_notes_are_dropped() {
+        let mut existing = notes_entry("1.0.0", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        existing.release_notes.as_mut().unwrap().summary = "x".repeat(501);
+        let existing_value = marketplace_v1_entry_value(&existing).unwrap();
+        let mut incoming = existing_value.clone();
+        incoming.as_object_mut().unwrap().remove("releaseNotes");
+        preserve_marketplace_v1_metadata(&mut incoming, &existing_value);
+        assert!(incoming.get("releaseNotes").is_none());
+
+        let mut typed = existing.clone();
+        typed.release_notes = None;
+        let mut entries = vec![existing];
+        assert_eq!(upsert_entry(&mut entries, typed), "updated");
+        assert!(entries[0].release_notes.is_none());
+    }
+
+    #[test]
+    fn notes_are_not_inherited_without_an_immutable_pin() {
+        let mut existing = notes_entry("1.0.0", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        existing.install.as_mut().unwrap().ref_ = None;
+        // Build the v1 shape directly: the serializer requires a git ref, but
+        // an older catalog may still carry notes without one.
+        let existing_value = serde_json::json!({
+            "name": existing.name,
+            "version": existing.version,
+            "dcc": existing.dcc,
+            "source": {
+                "type": "git",
+                "url": existing.install.as_ref().unwrap().url,
+            },
+            "releaseNotes": existing.release_notes,
+        });
+        let mut incoming = existing_value.clone();
+        incoming.as_object_mut().unwrap().remove("releaseNotes");
+        preserve_marketplace_v1_metadata(&mut incoming, &existing_value);
+        assert!(incoming.get("releaseNotes").is_none());
     }
 
     #[test]
