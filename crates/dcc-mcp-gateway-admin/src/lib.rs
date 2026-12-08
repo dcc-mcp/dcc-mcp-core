@@ -94,7 +94,8 @@ pub use issue_report::{IssueReportMode, issue_report_filename, issue_report_json
 pub use links::AdminLinkBuilder;
 pub use marketplace::{
     AddSourceRequest, InstallMetadataResponse, InstallRequestBody, InstallResultResponse,
-    InstalledPackageResponse, MarketplaceEntryResponse, MarketplaceSourceResponse,
+    InstalledPackageResponse, MarketplaceCandidateIdentityResponse, MarketplaceDetailResponse,
+    MarketplaceEntryResponse, MarketplaceReleaseNotesResponse, MarketplaceSourceResponse,
     OutdatedPackageResponse, OutdatedQueryParams, UninstallRequestBody, UninstallResultResponse,
     UpdateRequest, UpdateResultItem, resolve_marketplace_icon_url,
 };

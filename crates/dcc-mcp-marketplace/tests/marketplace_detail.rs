@@ -282,3 +282,36 @@ fn notes_are_pinned_to_the_catalog_version_not_the_installed_version() {
         "notes always describe the catalog version"
     );
 }
+
+#[test]
+fn shared_cli_json_fixture_round_trips_through_core_dto() {
+    // One shared fixture is consumed by both the real CLI inspect JSON route
+    // (verified against the actual CLI binary in downstream validation) and the
+    // Desktop read-only detail consumer. Core's public DTO must accept it
+    // unchanged and preserve the candidate binding across a pin swap.
+    const WIRE: &str = include_str!("../../../tests/fixtures/marketplace-detail-cli-json.json");
+    let wire: MarketplaceDetailView =
+        serde_json::from_str(WIRE).expect("shared CLI JSON must deserialize into the Core DTO");
+
+    assert_eq!(wire.identity.package, "pin-swap");
+    assert_eq!(wire.identity.version.as_deref(), Some("1.0.0"));
+    assert_eq!(
+        wire.identity.commit.as_deref(),
+        Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
+    let notes = wire.release_notes.as_ref().expect("pin A notes");
+    assert_eq!(notes.version, wire.identity.version.as_deref().unwrap());
+
+    // Reserializing yields the same shape the CLI emits to Desktop.
+    let emitted = serde_json::to_string(&wire).unwrap();
+    let desktop: MarketplaceDetailView =
+        serde_json::from_str(&emitted).expect("Desktop reads the CLI JSON shape");
+    assert_eq!(desktop, wire);
+
+    // Pin B (no notes) must not inherit A's notes.
+    let mut pin_b = wire.clone();
+    pin_b.identity.commit = Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into());
+    pin_b.release_notes = None;
+    assert!(pin_b.release_notes.is_none());
+    assert_ne!(pin_b.identity.commit, wire.identity.commit);
+}

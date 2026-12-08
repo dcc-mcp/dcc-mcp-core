@@ -129,8 +129,8 @@ pub async fn handle_marketplace_catalog(State(_s): State<AdminState>) -> impl In
                         }),
                         detail: Some(MarketplaceDetailResponse {
                             identity: MarketplaceCandidateIdentityResponse {
-                                source_name: hit.source.name.clone(),
-                                source_url: hit.source.url.clone(),
+                                source_name: detail.identity.source_name.clone(),
+                                source_url: detail.identity.source_url.clone(),
                                 package: detail.identity.package.clone(),
                                 version: detail.identity.version.clone(),
                                 commit: detail.identity.commit.clone(),

@@ -7,30 +7,9 @@ import type { MarketplaceDetailView, MarketplaceEntryDetail } from '../../admin-
 /// against a serialized wire payload and verifies the read-only consumption
 /// rules: version/commit-scoped notes, no remote fetch, no provenance inferred
 /// from maintainer strings, and no notes inherited across a pin change.
-const WIRE_FIXTURE = `{
-  "name": "pin-swap",
-  "version": "1.0.0",
-  "identity": {
-    "source_name": "catalog-a",
-    "source_url": "https://example.invalid/catalog-a.json",
-    "package": "pin-swap",
-    "version": "1.0.0",
-    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  },
-  "publisher": {
-    "kind": "third_party",
-    "basis": "external_repository",
-    "declared_maintainer": "community-volunteer",
-    "source_url": "https://github.com/stranger/pin-swap"
-  },
-  "maturity": "stable",
-  "install_policy": "available",
-  "release_notes": {
-    "version": "1.0.0",
-    "summary": "Old notes for pin A",
-    "url": "https://example.com/pin-a"
-  }
-}`;
+// The one shared CLI-JSON fixture, read verbatim via Vite's ?raw import.
+import wireJson from '../../../../tests/fixtures/marketplace-detail-cli-json.json?raw';
+const WIRE_FIXTURE = wireJson;
 
 function fromWire(text: string): MarketplaceEntryDetail {
   return toMarketplaceEntryDetail(JSON.parse(text) as MarketplaceDetailView);
@@ -46,7 +25,7 @@ describe('marketplace detail DTO contract', () => {
     expect(desktop.identity.package).toBe('pin-swap');
     expect(desktop.identity.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(desktop.release_notes?.version).toBe(desktop.identity.version);
-    expect(desktop.release_notes?.summary).toBe('Old notes for pin A');
+    expect(desktop.release_notes?.summary).toBe('Notes for candidate pin A');
     expect(desktop.release_notes?.url).toMatch(/^https:\/\//);
   });
 
@@ -61,7 +40,7 @@ describe('marketplace detail DTO contract', () => {
     const pinA = fromWire(WIRE_FIXTURE);
     const pinB = fromWire(JSON.stringify(wireB));
 
-    expect(pinA.release_notes?.summary).toBe('Old notes for pin A');
+    expect(pinA.release_notes?.summary).toBe('Notes for candidate pin A');
     expect(pinB.release_notes).toBeNull();
     expect(pinB.identity.commit).not.toBe(pinA.identity.commit);
     expect(pinB.release_notes?.version).toBeUndefined();

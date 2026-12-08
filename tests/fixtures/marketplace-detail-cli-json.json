@@ -1,0 +1,24 @@
+{
+  "name": "pin-swap",
+  "version": "1.0.0",
+  "identity": {
+    "source_name": "installed-source",
+    "source_url": "https://example.invalid/installed-source.json",
+    "package": "pin-swap",
+    "version": "1.0.0",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "publisher": {
+    "kind": "third_party",
+    "basis": "external_repository",
+    "declared_maintainer": "community-volunteer",
+    "source_url": "https://github.com/stranger/pin-swap"
+  },
+  "maturity": "stable",
+  "install_policy": "available",
+  "release_notes": {
+    "version": "1.0.0",
+    "summary": "Notes for candidate pin A",
+    "url": "https://example.com/pin-a"
+  }
+}
