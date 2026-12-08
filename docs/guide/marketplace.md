@@ -540,12 +540,15 @@ The four concepts are independent:
 
 - **Catalog inclusion** — any entry returned by `search` / `inspect` is present
   in a fetched catalog. Inclusion proves nothing about who published it.
-- **Publisher provenance** (`publisher.kind`) — `first_party` only when the
-  immutable git install source points at a project-owned repository. An entry
-  is `third_party` for any external repository and `unknown` when it declares no
-  install source. The `declared_maintainer` value and tags such as `official`
-  are *display data only* and never change the classification. A catalog
-  attestation authenticates catalog bytes, not a publisher signature.
+- **Publisher provenance** (`publisher.kind`) — `first_party` requires **two
+  independent pieces of evidence**: the entry came from the trusted official
+  catalog source, *and* its immutable git install source points at a
+  project-owned repository. A `github.com/dcc-mcp/...` URL declared by an
+  external catalog is **not** evidence and is reported as `third_party`; absence
+  of an install source is `unknown`. The `declared_maintainer` value, tags such
+  as `official`, and catalog attestations are *display data only* and never
+  change the classification — an attestation authenticates catalog bytes, not a
+  publisher signature.
 - **Maturity** (`maturity`) — an explicit `experimental` / `stable` tag hint;
   absent tags yield `unknown`. It never widens the existing install policy.
 - **Install policy** (`install_policy`) — the catalog's own `policy.installation`
@@ -554,8 +557,12 @@ The four concepts are independent:
 
 Version safety: `release_notes.version` always mirrors the **catalog** entry's
 `version`, and `identity` binds the notes to one source, package, version, and
-commit. Do not display catalog notes as the notes of a different installed
-version. Same-name collisions are resolved by **catalog source trust**, not
+immutable pin (full git ref for git installs, SHA-256 digest for zip/pip). An
+invalid notes field on an unrelated entry never blocks `outdated` / `update`
+selection; such notes are simply omitted from the read-only view. When the
+same name and version move to a new pin with no notes, the new candidate shows
+no notes — old notes are never inherited. Same-name collisions are resolved by
+**catalog source trust**, not
 publisher claims or traversal order: an entry from the canonical official
 catalog URL wins over any external catalog regardless of which source was
 queried first. Publisher provenance and catalog trust are reported separately.

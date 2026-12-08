@@ -158,21 +158,32 @@ pub struct MarketplaceDetailView {
 ///
 /// This is a project rule, deliberately narrow and code-owned: an external
 /// catalog cannot promote a publisher by adding a `maintainer`, a tag, or a
-/// signature. Only immutable git installs into `github.com/dcc-mcp/*` qualify.
+/// signature. It is only consulted *after* an independent project-owned source
+/// has been established; it is never sufficient on its own.
 const FIRST_PARTY_OWNER: &str = "dcc-mcp";
 
-/// Classify an entry's publisher from its immutable install source.
-pub fn classify_publisher(entry: &CatalogEntry) -> PublisherProvenance {
+/// Classify an entry's publisher given the catalog source it came from.
+///
+/// First-party status requires two independent pieces of evidence:
+/// 1. the entry was fetched from the **official attested catalog source**, and
+/// 2. its immutable git install source matches a project-owned repository.
+///
+/// A Git URL owner declared by an external catalog is *not* evidence: any
+/// third party can write `github.com/dcc-mcp/...` into its own catalog. Without
+/// the trusted source, the result is conservatively `third_party` (or `unknown`
+/// when the entry declares no install source). `maintainer`, tags, and catalog
+/// attestations are display data only and never influence this classification.
+pub fn classify_publisher(entry: &CatalogEntry, catalog_source_url: &str) -> PublisherProvenance {
     let install = entry.install.as_ref();
-    let source_url = install.and_then(|install| install.url.clone());
-    let basis = match install {
-        None => ProvenanceBasis::NoInstallSource,
-        Some(install)
-            if is_first_party_source(install.install_type.as_str(), install.url.as_deref()) =>
-        {
-            ProvenanceBasis::TrustedRepositoryRule
-        }
-        Some(_) => ProvenanceBasis::ExternalRepository,
+    let install_url = install.and_then(|install| install.url.clone());
+    let project_owned_install = install.as_ref().is_some_and(|install| {
+        is_project_owned_git_source(install.install_type.as_str(), install.url.as_deref())
+    });
+    let trusted_source = is_trusted_catalog_source(catalog_source_url);
+    let basis = match (trusted_source, install) {
+        (_, None) => ProvenanceBasis::NoInstallSource,
+        (true, Some(_)) if project_owned_install => ProvenanceBasis::TrustedRepositoryRule,
+        (true, Some(_)) | (false, Some(_)) => ProvenanceBasis::ExternalRepository,
     };
     let kind = match basis {
         ProvenanceBasis::TrustedRepositoryRule => PublisherKind::FirstParty,
@@ -183,15 +194,17 @@ pub fn classify_publisher(entry: &CatalogEntry) -> PublisherProvenance {
         kind,
         basis,
         declared_maintainer: entry.maintainer.clone(),
-        source_url,
+        source_url: install_url,
     }
 }
 
 /// True only for immutable git installs into a project-owned GitHub repository.
 ///
-/// Pinned zip/pip artifacts are deliberately excluded: their URLs point at a
-/// package index or a release asset, which is not a stable ownership signal.
-fn is_first_party_source(install_type: &str, url: Option<&str>) -> bool {
+/// This is a *necessary* condition for first-party, never sufficient on its own:
+/// it must be paired with a trusted catalog source (see [`classify_publisher`]).
+/// Pinned zip/pip artifacts are excluded because a package index or release
+/// asset URL is not a stable ownership signal.
+fn is_project_owned_git_source(install_type: &str, url: Option<&str>) -> bool {
     if install_type != "git" {
         return false;
     }
@@ -251,6 +264,17 @@ pub fn release_notes_view(entry: &CatalogEntry) -> Option<ReleaseNotesView> {
     })
 }
 
+/// True for a full 40-character hex git object id.
+fn is_full_git_pin(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// True for a SHA-256 digest, with or without the `sha256:` prefix.
+fn is_sha256_pin(value: &str) -> bool {
+    let hex = value.strip_prefix("sha256:").unwrap_or(value);
+    hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// Build the shared detail view for a validated catalog entry from a known source.
 ///
 /// The source name/URL are supplied by the caller because a `CatalogEntry`
@@ -261,13 +285,17 @@ pub fn detail_view_for_source(
     source_name: &str,
     source_url: &str,
 ) -> MarketplaceDetailView {
-    let commit = entry.install.as_ref().and_then(|install| {
-        install
-            .ref_
-            .clone()
-            .or_else(|| install.sha256.clone())
-            .or_else(|| install.pip_package.clone())
-    });
+    // Bind the candidate to the *actual* immutable pin for its install type:
+    // git -> full commit ref; zip/pip -> SHA-256 digest. Never fall back to a
+    // mutable value (pip_package) or mix the two kinds of pin.
+    let commit = entry
+        .install
+        .as_ref()
+        .and_then(|install| match install.install_type.as_str() {
+            "git" => install.ref_.clone().filter(|value| is_full_git_pin(value)),
+            "zip" | "pip" => install.sha256.clone().filter(|value| is_sha256_pin(value)),
+            _ => None,
+        });
     MarketplaceDetailView {
         name: entry.name.clone(),
         version: entry.version.clone(),
@@ -278,7 +306,7 @@ pub fn detail_view_for_source(
             version: entry.version.clone(),
             commit,
         },
-        publisher: classify_publisher(entry),
+        publisher: classify_publisher(entry, source_url),
         maturity: maturity_hint(entry),
         install_policy: entry
             .policy
@@ -291,6 +319,26 @@ pub fn detail_view_for_source(
 /// Build a detail view without source identity (for entry-only consumers).
 pub fn detail_view(entry: &CatalogEntry) -> MarketplaceDetailView {
     detail_view_for_source(entry, "", "")
+}
+
+/// Build a detail view from a possibly-unvalidated entry, gating optional notes
+/// through the single catalog boundary check.
+///
+/// Used by paths such as `outdated` that must not fail the whole catalog on a
+/// malformed notes field: an invalid notes block is simply omitted from the
+/// read-only view, leaving update/outdated selection untouched.
+pub fn detail_view_unchecked_notes(
+    entry: &CatalogEntry,
+    source_name: &str,
+    source_url: &str,
+) -> MarketplaceDetailView {
+    let mut view = detail_view_for_source(entry, source_name, source_url);
+    if let Some(notes) = entry.release_notes.as_ref()
+        && dcc_mcp_catalog::validate_release_notes_length(&notes.summary, &notes.url).is_err()
+    {
+        view.release_notes = None;
+    }
+    view
 }
 
 /// Whether a catalog *source* is trusted for name-collision resolution.
@@ -392,35 +440,56 @@ mod tests {
     }
 
     #[test]
-    fn first_party_requires_trusted_immutable_git_source() {
+    fn first_party_requires_independent_trusted_source_and_owned_repo() {
+        let official_url = crate::OFFICIAL_MARKETPLACE_SOURCE;
+        let external_url = "https://example.invalid/marketplace.json";
+
+        // Both pieces of evidence present -> first_party.
         let official = entry(
             Some("git"),
             Some("https://github.com/dcc-mcp/dcc-mcp-maya-mgear"),
             Some("someone-else"),
         );
         assert_eq!(
-            classify_publisher(&official).kind,
+            classify_publisher(&official, official_url).kind,
             PublisherKind::FirstParty
         );
 
-        // A maintainer claim or tag on a third-party repo cannot promote it.
+        // Same declared dcc-mcp Git URL from an EXTERNAL catalog is NOT evidence:
+        // any third party can write that URL into its own catalog.
+        assert_eq!(
+            classify_publisher(&official, external_url).kind,
+            PublisherKind::ThirdParty
+        );
+
+        // A maintainer claim or tag on a third-party repo cannot promote it,
+        // even from the trusted catalog source.
         let mut third = entry(
             Some("git"),
             Some("https://github.com/outside/project"),
             Some("dcc-mcp"),
         );
         third.tags.push("official".into());
-        assert_eq!(classify_publisher(&third).kind, PublisherKind::ThirdParty);
+        assert_eq!(
+            classify_publisher(&third, official_url).kind,
+            PublisherKind::ThirdParty
+        );
 
         let pip = entry(
             Some("pip"),
             Some("https://github.com/dcc-mcp/project/releases/x.whl"),
             None,
         );
-        assert_eq!(classify_publisher(&pip).kind, PublisherKind::ThirdParty);
+        assert_eq!(
+            classify_publisher(&pip, official_url).kind,
+            PublisherKind::ThirdParty
+        );
 
         let unknown = entry(None, None, None);
-        assert_eq!(classify_publisher(&unknown).kind, PublisherKind::Unknown);
+        assert_eq!(
+            classify_publisher(&unknown, official_url).kind,
+            PublisherKind::Unknown
+        );
     }
 
     #[test]
@@ -509,7 +578,7 @@ mod tests {
             installation: "not_available".into(),
             reason: None,
         });
-        let view = detail_view(&entry);
+        let view = detail_view_for_source(&entry, "", crate::OFFICIAL_MARKETPLACE_SOURCE);
         assert_eq!(view.publisher.kind, PublisherKind::FirstParty);
         assert_eq!(view.maturity, MaturityHint::Experimental);
         assert_eq!(view.install_policy.as_deref(), Some("not_available"));

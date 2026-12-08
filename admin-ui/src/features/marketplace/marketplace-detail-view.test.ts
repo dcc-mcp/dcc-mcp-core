@@ -33,23 +33,7 @@ describe('marketplace detail DTO contract', () => {
   };
 
   it('maps the CLI JSON shape into the Desktop detail shape without mutation', () => {
-    const wire = JSON.parse(JSON.stringify(cliJson));
-    const desktop: MarketplaceEntryDetail = {
-      identity: wire.identity,
-      publisher_kind: wire.publisher.kind,
-      provenance_basis: wire.publisher.basis,
-      declared_maintainer: wire.publisher.declared_maintainer,
-      source_url: wire.publisher.source_url,
-      maturity: wire.maturity,
-      install_policy: wire.install_policy,
-      release_notes: wire.release_notes
-        ? {
-            version: wire.release_notes.version,
-            summary: wire.release_notes.summary,
-            url: wire.release_notes.url,
-          }
-        : null,
-    };
+    const desktop = consume(jsonCopy(cliJson));
 
     expect(desktop.publisher_kind).toBe('first_party');
     // A maintainer claim cannot change the trust classification.
@@ -60,6 +44,23 @@ describe('marketplace detail DTO contract', () => {
     expect(desktop.release_notes?.url).toMatch(/^https:\/\//);
   });
 
+  it('does not inherit notes when the same version moves to a new pin', () => {
+    // Desktop consumes each detail payload as-is; it never caches notes by
+    // name/version. A new commit with no notes must show none, even when an
+    // older commit for the same slug/version carried notes.
+    const pinA: MarketplaceDetailView = jsonCopy(cliJson);
+    const pinB: MarketplaceDetailView = jsonCopy(cliJson);
+    pinB.identity.commit = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    pinB.release_notes = null;
+
+    const consumedA = consume(pinA);
+    const consumedB = consume(pinB);
+    expect(consumedA.release_notes?.summary).toBe('Fixed rig import');
+    expect(consumedB.release_notes).toBeNull();
+    expect(consumedB.identity.commit).not.toBe(consumedA.identity.commit);
+    expect(consumedB.release_notes?.version).toBeUndefined();
+  });
+
   it('accepts legacy entries with no detail or release notes', () => {
     const legacy = JSON.parse(JSON.stringify({ name: 'legacy', version: '0.9.0' }));
     expect(legacy.detail).toBeUndefined();
@@ -67,3 +68,27 @@ describe('marketplace detail DTO contract', () => {
     expect(detail?.release_notes ?? null).toBeNull();
   });
 });
+
+function jsonCopy(value: MarketplaceDetailView): MarketplaceDetailView {
+  return JSON.parse(JSON.stringify(value)) as MarketplaceDetailView;
+}
+
+/// Read-only consumer that maps the wire shape to the Desktop detail view.
+function consume(wire: MarketplaceDetailView): MarketplaceEntryDetail {
+  return {
+    identity: wire.identity,
+    publisher_kind: wire.publisher.kind,
+    provenance_basis: wire.publisher.basis,
+    declared_maintainer: wire.publisher.declared_maintainer,
+    source_url: wire.publisher.source_url,
+    maturity: wire.maturity,
+    install_policy: wire.install_policy,
+    release_notes: wire.release_notes
+      ? {
+          version: wire.release_notes.version,
+          summary: wire.release_notes.summary,
+          url: wire.release_notes.url,
+        }
+      : null,
+  };
+}

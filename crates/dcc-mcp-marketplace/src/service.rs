@@ -13,7 +13,9 @@ use dcc_mcp_catalog::{
 use crate::bundle::bundle_package_dir;
 use crate::error::MarketplaceError;
 use crate::handler::{InstallRequest, UninstallRequest, handler_for};
-use crate::provenance::{dedupe_by_trusted_source, detail_view_for_source};
+use crate::provenance::{
+    dedupe_by_trusted_source, detail_view_for_source, detail_view_unchecked_notes,
+};
 use crate::source::{builtin_source, dedupe_sources, normalise_source};
 use crate::types::{
     InstalledMarketplacePackage, MarketplaceActivation, MarketplaceHit, MarketplaceInspectResult,
@@ -893,9 +895,11 @@ impl MarketplaceService {
                     url: pkg.source_url.clone(),
                     origin: MarketplaceSourceOrigin::Explicit,
                 });
-            // Use the validated loader so notes pass the single catalog boundary
-            // check before any detail projection is built from them.
-            let entries = self.load_source_entries_validated(&source, true).await?;
+            // Update/outdated selection must not depend on optional display
+            // metadata: an unrelated malformed notes entry in the same catalog
+            // must not block updating a previously accepted package. Keep the
+            // existing unvalidated loader for selection decisions.
+            let entries = self.load_source_entries(&source).await?;
             catalogs_by_url.insert(pkg.source_url.clone(), entries);
         }
         let mut outdated = Vec::new();
@@ -907,7 +911,7 @@ impl MarketplaceService {
             if is_outdated && let Some(entry) = entry {
                 let latest_install = entry.install.as_ref();
                 // Build the detail view before moving fields out of entry/pkg.
-                let detail = detail_view_for_source(&entry, &pkg.source_name, &pkg.source_url);
+                let detail = detail_view_unchecked_notes(&entry, &pkg.source_name, &pkg.source_url);
                 outdated.push(OutdatedMarketplacePackage {
                     name: pkg.name,
                     dcc: pkg.dcc,
