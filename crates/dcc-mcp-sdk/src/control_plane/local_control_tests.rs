@@ -38,6 +38,34 @@ fn filter_incompatible_tool_hits_keeps_compatible_and_drops_foreign_dcc() {
 }
 
 #[test]
+fn default_python_scope_is_treated_as_universal_by_cli_discovery() {
+    let payload = json!({
+        "tools": [
+            {"name": "default_skill_tool", "dcc": "python"},
+            {"name": "maya_tool", "dcc": "maya"},
+            {"name": "blender_tool", "dcc": "blender"}
+        ]
+    });
+    let filtered = filter_incompatible_tool_hits(payload, "maya");
+    let names: Vec<&str> = filtered["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(names, vec!["default_skill_tool", "maya_tool"]);
+}
+
+#[test]
+fn scope_rank_matches_registry_precedence() {
+    let maya = "maya";
+    assert!(scope_rank(maya, maya) < scope_rank("any", maya));
+    assert!(scope_rank("any", maya) < scope_rank(DEFAULT_DCC, maya));
+    assert!(scope_rank(DEFAULT_DCC, maya) < scope_rank("", maya));
+    assert!(scope_rank("", maya) < scope_rank("blender", maya));
+}
+
+#[test]
 fn load_skill_request_strips_local_routing_fields() {
     let (dcc_type, instance_id, backend_body) = split_load_skill_request(json!({
         "skill_name": "workflow",
@@ -561,6 +589,18 @@ async fn describe_prefers_any_over_untyped_and_reads_scope_type_alias() {
 }
 
 #[tokio::test]
+async fn describe_resolves_default_python_scope_tool_under_a_maya_host() {
+    let (result, srv) = describe_against_tools(json!([
+        {"name": "shared_op", "description": "Default python variant", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "python"}}}
+    ]))
+    .await;
+
+    let described = result.expect("default-scope tool is describable on a Maya host");
+    assert_eq!(described["tool"]["description"], "Default python variant");
+    srv.abort();
+}
+
+#[tokio::test]
 async fn local_search_matches_query_against_the_callable_variant_description() {
     use axum::Json;
     use axum::Router;
@@ -770,5 +810,102 @@ async fn local_search_does_not_wait_for_slow_tools_list_enrichment() {
         started.elapsed() < std::time::Duration::from_secs(5),
         "search waited too long on optional tools/list enrichment"
     );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn local_search_zero_hit_recovery_waits_longer_than_enrichment_budget() {
+    use axum::Json;
+    use axum::Router;
+    use axum::http::{HeaderMap, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::post;
+    use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+    use tempfile::TempDir;
+
+    async fn mcp_handler(headers: HeaderMap, Json(body): Json<Value>) -> Response {
+        let accept = headers
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if !(accept.contains("application/json") && accept.contains("text/event-stream")) {
+            return StatusCode::NOT_ACCEPTABLE.into_response();
+        }
+        let method = body["method"].as_str().unwrap_or_default();
+        let id = body["id"].clone();
+        match method {
+            "initialize" => Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "recovery-maya", "version": "0.1.0"}
+                }
+            }))
+            .into_response(),
+            "notifications/initialized" => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+            "tools/list" => {
+                // Required recovery is slower than the optional enrichment cap.
+                tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"tools": [
+                        {"name": "recovered_tool", "description": "Recovered via list", "inputSchema": {"type": "object"}, "_meta": {"dcc": {"scope": "python"}}}
+                    ]}
+                }))
+                .into_response()
+            }
+            "tools/call" => {
+                let payload = json!({"tools": [], "skill_candidates": []});
+                Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "isError": false,
+                        "content": [{"type": "text", "text": payload.to_string()}]
+                    }
+                }))
+                .into_response()
+            }
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/mcp", post(mcp_handler)))
+            .await
+            .unwrap()
+    });
+
+    let reg_dir = TempDir::new().unwrap();
+    let fr = FileRegistry::new(reg_dir.path()).unwrap();
+    let mut entry = ServiceEntry::new("maya", "127.0.0.1", addr.port());
+    entry
+        .metadata
+        .insert("mcp_url".to_string(), format!("http://{addr}/mcp"));
+    fr.register(entry).unwrap();
+
+    let result = search_local(
+        reg_dir.path().to_path_buf(),
+        SearchRequest {
+            query: Some("recovered".to_string()),
+            dcc_type: Some("maya".to_string()),
+            instance_id: None,
+            limit: Some(5),
+        },
+    )
+    .await
+    .expect("zero-hit recovery is allowed beyond the enrichment budget");
+    let names: Vec<&str> = result["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h.get("backend_tool").and_then(Value::as_str))
+        .collect();
+    assert_eq!(names, vec!["recovered_tool"]);
     srv.abort();
 }
