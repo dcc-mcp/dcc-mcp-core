@@ -17,7 +17,7 @@ Each trace is a UTF-8 `.jsonl` file:
 
 2. **Step lines** — each is a JSON object:
    - `id` — optional label for logs.
-   - `http` — `{ "method": "GET"|"POST", "path": "/v1/...", "headers": { ... }, "json": { ... } }` (`json` and `headers` optional). An optional `base_url` overrides the `--base-url` root for **this step only** (captures are substituted); use it to send direct MCP calls to a discovered host endpoint instead of the gateway's own `/mcp`. `path` may be omitted when `base_url` is already the full endpoint — this preserves a captured tunnel path prefix such as `/tunnel/<id>/mcp`.
+   - `http` — `{ "method": "GET"|"POST", "path": "/v1/...", "headers": { ... }, "json": { ... } }` (`json` and `headers` optional). An optional `base_url` overrides the `--base-url` root for **this step only** (captures are substituted); use it to send direct MCP calls to a discovered host endpoint instead of the gateway's own `/mcp`. `path` may be omitted when `base_url` is already the full endpoint — this preserves a captured tunnel path prefix such as `/tunnel/<id>/mcp`. Direct MCP `tools/call` steps must use the MCP 2026-07-28 envelope: `Mcp-Protocol-Version`, matching `Mcp-Method`, `Mcp-Name` mirroring `params.name`, and `params._meta` with `io.modelcontextprotocol/protocolVersion` plus `io.modelcontextprotocol/clientCapabilities`.
    - `expect` — assertions (all must pass), **or** `expect_any` — list of `expect` objects (at least one must pass). Prefer asserting the **actual result value** over "an envelope came back": a JSON-RPC error or `success:false` readily satisfies a bare `body_contains`.
    - `capture` — optional `{ "json_pointer": "/hits/0/tool_slug", "as": "slug" }` after a successful step; substitutes `{{capture:slug}}` in later bodies. `captures` takes a list of such objects for multiple values per step; `transform: "origin"` derives `scheme://host[:port]` from a captured absolute URL (e.g. to target a host's `/mcp` endpoint).
    - `sleep_ms` — optional delay step with no HTTP request; useful for observing health-loop effects.
@@ -30,7 +30,7 @@ Each trace is a UTF-8 `.jsonl` file:
 | `body_contains` | Substring that must appear in the raw body |
 | `body_contains_all` | List of substrings that must all appear in the raw body |
 | `body_not_contains` | Substring, or list of substrings, that must **not** appear in the raw body (e.g. leaked credentials) |
-| `json_subset` | Recursive partial match on parsed JSON (dict leaves must match). A non-JSON body (HTML error page, empty response) always fails — it never passes vacuously. |
+| `json_subset` | Recursive partial match on parsed JSON (dict leaves must match). Leaf types are strict: a JSON boolean never matches a number (Python's `True == 1` is deliberately not honored). A non-JSON body (HTML error page, empty response) always fails — it never passes vacuously. |
 | `json_text_at` | Decode a JSON document held in a **string** field at `pointer`, then assert `equals`, `subset`, `not_equals`, `is_null`, or `is_object`. Essential for MCP `content[0].text` envelopes and script tools whose JSON result lives in `context.output` — a substring check on the raw body cannot distinguish a real result from a similarly-worded error. |
 
 ### `skip_preflight.skip_when`

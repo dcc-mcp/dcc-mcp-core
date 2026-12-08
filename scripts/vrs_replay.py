@@ -53,7 +53,13 @@ def _get_by_pointer(data: Any, pointer: str) -> Any:
 
 
 def _json_subset_match(big: Any, small: Any) -> bool:
-    """Return whether *small* is a recursive subset of *big* (dict keys; list index-wise)."""
+    """Return whether *small* is a recursive subset of *big* (dict keys; list index-wise).
+
+    Leaf values are compared by JSON type as well as value: Python treats
+    ``True == 1`` and ``False == 0``, which let a numeric ``result.ok`` pass
+    an expected boolean ``true``. JSON booleans and numbers are distinct
+    types, so a replay must reject that mismatch.
+    """
     if isinstance(small, dict):
         if not isinstance(big, dict):
             return False
@@ -62,6 +68,8 @@ def _json_subset_match(big: Any, small: Any) -> bool:
         if not isinstance(big, list) or len(big) < len(small):
             return False
         return all(_json_subset_match(big[i], small[i]) for i in range(len(small)))
+    if isinstance(small, bool) != isinstance(big, bool):
+        return False
     return big == small
 
 
