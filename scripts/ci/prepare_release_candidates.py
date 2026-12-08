@@ -340,9 +340,11 @@ def _candidate(source, base, selected, transport, provenance_verifier=None):
     entry["version"] = version
     entry["install"]["url"] = artifact.get("url")
     entry["install"]["sha256"] = publisher._checksum(artifact.get("digests", {}).get("sha256"))
-    # A runbook declaration belongs to one release. The schema digest is part of
-    # the catalog contract and remains stable across adapter releases.
-    entry["install"].pop("sop_version", None)
+    # Install SOP metadata describes the install contract, not one release: the
+    # curated sop_version and sop_schema_digest stay stable across adapter
+    # releases, and _pin_instructions() revalidates the curated version against
+    # the runbook marker. Dropping it here made verified refreshes silently
+    # advertise an earlier contract and produced catalog-only regressions.
     _, data = publisher._verify_pip(transport, entry, metadata)
     commit = publisher._release_commit(transport, source["repository"], version)
     publisher._pin_instructions(transport, entry, commit)
