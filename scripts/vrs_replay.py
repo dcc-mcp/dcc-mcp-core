@@ -561,16 +561,20 @@ def _check_expect(
 
         if not any(_branch_matches(branch) for branch in branches):
             return "json_any_of: no complete branch matched"
-    if "json_value_at_if_present" in expect:
+    for key in ("json_value_at_if_present", "json_value_at_if_present_2"):
         # MCP native structuredContent may coexist with content text. When it
         # is emitted it must agree with the text result; when absent, the text
-        # representation alone is sufficient.
-        nested = expect["json_value_at_if_present"]
+        # representation alone is sufficient. The second key lets one branch
+        # validate two independent emitted fields (e.g. an inner tool result
+        # and the outer MCP isError flag).
+        if key not in expect:
+            continue
+        nested = expect[key]
         if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
-            return "json_value_at_if_present needs 'pointer' and 'equals'"
+            return f"{key} needs 'pointer' and 'equals'"
         value = _get_by_pointer_strict(parsed, str(nested["pointer"]))
         if value is not _MISSING and not _json_equal(value, nested["equals"]):
-            return f"json_value_at_if_present {nested['pointer']!r} {value!r} != {nested['equals']!r}"
+            return f"{key} {nested['pointer']!r} {value!r} != {nested['equals']!r}"
     if "json_value_at" in expect:
         spec = expect["json_value_at"]
         if not isinstance(spec, dict) or "pointer" not in spec or "equals" not in spec:
