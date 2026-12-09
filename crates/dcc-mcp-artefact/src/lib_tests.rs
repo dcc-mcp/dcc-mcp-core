@@ -326,6 +326,28 @@ fn fs_store_gc_deletes_peer_expired_files() {
     sweeper.shutdown();
 }
 
+/// Restore a directory's mtime so an mtime-only change detector sees no change.
+/// `File::open` cannot open a directory on Windows, so request a directory
+/// handle with `FILE_FLAG_BACKUP_SEMANTICS` and write access there; on Unix a
+/// read-only handle is sufficient for `File::set_modified`.
+fn set_dir_mtime(path: &std::path::Path, time: std::time::SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let dir = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        dir.set_modified(time)
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = fs::File::open(path)?;
+        dir.set_modified(time)
+    }
+}
+
 #[test]
 fn fs_store_gc_deletes_peer_expired_files_on_same_mtime_tick() {
     // Regression: a sweeper opened before the writer published its artefact
@@ -339,6 +361,12 @@ fn fs_store_gc_deletes_peer_expired_files_on_same_mtime_tick() {
     let writer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
     let sweeper = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
 
+    // Capture the directory mtime as the sweeper saw it at construction, before
+    // any peer writes. It is pinned back below so the test does not depend on
+    // timestamp granularity: without the constructor reset the cached mtime
+    // matches this value, `has_gc_work` skips the scan, and the test fails.
+    let opened_dir_mtime = fs::metadata(tmp.path()).unwrap().modified().unwrap();
+
     let payload = b"peer-expiry-same-tick-payload";
     let original = writer.put(ArtefactBody::Inline(payload.to_vec())).unwrap();
     let hex = original.sha256_hex().unwrap();
@@ -350,10 +378,19 @@ fn fs_store_gc_deletes_peer_expired_files_on_same_mtime_tick() {
     expired.expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
     atomic_write_bytes(&sidecar, &serde_json::to_vec(&expired).unwrap(), false).unwrap();
 
+    // Restore the construction-time mtime so the peer writes are invisible to
+    // mtime-based change detection, then confirm the pin actually took effect.
+    set_dir_mtime(tmp.path(), opened_dir_mtime).unwrap();
+    assert_eq!(
+        fs::metadata(tmp.path()).unwrap().modified().unwrap(),
+        opened_dir_mtime,
+        "directory mtime must be pinned to its construction-time value"
+    );
+
     // The sweeper was opened on an empty directory and never observed this
     // artefact: its expiry heap is empty. Its first GC step must still rescan
-    // from disk (the creation-time fix leaves the cached mtime unset), even if
-    // the peer write landed in the same directory-mtime tick.
+    // from disk (the creation-time fix leaves the cached mtime unset), even
+    // though the directory mtime is unchanged.
     sweeper.run_gc_step_for_test();
     assert!(
         !sidecar.exists(),
