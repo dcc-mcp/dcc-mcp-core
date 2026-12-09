@@ -9,11 +9,14 @@ The precedence is deliberate:
 
 1. A pinned instance id must be honored or the operation is blocked; never
    silently substitute a replacement host.
-2. Code reload is the only reason to restart a process.
-3. A dirty scene is saved (or blocked) before any in-process replacement;
-   unsaved work is never force-discarded unless the caller is explicit.
-4. Exactly one routable instance of the requested DCC type is attached and
-   pinned. Zero instances authorize a launch; several are ambiguous.
+2. Launch requires a confirmed zero-instance state: unroutable rows and local
+   host processes are pending registration and block instead.
+3. Unsaved work is protected before *any* process replacement, including a
+   code-reload restart. Only an explicit ``force_discard_dirty`` may waive it.
+4. Code reload is the only reason to restart a process; attaching keeps the
+   scene untouched and wins over force-discard.
+5. Exactly one routable instance of the requested DCC type is attached or
+   given a new in-process scene, staying on the same id and pid.
 """
 
 from __future__ import annotations
@@ -34,7 +37,9 @@ BLOCKED = "blocked"
 PINNED_UNAVAILABLE = "pinned_instance_unavailable"
 AMBIGUOUS = "ambiguous_instances"
 ZERO_INSTANCES = "zero_instances"
+PENDING_REGISTRATION = "pending_instance_registration"
 SCENE_CLEAN = "scene_clean"
+SCENE_PRESERVED = "scene_preserved"
 SCENE_DIRTY = "scene_dirty"
 SCENE_DIRTY_FORCED = "scene_dirty_force_discarded"
 CODE_RELOAD = "code_reload_required"
@@ -55,6 +60,19 @@ class ObservedInstance:
     pid: int = 0
     routable: bool = True
     scene_dirty: bool = False
+
+
+@dataclass(frozen=True)
+class ObservedProcess:
+    """A local host process seen by inventory but without a live registration.
+
+    A process that has not finished registering has no canonical instance id
+    yet. Supplying it here prevents the rule from treating it as a confirmed
+    zero-instance state and launching a duplicate host.
+    """
+
+    dcc_type: str
+    pid: int = 0
 
 
 @dataclass(frozen=True)
@@ -93,6 +111,20 @@ def _matching_instances(observations, dcc_type, pinned_instance_id):
     return matches
 
 
+def _has_pending_process(observations, local_processes, dcc_type):
+    """Whether a host process exists but has no routable registration yet.
+
+    Two signals count: a live local process from inventory, and a row of this
+    dcc type that is currently unroutable. Both mean the caller must wait for
+    or repair registration, not launch another host.
+    """
+    if any(process is not None and process.dcc_type == dcc_type and process.pid > 0 for process in local_processes):
+        return True
+    # An unroutable row of this dcc type is a known host awaiting registration;
+    # its id may not be canonical yet, but the process still exists.
+    return any(item is not None and not item.routable and item.dcc_type == dcc_type for item in observations)
+
+
 def decide_instance_reuse(
     observations: list[ObservedInstance],
     dcc_type: str,
@@ -101,6 +133,7 @@ def decide_instance_reuse(
     replace_scene: bool = True,
     force_discard_dirty: bool = False,
     code_reload_required: bool = False,
+    local_processes: tuple[ObservedProcess, ...] = (),
 ) -> ReuseDecision:
     """Decide how to continue a task without launching a needless new host.
 
@@ -110,7 +143,9 @@ def decide_instance_reuse(
     ``replace_scene`` selects between attaching to the existing scene and
     starting a new one in the same process. ``force_discard_dirty`` is the
     explicit opt-in required to discard unsaved work. ``code_reload_required``
-    is the sole restart trigger.
+    is the sole restart trigger. ``local_processes`` lists host processes seen
+    by local inventory; a process without a routable registration blocks as
+    pending instead of authorizing a duplicate launch.
     """
     matches = _matching_instances(observations, dcc_type, pinned_instance_id)
 
@@ -118,6 +153,8 @@ def decide_instance_reuse(
         return ReuseDecision(BLOCKED, reason=PINNED_UNAVAILABLE)
 
     if not matches:
+        if _has_pending_process(observations, local_processes, dcc_type):
+            return ReuseDecision(BLOCKED, reason=PENDING_REGISTRATION)
         return ReuseDecision(LAUNCH, reason=ZERO_INSTANCES)
 
     if len(matches) > 1:
@@ -125,14 +162,21 @@ def decide_instance_reuse(
 
     instance = matches[0]
     instance_id = normalize_instance_id(instance.instance_id)
+
+    # Protect unsaved work before ANY process replacement, including a reload.
     if code_reload_required:
+        if instance.scene_dirty and not force_discard_dirty:
+            return ReuseDecision(SAVE_FIRST, instance_id=instance_id, pid=instance.pid, reason=SCENE_DIRTY)
         return ReuseDecision(RESTART, instance_id=instance_id, pid=instance.pid, reason=CODE_RELOAD)
+
+    # Attaching never replaces the scene, so a dirty scene is safe to keep and
+    # force_discard_dirty has no bearing on this branch.
+    if not replace_scene:
+        return ReuseDecision(ATTACH, instance_id=instance_id, pid=instance.pid, reason=SCENE_PRESERVED)
 
     if instance.scene_dirty:
         if not force_discard_dirty:
             return ReuseDecision(SAVE_FIRST, instance_id=instance_id, pid=instance.pid, reason=SCENE_DIRTY)
         return ReuseDecision(NEW_SCENE, instance_id=instance_id, pid=instance.pid, reason=SCENE_DIRTY_FORCED)
 
-    if not replace_scene:
-        return ReuseDecision(ATTACH, instance_id=instance_id, pid=instance.pid, reason=SCENE_CLEAN)
     return ReuseDecision(NEW_SCENE, instance_id=instance_id, pid=instance.pid, reason=SCENE_CLEAN)

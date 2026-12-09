@@ -5,12 +5,16 @@ from __future__ import annotations
 from dcc_mcp_core._runtime.instance_reuse import AMBIGUOUS
 from dcc_mcp_core._runtime.instance_reuse import ATTACH
 from dcc_mcp_core._runtime.instance_reuse import BLOCKED
+from dcc_mcp_core._runtime.instance_reuse import CODE_RELOAD
 from dcc_mcp_core._runtime.instance_reuse import LAUNCH
 from dcc_mcp_core._runtime.instance_reuse import NEW_SCENE
+from dcc_mcp_core._runtime.instance_reuse import PENDING_REGISTRATION
 from dcc_mcp_core._runtime.instance_reuse import PINNED_UNAVAILABLE
 from dcc_mcp_core._runtime.instance_reuse import RESTART
 from dcc_mcp_core._runtime.instance_reuse import SAVE_FIRST
+from dcc_mcp_core._runtime.instance_reuse import SCENE_PRESERVED
 from dcc_mcp_core._runtime.instance_reuse import ObservedInstance
+from dcc_mcp_core._runtime.instance_reuse import ObservedProcess
 from dcc_mcp_core._runtime.instance_reuse import decide_instance_reuse
 
 A = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -104,10 +108,10 @@ def test_explicit_force_allows_discarding_dirty_scene():
 
 
 def test_code_reload_is_the_only_restart_reason():
-    decision = decide_instance_reuse([_instance(dirty=True)], "maya", code_reload_required=True)
+    decision = decide_instance_reuse([_instance()], "maya", code_reload_required=True)
     assert decision.action == RESTART
     assert decision.instance_id == A
-    assert decision.reason == "code_reload_required"
+    assert decision.reason == CODE_RELOAD
 
 
 def test_code_reload_with_no_instance_launches_instead_of_restarting():
@@ -116,9 +120,83 @@ def test_code_reload_with_no_instance_launches_instead_of_restarting():
     assert decision.reason == "zero_instances"
 
 
-def test_unroutable_other_dcc_and_malformed_observations_are_ignored():
+# -- NACK P1 regressions ------------------------------------------------------
+
+
+def test_preserve_scene_wins_over_force_discard_on_dirty_scene():
+    """Review finding: dirty + replace_scene=False + force must still attach."""
+    decision = decide_instance_reuse(
+        [_instance(dirty=True)],
+        "maya",
+        replace_scene=False,
+        force_discard_dirty=True,
+    )
+    assert decision.action == ATTACH
+    assert decision.reason == SCENE_PRESERVED
+    assert decision.instance_id == A
+    assert decision.pid == 4101
+
+
+def test_dirty_scene_blocks_restart_until_saved_or_forced():
+    """Review finding: code reload must not silently discard unsaved work."""
+    decision = decide_instance_reuse(
+        [_instance(dirty=True)],
+        "maya",
+        code_reload_required=True,
+    )
+    assert decision.action == SAVE_FIRST
+    assert decision.instance_id == A
+    assert decision.reason == "scene_dirty"
+
+
+def test_explicit_force_allows_restart_on_dirty_scene():
+    decision = decide_instance_reuse(
+        [_instance(dirty=True)],
+        "maya",
+        code_reload_required=True,
+        force_discard_dirty=True,
+    )
+    assert decision.action == RESTART
+    assert decision.reason == CODE_RELOAD
+
+
+def test_unroutable_same_dcc_instance_blocks_as_pending_registration():
+    """Review finding: a known-but-unroutable host is not a launch signal."""
+    decision = decide_instance_reuse(
+        [_instance(A, pid=4101, routable=False)],
+        "maya",
+    )
+    assert decision.action == BLOCKED
+    assert decision.reason == PENDING_REGISTRATION
+    assert decision.instance_id is None
+    assert decision.pid == 0
+
+
+def test_local_process_without_registration_blocks_as_pending():
+    """Review finding: local Maya that has not registered is not zero instances."""
+    decision = decide_instance_reuse(
+        [],
+        "maya",
+        local_processes=(ObservedProcess(dcc_type="maya", pid=4101),),
+    )
+    assert decision.action == BLOCKED
+    assert decision.reason == PENDING_REGISTRATION
+    assert decision.instance_id is None
+    assert decision.pid == 0
+
+
+def test_pending_process_of_other_dcc_type_does_not_block():
+    decision = decide_instance_reuse(
+        [],
+        "maya",
+        local_processes=(ObservedProcess(dcc_type="blender", pid=4101),),
+    )
+    assert decision.action == LAUNCH
+    assert decision.reason == "zero_instances"
+
+
+def test_other_dcc_and_malformed_observations_are_ignored():
     observations = [
-        _instance(A, routable=False),
         _instance(B, dcc_type="blender"),
         _instance("not-a-uuid"),
     ]
