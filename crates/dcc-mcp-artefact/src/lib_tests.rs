@@ -327,6 +327,44 @@ fn fs_store_gc_deletes_peer_expired_files() {
 }
 
 #[test]
+fn fs_store_gc_deletes_peer_expired_files_on_same_mtime_tick() {
+    // Regression: a sweeper opened before the writer published its artefact
+    // must still GC a peer-expired file when the directory mtime has not
+    // advanced since the sweeper's initial load. This is the deterministic
+    // form of the coarse-mtime flake: `has_gc_work` sees no mtime change and
+    // an empty expiry heap, so it must have been forced to rescan at startup.
+    let tmp = tempdir().unwrap();
+    let long_gc =
+        ArtefactStoreLimits::default().with_gc_interval(std::time::Duration::from_secs(3600));
+    let writer = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc.clone()).unwrap();
+    let sweeper = FilesystemArtefactStore::new_bounded_in(tmp.path(), long_gc).unwrap();
+
+    let payload = b"peer-expiry-same-tick-payload";
+    let original = writer.put(ArtefactBody::Inline(payload.to_vec())).unwrap();
+    let hex = original.sha256_hex().unwrap();
+    let sidecar = tmp.path().join(format!("{hex}.json"));
+    let body = tmp.path().join(format!("{hex}.bin"));
+    assert!(sidecar.exists() && body.exists());
+
+    let mut expired: FileRef = original.clone();
+    expired.expires_at = Some(Utc::now() - chrono::Duration::seconds(1));
+    atomic_write_bytes(&sidecar, &serde_json::to_vec(&expired).unwrap(), false).unwrap();
+
+    // The sweeper was opened on an empty directory and never observed this
+    // artefact: its expiry heap is empty. Its first GC step must still rescan
+    // from disk (the creation-time fix leaves the cached mtime unset), even if
+    // the peer write landed in the same directory-mtime tick.
+    sweeper.run_gc_step_for_test();
+    assert!(
+        !sidecar.exists(),
+        "GC must delete the peer-expired sidecar even without an mtime change"
+    );
+    assert!(!body.exists(), "GC must delete the now-unreferenced body");
+    writer.shutdown();
+    sweeper.shutdown();
+}
+
+#[test]
 fn fs_store_list_reflects_peer_size_rewrite_without_per_entry_disk_reads() {
     // Regression: a peer rewriting a sidecar's metadata (e.g. size_bytes) must
     // be visible after the operation-start mtime rescan. The refreshed index,
@@ -446,7 +484,7 @@ fn fs_store_inplace_sidecar_rewrite_is_observed_without_mtime_change() {
         "GC must delete the in-place expired sidecar"
     );
     assert!(
-        !fs::metadata(tmp.path().join(format!("{hex}.bin"))).is_ok(),
+        fs::metadata(tmp.path().join(format!("{hex}.bin"))).is_err(),
         "GC must delete the now-unreferenced body"
     );
     writer.shutdown();

@@ -306,6 +306,14 @@ impl FilesystemArtefactStore {
             ArtefactError::Io(io_err) => io_err,
             other => io::Error::other(other.to_string()),
         })?;
+        // A freshly opened store must verify its index against disk before
+        // trusting mtime-based change detection. Peer writes that land in the
+        // same directory-mtime tick as the initial load (common on filesystems
+        // with coarse mtime resolution) are otherwise invisible to GC: the
+        // cached mtime already matches and the expiry heap is still empty, so
+        // `has_gc_work` skips the scan and peer-expired files survive. Leaving
+        // the cached mtime unset forces the first operation/GC step to rescan.
+        initial_index.last_dir_mtime = None;
         let gc_interval = limits.gc_interval;
         let inner = Arc::new(StoreInner {
             root,
