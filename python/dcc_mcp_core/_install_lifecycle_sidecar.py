@@ -20,7 +20,8 @@ from typing import List
 from typing import Optional
 from typing import Tuple
 from urllib.parse import urlsplit
-from uuid import UUID
+
+from dcc_mcp_core._runtime.instance_identity import normalize_instance_id as _normalize_instance_id
 
 from ._install_lifecycle_runtime import default_registry_dir
 from ._path_util import to_resolved_path as _to_path
@@ -496,18 +497,6 @@ def _parse_port(value: Any, *, default: Optional[int]) -> Optional[int]:
     except (TypeError, ValueError):
         return None
     return parsed if 0 <= parsed <= 65535 else None
-
-
-def _normalize_instance_id(value: Optional[Any]) -> Optional[str]:
-    if value in (None, ""):
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return str(UUID(text))
-    except (TypeError, ValueError):
-        return None
 
 
 def _resolve_server_bin(server_bin: Optional[str], env: Dict[str, str]) -> str:

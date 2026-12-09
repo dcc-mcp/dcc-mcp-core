@@ -3,7 +3,7 @@
 Singleton factory helpers for DCC MCP server instances. Eliminates the boilerplate threading lock + `None` check that every adapter would otherwise duplicate.
 
 **Exported symbols:** `create_dcc_server`, `start_embedded_dcc_server`,
-`get_server_instance`, `make_start_stop`
+`get_server_instance`, `snapshot_instance_id`, `make_start_stop`
 
 ## create_dcc_server
 
@@ -113,6 +113,15 @@ get_server_instance(instance_holder: list) -> server | None
 ```
 
 Return the current singleton instance (or `None` if not started).
+
+## snapshot_instance_id
+
+An adapter can expose `get_current_instance_id() -> str | None` to an in-host panel. For embedded servers, delegate to `dcc_mcp_core.factory.snapshot_instance_id(get_ready_server, *, lock)`. Supply the **same lock used for publishing and withdrawing this adapter generation**, not a new lock per call. `get_ready_server()` runs inside the lock; it must be a non-blocking, in-memory read that returns the exact published server or `None` (including during same-thread re-entry while starting/stopping). For an adapter using leases it must exclude closing and failed-cleanup generations. It must not call a locking getter under a non-reentrant lock.
+
+The helper tries the lock once, reads `is_running` and the existing `instance_id` inside that guard, and returns canonical UUID text. Contention, an unpublished/stopped owner, or missing/malformed identity yields `None`; programming errors raised by the callback propagate after unlocking. Nothing is cached, allocated or looked up in another process. For an out-of-process service, use only its explicitly acknowledged, still-bound registration identity; absent such a handoff the host returns `None`. Never guess from PID, focus or gateway list order.
+
+This is a **routing hint**, not a ready check or authorization. The caller still validates the exact `(dcc_type, instance_id)` and its grants at dispatch. No MCP tool, HTTP round trip or Desktop dependency is necessary for this read.
+
 
 ---
 

@@ -56,7 +56,9 @@ import os
 import threading
 from typing import Any
 from typing import Callable
+from uuid import UUID
 
+from dcc_mcp_core._runtime.instance_identity import normalize_instance_id
 from dcc_mcp_core.deployment.native_core import _error_message
 from dcc_mcp_core.deployment.native_core import _failure_report
 from dcc_mcp_core.deployment.native_core import _load_native_core
@@ -315,3 +317,24 @@ def get_server_instance(instance_holder: list[Any | None]) -> Any | None:
 
     """
     return instance_holder[0] if instance_holder else None
+
+
+def snapshot_instance_id(get_ready_server: Callable[[], Any | None], *, lock: Any) -> str | None:
+    """Read one adapter's published binding without waiting for its lifecycle.
+
+    ``lock`` is the same Lock/RLock (or Condition) used to publish/withdraw
+    that binding. While held, ``get_ready_server`` must only read local state,
+    returning None during transitions, including same-thread re-entry. It
+    must not wait, perform I/O, or start/borrow a server. Callback errors
+    propagate after releasing the lock. The returned UUID is not a grant.
+    """
+    if not lock.acquire(False):
+        return None
+    try:
+        server = get_ready_server()
+        if server is None or not server.is_running:
+            return None
+        raw = getattr(server, "instance_id", None)
+        return normalize_instance_id(raw) if isinstance(raw, (str, UUID)) else None
+    finally:
+        lock.release()
