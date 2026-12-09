@@ -3,7 +3,7 @@ name: dcc-mcp-core
 description: "Rust and Python foundation for DCC integration. Supports Skills over MCP, MCP 2026-07-28 stateless discovery, legacy Streamable HTTP sessions, skill and tool registration, gateway REST, IPC, sandboxing, and telemetry. Use when developing or integrating adapters, Skills, or tools for Maya, Blender, Houdini, 3ds Max, or custom DCC hosts."
 allowed-tools: Bash Read Write Edit
 compatibility: "Python 3.7-3.14; Rust 1.95+ required to build from source; zero runtime Python dependencies"
-version: "0.22.5"  # x-release-please-version
+version: "0.22.6"  # x-release-please-version
 ---
 
 # dcc-mcp-core — DCC MCP Ecosystem Foundation

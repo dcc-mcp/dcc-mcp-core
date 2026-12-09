@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.6](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.5...v0.22.6) (2026-12-09)
+
+
+### Features
+
+* **factory:** add a non-blocking host-bound instance identity snapshot ([#3078](https://github.com/dcc-mcp/dcc-mcp-core/issues/3078)) ([347c016](https://github.com/dcc-mcp/dcc-mcp-core/commit/347c016235c02b1f939878a75963534c394fb9fa))
+* federate external MCP upstreams through the gateway ([#3052](https://github.com/dcc-mcp/dcc-mcp-core/issues/3052)) ([73eda83](https://github.com/dcc-mcp/dcc-mcp-core/commit/73eda8392e0f039fd918de898c027704b21a7cf4))
+* **gateway:** public /v1/events hook stream + buddy skill lifecycle ([#3055](https://github.com/dcc-mcp/dcc-mcp-core/issues/3055)) ([3c2da5f](https://github.com/dcc-mcp/dcc-mcp-core/commit/3c2da5f1b1a6e291b3824e9a1545c2a438fc82e8))
+* **marketplace:** share release notes and publisher provenance across CLI and Desktop ([#3071](https://github.com/dcc-mcp/dcc-mcp-core/issues/3071)) ([49441f7](https://github.com/dcc-mcp/dcc-mcp-core/commit/49441f714a30c9636f3392d9aded97d9d0e091ca))
+* publish versioned DCC review pages through the Gateway ([#3069](https://github.com/dcc-mcp/dcc-mcp-core/issues/3069)) ([0fcbac6](https://github.com/dcc-mcp/dcc-mcp-core/commit/0fcbac612985b919ae1c71af01fb6de0eb9dee78))
+* **release:** add Windows Authenticode signing and verification gate ([#3066](https://github.com/dcc-mcp/dcc-mcp-core/issues/3066)) ([9bf1595](https://github.com/dcc-mcp/dcc-mcp-core/commit/9bf15954d9803f941260bd2f3df375b68dd389fb))
+* **sandbox:** add unified user-configurable policy engine with env toggle ([#3067](https://github.com/dcc-mcp/dcc-mcp-core/issues/3067)) ([4286dcf](https://github.com/dcc-mcp/dcc-mcp-core/commit/4286dcf2b856b62d045ff6b07a70fe41226255d6))
+* **server,updater:** integrate sidecarkit 0.2.1 for auto-update, .old cleanup, and detached restart ([#3072](https://github.com/dcc-mcp/dcc-mcp-core/issues/3072)) ([fb5837e](https://github.com/dcc-mcp/dcc-mcp-core/commit/fb5837e5223287071291ed642333e1076050ad63))
+* sidecar adapter metadata file and affinity-aware sidecar routing ([#3065](https://github.com/dcc-mcp/dcc-mcp-core/issues/3065)) ([d3a97b8](https://github.com/dcc-mcp/dcc-mcp-core/commit/d3a97b882e9f7995034c774f07f4ee911f379ba8))
+
+
+### Bug Fixes
+
+* **artefact:** force GC disk rescan on freshly opened stores ([#3085](https://github.com/dcc-mcp/dcc-mcp-core/issues/3085)) ([a775927](https://github.com/dcc-mcp/dcc-mcp-core/commit/a775927ca99bad02bef3b6e929ef39261d257696))
+* **buddy:** emit buddy events on MCP search/call and Python hooks ([#3083](https://github.com/dcc-mcp/dcc-mcp-core/issues/3083)) ([d36d306](https://github.com/dcc-mcp/dcc-mcp-core/commit/d36d3068b75a36d8e3522eb38d2855070d81d68a))
+* **catalog:** preserve install SOP metadata in verified refreshes ([#3084](https://github.com/dcc-mcp/dcc-mcp-core/issues/3084)) ([e517183](https://github.com/dcc-mcp/dcc-mcp-core/commit/e5171837bb517c2398d54ae36220cd9effa9061b))
+* **catalog:** promote GIMP 0.6.1 with Core 0.22.2 floor ([#3068](https://github.com/dcc-mcp/dcc-mcp-core/issues/3068)) ([1a0a236](https://github.com/dcc-mcp/dcc-mcp-core/commit/1a0a23654e5ae3788493c711e69640361ad2c57b))
+
 ## [0.22.5](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.4...v0.22.5) (2026-12-06)
 
 
