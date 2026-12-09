@@ -157,6 +157,32 @@ def _json_equal(big: Any, small: Any) -> bool:
     return big == small
 
 
+def _diagnostic_text(envelope: Any) -> str:
+    """Concatenate the human-readable diagnostic fields of one error envelope.
+
+    Searching the raw JSON text is unsound: an unrelated ``_meta`` note or a
+    different envelope can contain e.g. ``invalid syntax`` while the envelope
+    under test carries only a generic message. Only the envelope's own
+    ``message`` and ``traceback`` fields describe what that tool result saw.
+    ``context.traceback`` is included because the host dispatcher reports
+    exception details there.
+    """
+    parts: List[str] = []
+    if not isinstance(envelope, dict):
+        return ""
+    for key in ("message", "traceback"):
+        value = envelope.get(key)
+        if isinstance(value, str):
+            parts.append(value)
+    context = envelope.get("context")
+    if isinstance(context, dict):
+        for key in ("message", "traceback", "stderr"):
+            value = context.get(key)
+            if isinstance(value, str):
+                parts.append(value)
+    return "\n".join(parts)
+
+
 def _json_text_at_pointer(parsed: Any, pointer: str) -> Optional[str]:
     """Return a JSON-encoded string field addressed by a JSON pointer.
 
@@ -610,7 +636,12 @@ def _check_expect(
                 if not isinstance(options, list) or not any(_json_equal(compared, option) for option in options):
                     return f"json_text_at_if_present value {compared!r} not in {options!r}"
             if "value_pointers" in spec:
-                for nested in spec["value_pointers"]:
+                nested_specs = spec["value_pointers"]
+                if not isinstance(nested_specs, list):
+                    return "json_text_at_if_present value_pointers must be a list"
+                for nested in nested_specs:
+                    if not isinstance(nested, dict) or "pointer" not in nested or "equals" not in nested:
+                        return "each json_text_at_if_present value_pointers entry needs 'pointer' and 'equals'"
                     value = _get_by_pointer_strict(decoded, str(nested["pointer"]))
                     if value is _MISSING or not _json_equal(value, nested["equals"]):
                         return f"json_text_at_if_present {nested['pointer']!r} missing or wrong"
@@ -618,7 +649,8 @@ def _check_expect(
                 needles = spec["contains_all"]
                 if not isinstance(needles, list) or not needles:
                     return "json_text_at_if_present contains_all must be a non-empty list"
-                missing = [str(needle) for needle in needles if str(needle) not in text]
+                diagnostic = _diagnostic_text(decoded)
+                missing = [str(needle) for needle in needles if str(needle) not in diagnostic]
                 if missing:
                     return f"json_text_at_if_present missing diagnostic(s) {missing!r}"
             if "subset" in spec and not _json_subset_match(decoded, spec["subset"]):
@@ -649,13 +681,14 @@ def _check_expect(
             if not isinstance(options, list) or not any(_json_equal(value, option) for option in options):
                 return f"json_text_at {spec['pointer']!r} value {value!r} not in {options!r}"
         if "contains_all" in spec:
-            # Check the diagnostic inside the decoded document being validated,
-            # not anywhere in the raw response: a correct message elsewhere
-            # must not excuse a validated envelope that lacks it.
+            # Check the decoded envelope's own diagnostic fields, not the raw
+            # JSON text: a correct message in _meta or a sibling envelope must
+            # not excuse this envelope carrying only a generic failure.
             needles = spec["contains_all"]
             if not isinstance(needles, list) or not needles:
                 return "json_text_at contains_all must be a non-empty list"
-            missing = [str(needle) for needle in needles if str(needle) not in text]
+            diagnostic = _diagnostic_text(decoded)
+            missing = [str(needle) for needle in needles if str(needle) not in diagnostic]
             if missing:
                 return f"json_text_at {spec['pointer']!r} missing diagnostic(s) {missing!r}"
         if "value_pointers" in spec:
@@ -776,14 +809,20 @@ def _run_skip_preflight(
     base: str,
     spec: Mapping[str, Any],
     timeout: float,
-) -> bool:
-    """Return True if the trace should be skipped (preflight `skip_when` matched)."""
+) -> str:
+    """Return ``"skip"``, ``"run"`` or ``"error"`` for a preflight probe.
+
+    Only a confirmed inapplicable host (a successful response whose
+    ``skip_when`` condition matches) returns ``"skip"``. A failed HTTP request
+    must never be treated as a skip: the caller would exit 0 and report a
+    passing replay while the gateway was actually unreachable.
+    """
     http = spec.get("http")
     if not isinstance(http, dict):
-        return False
+        return "run"
     when = spec.get("skip_when")
     if not isinstance(when, dict):
-        return False
+        return "run"
     method = str(http.get("method", "POST")).upper()
     path = str(http["path"])
     body = http.get("json")
@@ -798,22 +837,22 @@ def _run_skip_preflight(
     )
     if st >= 400:
         print(f"skip_preflight: request failed status={st} body={raw[:500]!r}", file=sys.stderr)
-        return True
+        return "error"
     if "body_contains" in when:
         needle = str(when["body_contains"])
         if needle in raw:
             print(f"SKIP: skip_preflight matched raw body contains {needle!r}. Trace not applicable.")
-            return True
+            return "skip"
     if "body_not_contains" in when:
         needle = str(when["body_not_contains"])
         if needle not in raw:
             print(f"SKIP: skip_preflight matched raw body missing {needle!r}. Trace not applicable.")
-            return True
+            return "skip"
     ptr = str(when.get("json_pointer", "/total"))
     val = _get_by_pointer(parsed, ptr)
     if when.get("equals") is not None and val == when["equals"]:
         print(f"SKIP: skip_preflight matched ({ptr} == {val}). Trace not applicable.")
-        return True
+        return "skip"
     if when.get("less_than") is not None:
         try:
             thr = int(when["less_than"])
@@ -823,8 +862,8 @@ def _run_skip_preflight(
         else:
             if n < thr:
                 print(f"SKIP: skip_preflight matched ({ptr} == {n} < less_than={thr}). Trace not applicable.")
-                return True
-    return False
+                return "skip"
+    return "run"
 
 
 def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> int:
@@ -852,8 +891,12 @@ def run_trace(base_url: str, trace_path: str, dry_run: bool, verbose: bool) -> i
         sp = header.get("skip_preflight")
         if sp is None and isinstance(header.get("_vrs"), dict):
             sp = header["_vrs"].get("skip_preflight")
-    if isinstance(sp, dict) and not dry_run and _run_skip_preflight(base_url, sp, timeout):
-        return 0
+    if isinstance(sp, dict) and not dry_run:
+        preflight = _run_skip_preflight(base_url, sp, timeout)
+        if preflight == "skip":
+            return 0
+        if preflight == "error":
+            return 1
 
     for idx, step in enumerate(records, start=1):
         if not isinstance(step, dict):

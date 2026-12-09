@@ -229,7 +229,33 @@ def test_skip_preflight_body_not_contains(monkeypatch):
             "skip_when": {"body_not_contains": '"port":0'},
         },
         1.0,
-    )
+    ) == "skip"
+
+
+def test_skip_preflight_http_failure_is_not_a_skip(monkeypatch):
+    """P2: a failed preflight request must fail the replay, not skip it."""
+    vr = _load_replay_module()
+    calls = []
+
+    def fake(base, method, path, body, headers, timeout):
+        calls.append(path)
+        return 503, '{"detail":"unavailable"}', {"detail": "unavailable"}, {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    spec = {
+        "http": {"method": "POST", "path": "/v1/search", "json": {"query": "schema:result_type"}},
+        "skip_when": {"json_pointer": "/total", "equals": 0},
+    }
+    assert vr._run_skip_preflight("http://gateway.invalid", spec, 1.0) == "error"
+
+    # Both checked-in traces must exit nonzero when their preflight fails,
+    # instead of reporting a false pass before any step executes.
+    repo_root = Path(__file__).resolve().parents[1]
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        calls.clear()
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
+        assert calls == ["/v1/search"], name
 
 
 def test_json_text_at_decodes_embedded_document():
@@ -264,6 +290,41 @@ def test_json_text_at_rejects_non_json_and_non_string():
         {"json_text_at": {"pointer": "/result/content/99/text", "equals": {}}},
     )
     assert err is not None
+
+
+def test_text_envelope_diagnostic_must_come_from_the_envelope():
+    """P2: a diagnostic in _meta or a sibling field must not validate a text error."""
+    vr = _load_replay_module()
+    expect = {
+        "json_text_at": {"pointer": "/result/content/0/text", "contains_all": ["invalid syntax"]},
+    }
+    # The diagnostic only appears in unrelated metadata: this must fail.
+    bad = {"success": False, "error": "SyntaxError", "message": "generic failure", "_meta": {"note": "invalid syntax"}}
+    parsed = {"result": {"content": [{"type": "text", "text": json.dumps(bad)}]}}
+    raw = json.dumps(parsed)
+    assert vr._check_expect(200, raw, parsed, {}, expect) is not None
+    # The envelope's own message or traceback carries the diagnostic: accept.
+    for good in (
+        {"success": False, "error": "SyntaxError", "message": "SyntaxError: invalid syntax"},
+        {"success": False, "error": "SyntaxError", "context": {"traceback": "SyntaxError: invalid syntax"}},
+    ):
+        parsed = {"result": {"content": [{"type": "text", "text": json.dumps(good)}]}}
+        assert vr._check_expect(200, json.dumps(parsed), parsed, {}, expect) is None
+
+
+def test_text_if_present_rejects_malformed_value_pointers():
+    """P2: malformed optional pointers return a clear error instead of raising TypeError."""
+    vr = _load_replay_module()
+    raw = json.dumps({"result": {"content": [{"type": "text", "text": "{}"}]}})
+    parsed = json.loads(raw)
+    expect = {
+        "json_text_at_if_present": {
+            "pointer": "/result/content/0/text",
+            "value_pointers": [None],
+        }
+    }
+    err = vr._check_expect(200, raw, parsed, {}, expect)
+    assert err is not None and "value_pointers" in err
 
 
 def test_step_base_url_override_and_capture_transform(tmp_path, monkeypatch):
@@ -1328,30 +1389,71 @@ def test_all_jsonrpc_errors_with_invalid_syntax_do_not_pass_direct_trace(tmp_pat
     assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1
 
 
-def test_none_and_value_steps_pin_empty_and_legacy_output(tmp_path, monkeypatch):
-    """P2: NONE must require an empty result, VALUE must require legacy text output."""
+def test_none_steps_reject_null_result_with_no_output(monkeypatch):
+    """P2: both traces must reject a NONE call that returns null result and no output.
+
+    Replay a valid prefix so the failure is pinned to the NONE step itself,
+    not an unrelated discovery assertion.
+    """
     vr = _load_replay_module()
-    raw = json.dumps({"success": True, "error": None, "context": {"output": "null", "result": None}})
-    assert (
-        vr._check_expect(
-            200,
-            raw,
-            json.loads(raw),
-            {},
-            {"status": 200, "json_subset": {"success": True, "context": {"output": "", "result": ""}}},
-        )
-        is not None
-    )
-    assert (
-        vr._check_expect(
-            200,
-            raw,
-            json.loads(raw),
-            {},
-            {"status": 200, "json_subset": {"success": True, "context": {"output": "{'a': True}"}}},
-        )
-        is not None
-    )
+    repo_root = Path(__file__).resolve().parents[1]
+    value = {"label": "中文", "ok": True, "items": [1, None]}
+
+    def result_for(code, arguments):
+        if arguments.get("result_type") == "NONE":
+            # Invalid NONE result: null with no output instead of empty strings.
+            return {"success": True, "error": None, "context": {}}
+        if arguments.get("result_type") == "VALUE":
+            return {"success": True, "error": None, "context": {"output": "{'a': True}"}}
+        if "nan" in code:
+            return {"success": False, "error": "non_serializable_result"}
+        if code.startswith("def broken"):
+            return {
+                "success": False,
+                "error": "SyntaxError",
+                "context": {"error_type": "SyntaxError", "traceback": "SyntaxError: invalid syntax"},
+            }
+        if code == "None":
+            return {"success": True, "error": None, "context": {"output": "null", "result": None}}
+        if code == "'ok'":
+            return {"success": True, "error": None, "context": {"output": '"ok"', "result": "ok"}}
+        return {
+            "success": True,
+            "error": None,
+            "context": {"output": json.dumps(value, ensure_ascii=False), "result": value},
+        }
+
+    def fake(base, method, path, body, headers, timeout):
+        if path == "/v1/search":
+            payload = {"total": 1, "hits": [{"tool_slug": "maya.abc.execute_python", "has_schema": True}]}
+        elif path == "/v1/describe":
+            payload = {
+                "record": {"loaded": True, "has_schema": True, "instance_id": "id-1"},
+                "tool": {
+                    "name": "execute_python",
+                    "inputSchema": {"properties": {"result_type": {"enum": ["JSON", "NONE", "VALUE"]}}},
+                },
+            }
+        elif path.endswith("/context"):
+            payload = {"instance_id": "id-1", "mcp_url": "http://host.invalid:1234/tunnel/one/mcp"}
+        else:
+            arguments = body.get("params", {}).get("arguments", body.get("arguments", {}))
+            result = result_for(arguments.get("code", ""), arguments)
+            if "/tunnel/one/mcp" in base:
+                payload = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]},
+                }
+            else:
+                payload = result
+        raw = json.dumps(payload, ensure_ascii=False)
+        return 200, raw, json.loads(raw), {}
+
+    monkeypatch.setattr(vr, "_do_request", fake)
+    for name in ("core-6043-script-json-direct-mcp.jsonl", "core-6043-script-json-gateway.jsonl"):
+        trace = str(repo_root / "tests" / "vrs" / "traces" / name)
+        assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 1, name
 
 
 def _contradictory_fixture(base, method, path, body, headers, timeout):
@@ -1877,10 +1979,15 @@ def test_direct_trace_rejects_incomplete_structured_content(tmp_path, monkeypatc
         return fake
 
     value = {"label": "中文", "ok": True, "items": [1, None]}
+    # Keep native status valid so each case reaches its intended context-field
+    # check; omitting success would fail the trace on status instead.
     for native in (
-        {"context": {"output": json.dumps(value, ensure_ascii=False)}},  # missing result
-        {"context": {"result": value, "output": None}},  # wrong output
-        {"context": {"result": "wrong", "output": json.dumps(value, ensure_ascii=False)}},
+        {"success": True, "context": {"output": json.dumps(value, ensure_ascii=False)}},  # missing result
+        {"success": True, "context": {"result": value, "output": None}},  # wrong output
+        {
+            "success": True,
+            "context": {"result": "wrong", "output": json.dumps(value, ensure_ascii=False)},
+        },
     ):
         monkeypatch.setattr(vr, "_do_request", make_fake(native))
         trace = str(repo_root / "tests" / "vrs" / "traces" / "core-6043-script-json-direct-mcp.jsonl")
@@ -2015,7 +2122,7 @@ def test_direct_trace_accepts_equivalent_native_output_text(tmp_path, monkeypatc
         assert vr.run_trace("http://gateway.invalid", trace, dry_run=False, verbose=False) == 0
 
 
-def _direct_trace_fake(native_for_call, *, success=True, source_error=None):
+def _direct_trace_fake(native_for_call, *, source_error=None):
     """Build a deterministic direct-MCP fake whose native envelope is variable."""
 
     def fake(base, method, path, body, headers, timeout):
@@ -2065,9 +2172,9 @@ def _direct_trace_fake(native_for_call, *, success=True, source_error=None):
                 }
             native = native_for_call(code, arguments, payload)
             if native is not None:
+                # Preserve an omitted success verbatim: a missing-status case
+                # must reach the trace instead of being masked by a default.
                 native = dict(native)
-                if "success" not in native:
-                    native["success"] = success
                 payload = {
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -2230,8 +2337,10 @@ def test_error_trace_rejects_conflicting_statuses_and_unscoped_diagnostics(monke
                     result = {
                         "content": [{"type": "text", "text": json.dumps(inner, ensure_ascii=False)}],
                         "structuredContent": {
+                            # Change only the status so this case isolates the
+                            # native-success check from the error-code check.
                             "success": nan_native_success,
-                            "error": "permission_denied" if nan_native_success else "non_serializable_result",
+                            "error": "non_serializable_result",
                         },
                     }
                     payload = {"jsonrpc": "2.0", "id": 1, "result": result}
