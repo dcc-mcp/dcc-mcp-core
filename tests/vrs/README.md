@@ -38,7 +38,7 @@ Each trace is a UTF-8 `.jsonl` file:
 | `json_result_text_at` | Like `json_text_at.equals`, but the text representation is optional: a structured-only tool may omit `context.output` and still pass. An emitted value is decoded and compared exactly; `text_equals` compares plain text for legacy VALUE/NONE output; `value_pointer` selects a nested value inside the decoded document (e.g. `/context/result` in an MCP `content[0].text` envelope). `require_value_when_text_missing` checks a structured result when `context.output` is absent. |
 | `value_any` | `{pointer, equals}` pairs where at least one must match. When a `*/output` field is present, only that text representation may satisfy the check — a correct structured result cannot mask wrong legacy text. |
 | `json_subset_unordered_at` | `{ "pointer": ..., "subset": [accepted, values] }` — the value at `pointer` must equal one of the listed values. Used where a wrapper may change the exception class while preserving its diagnostic. |
-| `json_fields_if_present` | `{container, fields}` — when the container exists, every listed field must match; fields marked `optional` may be absent. Each field has a `pointer` plus one of `equals` (strict value equality), `equals_json` (the field is JSON text: decode it first, then compare values, so whitespace and object-key order do not matter), or `equals_any` (a list of permitted values). Used to reject incomplete MCP `structuredContent` results while allowing structured-only envelopes that omit `context.output`. |
+| `json_fields_if_present` | `{container, fields}` — when the container exists, every listed field must match; fields marked `optional` may be absent. Each field has a `pointer` plus one of `equals` (strict value equality), `equals_json` (the field is JSON text: decode it first, then compare values, so whitespace and object-key order do not matter), `equals_any` (a list of permitted values), or `contains` (the field must be a string containing the given substring; non-string values do not match). Used to reject incomplete MCP `structuredContent` results while allowing structured-only envelopes that omit `context.output`. |
 | `json_value_at_if_present` | A strict `{pointer, equals}` pair checked only when the pointer exists; used to reject a wrong MCP `structuredContent` result without rejecting text-only responses. |
 | `json_value_at_except_enum_order` | Discovery-probe assertion: an enum array at `pointer` must include every listed member (extra declared modes are allowed, order ignored). |
 | `json_value_at_any` | A list of strict `{pointer, equals}` pairs; at least one must match. Used where MCP may expose the result at `/result/context/...` or `/result/structuredContent/context/...`. |
@@ -58,6 +58,10 @@ Each trace is a UTF-8 `.jsonl` file:
 | `less_than` | Skip when the resolved value parses as an integer **strictly less than** this (e.g. `less_than: 3` skips when `/total` is 0, 1, or 2). |
 | `body_contains` | Skip when the raw preflight body contains this substring. |
 | `body_not_contains` | Skip when the raw preflight body does not contain this substring. |
+
+A trace is skipped only when a **successful** preflight response matches a
+condition above. A failed preflight request (for example HTTP 503) makes the
+replay exit nonzero; it is never mistaken for an inapplicable host.
 
 ### Substitution
 
