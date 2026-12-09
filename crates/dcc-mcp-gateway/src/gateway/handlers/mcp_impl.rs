@@ -236,7 +236,7 @@ pub(crate) async fn handle_gateway_mcp(
     };
 
     if let Some(response) =
-        super::modern_mcp::dispatch(service, &headers, &body_value, body.clone()).await
+        super::modern_mcp::dispatch(&gs, service, &headers, &body_value, body.clone()).await
     {
         log_gateway_mcp_slow_dispatch(dispatch_started, "stateless");
         return response;
@@ -719,23 +719,15 @@ async fn handle_tools_call(
         .and_then(|params| params.get("name"))
         .and_then(|value| value.as_str())
         .unwrap_or("");
-    let args_raw = req
-        .params
-        .as_ref()
-        .and_then(|params| params.get("arguments"))
-        .cloned();
-    let args = match dcc_mcp_jsonrpc::coerce_tool_arguments_object(args_raw) {
-        Ok(v) => v,
-        Err(message) => {
-            return json!({
-                "jsonrpc": "2.0", "id": id,
-                "error": {
-                    "code": dcc_mcp_jsonrpc::error_codes::INVALID_PARAMS,
-                    "message": message
-                }
-            });
-        }
-    };
+
+    // MCP `search` / `call` reach the gateway through `tools/call`. Emit the
+    // same buddy events as their REST equivalents here, at the transport
+    // boundary, so every MCP alias (including the modern stateless route) is
+    // covered. Skill load is intentionally excluded: `binding.rs` already
+    // emits its connecting/busy/failed events on the shared dispatch path.
+    let is_search_tool = matches!(tool, "search" | "search_tools");
+    let is_call_tool = matches!(tool, "call" | "call_tool" | "call_tools");
+
     let meta = req
         .params
         .as_ref()
@@ -751,10 +743,50 @@ async fn handle_tools_call(
         .client_attribution
         .augment_mcp_context(session_id, agent_context)
         .await;
+    // Match REST's session resolution exactly: a real session header wins,
+    // otherwise fall back to the caller's AgentContext session id. The invented
+    // `gw-*` correlation id must never become a buddy session.
+    let buddy_session = super::rest_support::session_id_from_headers(headers).or_else(|| {
+        agent_context
+            .as_ref()
+            .and_then(|ctx| ctx.session_id.clone())
+    });
     let trace_context = crate::gateway::admin::trace::TraceContext::from_headers_with_request_id(
         headers,
         id_str.to_string(),
     );
+
+    // Emit a terminal failure pair at early-return boundaries. Details are
+    // intentionally omitted here: the arguments have not passed redaction, so
+    // their raw values must never reach the buddy event stream.
+    let emit_buddy_failure = || {
+        if is_search_tool || is_call_tool {
+            crate::gateway::buddy::emit_failed_without_detail(
+                &gs.buddy,
+                buddy_session.as_deref(),
+                is_search_tool,
+            );
+        }
+    };
+
+    let args_raw = req
+        .params
+        .as_ref()
+        .and_then(|params| params.get("arguments"))
+        .cloned();
+    let args = match dcc_mcp_jsonrpc::coerce_tool_arguments_object(args_raw) {
+        Ok(v) => v,
+        Err(message) => {
+            emit_buddy_failure();
+            return json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": {
+                    "code": dcc_mcp_jsonrpc::error_codes::INVALID_PARAMS,
+                    "message": message
+                }
+            });
+        }
+    };
     let first_batch_slug = || {
         args.get("calls")
             .and_then(Value::as_array)
@@ -833,6 +865,7 @@ async fn handle_tools_call(
         if let Err(after_err) = gs.middleware_chain.run_after(&ctx, &mut rejected).await {
             tracing::warn!(error = %after_err, "gateway middleware after-call failed for rejected MCP call");
         }
+        emit_buddy_failure();
         return json!({
             "jsonrpc": "2.0", "id": id,
             "result": {"content": [{"type": "text", "text": msg}], "isError": true}
@@ -851,6 +884,73 @@ async fn handle_tools_call(
     } else {
         ctx.args.clone()
     };
+
+    // Build buddy event details from the policy-processed (potentially redacted)
+    // args so a configured RedactionMiddleware cannot be bypassed by this path.
+    let raw_query = effective_args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let raw_dcc = effective_args
+        .get("dcc_type")
+        .or_else(|| effective_args.get("dcc"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    // Mirror dispatcher classification in `aggregator::route_tools_call`: a
+    // `calls` array selects the batch path only for `call`/`call_tools`;
+    // `call_tool` always dispatches a single call even if `calls` is present.
+    let is_batch_call = matches!(tool, "call" | "call_tools")
+        && effective_args
+            .get("calls")
+            .and_then(Value::as_array)
+            .is_some();
+    let call_detail = if is_batch_call {
+        "call_batch".to_owned()
+    } else {
+        effective_args
+            .get("tool_slug")
+            .and_then(Value::as_str)
+            .unwrap_or(tool)
+            .to_owned()
+    };
+    let call_dcc_type = parse_slug(&call_detail)
+        .map(|(dcc, _, _)| dcc.to_owned())
+        .or_else(|| raw_dcc.clone());
+    if is_search_tool {
+        crate::gateway::buddy::emit_search_begin(
+            &gs.buddy,
+            buddy_session.as_deref(),
+            raw_query.as_deref(),
+            raw_dcc.as_deref(),
+        );
+    } else if is_call_tool {
+        crate::gateway::buddy::emit_call_begin(
+            &gs.buddy,
+            buddy_session.as_deref(),
+            &call_detail,
+            call_dcc_type.as_deref(),
+        );
+    }
+    let emit_buddy_end = |ok: bool| {
+        if is_search_tool {
+            crate::gateway::buddy::emit_search_end(
+                &gs.buddy,
+                buddy_session.as_deref(),
+                ok,
+                raw_query.as_deref(),
+                raw_dcc.as_deref(),
+            );
+        } else if is_call_tool {
+            crate::gateway::buddy::emit_call_end(
+                &gs.buddy,
+                buddy_session.as_deref(),
+                &call_detail,
+                ok,
+                call_dcc_type.as_deref(),
+            );
+        }
+    };
+
     emit_mcp_traffic_frame(
         gs,
         &ctx,
@@ -938,6 +1038,7 @@ async fn handle_tools_call(
         let mut pending = gs.pending_calls.write().await;
         pending.remove(id_str);
         let msg = e.to_string();
+        emit_buddy_end(false);
         return json!({
             "jsonrpc": "2.0", "id": id,
             "result": {"content": [{"type": "text", "text": msg}], "isError": true}
@@ -946,6 +1047,7 @@ async fn handle_tools_call(
 
     let retain_native_images = call_result.text == text && call_result.is_error == is_error;
     let (final_text, final_is_error) = call_result.into_tuple();
+    emit_buddy_end(!final_is_error);
     let mut content = vec![json!({"type": "text", "text": final_text})];
     if retain_native_images {
         content.extend(native_images);

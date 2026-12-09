@@ -38,6 +38,7 @@ class HookEvent(str, Enum):
     AFTER_SEARCH = "after_search"
     BEFORE_SKILL_LOAD = "before_skill_load"
     AFTER_SKILL_LOAD = "after_skill_load"
+    SKILL_LOAD_FAILED = "skill_load_failed"
     BEFORE_TOOL_CALL = "before_tool_call"
     AFTER_TOOL_CALL = "after_tool_call"
     SESSION_END = "on_session_end"
@@ -177,6 +178,50 @@ def emit_buddy_for_hook(context: HookContext) -> None:
                 session_id,
                 "done" if ok else "failed",
                 detail=str(tool_name) if tool_name else None,
+            )
+        elif context.event == HookEvent.BEFORE_SEARCH:
+            query = payload.get("query")
+            _buddy.emit_status(
+                session_id,
+                "search",
+                detail=str(query) if query else None,
+            )
+            _buddy.emit_orav(session_id, "observe", detail=str(query) if query else None)
+        elif context.event == HookEvent.AFTER_SEARCH:
+            # An empty result set from a successful backend call is still a
+            # success; only an explicit failure signal marks the operation failed.
+            ok = bool(payload.get("ok", True))
+            query = payload.get("query")
+            _buddy.emit_status(
+                session_id,
+                "done" if ok else "failed",
+                detail=str(query) if query else None,
+            )
+            _buddy.emit_orav(session_id, "observe", ok=ok, detail=str(query) if query else None)
+        elif context.event == HookEvent.BEFORE_SKILL_LOAD:
+            skill_name = payload.get("skill_name")
+            _buddy.emit_status(
+                session_id,
+                "connecting",
+                detail=str(skill_name) if skill_name else None,
+            )
+        elif context.event == HookEvent.AFTER_SKILL_LOAD:
+            skill_name = payload.get("skill_name")
+            ok = bool(payload.get("ok", True))
+            _buddy.emit_status(
+                session_id,
+                ("busy" if ok else "failed"),
+                detail=str(skill_name) if skill_name else None,
+            )
+        elif context.event == HookEvent.SKILL_LOAD_FAILED:
+            # Terminal failure notification. Kept separate from AFTER_SKILL_LOAD
+            # so success-only load observers (memory, telemetry) do not record a
+            # backend failure as a successful load.
+            skill_name = payload.get("skill_name")
+            _buddy.emit_status(
+                session_id,
+                "failed",
+                detail=str(skill_name) if skill_name else None,
             )
     except Exception:
         pass

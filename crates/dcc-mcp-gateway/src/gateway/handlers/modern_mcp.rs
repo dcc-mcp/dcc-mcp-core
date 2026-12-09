@@ -184,6 +184,7 @@ pub(super) fn uses_modern_header(headers: &HeaderMap) -> bool {
 }
 
 pub(super) async fn dispatch(
+    gs: &GatewayState,
     service: GatewayMcpService,
     headers: &HeaderMap,
     body: &Value,
@@ -222,6 +223,51 @@ pub(super) async fn dispatch(
                 ));
             }
             if let Some(error) = dcc_mcp_jsonrpc::modern_tool_call_parameter_error(&request) {
+                // The stateless route returns before handle_tools_call, where
+                // the legacy path emits its terminal buddy failure. Mirror that
+                // event here so invalid parameters do not leave the companion
+                // stuck in a non-terminal state. Details are deliberately
+                // omitted: the rejected arguments have not been redacted.
+                let tool = request
+                    .params
+                    .as_ref()
+                    .and_then(|params| params.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let is_search = matches!(tool, "search" | "search_tools");
+                if is_search || matches!(tool, "call" | "call_tool" | "call_tools") {
+                    // Resolve the session exactly as accepted stateless
+                    // requests do: the stateless route drops the legacy
+                    // `Mcp-Session-Id` header, so a conflicting value in that
+                    // header must never steal ownership from the caller's
+                    // AgentContext session id. The rejected arguments are left
+                    // untouched (only their detail is omitted), so `_meta`
+                    // remains safe to parse here.
+                    let mut stateless_headers = headers.clone();
+                    stateless_headers.remove(MCP_SESSION_HEADER);
+                    let meta = request
+                        .params
+                        .as_ref()
+                        .and_then(|params| params.get("_meta"))
+                        .cloned();
+                    let agent_context =
+                        crate::gateway::admin::trace::AgentContext::from_request_parts_with_server_network(
+                            &stateless_headers,
+                            request.params.as_ref(),
+                            meta.as_ref(),
+                        );
+                    let session = super::rest_support::session_id_from_headers(&stateless_headers)
+                        .or_else(|| {
+                            agent_context
+                                .as_ref()
+                                .and_then(|ctx| ctx.session_id.clone())
+                        });
+                    crate::gateway::buddy::emit_failed_without_detail(
+                        &gs.buddy,
+                        session.as_deref(),
+                        is_search,
+                    );
+                }
                 return Some(response(StatusCode::OK, error));
             }
         }
