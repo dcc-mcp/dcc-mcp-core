@@ -1016,7 +1016,7 @@ pub(crate) async fn start_gateway_tasks(
         tracing::info!("Gateway traffic capture enabled");
     }
 
-    let buddy = dcc_buddy_client::BuddyClient::try_connect();
+    let buddy = agent_buddy_client::BuddyClient::try_connect();
     crate::gateway::buddy::emit_gateway_session_start(&buddy);
     let upstreams = upstream::UpstreamHandle::for_gateway(backend_timeout, &capability_index);
 

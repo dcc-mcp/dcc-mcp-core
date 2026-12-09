@@ -18,6 +18,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent-buddy-client"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8583f280fec088099dc2f1708beb05cf3a6e1794f1b10b7e83b9d913a7b5cb61"
+dependencies = [
+ "agent-buddy-protocol",
+ "ipckit",
+ "serde_json",
+ "sidecarkit",
+]
+
+[[package]]
+name = "agent-buddy-protocol"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fcf683972011276d967b8612826851b49053036ec0ec622dfc04a391ec974e7b"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1139,27 +1161,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
 
 [[package]]
-name = "dcc-buddy-client"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6453ea72aefd8c69afc6474826ab535a7d9cee9508ca8524a8338c7892235f44"
-dependencies = [
- "dcc-buddy-protocol",
- "ipckit",
- "serde_json",
-]
-
-[[package]]
-name = "dcc-buddy-protocol"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9632c655033848af4eff196b1347d48838be7e1214055c258db7161afd186ad9"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "dcc-mcp-actions"
 version = "0.22.5"
 dependencies = [
@@ -1325,14 +1326,14 @@ dependencies = [
 name = "dcc-mcp-gateway"
 version = "0.22.5"
 dependencies = [
+ "agent-buddy-client",
+ "agent-buddy-protocol",
  "arc-swap",
  "axum",
  "base64 0.22.1",
  "chrono",
  "criterion",
  "dashmap",
- "dcc-buddy-client",
- "dcc-buddy-protocol",
  "dcc-mcp-actions",
  "dcc-mcp-artefact",
  "dcc-mcp-attestation",
@@ -8901,6 +8902,7 @@ dependencies = [
  "getrandom 0.4.2",
  "half",
  "hashbrown 0.16.1",
+ "http",
  "httparse",
  "hyper",
  "hyper-util",
@@ -8938,7 +8940,6 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "reqwest 0.13.4",
- "ring",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
@@ -8968,6 +8969,7 @@ dependencies = [
  "tracing-core",
  "tracing-subscriber",
  "typenum",
+ "ureq 3.3.0",
  "url",
  "winapi",
  "windows",

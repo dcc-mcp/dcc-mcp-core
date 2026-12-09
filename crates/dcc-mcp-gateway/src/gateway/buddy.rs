@@ -4,8 +4,8 @@
 //! helper checks `BuddyClient::is_connected()` (`Ordering::Relaxed`) first and
 //! returns immediately without allocating `String` or `TargetRef` payloads.
 
-use dcc_buddy_client::BuddyClient;
-use dcc_buddy_protocol::{BuddyEvent, BuddyRole, BuddyStatus, OravPhase, TargetRef};
+use agent_buddy_client::BuddyClient;
+use agent_buddy_protocol::{BuddyEvent, BuddyRole, BuddyStatus, OravPhase, TargetRef};
 use dcc_mcp_transport::discovery::types::ServiceEntry;
 
 const GATEWAY_SESSION_ID: &str = "gateway";

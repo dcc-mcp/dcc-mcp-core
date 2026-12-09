@@ -80,7 +80,7 @@ async fn run_health_check_tick_bounds_concurrency_and_prunes_deregistered_keys()
         own_port: 9999,
         health_check_interval_secs: 30,
         health_check_failures: 3,
-        buddy: dcc_buddy_client::BuddyClient::noop(),
+        buddy: agent_buddy_client::BuddyClient::noop(),
         #[cfg(feature = "prometheus")]
         metrics: Arc::new(crate::gateway::event_log::GatewayMetrics::new()),
     };

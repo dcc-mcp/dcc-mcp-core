@@ -74,8 +74,8 @@ tokio-stream = { version = "0.1", features = ["sync", "tokio-util"] }
 
 lru = "0.15"
 
-dcc-buddy-protocol = { workspace = true }
-dcc-buddy-client = { workspace = true }
+agent-buddy-protocol = { workspace = true }
+agent-buddy-client = { workspace = true }
 
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
