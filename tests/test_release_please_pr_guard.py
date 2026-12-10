@@ -141,4 +141,3 @@ def test_guard_still_blocks_other_failed_checks(monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(SystemExit) as exc:
         guard.check_ci_status("dcc-mcp/dcc-mcp-core", "head")
     assert exc.value.code == 1
-
