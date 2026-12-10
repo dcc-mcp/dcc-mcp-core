@@ -577,10 +577,16 @@ fn dcc_scope_selects_the_scoped_handler_and_schema() {
         .unwrap();
     assert_eq!(result.output["handler"], "maya");
 
-    // The scoped registration also fills the global fallback, so an
-    // unscoped call keeps working and resolves the most recent handler.
-    let result = dispatcher.dispatch("shared_op", json!({}), None).unwrap();
-    assert_eq!(result.output["handler"], "maya");
+    // Unscoped calls use the global metadata winner (Blender). Blender owns
+    // no callback of its own, so the call must fail instead of borrowing
+    // Maya's same-name handler and pairing it with Blender's metadata.
+    let err = dispatcher
+        .dispatch("shared_op", json!({}), None)
+        .unwrap_err();
+    assert!(
+        matches!(err, DispatchError::HandlerNotFound(_)),
+        "expected HandlerNotFound, got {err:?}"
+    );
 }
 
 #[test]

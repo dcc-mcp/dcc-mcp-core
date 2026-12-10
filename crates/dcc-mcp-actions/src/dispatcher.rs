@@ -601,13 +601,13 @@ impl ToolDispatcher {
             // Unscoped: a genuine name-only override is authoritative, but
             // a copy left by `register_handler_for_dcc` must follow the
             // current metadata winner's own callback (or fail if it has none).
+            let winner = meta_opt
+                .as_deref()
+                .map(|meta| meta.dcc.as_str())
+                .unwrap_or("");
             match global_handler() {
                 Some(fallback) => {
                     let owner = self.name_only_fallback_owner(action_name, &fallback);
-                    let winner = meta_opt
-                        .as_deref()
-                        .map(|meta| meta.dcc.as_str())
-                        .unwrap_or("");
                     let is_copied_fallback = owner.is_some();
                     let follows_winner = winner.is_empty()
                         || winner == ANY_DCC
@@ -616,14 +616,18 @@ impl ToolDispatcher {
                     if !is_copied_fallback || follows_winner {
                         Some(fallback)
                     } else {
-                        // Only re-pair when the metadata winner owns its own
-                        // callback. Legacy entries whose winner has no scoped
-                        // handler keep the existing fallback behaviour.
+                        // A stale copy from another host must never run under
+                        // the winner's metadata. Only the winner's own scoped
+                        // callback is admissible; if it has none, fail closed.
                         self.handler_for_scope(winner, action_name)
-                            .or(Some(fallback))
                     }
                 }
-                None => None,
+                None => {
+                    // No name-only handler (for example an explicit override
+                    // was removed). A surviving scoped binding for the
+                    // metadata winner remains the authoritative callback.
+                    self.handler_for_scope(winner, action_name)
+                }
             }
         };
         let Some(handler) = handler else {
