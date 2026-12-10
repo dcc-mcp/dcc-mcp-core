@@ -13,6 +13,13 @@ import sys
 SEMVER = r"[0-9]+(?:\.[0-9]+){2}(?:[-+][0-9A-Za-z.-]+)?"
 TITLE_RE = re.compile(rf"^chore\(main\): release (?P<version>{SEMVER})$")
 CHANGELOG_RE = re.compile(rf"^## \[(?P<version>{SEMVER})\]")
+# Must match the job name in release-please-pr-guard.yml. This guard's own
+# check-runs stay attached to the head SHA after any failure; counting them
+# would make every later run fail on its own prior failure and turn a transient
+# metadata gap into a permanent, unrecoverable gate loop. Metadata and notes
+# are re-validated directly by this job on every run, so excluding self keeps
+# the gate strict without the feedback loop.
+SELF_CHECK_NAME = "Validate release PR metadata"
 
 
 def fail(message: str) -> None:
@@ -115,6 +122,8 @@ def check_ci_status(repo: str, sha: str) -> None:
     in_progress: list[str] = []
     for run in check_runs:
         name = run.get("name", "unknown")
+        if name == SELF_CHECK_NAME:
+            continue
         status = run.get("status", "")
         conclusion = run.get("conclusion", "")
         if status == "completed" and conclusion in (
@@ -134,10 +143,11 @@ def check_ci_status(repo: str, sha: str) -> None:
             + "\nFix the CI failures before merging."
         )
 
-    passed = sum(1 for r in check_runs if r.get("status") == "completed" and r.get("conclusion") == "success")
+    others = [r for r in check_runs if r.get("name", "unknown") != SELF_CHECK_NAME]
+    passed = sum(1 for r in others if r.get("status") == "completed" and r.get("conclusion") == "success")
     skipped = sum(
         1
-        for r in check_runs
+        for r in others
         if r.get("status") == "completed" and r.get("conclusion") in ("skipped", "cancelled", "neutral")
     )
 
