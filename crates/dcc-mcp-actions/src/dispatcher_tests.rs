@@ -376,13 +376,13 @@ fn removing_a_scoped_handler_never_publishes_another_hosts_callback() {
         Ok(json!({"handler": "houdini"}))
     });
     // Unscoped winner is Maya, which has no scoped callback of its own.
-    // The name-only fallback currently points at the retired Houdini handler.
-    assert_eq!(
-        dispatcher
-            .dispatch("shared_op", json!({}), None)
-            .unwrap()
-            .output["handler"],
-        "houdini"
+    // A copied Houdini fallback must not run under Maya's metadata.
+    let err = dispatcher
+        .dispatch("shared_op", json!({}), None)
+        .unwrap_err();
+    assert!(
+        matches!(err, DispatchError::HandlerNotFound(_)),
+        "expected HandlerNotFound, got {err:?}"
     );
 
     // Retire the fallback owner; no surviving scoped binding belongs to the
@@ -499,4 +499,73 @@ fn unscoped_dispatch_uses_the_metadata_winner_after_unload() {
         result.output["handler"], "blender",
         "unscoped call must run the metadata winner's callback"
     );
+}
+
+/// A copied name-only fallback must never execute when the metadata winner
+/// has no callback of its own. Pairing Blender metadata with Maya's function
+/// silently runs the wrong host's handler; fail closed with `HandlerNotFound`
+/// instead.
+#[test]
+fn unscoped_dispatch_never_borrows_another_hosts_callback() {
+    let registry = ToolRegistry::new();
+    for dcc in ["blender", "maya", "houdini"] {
+        registry.register_action(ToolMeta {
+            name: "scene_read_objects".into(),
+            dcc: dcc.into(),
+            skill_name: Some(format!("{dcc}-scene")),
+            ..Default::default()
+        });
+    }
+    let dispatcher = ToolDispatcher::new(registry.clone());
+    // Maya is the only host with a callback; its copy is the name-only
+    // fallback. Blender wins the metadata after Houdini's metadata-only
+    // registration is removed, but Blender owns no callback.
+    dispatcher.register_handler_for_dcc("maya", "scene_read_objects", |_| Ok(json!("maya")));
+
+    assert_eq!(registry.unregister_skill("houdini-scene"), 1);
+    assert!(!dispatcher.remove_handler_for_dcc("houdini", "scene_read_objects"));
+    assert!(registry.has_scoped_action("scene_read_objects"));
+    assert_eq!(
+        dispatcher.remove_orphaned_scoped_handlers_for("scene_read_objects"),
+        0
+    );
+    assert_eq!(
+        registry
+            .get_action_arc("scene_read_objects", None)
+            .unwrap()
+            .dcc,
+        "blender"
+    );
+
+    let actual = dispatcher
+        .dispatch("scene_read_objects", json!({}), None)
+        .map(|result| result.output);
+    assert!(
+        matches!(&actual, Err(DispatchError::HandlerNotFound(_))),
+        "expected HandlerNotFound, got {actual:?}"
+    );
+}
+
+/// Removing an explicit global override must not remove a still-valid scoped
+/// callback. The override and the scoped fallback are distinct registrations;
+/// only the override itself should be retired.
+#[test]
+fn removing_the_global_override_keeps_the_scoped_handler() {
+    let registry = ToolRegistry::new();
+    registry.register_action(ToolMeta {
+        name: "scene_read_objects".into(),
+        dcc: "blender".into(),
+        ..Default::default()
+    });
+    let dispatcher = ToolDispatcher::new(registry);
+    dispatcher.register_handler_for_dcc("blender", "scene_read_objects", |_| Ok(json!("blender")));
+    dispatcher.register_handler("scene_read_objects", |_| Ok(json!("override")));
+
+    assert!(dispatcher.remove_handler("scene_read_objects"));
+    assert!(dispatcher.has_handler_for_dcc("blender", "scene_read_objects"));
+
+    let result = dispatcher
+        .dispatch("scene_read_objects", json!({}), None)
+        .unwrap();
+    assert_eq!(result.output, json!("blender"));
 }
