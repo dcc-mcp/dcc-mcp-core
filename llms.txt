@@ -697,6 +697,13 @@ tools:
 - `get_server_instance(instance_holder) -> server | None` — return the current singleton instance
 - `dcc_mcp_core.factory.snapshot_instance_id(get_ready_server, *, lock) -> str | None` — non-blocking snapshot of an adapter-owned registered UUID; routing hint only, never discovery or authorization.
 
+### Instance Reuse (`dcc_mcp_core._runtime.instance_reuse`)
+
+- `ObservedInstance(instance_id, dcc_type, pid=0, routable=True, scene_dirty=False)` — one live instance observation; ids must be canonical UUID text.
+- `ObservedProcess(dcc_type, pid=0)` — a local host process without a live registration; blocks as pending instead of authorizing a duplicate launch.
+- `ReuseDecision(action, instance_id=None, pid=0, reason="")` — action plus the exact existing target; no synthesized ids.
+- `decide_instance_reuse(observations, dcc_type, *, pinned_instance_id=None, replace_scene=True, force_discard_dirty=False, code_reload_required=False, local_processes=()) -> ReuseDecision` — pure, I/O-free decision: pinned missing → `blocked`; no routable target but a host process/known-unroutable row → `blocked/pending_instance_registration`; several → `blocked`; dirty scene → `save_first` before any replacement (including reload) unless forced; code reload → `restart`; one routable instance → `new_scene`/`attach`; zero instances and zero processes → `launch`. See `docs/guide/instance-reuse-rule.md`.
+
 ### WebView System (`dcc_mcp_core`)
 
 - `WebViewAdapter` — Python-only: embed browser panels in DCC applications

@@ -95,6 +95,7 @@ Documentation contract:
 | [usd.md](usd.md) | OpenUSD bridge: UsdStage, scene info JSON |
 | [artefacts.md](artefacts.md) | FileRef handoff and versioned Gateway review publications |
 | [adapter-runtime-contracts.md](adapter-runtime-contracts.md) | Session events, artefact refs, debug descriptors, `app_ui` automation contracts |
+| [instance-reuse-rule.md](instance-reuse-rule.md) | Pure attach/pin/new-scene/launch decision rule for consecutive tasks across DCC adapters |
 | [app-ui-workflows.md](app-ui-workflows.md) | Agent workflows for scoped `app_ui` UI automation, recovery, and VRS coverage |
 | [telemetry.md](telemetry.md) | ToolMetrics, ToolRecorder, RecordingGuard |
 | [observability.md](observability.md) | OTLP exporter, agent workflow spans, gateway event log (`resources://gateway/events`), Prometheus counters |
