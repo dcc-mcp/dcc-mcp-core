@@ -380,10 +380,12 @@ def render(read, paths):
     for path, section in TOML_FIELDS.items():
         output[path] = _toml_version(read(path), section, path, version)
     for path, count in GENERIC_FILES.items():
-        if path.startswith("skills/"):
+        if path.endswith("SKILL.md"):
+            # Every shipped SKILL.md keeps its release marker under the
+            # spec-compliant metadata.dcc-mcp.version path. A top-level
+            # version key is rejected by both loaders, so no exception is
+            # allowed here.
             _skill_marker(read(path), path)
-        elif path.endswith("SKILL.md"):
-            _skill_marker(read(path), path, ("version",))
         elif path.endswith((".py", ".pyi")):
             _python_marker(read(path), path)
         output[path] = _markers(read(path), path, version, count)
