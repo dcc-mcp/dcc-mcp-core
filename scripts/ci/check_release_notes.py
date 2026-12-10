@@ -178,6 +178,16 @@ LEGACY_UNTYPED_RELEASE_COMMITS = frozenset(
     }
 )
 
+# One untyped squash title shipped inside 0.22.6 (PR #2975). Retitling a commit
+# already merged to the default branch would require rewriting published
+# history, so this single SHA is accepted for this release window only, exactly
+# like the version-scoped legacy baseline above. Every other untyped commit -
+# including this same SHA in any later release - remains a blocking
+# mechanism-A finding.
+ACCEPTED_UNTYPED_BY_VERSION = {
+    "0.22.6": frozenset({"5f925f7e2a7b97b552d73ec1cca14aaab32eeef5"}),
+}
+
 # ``## [0.20.34](https://github.com/<repo>/compare/v0.20.33...v0.20.34) (date)``
 _COMPARE_RE = re.compile(r"^##\s+\[([^\]]+)\]\([^)]*compare/([^)\s]+)\.\.\.([^)\s]+)\)", re.MULTILINE)
 # Any version heading; the changelog is newest-first, so the first hit wins.
@@ -524,7 +534,8 @@ def check_commits(
             continue
         type_name = commit_type(commit.subject)
         if type_name is None:
-            if version == "0.22.0" and commit.sha in LEGACY_UNTYPED_RELEASE_COMMITS:
+            accepted = ACCEPTED_UNTYPED_BY_VERSION.get(version, frozenset())
+            if (version == "0.22.0" and commit.sha in LEGACY_UNTYPED_RELEASE_COMMITS) or commit.sha in accepted:
                 legacy_untyped.append(commit)
                 continue
             # Mechanism A: no type, so release-please never saw this commit.
