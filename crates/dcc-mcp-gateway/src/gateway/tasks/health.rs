@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dcc_buddy_client::BuddyClient;
-use dcc_buddy_protocol::BuddyStatus;
+use agent_buddy_client::BuddyClient;
+use agent_buddy_protocol::BuddyStatus;
 use dcc_mcp_transport::discovery::file_registry::FileRegistry;
 use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry, ServiceStatus};
 

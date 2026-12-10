@@ -3,12 +3,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent_buddy_client::BuddyTransport;
+use agent_buddy_protocol::BuddyCommand;
 use axum::Json;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
-use dcc_buddy_client::BuddyTransport;
-use dcc_buddy_protocol::BuddyCommand;
 use dcc_mcp_transport::discovery::file_registry::FileRegistry;
 use dcc_mcp_transport::discovery::types::ServiceStatus;
 use serde_json::{Value, json};

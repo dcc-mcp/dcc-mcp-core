@@ -342,7 +342,7 @@ pub struct GatewayState {
     pub admin_sqlite_lane: Option<crate::gateway::admin::sqlite_lane::AdminSqliteLane>,
 
     /// Optional non-blocking `dcc-buddy` companion IPC client (`< 2 ns` no-op when absent).
-    pub buddy: dcc_buddy_client::BuddyClient,
+    pub buddy: agent_buddy_client::BuddyClient,
 
     /// Federated external MCP upstreams (vendor-native bridges such as the
     /// Maya 2027 MCP bridge). Empty by default: no upstream is contacted and
@@ -353,7 +353,7 @@ pub struct GatewayState {
 impl GatewayState {
     /// Override the `dcc-buddy` client (primarily for deterministic integration tests).
     #[must_use]
-    pub fn with_buddy_client(mut self, buddy: dcc_buddy_client::BuddyClient) -> Self {
+    pub fn with_buddy_client(mut self, buddy: agent_buddy_client::BuddyClient) -> Self {
         self.buddy = buddy;
         self
     }
