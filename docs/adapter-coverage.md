@@ -20,11 +20,11 @@ rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 | `dcc-mcp-photocraft` | photocraft | 0.2.0 | — | generated | deferred | catalog has no `install:` block; registration waits on catalog install metadata |
 | `dcc-mcp-kdenlive` | kdenlive | 0.1.2 | `dcc-mcp-kdenlive` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-PowerPoint` | powerpoint | 0.2.3 | `dcc-mcp-powerpoint` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
-| `dcc-mcp-maya` | maya | 0.9.47 | `dcc-mcp-maya` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
+| `dcc-mcp-maya` | maya | 0.9.49 | `dcc-mcp-maya` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-blender` | blender | 0.2.30 | `dcc-mcp-blender` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-houdini` | houdini | 0.45.0 | `dcc-mcp-houdini` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-3dsmax` | 3dsmax, 3ds max, 3ds-max, max | 0.2.19 | `dcc-mcp-3dsmax` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
-| `dcc-mcp-photoshop` | photoshop | 0.1.45 | `dcc-mcp-photoshop` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
+| `dcc-mcp-photoshop` | photoshop | 0.1.46 | `dcc-mcp-photoshop` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-nuke` | nuke | 0.21.1 | `dcc-mcp-nuke` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-unreal` | unreal | 0.3.19 | `dcc-mcp-unreal` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-liquigen` | liquigen | 0.1.0 | `dcc-mcp-liquigen` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |

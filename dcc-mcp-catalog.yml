@@ -91,16 +91,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-maya"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-maya/issues"
     tags: ["adapter", "maya", "official", "pip", "core"]
-    version: "0.9.47"
+    version: "0.9.49"
     min_core_version: "0.22.2"
     core_requirement: ">=0.22.2,<0.23.0"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-maya"
-      url: "https://files.pythonhosted.org/packages/20/cf/d29305fd6653685bc75bead47db0df5156eb93be554415f957a2eb14b59d/dcc_mcp_maya-0.9.47-py3-none-any.whl"
-      sha256: "96ad056058c2180e1ef3f378c58833e6fdeb1851ecffedecba81f05527c29132"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/618aa088592fbbf77423eeeea34fc6b70a174f4a/install.md"
+      url: "https://files.pythonhosted.org/packages/3a/c0/d9da603b24e5aaed95fca1d5fdb779b02991bfbd607be7810e7ddb7e650b/dcc_mcp_maya-0.9.49-py3-none-any.whl"
+      sha256: "5df1d95628188d9ac44d83fc31279352cfb99f61b10ba3eef669d161d43ac5f7"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/3608a0dc1f0cd488e7dfae939811bb89f8ddc6bc/install.md"
       sop_version: 1
       sop_schema_digest: "2b3a8a101384a5163c7569c4a2b0de6586c672c5ee291735f94334a33b7d37a0"
 
@@ -157,22 +157,22 @@ entries:
       instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/908096cf42aa3c2f6dbd9ba74556835008cddb24/install.md"
 
   - name: "dcc-mcp-photoshop"
-    core_requirement: ">=0.20.14,<0.21.0"
+    core_requirement: ">=0.22.2,<0.23.0"
     description: "Core Photoshop adapter for DCC-MCP — Python bridge for a Photoshop UXP plugin with one-click installer"
     dcc: ["photoshop"]
     url: "https://github.com/dcc-mcp/dcc-mcp-photoshop"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-photoshop/issues"
     tags: ["adapter", "photoshop", "official", "pip", "uxp", "core", "setup"]
-    version: "0.1.45"
-    min_core_version: "0.20.14"
+    version: "0.1.46"
+    min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-photoshop"
-      url: "https://files.pythonhosted.org/packages/e3/9e/45e6a6c8c46019d76b79bfc7a09995dcaadcf4699ba25dd08a11ca248361/dcc_mcp_photoshop-0.1.45-py3-none-any.whl"
-      sha256: "978175176b5ca576321eaf6147d1696209053616b8bda3987e137047e8cc78dc"
+      url: "https://files.pythonhosted.org/packages/8f/9f/af417693bdc138c7ca6153f9a849fa7714e2c556d389464de4d11779806c/dcc_mcp_photoshop-0.1.46-py3-none-any.whl"
+      sha256: "7783f136abdbe4df860e00a1a5fb540f354e1ad34c04e84df853bf7ffdd4789c"
       entry_point: "dcc_mcp_photoshop.cli:main"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/93e632349d11678dc131411f1ea87e178c4b6fb5/install.md"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/8776ede7b6eb6a873ea732e080509b32f0ff00aa/install.md"
 
   - name: "dcc-mcp-nuke"
     core_requirement: ">=0.22.2,<0.23.0"
