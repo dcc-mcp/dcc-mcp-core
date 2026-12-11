@@ -50,6 +50,7 @@ from dcc_mcp_core.deployment.install_sop import INSTALL_SOP_SCHEMA_REVISION
 from dcc_mcp_core.deployment.install_sop import install_sop_report_schema_version
 from dcc_mcp_core.deployment.install_sop import load_install_sop_schema
 from dcc_mcp_core.deployment.install_sop import validate_install_sop_report
+from dcc_mcp_core.deployment.sidecar_registration import confirm_sidecar_registration
 from dcc_mcp_core.install_lifecycle import *  # noqa: F403
 from dcc_mcp_core.install_lifecycle import __all__ as _LIFECYCLE_EXPORTS
 
@@ -88,6 +89,7 @@ __all__ = [
     "check_adapter_core_requirement",
     "check_runtime",
     "compare_declarations",
+    "confirm_sidecar_registration",
     "core_requirement_enforced",
     "derive_requirement",
     "describe_core_requirement",

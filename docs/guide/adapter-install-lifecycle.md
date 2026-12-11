@@ -308,6 +308,14 @@ from "the adapter dispatcher and at least one skill path can execute". Probe
 failures are reported as `status="probe_failed"` and keep polling until the
 bounded timeout in `wait_for_sidecar_ready()`.
 
+### Confirm a host-owned sidecar before binding a panel
+
+In the host supervisor, give each new launch a **fresh full UUID** via `build_sidecar_command(instance_id=...)`. This is a requested ID, not proof of registration. Keep its launch contract and the actual `Popen` handle. On a background worker, call `dcc_mcp_core.deployment.confirm_sidecar_registration(contract, process)`; it returns the canonical UUID only for one matching, dispatch-ready row in the exact launch registry. It checks the service PID, watched host PID, host RPC URI, role, child liveness, and a heartbeat no older than 30 seconds (including Rust's out-of-band heartbeat). Missing, ambiguous, old-format, stale or mismatched evidence returns `None`. Do not fill a missing row from a legacy registry or select by PID alone.
+
+This is a point-in-time routing hint. Use the original supervisor-owned values, never a request body submitted by a page. Before delivering the result verify the launch generation has not been detached or replaced; discard late results. No startup, polling loop, remote call, scene access or authorization is performed here. The Gateway must still validate registration and grants when it dispatches a request. A `Popen` for a launcher wrapper that does not own the service row is deliberately not accepted.
+
+**Repeat the optional native check:** with compatible `dcc_mcp_maya` and the candidate Core on `PYTHONPATH`, run `mayapy -s scripts/ci/smoke_maya_sidecar_registration.py --server <released-dcc-mcp-server> --scratch <scratch-dir> --check-native-heartbeat` from the Core checkout. It creates two isolated Maya Python/Qt hosts with separate local RPC endpoints, rejects exchanged process handles, checks the real heartbeat after the JSON timestamp ages out, then verifies that exiting A never retargets B. This tests registration, not interactive Maya, a scene tool, or Personal Agent authorization.
+
 ### Adapter Metadata Through The Sidecar
 
 The sidecar owns the per-DCC registry row, so an in-process adapter cannot add
