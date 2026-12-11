@@ -73,6 +73,7 @@ export default defineConfig({
               text: 'MCP + Skills System',
               items: [
                 { text: 'Skills over MCP', link: '/guide/mcp-skills-integration' },
+                { text: 'Create a Custom Skill', link: '/guide/create-custom-skill' },
                 { text: 'Skills System', link: '/guide/skills' },
                 { text: 'Skill Scopes & Policies', link: '/guide/skill-scopes-policies' },
                 { text: 'Agents Reference', link: '/guide/agents-reference' },
