@@ -44,7 +44,7 @@
         "maya"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-maya",
-      "version": "0.9.47",
+      "version": "0.9.49",
       "pip_package": "dcc-mcp-maya",
       "pointer": true,
       "registry": "pending",
@@ -95,7 +95,7 @@
         "photoshop"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-photoshop",
-      "version": "0.1.45",
+      "version": "0.1.46",
       "pip_package": "dcc-mcp-photoshop",
       "pointer": true,
       "registry": "pending",
