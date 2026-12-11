@@ -198,15 +198,15 @@ def test_discovery_decision_fixtures_match_curated_instructions() -> None:
     [
         (
             "photoshop",
-            "0.1.45",
-            "0.20.14",
+            "0.1.46",
+            "0.22.2",
             {
                 "type": "pip",
                 "pip_package": "dcc-mcp-photoshop",
-                "url": "https://files.pythonhosted.org/packages/e3/9e/45e6a6c8c46019d76b79bfc7a09995dcaadcf4699ba25dd08a11ca248361/dcc_mcp_photoshop-0.1.45-py3-none-any.whl",
-                "sha256": "978175176b5ca576321eaf6147d1696209053616b8bda3987e137047e8cc78dc",
+                "url": "https://files.pythonhosted.org/packages/8f/9f/af417693bdc138c7ca6153f9a849fa7714e2c556d389464de4d11779806c/dcc_mcp_photoshop-0.1.46-py3-none-any.whl",
+                "sha256": "7783f136abdbe4df860e00a1a5fb540f354e1ad34c04e84df853bf7ffdd4789c",
                 "entry_point": "dcc_mcp_photoshop.cli:main",
-                "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/93e632349d11678dc131411f1ea87e178c4b6fb5/install.md",
+                "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/8776ede7b6eb6a873ea732e080509b32f0ff00aa/install.md",
             },
         ),
         (
@@ -265,7 +265,7 @@ def test_adobepy_012_adapter_releases_are_available_to_the_install_planner(
     matrix = (REPO_ROOT / "docs/guide/adapter-compatibility-matrix.md").read_text(encoding="utf-8")
     row = next(line for line in matrix.splitlines() if "[dcc-mcp-" + app + "](" in line)
     columns = [column.strip() for column in row.split("|")]
-    upper_core = "0.21.0" if app == "photoshop" else "1.0.0"
+    upper_core = "0.23.0" if app == "photoshop" else "1.0.0"
     assert columns[3] == version
     assert columns[4] == ">=" + min_core_version + ",<" + upper_core
 
