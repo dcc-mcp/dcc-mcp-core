@@ -2,7 +2,10 @@
 
 The Skills system registers scripts (Python, MEL, MaxScript, BAT, Shell, etc.) as MCP-discoverable tools with **zero Python glue code**. `SKILL.md` follows the agentskills.io V1.0 frontmatter shape; dcc-mcp-core extensions live under `metadata.dcc-mcp.*` and point to sibling files such as `tools.yaml` and `groups.yaml`. Keep extension data out of top-level `SKILL.md` keys so generic agentskills.io readers can still parse the package.
 
-For **adapter maintenance** (I/O tool copy, `recipes` / `skill-reference-docs`, gateway-friendly descriptions), use [skill-maintenance.md](skill-maintenance.md). For agent-facing adapter skill development guidance, load `skills/dcc-mcp-skills-creator/`. In-tree reference skills: `python/dcc_mcp_core/skills/dcc-diagnostics`, `python/dcc_mcp_core/skills/workflow`.
+Start with [Create a custom DCC-MCP Skill](create-custom-skill.md) for the
+Skills Creator setup, a minimal `SKILL.md`, and local validation.
+
+For **adapter maintenance** (I/O tool copy, `recipes` / `skill-reference-docs`, gateway-friendly descriptions), use [skill-maintenance.md](skill-maintenance.md). In-tree reference skills: `python/dcc_mcp_core/skills/dcc-diagnostics`, `python/dcc_mcp_core/skills/workflow`.
 
 ## Evidence-Informed Skill Improvement
 
@@ -2006,9 +2009,11 @@ The validator checks the following categories:
 
 ### Using the `dcc-mcp-skills-creator` Skill
 
-The `skills/dcc-mcp-skills-creator/` skill provides scaffolding and validation
-helpers as MCP tools, plus the agent-facing authoring guidance for building or
-modernizing DCC-MCP adapter skill packages:
+The [DCC-MCP Skills Creator](https://clawhub.ai/loonghao/skills/dcc-mcp-skills-creator)
+provides scaffolding and validation helpers and agent-facing authoring guidance.
+Follow the [installation guide](create-custom-skill.md#start-with-dcc-mcp-skills-creator)
+to make it available to your agent. When exposed by an MCP host, its tools
+include the following.
 
 ```python
 # Scaffold a new skill directory via the loaded MCP tool:

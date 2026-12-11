@@ -73,6 +73,7 @@ export default defineConfig({
               text: 'MCP + Skills System',
               items: [
                 { text: 'Skills over MCP', link: '/guide/mcp-skills-integration' },
+                { text: 'Create a Custom Skill', link: '/guide/create-custom-skill' },
                 { text: 'Skills System', link: '/guide/skills' },
                 { text: 'Skill Scopes & Policies', link: '/guide/skill-scopes-policies' },
                 { text: 'Agents Reference', link: '/guide/agents-reference' },
@@ -265,6 +266,7 @@ export default defineConfig({
               text: 'MCP + Skills 系统',
               items: [
                 { text: 'Skills over MCP 集成指南', link: '/zh/guide/mcp-skills-integration' },
+                { text: 'Create a Custom Skill (English)', link: '/guide/create-custom-skill' },
                 { text: 'Skills 技能包', link: '/zh/guide/skills' },
                 { text: 'Skill 作用域与策略', link: '/zh/guide/skill-scopes-policies' },
                 { text: 'Agent 参考', link: '/zh/guide/agents-reference' },
