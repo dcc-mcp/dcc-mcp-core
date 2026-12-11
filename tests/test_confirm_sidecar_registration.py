@@ -13,17 +13,17 @@ import pytest
 from dcc_mcp_core import deployment
 
 
-def launch(root, pid, watch_pid, rpc):
+def launch(root, pid, watch_pid, rpc, dcc="maya"):
     requested = str(uuid4())
     contract = deployment.build_sidecar_command(
-        dcc_type="maya", host_rpc=rpc, watch_pid=watch_pid, instance_id=requested, registry_dir=root
+        dcc_type=dcc, host_rpc=rpc, watch_pid=watch_pid, instance_id=requested, registry_dir=root
     )
     assert contract["success"]
     proc = SimpleNamespace(pid=pid, poll=lambda: None)
     row = {
         "last_heartbeat": time.time(),
         "instance_id": requested,
-        "dcc_type": "maya",
+        "dcc_type": dcc,
         "pid": pid,
         "host_pid": watch_pid,
         "status": "available",
@@ -124,3 +124,19 @@ def test_idle_child_requires_recent_registry_or_checked_heartbeat(tmp_path):
     row["last_heartbeat"] = {"secs_since_epoch": ns // 10**9, "nanos_since_epoch": ns % 10**9}
     store(tmp_path, row)
     assert deployment.confirm_sidecar_registration(contract, proc) == row["instance_id"]
+
+
+@pytest.mark.parametrize("dcc", ["my.dcc", "studio.2024", "a.b-c_d"])
+def test_accepts_safe_custom_dcc_names_with_dots(tmp_path, dcc):
+    """Custom DCC names accepted by the builder must be confirmable."""
+    contract, proc, row = launch(tmp_path, 101, 201, "qtserver://127.0.0.1:11888", dcc=dcc)
+    store(tmp_path, row)
+    assert deployment.confirm_sidecar_registration(contract, proc) == row["instance_id"]
+
+
+@pytest.mark.parametrize("dcc", ["a/b", "a\\b", "has space", "a@b", "..\\x"])
+def test_rejects_dcc_names_that_are_unsafe_path_components(tmp_path, dcc):
+    """Names with path separators, whitespace or other unsafe characters cannot be confirmed."""
+    contract, proc, row = launch(tmp_path, 101, 201, "qtserver://127.0.0.1:11888", dcc=dcc)
+    store(tmp_path, row)
+    assert deployment.confirm_sidecar_registration(contract, proc) is None

@@ -22,6 +22,29 @@ from urllib.parse import urlsplit
 import uuid
 
 
+def _host_env(env, base_cwd):
+    """Anchor inherited relative PYTHONPATH entries to the original cwd.
+
+    Hosts are launched with cwd=root (the isolated scratch dir). Relative
+    source entries would otherwise resolve there and break the source-only
+    Core import before the handshake. Absolute entries are kept as-is; an
+    empty entry (which Python treats as the current directory) is anchored
+    to the original cwd too.
+    """
+    value = env.get("PYTHONPATH")
+    if not value:
+        return env
+    base = Path(base_cwd).resolve()
+    parts = []
+    for entry in value.split(os.pathsep):
+        if not entry:
+            parts.append(str(base))
+            continue
+        path = Path(entry)
+        parts.append(entry if path.is_absolute() else str((base / path).resolve()))
+    return dict(env, PYTHONPATH=os.pathsep.join(parts))
+
+
 def _host():
     from dcc_mcp_maya.sidecar import dispatch_payload
     import maya.cmds  # noqa: F401 — require the real host SDK, without opening a scene
@@ -87,6 +110,7 @@ def _reap_sidecar(p):
 
 
 def _main(binary, scratch, check_hb):
+    original_cwd = Path.cwd()
     from dcc_mcp_core.deployment import confirm_sidecar_registration
     from dcc_mcp_core.deployment import launch_sidecar
     from dcc_mcp_core.deployment import query_runtime_state
@@ -108,7 +132,7 @@ def _main(binary, scratch, check_hb):
         )
         records = []
         for label in ("A", "B"):
-            env = dict(os.environ, MAYA_APP_DIR=str(root / ("maya-" + label)))
+            env = _host_env(dict(os.environ, MAYA_APP_DIR=str(root / ("maya-" + label))), original_cwd)
             h = subprocess.Popen(
                 [sys.executable, "-s", str(Path(__file__).resolve()), "--host"],
                 cwd=root,

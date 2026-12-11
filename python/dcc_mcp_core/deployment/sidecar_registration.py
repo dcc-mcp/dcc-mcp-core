@@ -20,6 +20,12 @@ _HB_MULT = 0x9E3779B97F4A7C15
 _HB_MAGIC = 0x4443434D43504842
 _MAX_AGE_NS = 30 * 10**9
 
+# A DCC type becomes a single filename component in <dcc>-<uuid>.hb and a field
+# in the exact registry row. Custom names may contain dots (e.g. "my.dcc"),
+# which build_sidecar_command accepts and Rust registers unchanged. Path
+# separators stay rejected; with a fixed suffix, dots cannot traverse.
+_SAFE_DCC_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+
 
 def _recent_heartbeat(root: Path, dcc: str, requested: str, stored: object) -> bool:
     now = time.time_ns()
@@ -61,7 +67,7 @@ def confirm_sidecar_registration(launch_contract: dict, process: subprocess.Pope
     if not (
         launch_contract.get("role") == ROLE_PER_DCC_SIDECAR
         and isinstance(dcc, str)
-        and re.fullmatch(r"[A-Za-z0-9_-]+", dcc)
+        and _SAFE_DCC_NAME.fullmatch(dcc) is not None
         and dcc == launch_contract.get("dcc_type")
         and isinstance(rpc, str)
         and rpc
