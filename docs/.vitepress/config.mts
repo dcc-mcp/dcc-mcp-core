@@ -266,6 +266,7 @@ export default defineConfig({
               text: 'MCP + Skills 系统',
               items: [
                 { text: 'Skills over MCP 集成指南', link: '/zh/guide/mcp-skills-integration' },
+                { text: 'Create a Custom Skill (English)', link: '/guide/create-custom-skill' },
                 { text: 'Skills 技能包', link: '/zh/guide/skills' },
                 { text: 'Skill 作用域与策略', link: '/zh/guide/skill-scopes-policies' },
                 { text: 'Agent 参考', link: '/zh/guide/agents-reference' },
