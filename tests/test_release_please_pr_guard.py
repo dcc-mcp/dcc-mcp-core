@@ -102,3 +102,42 @@ def test_workflow_run_checks_the_current_release_pr_head(monkeypatch: pytest.Mon
     guard.main()
 
     assert checked == [("dcc-mcp/dcc-mcp-core", "current-head")]
+
+
+def _mock_check_runs(monkeypatch: pytest.MonkeyPatch, guard, runs: list[dict]) -> None:
+    def fake_run(command: list[str], **_kwargs):
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"check_runs": runs}))
+
+    monkeypatch.delenv("DCC_RELEASE_GUARD_SKIP_CI_CHECK", raising=False)
+    monkeypatch.setattr(guard.subprocess, "run", fake_run)
+
+
+def test_guard_ignores_its_own_prior_failed_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prior failure of this same guard must not poison every later re-run."""
+    guard = _load_guard_module()
+    _mock_check_runs(
+        monkeypatch,
+        guard,
+        [
+            {"name": guard.SELF_CHECK_NAME, "status": "completed", "conclusion": "failure"},
+            {"name": "Lint", "status": "completed", "conclusion": "success"},
+        ],
+    )
+
+    guard.check_ci_status("dcc-mcp/dcc-mcp-core", "head")
+
+
+def test_guard_still_blocks_other_failed_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = _load_guard_module()
+    _mock_check_runs(
+        monkeypatch,
+        guard,
+        [
+            {"name": guard.SELF_CHECK_NAME, "status": "completed", "conclusion": "failure"},
+            {"name": "DCCMCP CLI e2e", "status": "completed", "conclusion": "failure"},
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        guard.check_ci_status("dcc-mcp/dcc-mcp-core", "head")
+    assert exc.value.code == 1

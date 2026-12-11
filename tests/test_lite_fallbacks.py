@@ -546,3 +546,29 @@ def test_scan_and_load_strict_fallback(monkeypatch, tmp_path) -> None:
         assert "scan_and_load_lenient" in message
     else:
         raise AssertionError("Expected ValueError for bad-skill directory")
+
+
+def test_shipped_core_agent_skill_parses_under_strict_scan(monkeypatch) -> None:
+    """The shipped agent skill must not be skipped for a non-spec version key."""
+    modules = _import_without_core(monkeypatch, "dcc_mcp_core._lite_fallback")
+    fallback = modules["dcc_mcp_core._lite_fallback"]
+
+    skill_dir = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "dcc-mcp-core"
+    skills, skipped = fallback.scan_and_load_strict(extra_paths=[str(skill_dir)])
+    assert [skill.name for skill in skills] == ["dcc-mcp-core"]
+    assert skills[0].version  # version is read from metadata.dcc-mcp.version
+    assert skipped == []
+
+
+def test_top_level_version_key_is_rejected(monkeypatch, tmp_path) -> None:
+    """dcc-mcp version extensions must live under metadata.dcc-mcp, not the root."""
+    modules = _import_without_core(monkeypatch, "dcc_mcp_core._lite_fallback")
+    fallback = modules["dcc_mcp_core._lite_fallback"]
+
+    bad = tmp_path / "top-level-version"
+    bad.mkdir()
+    (bad / "SKILL.md").write_text(
+        '---\nname: top-level-version\nversion: "1.0.0"\n---\n',
+        encoding="utf-8",
+    )
+    assert fallback.parse_skill_md(str(bad)) is None

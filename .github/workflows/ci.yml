@@ -1268,6 +1268,15 @@ jobs:
       - name: Run agent plugin contract tests
         run: pytest tests/test_agent_plugin_spec.py -v --tb=short
 
+      # Hosted runners pre-install cargo-clippy, which conflicts with the
+      # clippy component rustup installs from rust-toolchain.toml and rolls
+      # back the whole toolchain install. Use the same cleanup as the wheel
+      # build and DCC integration jobs. This job is ubuntu-only, so no
+      # Windows guard is needed.
+      - name: Remove pre-installed cargo-clippy (conflict workaround)
+        shell: bash
+        run: rm -f ~/.cargo/bin/cargo-clippy ~/.cargo/bin/cargo-fmt || true
+
       - name: Set up the pinned Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
