@@ -1,6 +1,6 @@
-# Agent Buddy Compatibility
+# DCC Buddy Compatibility {#agent-buddy-compatibility}
 
-Core emits optional Agent Buddy events from both the gateway and the Python
+Core emits optional DCC Buddy events from both the gateway and the Python
 lifecycle hooks. Events are fire-and-forget: when no compatible daemon is
 listening, or when `DCC_BUDDY_DISABLE=1` is set, emission is a no-op.
 
@@ -11,7 +11,7 @@ the `DCC_BUDDY_ENDPOINT` environment variable. The 0.3.0 daemon also recognizes
 `AGENT_BUDDY_ENDPOINT`; **Core does not read that variable**. When both daemons
 are expected on a non-default endpoint, set `DCC_BUDDY_ENDPOINT` explicitly.
 
-| Platform | Core default endpoint | Agent Buddy 0.3.0 default | Compatibility |
+| Platform | Core default endpoint | DCC Buddy 0.3.0 default | Compatibility |
 | --- | --- | --- | --- |
 | POSIX | `~/.dcc-mcp/buddy.sock` | `~/.dcc-mcp/buddy.sock` | Same path; the 0.2.2 client can connect to a 0.3.0 daemon. |
 | Windows | `\\.\pipe\dcc-buddy-v1` | `\\.\pipe\agent-buddy-v1` | Different pipe names; set `DCC_BUDDY_ENDPOINT` to the daemon pipe. |

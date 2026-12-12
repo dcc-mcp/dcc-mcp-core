@@ -1162,6 +1162,15 @@ def _body_for_host_count(host_count: int) -> str:
     return regen.render_pr_body({"name": "dcc-mcp-example"}, host_count=host_count, source_ref="dcc-mcp/core@x.yml")
 
 
+def test_refresh_copy_uses_the_product_name_even_when_the_count_has_not_changed():
+    body = _body_for_host_count(7)
+    assert "DCC Buddy" in regen.PR_TITLE
+    assert "DCC Buddy catalog" in body
+    assert "**7 host adapters**" in body
+    assert "quoted an older count" not in body
+    assert "`dcc-mcp-example`" in body and "dcc-mcp/core@x.yml" in body
+
+
 # --- pure helpers ----------------------------------------------------------
 
 

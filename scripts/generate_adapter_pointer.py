@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the DCC-MCP coverage pointer block for host adapter READMEs.
+"""Generate the DCC Buddy coverage pointer block for host adapter READMEs.
 
 ``dcc-mcp-catalog.yml`` in this repository is the single source of truth. Every
 host adapter README carries a short generated block that names the adapter,
@@ -14,7 +14,7 @@ Commands
 --------
 ``render``      Print the pointer block for one adapter or for all of them.
 ``apply``       Insert or refresh the block in adapter README files.
-``check``       Exit non-zero if any README's block is missing or stale.
+``apply --check``  Check one README without writing it.
 ``report``      Write the coverage map (Markdown + JSON) for every adapter.
 ``audit-pypi``  Compare catalog install metadata against PyPI (network only).
 
@@ -58,6 +58,19 @@ CATALOG_URL = "https://github.com/dcc-mcp/dcc-mcp-core/blob/main/dcc-mcp-catalog
 # The repository that owns this generator. Quoted in the generated block so an
 # adapter maintainer reading it knows where the script actually lives.
 SOURCE_REPO = "dcc-mcp/dcc-mcp-core"
+PRODUCT_NAME = "DCC Buddy"
+
+# Legacy catalogs still use the previous name in prose. Limit the substitution
+# to display text, leaving identifiers, code spans and repository paths alone.
+_PRODUCT_COPY = re.compile(
+    r"(?P<literal>"
+    # Both delimiters must be complete backtick runs of the same length.
+    r"(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+    # Keep inline destinations intact, but let the label use the display name.
+    r"|(?<=\]\()\s*(?:<[^>]*>|(?:\\.|[^\\()\s]|\([^()]*\))+)"
+    r"|https?://\S+"
+    r")|(?<![\w./#@-])DCC(?:[ -]MCP| Body)(?![\w/-])"
+)
 
 # PIP-3711 copy constraints. A generated block may never carry a ranking or a
 # market-vacancy claim, and it may never compare on stars or tool counts.
@@ -166,6 +179,7 @@ def render_pointer(
     if not description:
         raise CoverageError(f"catalog entry {name} has no `description`")
 
+    description = _PRODUCT_COPY.sub(lambda match: match["literal"] or PRODUCT_NAME, description)
     identity = f"**{name}** — {description}"
     # Deliberately stops at the protocol and the core runtime contract. The
     # tool surfaces are host-specific by design -- docs/guide/adapter-runtime-
@@ -175,7 +189,7 @@ def render_pointer(
     # false: a Kdenlive timeline tool and a Wwise SoundBank tool are not
     # interchangeable.
     matrix = (
-        f"It is one of **{host_count} host adapters** in the DCC-MCP catalog. Every"
+        f"It is one of **{host_count} host adapters** in the {PRODUCT_NAME} catalog. Every"
         " adapter speaks the same MCP protocol and builds on the same core runtime"
         " contract; each one exposes the tools its own host needs on top of that."
     )
@@ -194,7 +208,7 @@ def render_pointer(
             "<!-- Generated from dcc-mcp-catalog.yml by"
             f" scripts/generate_adapter_pointer.py in {SOURCE_REPO}."
             " Do not edit by hand. -->",
-            "## Part of the DCC-MCP host matrix",
+            f"## Part of the {PRODUCT_NAME} host matrix",
             "",
             _fill(identity),
             "",

@@ -9,21 +9,6 @@ import type {
   OpenApiSpec,
 } from '../admin-types';
 
-import mayaIcon from '../assets/dcc-icons/maya.png';
-import blenderIcon from '../assets/dcc-icons/blender.png';
-import houdiniIcon from '../assets/dcc-icons/houdini.png';
-import maxIcon from '../assets/dcc-icons/3dsmax.png';
-import cinema4dIcon from '../assets/dcc-icons/cinema4d.png';
-import photoshopIcon from '../assets/dcc-icons/photoshop.png';
-import zbrushIcon from '../assets/dcc-icons/zbrush.png';
-import unrealIcon from '../assets/dcc-icons/unreal.png';
-import unityIcon from '../assets/dcc-icons/unity.png';
-import figmaIcon from '../assets/dcc-icons/figma.png';
-import nukeIcon from '../assets/dcc-icons/nuke.png';
-import substancePainterIcon from '../assets/dcc-icons/substance_painter.png';
-import gimpIcon from '../assets/dcc-icons/gimp.png';
-import inkscapeIcon from '../assets/dcc-icons/inkscape.png';
-import kritaIcon from '../assets/dcc-icons/krita.png';
 import puzzleIcon from '../assets/icons/puzzle.svg';
 import claudeIcon from '../assets/icons/claude.svg';
 import clineIcon from '../assets/icons/cline.svg';
@@ -34,40 +19,43 @@ import vscodeIcon from '../assets/icons/vscode.svg';
 
 // ── DCC icons ────────────────────────────────────────────────────────────────
 
-export const DCC_ICON_MAP: Record<string, string> = {
-  maya: mayaIcon,
-  blender: blenderIcon,
-  houdini: houdiniIcon,
-  '3dsmax': maxIcon,
-  c4d: cinema4dIcon,
-  photoshop: photoshopIcon,
-  zbrush: zbrushIcon,
-  unreal: unrealIcon,
-  unity: unityIcon,
-  figma: figmaIcon,
-  nuke: nukeIcon,
-  substance_painter: substancePainterIcon,
-  gimp: gimpIcon,
-  inkscape: inkscapeIcon,
-  krita: kritaIcon,
-};
+// Vite bundles this local allowlist into the single-file dashboard.
+const adapters = import.meta.glob<string>('../assets/adapters/*/*.svg', { eager: true, import: 'default' });
 export const DCC_ICON_FALLBACK = puzzleIcon;
 
-const DCC_ICON_ALIASES: Record<string, string> = {
-  max: '3dsmax',
-  threedsmax: '3dsmax',
-  cinema4d: 'c4d',
-  ps: 'photoshop',
-  ue: 'unreal',
-  ue5: 'unreal',
-  unrealengine: 'unreal',
-  substancepainter: 'substance_painter',
-};
+const normalizeHost = (key: string) => key.trim().toLowerCase().replace(/[\s_-]+/g, '');
+const aliases = new Map([
+  ['max', '3dsmax'], ['threedsmax', '3dsmax'], ['cinema4d', 'c4d'], ['ps', 'photoshop'],
+  ['ue', 'unreal'], ['ue5', 'unreal'], ['unrealengine', 'unreal'], ['robloxstudio', 'roblox'],
+  ['substancepainter', 'substance3d_painter'], ['substancedesigner', 'substance3d_designer'],
+  ['epicgames', 'epic'],
+]);
 
-export function resolveDccIcon(dccType: string): string {
-  const key = dccType.trim().toLowerCase().replace(/[\s_-]+/g, '');
-  const canonical = DCC_ICON_ALIASES[key] ?? key;
-  return DCC_ICON_MAP[canonical] ?? DCC_ICON_FALLBACK;
+function buildIconMap(theme: 'light' | 'dark'): Record<string, string> {
+  const icons: Record<string, string> = Object.create(null);
+  for (const [file, url] of Object.entries(adapters)) {
+    if (!file.endsWith('/' + theme + '.svg')) continue;
+    const host = file.split('/').slice(-2)[0];
+    // Keep the host key identifiable after single-file inlining removes the path.
+    icons[host] = url.startsWith('data:') ? `${url}#${host}-${theme}` : url;
+  }
+  // Preserve public lookup keys, including hosts without a Studio equivalent.
+  icons.substance_painter = icons.substance3d_painter;
+  icons.figma = DCC_ICON_FALLBACK;
+  icons.inkscape = DCC_ICON_FALLBACK;
+  return icons;
+}
+
+export const DCC_ICON_MAP = buildIconMap('light');
+const darkIcons = buildIconMap('dark');
+for (const host of Object.keys(DCC_ICON_MAP)) {
+  if (!aliases.has(normalizeHost(host))) aliases.set(normalizeHost(host), host);
+}
+
+export function resolveDccIcon(dccType: string, theme: 'light' | 'dark' = 'light'): string {
+  const key = aliases.get(normalizeHost(dccType));
+  const icons = theme === 'dark' ? darkIcons : DCC_ICON_MAP;
+  return key ? icons[key] ?? DCC_ICON_FALLBACK : DCC_ICON_FALLBACK;
 }
 
 // ── API base ──────────────────────────────────────────────────────────────────

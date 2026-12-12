@@ -1,0 +1,530 @@
+{
+  "repository": "dcc-mcp/artwork",
+  "version": "0.2.0-rc.1",
+  "status": "candidate",
+  "usage": "Core documentation, Admin entry and host icons. Theme selectors adapted for Admin and VitePress.",
+  "files": [
+    {
+      "file": "admin-ui/src/assets/adapters/3dsmax/light.svg",
+      "source": "studio/adapters/3dsmax/icon-light.svg",
+      "sha256": "e0b43c7790e2468169e04b6b2e6e232c933412cd60d2eac2f90640c606cc0be4"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/3dsmax/dark.svg",
+      "source": "studio/adapters/3dsmax/icon-dark.svg",
+      "sha256": "315b927224d206c6fe4d58857fb761448f325415c1c09b168d163875c509ee0c"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/aftereffects/light.svg",
+      "source": "studio/adapters/aftereffects/icon-light.svg",
+      "sha256": "6924467546d378e55ab6888df0c4a7f439c764d7d0787bdc388ead72baee0b8c"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/aftereffects/dark.svg",
+      "source": "studio/adapters/aftereffects/icon-dark.svg",
+      "sha256": "446f4f5797c55c951309215bfc5c83e1410e02f893b92cc21f7779129733cae1"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/autocad/light.svg",
+      "source": "studio/adapters/autocad/icon-light.svg",
+      "sha256": "c6a8735663cc5c33b7df726fa8e89235f7d2020add41fa9e1c7f429e5082df42"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/autocad/dark.svg",
+      "source": "studio/adapters/autocad/icon-dark.svg",
+      "sha256": "99252af88ef03ff3f5abb3069fd670d4e4f7cc2ec63fdc45a9d1e05f26efe42f"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/blender/light.svg",
+      "source": "studio/adapters/blender/icon-light.svg",
+      "sha256": "5ab49d78614876d5466369ce11a5306cc5989f7c4562b6fd8eae23b33fdeedc2"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/blender/dark.svg",
+      "source": "studio/adapters/blender/icon-dark.svg",
+      "sha256": "ef7e802d19aeb2d0b0c44cc98564229b82bd397337e8af4d0d8ffc3a12034532"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/c4d/light.svg",
+      "source": "studio/adapters/c4d/icon-light.svg",
+      "sha256": "119033973213b7ade38f0e10cac26d6acc92b8c9df67b68ee0d661e08aee9585"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/c4d/dark.svg",
+      "source": "studio/adapters/c4d/icon-dark.svg",
+      "sha256": "5c28586a02778b9a86faf112455522981b742b4f93abc6902247637975a7b64d"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/capcut/light.svg",
+      "source": "studio/adapters/capcut/icon-light.svg",
+      "sha256": "fd9e0d62f5d743df403f19a12d1f40fb1039004f5ddf8cf51a495e5eeaf7110a"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/capcut/dark.svg",
+      "source": "studio/adapters/capcut/icon-dark.svg",
+      "sha256": "3162e897a143b4dd0240041e2170bad971ed881a99892a7c46b16511002dbcff"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/comfyui/light.svg",
+      "source": "studio/adapters/comfyui/icon-light.svg",
+      "sha256": "5b4852d5f311c9f0817d8540c8035315a4bb13cf8c58a8bd90b657d1751f5d53"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/comfyui/dark.svg",
+      "source": "studio/adapters/comfyui/icon-dark.svg",
+      "sha256": "8d4d69dc3a58f039c14999b3b1b15f7e1db3028ff1512f73ab6bceb18f09ce69"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/epic/light.svg",
+      "source": "studio/adapters/epic/icon-light.svg",
+      "sha256": "56ad8ca7240340f0dfb0ef7bc47a8194b2dce0a4b75b5c5992e1924d3dd32b12"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/epic/dark.svg",
+      "source": "studio/adapters/epic/icon-dark.svg",
+      "sha256": "219e0b35836c536d402368dc970c3a2537678b88717b65f5e2214d517cec2373"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/excel/light.svg",
+      "source": "studio/adapters/excel/icon-light.svg",
+      "sha256": "552e45912daa3f08c6c8f7feea8d781fc7bd68375132dfd35265da4c282178aa"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/excel/dark.svg",
+      "source": "studio/adapters/excel/icon-dark.svg",
+      "sha256": "ccef91f9bf8e882318d1b9c4790ad64cdf9933a9f84f042283a8cf3c861c01f7"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/freecad/light.svg",
+      "source": "studio/adapters/freecad/icon-light.svg",
+      "sha256": "8c4a71732df7dae8b79014bcea672a3f8b7c7418526e97e9378ef95c0afebd4e"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/freecad/dark.svg",
+      "source": "studio/adapters/freecad/icon-dark.svg",
+      "sha256": "b6d1366df4cdb1e4dab4d1a5f5779722848dfff754e87b85f6bc8c11aa0ee928"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/gaea/light.svg",
+      "source": "studio/adapters/gaea/icon-light.svg",
+      "sha256": "66d2356894a7087166d8b4bc891d7c330951c8c8718fd56293036f73d8f09a79"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/gaea/dark.svg",
+      "source": "studio/adapters/gaea/icon-dark.svg",
+      "sha256": "6ac22f2add44ed5f5d9e0a21cf43ebea919630fd6f4798b3ab001327a4132ca7"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/gimp/light.svg",
+      "source": "studio/adapters/gimp/icon-light.svg",
+      "sha256": "51a71ff3bcd038fec9ba096821226e0dc7e9659b6b1f7b28c34208474f617e73"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/gimp/dark.svg",
+      "source": "studio/adapters/gimp/icon-dark.svg",
+      "sha256": "6351dcf67ed16082e274e94343d3f00ccc073d6f29a2a95023f505e42c062698"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/godot/light.svg",
+      "source": "studio/adapters/godot/icon-light.svg",
+      "sha256": "8d0a2defa3c82cc42bb04bfb75b8b7439f0860eed0b138181f8139412bb53edf"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/godot/dark.svg",
+      "source": "studio/adapters/godot/icon-dark.svg",
+      "sha256": "88ef8a98b1d2c880443714d6926ca3be2a637901700f60d52692b587df5da334"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/houdini/light.svg",
+      "source": "studio/adapters/houdini/icon-light.svg",
+      "sha256": "257c282b5dd0aa143a460ad05805ea6148f7fba05e080fe91320718b7b9e518f"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/houdini/dark.svg",
+      "source": "studio/adapters/houdini/icon-dark.svg",
+      "sha256": "3a1b07a3521c2f370252bbf6236efc1f60722d1a7f501cdc49fe36c8124670a8"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/illustrator/light.svg",
+      "source": "studio/adapters/illustrator/icon-light.svg",
+      "sha256": "f97e81cef1c05bccda72b774205b62628375aafcc9b37201763b58048be526ed"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/illustrator/dark.svg",
+      "source": "studio/adapters/illustrator/icon-dark.svg",
+      "sha256": "a5415ffa898a7639b47565f32bc267c05e0c393a897ba2cae9ac9a2e7aa8d78d"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/katana/light.svg",
+      "source": "studio/adapters/katana/icon-light.svg",
+      "sha256": "5477c298da0c37ca508e7ff50f91e41f356cbb28cb39afc06487c134259fba79"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/katana/dark.svg",
+      "source": "studio/adapters/katana/icon-dark.svg",
+      "sha256": "0346a3aeddf510b5d6879a7b20f382aad97a53c2f510be8c07c3f3346abf0c1c"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/kdenlive/light.svg",
+      "source": "studio/adapters/kdenlive/icon-light.svg",
+      "sha256": "68cb1df679d6a182250d2f53c6f74efbdcc5b1eae9528cf5b66e652be5ae3e9e"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/kdenlive/dark.svg",
+      "source": "studio/adapters/kdenlive/icon-dark.svg",
+      "sha256": "2cf898965b36a3c793a098a443f54622c44c4a11b050c0d60fea17f65d5ab486"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/krita/light.svg",
+      "source": "studio/adapters/krita/icon-light.svg",
+      "sha256": "a0212052869988063f7f3bf9b4aee8b9c12fc449357804eb21a94c104947f2d1"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/krita/dark.svg",
+      "source": "studio/adapters/krita/icon-dark.svg",
+      "sha256": "929fbc8cda147cd4d22ead55cd9608aae15213860c00a64f37172e75f8ba1dd7"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/liquigen/light.svg",
+      "source": "studio/adapters/liquigen/icon-light.svg",
+      "sha256": "c7c5392fc310f7145bd8642ff662776fc82ee2c791392a4c3b1686d60a1a721c"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/liquigen/dark.svg",
+      "source": "studio/adapters/liquigen/icon-dark.svg",
+      "sha256": "c44821c50f7aea7a7f43a25f64c40db3057c2e5a904ef1a8e4fa3a839d20787d"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/mari/light.svg",
+      "source": "studio/adapters/mari/icon-light.svg",
+      "sha256": "3b4f4fd1205f73fd35e3e3065aa83f0cdf73455489ae94b8a444eeae2de0c1a2"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/mari/dark.svg",
+      "source": "studio/adapters/mari/icon-dark.svg",
+      "sha256": "1a39a910c4ed46cafe32b235d8d7bcad0ad61ed45fd6d9179b09609e0e0913f1"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/marmoset/light.svg",
+      "source": "studio/adapters/marmoset/icon-light.svg",
+      "sha256": "10abaced732d1ad655325844b88b7753ddbfbdfcea5662e500c92538f06d5cde"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/marmoset/dark.svg",
+      "source": "studio/adapters/marmoset/icon-dark.svg",
+      "sha256": "1d1eb57f232466533ec1fdbc7735049501dac1799e199761b0bf404aa756abc3"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/material-maker/light.svg",
+      "source": "studio/adapters/material-maker/icon-light.svg",
+      "sha256": "5ebd241c8c0a9d82f6b05b7d326dbd5a0a698edd7e33fba271d8dbfc4a922e71"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/material-maker/dark.svg",
+      "source": "studio/adapters/material-maker/icon-dark.svg",
+      "sha256": "bdd0de60a4f3fab3f08282c5cf33a06b68330bda89815f1c33146a59fc999021"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/maya/light.svg",
+      "source": "studio/adapters/maya/icon-light.svg",
+      "sha256": "8314bd6e99f102c2baee3a6d0ba6644383699be88d90311899afa5e3443a4f0b"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/maya/dark.svg",
+      "source": "studio/adapters/maya/icon-dark.svg",
+      "sha256": "56bb0882ed06e3aefdf8cbb763e26c56233849b81904a9b6e8f38392d40b46f2"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/mobu/light.svg",
+      "source": "studio/adapters/mobu/icon-light.svg",
+      "sha256": "9ae1c08183426e212b51f3354a4ff564bc3ade971a11c6ff880b34e5d5ded893"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/mobu/dark.svg",
+      "source": "studio/adapters/mobu/icon-dark.svg",
+      "sha256": "58558ef8c8f26cc1de35ea95db3f36213963bb3dbd12c20ca21ed36466f72e1a"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/nuke/light.svg",
+      "source": "studio/adapters/nuke/icon-light.svg",
+      "sha256": "cf0bb0e5840da8ba59e0b24de5bd2c93a344b5eb761455d460c75e57910b8aca"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/nuke/dark.svg",
+      "source": "studio/adapters/nuke/icon-dark.svg",
+      "sha256": "f6978f8c8a9cef08b7f1cd09d28da8e28e42b20f2cc518f62b7117efecbbc854"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/obs/light.svg",
+      "source": "studio/adapters/obs/icon-light.svg",
+      "sha256": "aee1fcfcc0f06e06aabff3b7e96a6d4c451d6e51b73afc3a2d08b478be712b48"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/obs/dark.svg",
+      "source": "studio/adapters/obs/icon-dark.svg",
+      "sha256": "9c4edaccb933bc4677832ccd6f7995c74e295544e370f25a20f587ff0fecc046"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/openscad/light.svg",
+      "source": "studio/adapters/openscad/icon-light.svg",
+      "sha256": "a3f7176e3b3266197c855aea082898df5aa0988c45dcd7e999a9f106f32354a5"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/openscad/dark.svg",
+      "source": "studio/adapters/openscad/icon-dark.svg",
+      "sha256": "fca6e078ed45645d932288865c484bd68b4c1c274d0146670d7e88e8d95af847"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/openscreen/light.svg",
+      "source": "studio/adapters/openscreen/icon-light.svg",
+      "sha256": "bc43695d9e485ee6a6d52379da1f3f7c0d04fd38ab7f53c7624f67bc64bd6fd9"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/openscreen/dark.svg",
+      "source": "studio/adapters/openscreen/icon-dark.svg",
+      "sha256": "8ddc9ded0862fba1edf7336bcc985ec0698b99fb375c7f883cf5fd1659251cb6"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/openusd/light.svg",
+      "source": "studio/adapters/openusd/icon-light.svg",
+      "sha256": "f070826f59f28ad2ec37c41e5eb774d2ff0337f6b58b3c12f4674f604a8a5d48"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/openusd/dark.svg",
+      "source": "studio/adapters/openusd/icon-dark.svg",
+      "sha256": "fc1d5eaef2f614206a814f5d841cab48b6528f9621f54687dda201b5b8410165"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/photocraft/light.svg",
+      "source": "studio/adapters/photocraft/icon-light.svg",
+      "sha256": "c654309a11221142874bd80c0621b08b7c88ba61ea7c9036ced1aa64a5b91c95"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/photocraft/dark.svg",
+      "source": "studio/adapters/photocraft/icon-dark.svg",
+      "sha256": "c1ae1c81cd39450f098aefbfa9417a4afff29201f1736ad9d89e55b7887413c4"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/photoshop/light.svg",
+      "source": "studio/adapters/photoshop/icon-light.svg",
+      "sha256": "4595de9c96c99fbbc1d135b3e55433aebefb6e9cb05a26f2745b497beb214819"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/photoshop/dark.svg",
+      "source": "studio/adapters/photoshop/icon-dark.svg",
+      "sha256": "f3e4ff659f09e339059f1aae87646c523b1c012582c3f0f1b69779dee2524704"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/powerpoint/light.svg",
+      "source": "studio/adapters/powerpoint/icon-light.svg",
+      "sha256": "e8a6cdaa9db44ff525384698487c0ebbfebbfabb0000149d26a9df27814147f7"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/powerpoint/dark.svg",
+      "source": "studio/adapters/powerpoint/icon-dark.svg",
+      "sha256": "45d38e93f12964dfff7e622111725172dfcf5d1a2fef069a16f39c315706220d"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/premiere/light.svg",
+      "source": "studio/adapters/premiere/icon-light.svg",
+      "sha256": "4ac6fb64d01b714a8a433992f3efc49cc707813f88dafc78aeb3b660f5c1c152"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/premiere/dark.svg",
+      "source": "studio/adapters/premiere/icon-dark.svg",
+      "sha256": "00c793768c3fd8f4603c60d22068bb681fbc9e42d3f6303918713da3aa4e15b3"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/renderdoc/light.svg",
+      "source": "studio/adapters/renderdoc/icon-light.svg",
+      "sha256": "e6e3fb1bf3b7aa48192013db31ae9e4afd5000de2431b088d5696c8acb795a1a"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/renderdoc/dark.svg",
+      "source": "studio/adapters/renderdoc/icon-dark.svg",
+      "sha256": "88802c498a3036800d5f71f5008f5fcf46921f58404768a9f331315ca4717222"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/roblox/light.svg",
+      "source": "studio/adapters/roblox/icon-light.svg",
+      "sha256": "9a1521204591ce3bc5e51ace6916f8d9456a9ca124940dd1d00a804bbee88674"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/roblox/dark.svg",
+      "source": "studio/adapters/roblox/icon-dark.svg",
+      "sha256": "d8a6dfe3f0302c32c0b28b969dc4eb4e937222be89723d3a715af298b0d44cd2"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/shogun/light.svg",
+      "source": "studio/adapters/shogun/icon-light.svg",
+      "sha256": "f25b68f566a21b49cd53e0aa94b2404fbff8bff4694286162e3c7524f6db17f7"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/shogun/dark.svg",
+      "source": "studio/adapters/shogun/icon-dark.svg",
+      "sha256": "06e8a952af9d21d06c00e577f8a801215233bb22098bc3f8ed0d6b405845bb06"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/shotgrid/light.svg",
+      "source": "studio/adapters/shotgrid/icon-light.svg",
+      "sha256": "cc025bb06d55fc3f5e17161de0e01cd20ddaf86b730be265f52c779d9bd748f5"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/shotgrid/dark.svg",
+      "source": "studio/adapters/shotgrid/icon-dark.svg",
+      "sha256": "a81003d06461c1f03d8768ade17ab4b4af58a3a4c351403e0a63c9b52e811ff6"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/sketchup/light.svg",
+      "source": "studio/adapters/sketchup/icon-light.svg",
+      "sha256": "c6a634ebe74c6bd780af71c8cc9e64e83f5e90a2bd546804832047114ef85acb"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/sketchup/dark.svg",
+      "source": "studio/adapters/sketchup/icon-dark.svg",
+      "sha256": "08ba94d454b725ef0e8bd80bfbc421c0e993a71f4f5f2abcdece8e981b2981f5"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/speedtree/light.svg",
+      "source": "studio/adapters/speedtree/icon-light.svg",
+      "sha256": "c1bf027886cbe741f7c8d367e32be0a88d0d48929d2226e4ab49e548be0e2587"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/speedtree/dark.svg",
+      "source": "studio/adapters/speedtree/icon-dark.svg",
+      "sha256": "7c88bc5e1dbc8c63bef940452a1d8a1ebdb81086876a587ca70900d5bf77c20b"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/substance3d_designer/light.svg",
+      "source": "studio/adapters/substance3d_designer/icon-light.svg",
+      "sha256": "63d5c6339d5f043622b3b2d735b7ef9bda08670bfbe356266d08cd56a1ac75cf"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/substance3d_designer/dark.svg",
+      "source": "studio/adapters/substance3d_designer/icon-dark.svg",
+      "sha256": "4de93d77dafac046301a1eb381c6db3b38a6ce2a7de9d1bae52d3eff91ac8b45"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/substance3d_painter/light.svg",
+      "source": "studio/adapters/substance3d_painter/icon-light.svg",
+      "sha256": "cec8452f79d83e0b63371e32e19a6b431e125d0dedaf6cbc85731f3f82cc1c5c"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/substance3d_painter/dark.svg",
+      "source": "studio/adapters/substance3d_painter/icon-dark.svg",
+      "sha256": "02de09a681624e63e1d3ef9bb44fe40d8771a28400fd58f73da04920b01e5453"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/tiled/light.svg",
+      "source": "studio/adapters/tiled/icon-light.svg",
+      "sha256": "c465e4b2dd28fabbcc79dbb659302bc2603a15d16dcf5e468804559fb153d339"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/tiled/dark.svg",
+      "source": "studio/adapters/tiled/icon-dark.svg",
+      "sha256": "72a55e9cb891475c82dae5a6750a11d4230ec57f9f8a6e9ca537843b7e4ba2ba"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/touchdesigner/light.svg",
+      "source": "studio/adapters/touchdesigner/icon-light.svg",
+      "sha256": "bd43ac65f67506cc1ff51e224c10717ed5a72390411362b160d594ad75864294"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/touchdesigner/dark.svg",
+      "source": "studio/adapters/touchdesigner/icon-dark.svg",
+      "sha256": "96cada21067b9a99662341627983409b6443da6dae7f30a355da053693147b72"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/tracy/light.svg",
+      "source": "studio/adapters/tracy/icon-light.svg",
+      "sha256": "0c5401b4c027f9e67994b1f808b9312a69a4568bd56e665386443e24ed3532ae"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/tracy/dark.svg",
+      "source": "studio/adapters/tracy/icon-dark.svg",
+      "sha256": "400f38ca71c8396adf6107808dc70a0adc8c5ab2adfd1adeda3de5c513b3a042"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/unity/light.svg",
+      "source": "studio/adapters/unity/icon-light.svg",
+      "sha256": "9e454879d86adf3052606f5403c2cfdfacec368fd34f7ee0a7af1dee61d2240e"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/unity/dark.svg",
+      "source": "studio/adapters/unity/icon-dark.svg",
+      "sha256": "70bbfb96fe2bd4b86bc51c938a67eb61f6ad2304bf8ffa377aad86474160db4e"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/unreal/light.svg",
+      "source": "studio/adapters/unreal/icon-light.svg",
+      "sha256": "d44b640d4e1e78b613cd85caf21adf8c73ca4fb748e0e5d977bb3ff072760fd5"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/unreal/dark.svg",
+      "source": "studio/adapters/unreal/icon-dark.svg",
+      "sha256": "fd7d2d0b76c55ce87e35d5a845def626c781d904c85f971b7e12b7da2f270980"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/word/light.svg",
+      "source": "studio/adapters/word/icon-light.svg",
+      "sha256": "5dc0617e4511662a2149f9b074adc37a2ab5306e7cac619ac758793514bc7958"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/word/dark.svg",
+      "source": "studio/adapters/word/icon-dark.svg",
+      "sha256": "18557d29e8c19ff11ff5199ac8278d879861982943755e72afc2f87a8f12b40e"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/wwise/light.svg",
+      "source": "studio/adapters/wwise/icon-light.svg",
+      "sha256": "5cd442e632b8dea45bea7d7f0a20d05d1a3fc2ab74202cfbc9578133b229c72b"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/wwise/dark.svg",
+      "source": "studio/adapters/wwise/icon-dark.svg",
+      "sha256": "06af4afabf581a3ff2b0699f001c8f528c1edee625fd870066b9ca4c3d879a06"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/zbrush/light.svg",
+      "source": "studio/adapters/zbrush/icon-light.svg",
+      "sha256": "dc6316d5b8a2982c9e2193e74b24fae44295aaafc7fb37bc08fbf09868a8d5f9"
+    },
+    {
+      "file": "admin-ui/src/assets/adapters/zbrush/dark.svg",
+      "source": "studio/adapters/zbrush/icon-dark.svg",
+      "sha256": "67cf03be716de73904e37b13411f96b7f58e8bd698b4bf86e1969f3812fc8a44"
+    },
+    {
+      "file": "admin-ui/src/assets/brand/dcc-buddy.svg",
+      "source": "studio/brand/buddy/app.svg",
+      "sha256": "7dd13da100c32657403ef24b5e838b0b7454885139d5dd3b477de99eb3780e65"
+    },
+    {
+      "file": "admin-ui/src/assets/brand/dcc-mcp-wordmark-light.svg",
+      "source": "studio/brand/family/dcc-mcp-wordmark-light.svg",
+      "sha256": "2723442c48e3275de73e3fcbfd59103cc1592cddebe963fe47af4d95b0ea7fd1"
+    },
+    {
+      "file": "docs/public/logo.svg",
+      "source": "studio/brand/family/dcc-mcp-wordmark-light.svg",
+      "sha256": "2723442c48e3275de73e3fcbfd59103cc1592cddebe963fe47af4d95b0ea7fd1"
+    },
+    {
+      "file": "admin-ui/src/assets/brand/dcc-mcp-wordmark-dark.svg",
+      "source": "studio/brand/family/dcc-mcp-wordmark-dark.svg",
+      "sha256": "d21dd3e0d2a85cd50b347a368309bffb54909a38f5a6fe6b83d1979cc473bea1"
+    },
+    {
+      "file": "docs/public/logo-dark.svg",
+      "source": "studio/brand/family/dcc-mcp-wordmark-dark.svg",
+      "sha256": "d21dd3e0d2a85cd50b347a368309bffb54909a38f5a6fe6b83d1979cc473bea1"
+    },
+    {
+      "file": "admin-ui/src/styles/studio.css",
+      "source": "studio/ui/tokens.css",
+      "sha256": "e7608365c29d3410247bbb59c4cf671ce18bda3542c6b9a8ecee434884bc0649",
+      "outputSha256": "91baf1c8b91b98b4b66f6048c75d0494c9cb12cd52a5825c25aed695d8755565"
+    }
+  ],
+  "revision": "93d5f7b55ddb6877c1e3857d3e64252e6b17d667"
+}

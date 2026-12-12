@@ -136,4 +136,4 @@ Documentation contract:
 | Document | Purpose |
 |----------|---------|
 | [mcp-skills-integration.md](mcp-skills-integration.md) | Registering skills on an MCP HTTP server |
-| [agent-buddy-compatibility.md](agent-buddy-compatibility.md) | Agent Buddy event coverage, endpoint variables, and 0.2.2/0.3.0 compatibility |
+| [agent-buddy-compatibility.md](agent-buddy-compatibility.md) | DCC Buddy event coverage, endpoint variables, and 0.2.2/0.3.0 compatibility |
