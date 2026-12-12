@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { ResolvedThemeContext } from '../../theme';
+import { useContext, useState } from 'react';
 import './MarketplaceCard.css';
 import type { InterpolationValues, MessageKey } from '../../i18n';
 import {
@@ -49,7 +50,8 @@ export function MarketplaceCard({
   const isInstalling = installingKeyName(installingKey) === entry.name;
   const [iconFailed, setIconFailed] = useState(false);
   const [showcaseFailed, setShowcaseFailed] = useState(false);
-  const dccIcon = entry.dcc.length === 1 ? resolveDccIcon(entry.dcc[0]) : null;
+  const theme = useContext(ResolvedThemeContext);
+  const dccIcon = entry.dcc.length === 1 ? resolveDccIcon(entry.dcc[0], theme) : null;
   const icon = entry.icon && !iconFailed ? entry.icon : dccIcon;
   const showcase = entry.showcase && !showcaseFailed ? entry.showcase : null;
   const packageSkills = marketplacePackageSkills(entry);

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" stroke-linejoin="round" stroke-linecap="round">
+<title>DCC Buddy for FreeCAD — Pad a sketch</title>
+<rect x="0" y="0" width="32" height="32" rx="7" fill="#102544" stroke="none" stroke-width="0"/><path d="M5 18V23Q16 31 27 23V18M5 18L10 16M22 16L27 18" fill="none" stroke="#F1F7FC" stroke-width="2.6"/><path d="M10 17V8Q16 2 22 8V17Q16 22 10 17ZM10 8Q16 13 22 8" fill="none" stroke="#5EC0AA" stroke-width="3"/>
+</svg>

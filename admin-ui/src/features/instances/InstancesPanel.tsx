@@ -1,3 +1,4 @@
+import { ResolvedThemeContext } from '../../theme';
 import {
   RiCheckboxCircleLine,
   RiFileCopyLine,
@@ -5,7 +6,7 @@ import {
   RiErrorWarningLine,
   RiRefreshLine,
 } from '@remixicon/react';
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { Button } from '../../components/ui/button';
 import type {
   InstanceRow,
@@ -60,6 +61,7 @@ export function InstancesPanel({
   onRefresh,
   t,
 }: InstancesPanelProps) {
+  const theme = useContext(ResolvedThemeContext);
   const [copiedInstanceId, setCopiedInstanceId] = useState<string | null>(null);
 
   const copyInstanceContext = async (instance: InstanceRow) => {
@@ -109,7 +111,7 @@ export function InstancesPanel({
                         >
                           <div className="instance-row-main">
                             <div className="instance-identity">
-                              <img src={resolveDccIcon(instance.dcc_type)} alt="" className="dcc-icon" aria-hidden />
+                              <img src={resolveDccIcon(instance.dcc_type, theme)} alt="" className="dcc-icon" aria-hidden />
                               <div className="instance-identity-copy">
                                 <div className="instance-title">
                                   {instance.display_name ?? compactInstanceId(instance.instance_id)}

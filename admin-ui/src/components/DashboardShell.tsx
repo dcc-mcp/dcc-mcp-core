@@ -1,3 +1,4 @@
+import buddyMark from '../assets/brand/dcc-buddy.svg';
 import { useEffect, useState, type ReactNode } from 'react';
 import { RiArrowRightSLine, RiBookOpenLine, RiLayoutLeftLine } from '@remixicon/react';
 import type { Panel, Translator } from '../admin-types';
@@ -120,7 +121,7 @@ export function DashboardShell({
         </div>
         <div className="sidebar-pages" id={SIDEBAR_PAGES_ID} hidden={collapsed}>
           <div className="brand-lockup">
-            <BrandLogo />
+            <span className="buddy-identity"><img src={buddyMark} width="28" height="28" alt="" />DCC Buddy</span>
             <p className="brand-tag">{t('chrome.app.subtitle')}</p>
           </div>
           <nav className="nav-links" aria-labelledby="admin-sidebar-group">
@@ -142,6 +143,7 @@ export function DashboardShell({
               </a>
             ))}
           </nav>
+          <BrandLogo />
         </div>
       </aside>
       <div className="workspace">
@@ -154,7 +156,7 @@ export function DashboardShell({
               {subpage && <><RiArrowRightSLine aria-hidden="true" /><span>{subpage}</span></>}
             </>}
           </div>
-          <span className="mobile-brand">{t('chrome.app.subtitle')}</span>
+          <span className="mobile-brand">DCC Buddy</span>
           <div className="workspace-preferences">
             <Button asChild variant="ghost" size="icon" className="docs-link">
               <a href={projectDocsHref()} target="_blank" rel="noopener noreferrer" aria-label={t('navigation.docs.title')} title={t('navigation.docs.title')}>

@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveDccIcon } from '../../admin-ui-core';
 import { normalizeSkillRow } from '../../admin-types';
+import { ResolvedThemeContext, type ResolvedTheme } from '../../theme';
 import { createTranslator } from '../../i18n';
 import { SkillInventoryList } from './SkillInventoryList';
 
@@ -9,6 +11,33 @@ afterEach(cleanup);
 const t = createTranslator('en');
 
 describe('SkillInventoryList', () => {
+  it('keeps failed logos on the current theme icon and tries a replacement URL', () => {
+    const logo = '/logos/modeling.svg';
+    const view = (theme: ResolvedTheme, logoUrl = logo) => (
+      <ResolvedThemeContext.Provider value={theme}>
+        <SkillInventoryList
+          skills={[normalizeSkillRow({ name: 'modeling', dcc_type: 'maya', branding: { logo_url: logoUrl } })]}
+          selected={null} onOpen={vi.fn()} t={t}
+        />
+      </ResolvedThemeContext.Provider>
+    );
+    const { container, rerender } = render(view('light'));
+    const avatar = () => container.querySelector('.skill-inventory-avatar img')!;
+    const light = resolveDccIcon('maya', 'light');
+    const dark = resolveDccIcon('maya', 'dark');
+    expect(light).not.toBe(dark);
+    expect(avatar()).toHaveAttribute('src', logo);
+    fireEvent.error(avatar());
+    expect(avatar()).toHaveAttribute('src', light);
+    rerender(view('dark'));
+    expect(avatar()).toHaveAttribute('src', dark);
+    rerender(view('light'));
+    expect(avatar()).toHaveAttribute('src', light);
+    rerender(view('light', '/logos/replacement.svg'));
+    rerender(view('dark', '/logos/replacement.svg'));
+    expect(avatar()).toHaveAttribute('src', '/logos/replacement.svg');
+  });
+
   it('preserves all tools and instances in expandable details without changing state labels', () => {
     const skill = normalizeSkillRow({
       name: 'blender-geometry', dcc_type: 'blender', loaded: false,

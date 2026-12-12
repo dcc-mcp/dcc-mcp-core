@@ -48,7 +48,7 @@ import {
 } from './navigation';
 import { createTranslator, detectBrowserLocale, type SupportedLocale } from './i18n';
 import { readLocaleOverride, storeLocaleOverride } from './locale';
-import { applyTheme, readThemeMode, resolveTheme, storeThemeMode, type ThemeMode } from './theme';
+import { ResolvedThemeContext, applyTheme, readThemeMode, resolveTheme, storeThemeMode, type ThemeMode } from './theme';
 import { filterLogs, isProblemLog, normalizeLogRow, summarizeLogSeverity, type LogSeverityFilter } from './logs';
 import { CRITICAL_LATENCY_MS, SLOW_LATENCY_MS, type ClientPlatform, type DebugSignal, type FailureSignal, type IdeTarget, type InstanceRow, type InstanceSummary, type InstanceUpdatePayload, type OpenApiSource, type Panel, type SetupUrlMode, type TokenBreakdownEntry, type TraceDetailPayload } from './admin-types';
 import { apiJson, backendAccessUrls, compactId, configPathFileUrl, configPathForTarget, detectClientPlatform, downloadJsonText, flattenOpenApiOperations, gatewayMcpUrl, gatewayOpenApiSource, IDE_TARGETS, ideConfigText, IdeIcon, instanceSetupLabel, isErrStatus, isOkStatus, isProblemActivity, isSlowLatency, issueReportFilename, issueReportJsonText, isWarnStatus, lanGatewayMcpUrl, matchesListFilter, openApiSpecFilename, PanelHeader, readOpenApiSourceFromUrl, readPanelFromUrl, readStatsRangeFromUrl, readTraceIdFromUrl, STATS_RANGE_IDS, statusClass, StatusLine, totalTraceTokens, traceLatency, haystack, trafficRequestId, trafficSessionId, trafficMethod, trafficRedactedPaths, agentLabel, formatDurationMs, formatTokenCount } from './admin-ui-core';
@@ -305,15 +305,20 @@ function App() {
     setThemeMode(mode);
   }, []);
 
+  const [resolvedTheme, setResolvedTheme] = useState(() => resolveTheme(themeMode));
   useEffect(() => {
-    applyTheme(resolveTheme(themeMode));
+    const update = () => {
+      const next = resolveTheme(themeMode);
+      applyTheme(next);
+      setResolvedTheme(next);
+    };
+    update();
     if (themeMode !== 'system' || typeof window.matchMedia !== 'function') {
       return;
     }
     const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => applyTheme(resolveTheme('system'));
-    media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
   }, [themeMode]);
 
   useEffect(() => {
@@ -1407,21 +1412,22 @@ function App() {
   );
 
   return (
-    <DashboardShell
-      activePanel={activePanel}
-      discoverTab={discoverTab}
-      overviewTab={overviewTab}
-      tracesTab={tracesTab}
-      sessionsTab={sessionsTab}
-      reliabilityTab={reliabilityTab}
-      statsRange={statsRange}
-      onNavigate={goToPanel}
-      t={t}
-      preferences={<>
-        <LanguageSelector locale={localeDetection.locale} source={localeDetection.source} onChange={changeLocale} t={t} />
-        <ThemeSelector mode={themeMode} onChange={changeTheme} t={t} />
-      </>}
-    >
+    <ResolvedThemeContext.Provider value={resolvedTheme}>
+      <DashboardShell
+        activePanel={activePanel}
+        discoverTab={discoverTab}
+        overviewTab={overviewTab}
+        tracesTab={tracesTab}
+        sessionsTab={sessionsTab}
+        reliabilityTab={reliabilityTab}
+        statsRange={statsRange}
+        onNavigate={goToPanel}
+        t={t}
+        preferences={<>
+          <LanguageSelector locale={localeDetection.locale} source={localeDetection.source} onChange={changeLocale} t={t} />
+          <ThemeSelector mode={themeMode} onChange={changeTheme} t={t} />
+        </>}
+      >
         {!['setup', 'health', 'debug', 'sessions', 'experiments', 'reliability', 'analytics', 'discover', 'overview'].includes(activePanel) && panelSearchBar}
         {activePanel === 'setup' && (
           <section className="panel active setup-panel">
@@ -1840,7 +1846,8 @@ function App() {
             t={t}
           />
         )}
-    </DashboardShell>
+      </DashboardShell>
+    </ResolvedThemeContext.Provider>
   );
 }
 

@@ -1,3 +1,5 @@
+import { createContext } from 'react';
+
 /// Color-scheme (light / dark / system) preference handling.
 ///
 /// The palette is driven entirely by CSS custom properties; switching themes
@@ -7,6 +9,8 @@
 export const THEMES = ['light', 'dark', 'system'] as const;
 export type ThemeMode = (typeof THEMES)[number];
 export type ResolvedTheme = 'light' | 'dark';
+
+export const ResolvedThemeContext = createContext<ResolvedTheme>('light');
 
 export const THEME_STORAGE_KEY = 'dcc-mcp-admin-theme';
 
