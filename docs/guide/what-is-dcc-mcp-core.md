@@ -1,6 +1,6 @@
-# What is DCC-MCP-Core?
+# What is DCC-MCP Core?
 
-**DCC-MCP-Core** is a Rust-first library (with Python bindings) that exposes capabilities inside DCC (Digital Content Creation) tools — Maya, Blender, Houdini, Photoshop, ZBrush, Unreal, Unity, Figma, and custom studio hosts — through a **layered surface**:
+**DCC-MCP Core** is a Rust-first library (with Python bindings) that exposes capabilities inside DCC (Digital Content Creation) tools — Maya, Blender, Houdini, Photoshop, ZBrush, Unreal, Unity, Figma, and custom studio hosts — through a **layered surface**:
 
 - **Shell-capable AI agents** → the published `dcc-mcp` Skill plus `dccmcp` for `search → describe → call`.
 - **Skills over MCP clients** → discover and read Agent Skill files from a per-DCC endpoint that advertises the official extension over MCP `2026-07-28`. [Integration guide](mcp-skills-integration.md)

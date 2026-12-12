@@ -1,4 +1,9 @@
-# dcc-mcp-core
+# DCC-MCP Core
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
+  <img src="docs/public/logo.svg" width="270" height="120" alt="DCC-MCP">
+</picture>
 
 스튜디오에서 쓰는 제작 도구를 AI 에이전트나 제작 파이프라인에 연결하세요. dcc-mcp-core를 사용하면 클라이언트가 Maya, Blender, Photoshop에서 도구를 찾고, 작업할 장면이나 문서가 열려 있는 세션에서 그 도구를 실행할 수 있습니다. Rust와 Python으로 구현한 공통 런타임은 MCP(Model Context Protocol)와 REST를 지원합니다.
 

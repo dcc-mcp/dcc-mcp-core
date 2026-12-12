@@ -2,141 +2,88 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
+@import "./styles/studio.css";
 
 @custom-variant dark (&:is(.dark *));
 
 :root {
   color-scheme: light;
-  /* Neutral workbench surfaces keep DCC content and state colors readable. */
-  --background: #ffffff;
-  --foreground: #18181b;
-  --card: #ffffff;
-  --card-foreground: #18181b;
-  --popover: #ffffff;
-  --popover-foreground: #18181b;
-  --brand: #4d56bd;
-  --brand-dark: #4149a3;
-  --brand-light: #777fdb;
-  --brand-50: #f1f2fc;
-  --brand-100: #e6e8fa;
-  --primary: #242428;
-  --primary-foreground: #ffffff;
-  --secondary: #f4f4f5;
-  --secondary-foreground: #171717;
-  --muted: #f5f5f6;
-  --muted-foreground: #66666f;
-  --accent: #eeeeef;
-  --accent-foreground: #18181b;
-  --destructive: #c03636;
-  --border: #e7e7eb;
-  --input: #d9d9df;
-  --input-background: #fafafa;
-  --text-secondary: #45454d;
-  --ring: #6069ca;
-  --chart-1: #adb3ee;
-  --chart-2: #8c93e4;
-  --chart-3: #737bd4;
-  --chart-4: #5b64c6;
-  --chart-5: #4149a3;
-  /* Compact surface geometry; pills and circular controls keep their explicit radii. */
-  --radius: 8px;
-  --sidebar: #fafafa;
+  --background: var(--dcc-canvas);
+  --foreground: var(--dcc-text);
+  --card: var(--dcc-panel);
+  --card-foreground: var(--dcc-text);
+  --popover: var(--dcc-panel);
+  --popover-foreground: var(--dcc-text);
+  --brand: var(--dcc-action);
+  --brand-dark: var(--dcc-hover);
+  --brand-light: color-mix(in srgb, var(--brand) 70%, var(--card));
+  --brand-50: color-mix(in srgb, var(--brand) 8%, var(--card));
+  --brand-100: color-mix(in srgb, var(--brand) 14%, var(--card));
+  --primary: var(--dcc-action);
+  --primary-foreground: var(--dcc-on-action);
+  --secondary: var(--dcc-inset);
+  --secondary-foreground: var(--dcc-text);
+  --muted: var(--dcc-inset);
+  --muted-foreground: var(--dcc-secondary);
+  --accent: var(--dcc-inset);
+  --accent-foreground: var(--dcc-text);
+  --destructive: var(--dcc-danger);
+  --border: var(--dcc-line);
+  --input: var(--dcc-line);
+  --input-background: var(--dcc-panel);
+  --text-secondary: var(--dcc-secondary);
+  --ring: var(--dcc-focus);
+  --chart-1: color-mix(in srgb, var(--brand) 35%, var(--card));
+  --chart-2: color-mix(in srgb, var(--brand) 55%, var(--card));
+  --chart-3: var(--brand-light);
+  --chart-4: var(--brand);
+  --chart-5: var(--brand-dark);
+  --radius: var(--dcc-radius-8);
+  --sidebar: var(--dcc-panel);
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #eeeef0;
-  --sidebar-accent-foreground: #171717;
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--dcc-inset);
+  --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
 
-  --ok: #16724a;
-  --ok-soft: #e8f5ed;
-  --warn: #8c5806;
-  --warn-soft: #fff4e0;
-  --err: #b42330;
-  --err-soft: #fceced;
-  --info: #3e4aa4;
-  --info-soft: #eef0fc;
-  --link: var(--brand-dark);
-  --link-strong: #323886;
+  --ok: var(--dcc-success);
+  --ok-soft: color-mix(in srgb, var(--ok) 8%, var(--card));
+  --warn: var(--dcc-warning);
+  --warn-soft: color-mix(in srgb, var(--warn) 8%, var(--card));
+  --err: var(--dcc-danger);
+  --err-soft: color-mix(in srgb, var(--err) 8%, var(--card));
+  --info: var(--dcc-action);
+  --info-soft: var(--brand-50);
+  --link: var(--dcc-action);
+  --link-strong: var(--dcc-hover);
   --accent-soft: var(--brand-50);
-  --accent-line: #c7cbef;
+  --accent-line: color-mix(in srgb, var(--brand) 30%, var(--card));
 
   --font-sans: 'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC',
     'Microsoft YaHei UI', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-serif: 'Libre Baskerville', georgia, 'Times New Roman', serif;
   --font-mono: 'SF Mono', SFMono-Regular, 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
-  --radius-sm: 5px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  --radius-sm: var(--dcc-radius-4);
+  --radius-md: var(--dcc-radius-8);
+  --radius-lg: var(--dcc-radius-12);
+  --radius-xl: var(--dcc-radius-16);
   /* Floating menus use shadows; the workbench uses surface borders. */
   --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   --shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
   --nav-width: 184px;
-  --space: 4px;
+  --space: var(--dcc-space-4);
 }
 
 :root.dark {
   color-scheme: dark;
-  --background: #17171a;
-  --foreground: #f0f0f2;
-  --card: #1d1d21;
-  --card-foreground: #f0f0f2;
-  --popover: #25252b;
-  --popover-foreground: #f0f0f2;
-  --brand: #a4abf4;
-  --brand-dark: #b8bef8;
-  --brand-light: #8c95ef;
-  --brand-50: #26283f;
-  --brand-100: #303454;
-  --primary: #ededf0;
-  --primary-foreground: #212125;
-  --secondary: #2c2c32;
-  --secondary-foreground: #fafafa;
-  --muted: #25252b;
-  --muted-foreground: #aaaab4;
-  --accent: #303036;
-  --accent-foreground: #f0f0f2;
-  --destructive: #f87171;
-  --border: #33333a;
-  --input: #45454e;
-  --input-background: #25252b;
-  --text-secondary: #cccdd5;
-  --ring: #a4abf4;
-  --sidebar: #19191d;
-  --sidebar-foreground: var(--foreground);
-  --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #2a2a30;
-  --sidebar-accent-foreground: #fafafa;
-  --sidebar-border: var(--border);
-  --sidebar-ring: var(--ring);
-
-  --ok: #76dca9;
-  --ok-soft: #223b2f;
-  --warn: #f2c06d;
-  --warn-soft: #422f1e;
-  --err: #ff929b;
-  --err-soft: #45292f;
-  --info: #b8bef8;
-  --info-soft: var(--brand-50);
-  --link: var(--brand-dark);
-  --link-strong: #d7daff;
-  --accent-soft: var(--brand-50);
-  --accent-line: #505685;
-
   --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.45);
   --shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.55), 0 1px 2px -1px rgba(0, 0, 0, 0.5);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.55), 0 2px 4px -2px rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.6), 0 4px 6px -4px rgba(0, 0, 0, 0.5);
-  --chart-1: #5159a9;
-  --chart-2: #676fc9;
-  --chart-3: #868ee8;
-  --chart-4: #a4abf4;
-  --chart-5: #c7cbff;
 }
 
 /* Skills panel brand tokens also brighten on dark. */
@@ -169,11 +116,11 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--dcc-type-14);
   font-weight: 400;
   height: 100vh;
   letter-spacing: 0;
-  line-height: 1.5;
+  line-height: var(--dcc-leading-14);
   overflow: hidden;
 }
 
@@ -254,20 +201,19 @@ select {
 .brand-lockup {
   border-bottom: 1px solid var(--sidebar-border);
   display: grid;
-  gap: 4px;
-  padding: 14px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dcc-space-4);
+  justify-items: center;
+  padding: var(--dcc-space-12) var(--dcc-space-16);
 }
 
 .brand-logo {
   aspect-ratio: 9 / 4;
-  display: grid;
-  overflow: hidden;
-  width: 96px;
+  width: 100%;
 }
 
 .brand-logo-image {
   display: block;
-  grid-area: 1 / 1;
   height: 100%;
   object-fit: contain;
   width: 100%;
@@ -284,8 +230,9 @@ select {
 
 .brand-tag {
   color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--dcc-type-12);
+  line-height: var(--dcc-leading-12);
+  text-align: center;
 }
 
 .nav-links {
@@ -319,11 +266,11 @@ select {
   font-size: 13px;
   font-weight: 500;
   gap: 8px;
-  min-height: 34px;
+  min-height: var(--dcc-target);
   min-width: 0;
-  padding: 6px 8px;
+  padding: var(--dcc-space-8);
   text-decoration: none;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--dcc-press) var(--dcc-ease), color var(--dcc-press) var(--dcc-ease);
 }
 
 .nav-link span {
@@ -348,13 +295,14 @@ select {
 
 .nav-link.active {
   background: var(--sidebar-accent);
-  color: var(--foreground);
+  box-shadow: inset 3px 0 var(--primary);
+  color: var(--primary);
   font-weight: 650;
 }
 
 .nav-link:focus-visible {
-  outline: 2px solid var(--sidebar-ring);
-  outline-offset: 2px;
+  outline: var(--dcc-focus-width) solid var(--sidebar-ring);
+  outline-offset: var(--dcc-focus-offset);
 }
 
 .workspace {
@@ -459,8 +407,8 @@ select {
 }
 
 .preference-select-trigger:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  outline: var(--dcc-focus-width) solid var(--ring);
+  outline-offset: var(--dcc-focus-offset);
 }
 
 .mobile-navigation,

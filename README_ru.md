@@ -1,4 +1,9 @@
-# dcc-mcp-core
+# DCC-MCP Core
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
+  <img src="docs/public/logo.svg" width="270" height="120" alt="DCC-MCP">
+</picture>
 
 С помощью dcc-mcp-core можно подключить ИИ-агента или производственный пайплайн к приложениям, которыми уже пользуется студия. Клиент находит нужный инструмент в Maya, Blender или Photoshop и запускает его в том сеансе, где открыта нужная сцена или документ. Общее ядро написано на Rust и Python и поддерживает MCP (Model Context Protocol) и REST.
 

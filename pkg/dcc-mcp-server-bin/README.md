@@ -1,4 +1,4 @@
-# dcc-mcp-server-bin — PyPI distribution of the `dcc-mcp-server` binary
+# DCC-MCP Server for PyPI
 
 <!-- mcp-name: io.github.dcc-mcp/dcc-mcp-core -->
 

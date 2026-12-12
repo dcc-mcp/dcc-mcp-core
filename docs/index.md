@@ -3,12 +3,13 @@ layout: home
 description: Discover Agent Skills with Skills over MCP and MCP 2026-07-28. Use dccmcp to run tools in live DCC sessions.
 
 hero:
-  name: DCC-MCP-Core
+  name: DCC-MCP Core
   text: Skills over MCP for DCC
   tagline: Discover Agent Skills through the official MCP extension and MCP 2026-07-28. Use dccmcp to find and call tools in Maya, Blender, Houdini, Photoshop, and other studio hosts.
   image:
-    src: /logo.svg
-    alt: DCC-MCP-Core
+    light: /logo.svg
+    dark: /logo-dark.svg
+    alt: DCC-MCP
   actions:
     - theme: brand
       text: Get Started

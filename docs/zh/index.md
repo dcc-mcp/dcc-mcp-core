@@ -3,12 +3,13 @@ layout: home
 description: 通过 Skills over MCP 和 MCP 2026-07-28 发现 Agent Skills，使用 dccmcp 操作已打开的 DCC 应用。
 
 hero:
-  name: DCC-MCP-Core
+  name: DCC-MCP Core
   text: 面向数字内容创作的 Skills over MCP
   tagline: 通过官方 MCP 扩展和 MCP 2026-07-28 发现 Agent Skills。使用 dccmcp 在 Maya、Blender、Houdini、Photoshop 等应用中查找和调用工具。
   image:
-    src: /logo.svg
-    alt: DCC-MCP-Core
+    light: /logo.svg
+    dark: /logo-dark.svg
+    alt: DCC-MCP
   actions:
     - theme: brand
       text: 快速开始
