@@ -105,21 +105,21 @@ entries:
       sop_schema_digest: "2b3a8a101384a5163c7569c4a2b0de6586c672c5ee291735f94334a33b7d37a0"
 
   - name: "dcc-mcp-blender"
-    core_requirement: ">=0.20.0,<0.21.0"
+    core_requirement: ">=0.22.2,<0.23.0"
     description: "Core Blender adapter for DCC-MCP — Blender add-on with in-process MCP server"
     dcc: ["blender"]
     url: "https://github.com/dcc-mcp/dcc-mcp-blender"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-blender/issues"
     tags: ["adapter", "blender", "official", "pip", "addon", "core"]
-    version: "0.2.30"
-    min_core_version: "0.20.0"
+    version: "0.2.31"
+    min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-blender"
-      url: "https://files.pythonhosted.org/packages/31/08/aa0fc426193e1303497c45af0bb6fd0062b2711d36124d32562fd2014920/dcc_mcp_blender-0.2.30-py3-none-any.whl"
-      sha256: "2b0b3cd491e139fd7c01cd7859bb8155a7e7115e05c76b1f306db0856f285d4e"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-blender/5a9d7d489ebf0d6af5c5e3166453eeee5a7fce66/install.md"
+      url: "https://files.pythonhosted.org/packages/93/04/26f99da905f5cdd146a801a22d26b61f2a0ac0cd38b90ef48358452486a7/dcc_mcp_blender-0.2.31-py3-none-any.whl"
+      sha256: "a2f163ff6940d96e6355a6d0d4e9acdb4ba671867f11dcc872713bb564a026c0"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-blender/fa1a24615c53f2cb0222100fe52128ff51f8640e/install.md"
 
   - name: "dcc-mcp-houdini"
     description: "Core Houdini adapter for DCC-MCP — Houdini tools exposed through MCP"
@@ -140,21 +140,21 @@ entries:
       instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-houdini/b4617c5a722ebb2c3000afbdf3bee5751b827d9c/install.md"
 
   - name: "dcc-mcp-3dsmax"
-    core_requirement: ">=0.20.24,<0.21.0"
+    core_requirement: ">=0.22.2,<0.23.0"
     description: "Core 3ds Max adapter for DCC-MCP — 3ds Max plugin with host-side bridge and sidecar support"
     dcc: ["3dsmax", "3ds max", "3ds-max", "max"]
     url: "https://github.com/dcc-mcp/dcc-mcp-3dsmax"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues"
     tags: ["adapter", "3dsmax", "3ds-max", "official", "pip", "core"]
-    version: "0.2.19"
-    min_core_version: "0.20.24"
+    version: "0.2.20"
+    min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-3dsmax"
-      url: "https://files.pythonhosted.org/packages/c2/12/2112173fc39f57a354a18ea86a5b95b5c2a98438aea37ab9d3708801efd6/dcc_mcp_3dsmax-0.2.19-py3-none-any.whl"
-      sha256: "1fa2329c3e4b419dbf5521d16f54a23a92408ce651b242ea67bfc5c09396313a"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/908096cf42aa3c2f6dbd9ba74556835008cddb24/install.md"
+      url: "https://files.pythonhosted.org/packages/73/38/5519fd247f53add0f6d60deb4a9119355d43010b6c29f63689fbbbca309d/dcc_mcp_3dsmax-0.2.20-py3-none-any.whl"
+      sha256: "89eac339781d17d578f5b22f792fdb3a333742a9b4be2d5bd2b3da053ea354a8"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/6c66e2c752113c7ebcf266ad35aa48e89ed935bd/install.md"
 
   - name: "dcc-mcp-photoshop"
     core_requirement: ">=0.22.2,<0.23.0"
@@ -233,15 +233,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-zbrush"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-zbrush/issues"
     tags: ["adapter", "zbrush", "official", "pip", "sculpting"]
-    version: "0.2.35"
+    version: "0.2.36"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-zbrush"
-      url: "https://files.pythonhosted.org/packages/22/fc/10fc67f226eb226f32a59f75b972a87e37bf1d071153fe70e63ba7506e87/dcc_mcp_zbrush-0.2.35-py3-none-any.whl"
-      sha256: "a72e9e88e231e46617c04063a3832b7d786646edf2449f92620909a5a18b2071"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-zbrush/851dfa3106095125179fe8900345637a57bdb5e4/install.md"
+      url: "https://files.pythonhosted.org/packages/ab/1e/130884f68aadb2a032bd342dc9db1a6bab78a85cdf5a95ddb11b6783613c/dcc_mcp_zbrush-0.2.36-py3-none-any.whl"
+      sha256: "498c0930b473891b90145726c30596d2257bc5506628c716a0b8883c8bedc4e3"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-zbrush/6a33805532646b248226e6f61607389b54ddbe5a/install.md"
 
   - name: "dcc-mcp-premiere"
     description: "Adobe Premiere Pro adapter for DCC-MCP"
