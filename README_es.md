@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
-  <img src="docs/public/logo.svg" width="270" height="120" alt="DCC-MCP">
+  <img src="docs/public/logo.svg" width="270" height="72" alt="DCC-MCP">
 </picture>
 
 Conecta un agente de IA o un proceso de producción con las aplicaciones de creación que ya usas en el estudio. Con dcc-mcp-core, un cliente puede buscar una herramienta en Maya, Blender o Photoshop y ejecutarla en la sesión que tiene abierta la escena o el documento. El entorno de ejecución común está escrito en Rust y Python y admite MCP (Model Context Protocol) y REST.

@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
-  <img src="docs/public/logo.svg" width="270" height="120" alt="DCC-MCP">
+  <img src="docs/public/logo.svg" width="270" height="72" alt="DCC-MCP">
 </picture>
 
 dcc-mcp-core ile bir yapay zekâ ajanını veya üretim hattını stüdyonuzda kullandığınız tasarım ve içerik üretim uygulamalarına bağlayabilirsiniz. İstemci, Maya, Blender ya da Photoshop’ta bir araç bulur ve aracı ilgili sahnenin veya belgenin açık olduğu oturumda çalıştırır. Rust ve Python ile yazılan ortak çalışma ortamı hem MCP’yi (Model Context Protocol) hem de REST’i destekler.

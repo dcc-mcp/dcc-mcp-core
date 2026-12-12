@@ -1,11 +1,11 @@
 # DCC-MCP family artwork
 
-These SVGs are unchanged copies from `dcc-mcp/artwork`, Studio `0.2.0-rc.1` (2026-12-12, candidate). The [pinned upstream originals](https://github.com/dcc-mcp/artwork/tree/86cf44ff5d8b1232fc8c1ac8e6544beb2994dac4/collections/identity-kits/showcase-core/assets/svg) have identical bytes.
+These SVGs are unchanged copies from `dcc-mcp/artwork`, Studio `0.2.0-rc.1` (2026-12-12, candidate). The [pinned upstream originals](https://github.com/dcc-mcp/artwork/tree/2651d268dfa0aba4408db74a895cc45fac1dd5bd/studio/brand/family) have identical bytes.
 
 | Source in Studio | SHA-256 |
 | --- | --- |
-| `studio/brand/family/dcc-mcp-wordmark-light.svg` | `dc32cc5ca9c904540159b6c721396f86cb46bccff02f214b9d8e5af059581211` |
-| `studio/brand/family/dcc-mcp-wordmark-dark.svg` | `e10fdf1aed5b5f60c0c10719e72e3477fb129895becb4b95d07b6b3e63ab11bc` |
+| `studio/brand/family/dcc-mcp-wordmark-light.svg` | `2723442c48e3275de73e3fcbfd59103cc1592cddebe963fe47af4d95b0ea7fd1` |
+| `studio/brand/family/dcc-mcp-wordmark-dark.svg` | `d21dd3e0d2a85cd50b347a368309bffb54909a38f5a6fe6b83d1979cc473bea1` |
 
 The sidebar follows the resolved Admin theme. Keep the VitePress copies in `docs/public/logo.svg` (light) and `docs/public/logo-dark.svg` (dark) identical to these masters. The package README uses the pinned originals so the images also resolve outside GitHub.
 
