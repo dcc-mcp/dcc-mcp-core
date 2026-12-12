@@ -1,5 +1,7 @@
 # Windows server icon
 
+The Server role uses Mitre / Socket from `backup/2026-12-12/marks/server.svg` ([original](https://github.com/dcc-mcp/artwork/blob/86cf44ff5d8b1232fc8c1ac8e6544beb2994dac4/marks/server.svg)). The matching `backup/2026-12-12/exports/server/app.ico` retains the digest below.
+
 `server.ico` is a byte-for-byte copy of the [Server (S) export](https://github.com/dcc-mcp/artwork/blob/86cf44ff5d8b1232fc8c1ac8e6544beb2994dac4/exports/server/app.ico) from `dcc-mcp/artwork`.
 
 - Artwork revision: `86cf44ff5d8b1232fc8c1ac8e6544beb2994dac4`

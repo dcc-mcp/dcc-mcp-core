@@ -1,4 +1,9 @@
-# dcc-mcp-core
+# DCC-MCP Core
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dcc-mcp/artwork/2651d268dfa0aba4408db74a895cc45fac1dd5bd/studio/brand/family/dcc-mcp-wordmark-dark.svg">
+  <img src="https://raw.githubusercontent.com/dcc-mcp/artwork/2651d268dfa0aba4408db74a895cc45fac1dd5bd/studio/brand/family/dcc-mcp-wordmark-light.svg" width="270" height="72" alt="DCC-MCP">
+</picture>
 
 Connect an AI agent or pipeline to the creative applications already running in your studio. With dcc-mcp-core, a client can search for a tool in Maya, Blender, or Photoshop and run it in the session that owns the scene or document. The shared runtime is written in Rust and Python and speaks the Model Context Protocol (MCP) and REST.
 

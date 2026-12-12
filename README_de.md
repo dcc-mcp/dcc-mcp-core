@@ -1,4 +1,9 @@
-# dcc-mcp-core
+# DCC-MCP Core
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
+  <img src="docs/public/logo.svg" width="270" height="72" alt="DCC-MCP">
+</picture>
 
 Mit dcc-mcp-core greifen KI-Agenten und Produktionspipelines auf die Kreativsoftware im Studio zu. Ein Client kann etwa in Maya, Blender oder Photoshop nach einem Werkzeug suchen und es in der Sitzung ausführen, in der die betreffende Szene oder Datei geöffnet ist. Die gemeinsame Laufzeitumgebung ist in Rust und Python geschrieben und unterstützt das Model Context Protocol (MCP) sowie REST.
 

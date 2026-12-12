@@ -1,4 +1,9 @@
-# dcc-mcp-core
+# DCC-MCP Core
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
+  <img src="docs/public/logo.svg" width="270" height="72" alt="DCC-MCP">
+</picture>
 
 让 AI 智能体和制作管线用上工作室里的创作软件。通过 dcc-mcp-core，客户端可以在 Maya、Blender 或 Photoshop 中查找工具，再到打开了目标场景或文档的那一个会话中执行。底层运行时由 Rust 和 Python 实现，对外提供 MCP（模型上下文协议）和 REST 接口。
 

@@ -11,7 +11,7 @@ test.describe('Admin Page', () => {
     await page.goto('/admin/');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expect(page.locator('html')).toHaveAttribute('data-admin-locale', 'en');
-    await expect(page.getByRole('img', { name: 'DCC MCP' })).toBeVisible();
+    await expect(page.getByRole('img', { name: 'DCC-MCP' })).toBeVisible();
     const preferenceBox = await page.locator('.workspace-preferences').boundingBox();
     expect(preferenceBox?.height ?? 0).toBeLessThanOrEqual(48);
     await expect(page.locator('.workspace-preferences .preference-icon')).toHaveCount(2);

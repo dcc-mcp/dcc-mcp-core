@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img" aria-labelledby="server-title">
+  <title id="server-title">DCC-MCP Server</title>
+  <rect width="96" height="96" rx="20" fill="#101F3B"/>
+  <path id="body" fill="#EDF6F8" d="M11 14H56L87 45 74 58 47 31H32v30L11 82Z"/>
+  <path id="insert" fill="#16B9E6" d="M22 84l18-18h11V54H38l12-12 23 23-19 19Z"/>
+</svg>

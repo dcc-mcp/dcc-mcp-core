@@ -5,6 +5,8 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTranslator } from '../i18n';
 import { NAVIGATION } from '../navigation';
+import light from '../assets/brand/dcc-mcp-wordmark-light.svg';
+import dark from '../assets/brand/dcc-mcp-wordmark-dark.svg';
 import { DashboardShell } from './DashboardShell';
 import { PanelSearchBar } from './PanelSearchBar';
 
@@ -27,6 +29,17 @@ const props = {
 };
 
 describe('DashboardShell', () => {
+  it('names the family once and includes the two theme variants', () => {
+    render(<DashboardShell {...props}>Content</DashboardShell>);
+    const brand = screen.getByRole('img', { name: 'DCC-MCP' });
+    expect(light).not.toEqual(dark);
+    for (const [theme, src] of Object.entries({ light, dark })) {
+      const image = brand.querySelector(`.brand-logo-image-${theme}`);
+      expect(image).toHaveAttribute('alt', '');
+      expect(image).toHaveAttribute('src', src);
+    }
+  });
+
   it('keeps every deep link in four named groups and locates the current page', () => {
     render(<DashboardShell {...props}><h1>Skill library</h1></DashboardShell>);
     const navigation = screen.getByRole('navigation');
@@ -108,20 +121,30 @@ describe('PanelSearchBar', () => {
   });
 });
 
-it('keeps light-theme text and semantic inks above AA contrast on workbench surfaces', () => {
+it.each(['light', 'dark'])('keeps %s text and semantic inks above AA contrast', (theme) => {
   const styles = readFileSync(resolve(import.meta.dirname, '../styles.css'), 'utf8');
-  const lightTheme = styles.slice(styles.indexOf(':root {'), styles.indexOf(':root.dark'));
-  const color = (token: string) => {
-    const hex = lightTheme.match(new RegExp(`--${token}: #([0-9a-f]{6});`))?.[1];
-    expect(hex, `Missing color token ${token}`).toBeDefined();
-    return [0, 2, 4].map((index) => parseInt(hex!.slice(index, index + 2), 16) / 255);
+  const tokens = readFileSync(resolve(import.meta.dirname, '../styles/studio.css'), 'utf8');
+  const [light, dark] = tokens.split(':root.dark');
+  const palette = theme === 'dark' ? dark : light;
+  const luminance = (token: string) => {
+    const name = styles.match(new RegExp(`--${token}: var\\((--dcc-[a-z-]+)\\);`))?.[1];
+    expect(name, `Missing Studio binding for ${token}`).toBeDefined();
+    const hex = palette.match(new RegExp(`${name}: #([0-9a-f]{6});`, 'i'))?.[1];
+    expect(hex, `Missing color ${name}`).toBeDefined();
+    const rgb = [0, 2, 4].map((index) => parseInt(hex!.slice(index, index + 2), 16) / 255);
+    return rgb.reduce((sum, channel, index) =>
+      sum + (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][index], 0);
   };
-  const luminance = (rgb: number[]) => rgb.reduce((sum, channel, index) =>
-    sum + (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][index], 0);
-  for (const surface of ['background', 'card']) {
+  const check = (ink: string, surface: string) => {
+    const a = luminance(ink);
+    const b = luminance(surface);
+    const contrast = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    expect(contrast, `${ink} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+  };
+  for (const surface of ['background', 'card', 'muted']) {
     for (const ink of ['foreground', 'text-secondary', 'muted-foreground', 'primary', 'ok', 'warn', 'err', 'info', 'destructive']) {
-      const contrast = (luminance(color(surface)) + 0.05) / (luminance(color(ink)) + 0.05);
-      expect(contrast, `${ink} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      check(ink, surface);
     }
   }
+  check('primary-foreground', 'primary');
 });

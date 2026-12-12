@@ -140,3 +140,23 @@ def test_rejects_dcc_names_that_are_unsafe_path_components(tmp_path, dcc):
     contract, proc, row = launch(tmp_path, 101, 201, "qtserver://127.0.0.1:11888", dcc=dcc)
     store(tmp_path, row)
     assert deployment.confirm_sidecar_registration(contract, proc) is None
+
+
+def test_same_windows_tick_is_fresh_but_the_next_float_is_not(tmp_path, monkeypatch):
+    from dcc_mcp_core.deployment import sidecar_registration
+
+    # A Windows 3.8 tick whose float-first conversion rounds up by one ULP.
+    tick = 1_797_051_421_805_902_800
+    exact = tick / 10**9
+    legacy = float(tick) / 10**9
+    assert legacy > exact
+    contract, proc, row = launch(tmp_path, 101, 201, "qtserver://127.0.0.1:11888", dcc="my.dcc")
+    monkeypatch.setattr(sidecar_registration, "time", SimpleNamespace(time_ns=lambda: tick))
+    for seconds in (legacy, exact):
+        row["last_heartbeat"] = seconds
+        store(tmp_path, row)
+        assert deployment.confirm_sidecar_registration(contract, proc) == row["instance_id"]
+    for seconds in (legacy + (legacy - exact), exact - 31):
+        row["last_heartbeat"] = seconds
+        store(tmp_path, row)
+        assert deployment.confirm_sidecar_registration(contract, proc) is None

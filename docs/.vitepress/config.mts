@@ -5,7 +5,7 @@ import { defineConfig } from 'vitepress'
 const siteUrl = 'https://dcc-mcp.github.io/dcc-mcp-core/'
 
 export default defineConfig({
-  title: 'DCC-MCP-Core',
+  title: 'DCC-MCP Core',
   description: 'Skills over MCP for DCC workflows, with MCP 2026-07-28 discovery and dccmcp CLI compatibility',
   base: '/dcc-mcp-core/',
   cleanUrls: true,
@@ -25,8 +25,8 @@ export default defineConfig({
       .replace(/index\.md$/, '')
       .replace(/\.md$/, '')
     const title = pageData.frontmatter.layout === 'home'
-      ? 'DCC-MCP-Core'
-      : `${pageData.title} | DCC-MCP-Core`
+      ? 'DCC-MCP Core'
+      : `${pageData.title} | DCC-MCP Core`
 
     pageData.frontmatter.head ??= []
     pageData.frontmatter.head.push(
@@ -41,6 +41,7 @@ export default defineConfig({
 
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/dcc-mcp-core/logo.svg' }],
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: '/dcc-mcp-core/logo-dark.svg', media: '(prefers-color-scheme: dark)' }],
   ],
 
   locales: {
@@ -65,7 +66,7 @@ export default defineConfig({
             {
               text: 'Introduction',
               items: [
-                { text: 'What is DCC-MCP-Core?', link: '/guide/what-is-dcc-mcp-core' },
+                { text: 'What is DCC-MCP Core?', link: '/guide/what-is-dcc-mcp-core' },
                 { text: 'Getting Started', link: '/guide/getting-started' },
               ]
             },
@@ -258,7 +259,7 @@ export default defineConfig({
             {
               text: '介绍',
               items: [
-                { text: '什么是 DCC-MCP-Core？', link: '/zh/guide/what-is-dcc-mcp-core' },
+                { text: '什么是 DCC-MCP Core？', link: '/zh/guide/what-is-dcc-mcp-core' },
                 { text: '快速开始', link: '/zh/guide/getting-started' },
               ]
             },
@@ -426,7 +427,8 @@ export default defineConfig({
   },
 
   themeConfig: {
-    logo: '/logo.svg',
+    logo: { light: '/logo.svg', dark: '/logo-dark.svg', alt: 'DCC-MCP' },
+    siteTitle: 'Core',
     socialLinks: [
       { icon: 'github', link: 'https://github.com/dcc-mcp/dcc-mcp-core' }
     ],

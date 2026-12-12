@@ -1,6 +1,6 @@
-# 什么是 DCC-MCP-Core？
+# 什么是 DCC-MCP Core？
 
-**DCC-MCP-Core** 是一套含 Python 绑定的 Rust 基础库，为 Maya、Blender、Houdini、Photoshop、ZBrush、Unreal、Unity、Figma 等创作软件提供以下接入方式。
+**DCC-MCP Core** 是一套含 Python 绑定的 Rust 基础库，为 Maya、Blender、Houdini、Photoshop、ZBrush、Unreal、Unity、Figma 等创作软件提供以下接入方式。
 
 - **具备 shell 能力的 Agent** → 安装公开 `dcc-mcp` Skill，通过 `dccmcp` 执行 `search → describe → call`。
 - **兼容 Skills over MCP 的客户端** → 通过 MCP `2026-07-28` 连接声明官方扩展的 DCC 实例端点，发现并读取 Agent Skill 文件。[集成指南](mcp-skills-integration.md)

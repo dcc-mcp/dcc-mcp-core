@@ -1,0 +1,45 @@
+@import "../../../admin-ui/src/styles/studio.css";
+
+:root {
+  --vp-c-bg: var(--dcc-canvas);
+  --vp-c-bg-alt: var(--dcc-panel);
+  --vp-c-bg-elv: var(--dcc-panel);
+  --vp-c-bg-soft: var(--dcc-inset);
+  --vp-c-border: var(--dcc-line);
+  --vp-c-divider: var(--dcc-line);
+  --vp-c-gutter: var(--dcc-line);
+  --vp-c-text-1: var(--dcc-text);
+  --vp-c-text-2: var(--dcc-secondary);
+  --vp-c-text-3: var(--dcc-secondary);
+  --vp-c-brand-1: var(--dcc-action);
+  --vp-c-brand-2: var(--dcc-hover);
+  --vp-c-brand-3: var(--dcc-action);
+  --vp-c-brand-soft: color-mix(in srgb, var(--dcc-action) 10%, transparent);
+  --vp-c-success-1: var(--dcc-success);
+  --vp-c-warning-1: var(--dcc-warning);
+  --vp-c-danger-1: var(--dcc-danger);
+  --vp-button-brand-text: var(--dcc-on-action);
+  --vp-button-brand-hover-text: var(--dcc-on-action);
+  --vp-button-brand-active-text: var(--dcc-on-action);
+  --vp-button-brand-active-bg: var(--dcc-pressed);
+  --vp-nav-logo-height: 40px;
+}
+
+.VPButton:focus-visible,
+.VPNavBarTitle a:focus-visible {
+  outline: var(--dcc-focus-width) solid var(--dcc-focus);
+  outline-offset: var(--dcc-focus-offset);
+}
+
+.VPHero .actions .VPButton.medium {
+  line-height: calc(var(--dcc-target) - 2px);
+  border-radius: var(--dcc-radius-8);
+  transition-duration: var(--dcc-press);
+  transition-timing-function: var(--dcc-ease);
+}
+
+.VPHero .image-container .image-src {
+  width: min(100%, 480px);
+  max-width: 100%;
+  height: auto;
+}

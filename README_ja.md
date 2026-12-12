@@ -1,4 +1,9 @@
-# dcc-mcp-core
+# DCC-MCP Core
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
+  <img src="docs/public/logo.svg" width="270" height="72" alt="DCC-MCP">
+</picture>
 
 スタジオで使っている制作アプリを、AI エージェントや制作パイプラインから操作できます。dcc-mcp-core を使うと、クライアントは Maya、Blender、Photoshop などのツールを検索し、対象のシーンやドキュメントを開いているセッションで実行できます。Rust と Python で実装した共通ランタイムが、MCP（Model Context Protocol）と REST の両方に対応しています。
 

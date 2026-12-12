@@ -1,4 +1,9 @@
-# dcc-mcp-core
+# DCC-MCP Core
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/logo-dark.svg">
+  <img src="docs/public/logo.svg" width="270" height="72" alt="DCC-MCP">
+</picture>
 
 Reliez un agent d’IA ou un pipeline de production aux logiciels de création de votre studio. Avec dcc-mcp-core, un client peut chercher un outil dans Maya, Blender ou Photoshop et l’exécuter dans la session où la scène ou le document est ouvert. Le moteur commun, écrit en Rust et en Python, prend en charge MCP (Model Context Protocol) et REST.
 

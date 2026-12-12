@@ -33,8 +33,15 @@ def _recent_heartbeat(root: Path, dcc: str, requested: str, stored: object) -> b
         secs, ns = stored.get("secs_since_epoch"), stored.get("nanos_since_epoch")
         if type(secs) is int and type(ns) is int and 0 <= ns < 10**9 and 0 <= now - (secs * 10**9 + ns) <= _MAX_AGE_NS:
             return True
-    elif type(stored) in (int, float) and (now - _MAX_AGE_NS) / 10**9 <= stored <= now / 10**9:
-        return True
+    elif type(stored) in (int, float):
+        # Legacy time.time() on Windows converts nanoseconds through a double.
+        # Integer division can round the same tick one ULP lower or higher.
+        # Accept both representations of the boundary, without a clock-skew window.
+        oldest = now - _MAX_AGE_NS
+        lower = min(oldest / 10**9, float(oldest) / 10**9)
+        upper = max(now / 10**9, float(now) / 10**9)
+        if lower <= stored <= upper:
+            return True
     try:
         with (root / "heartbeats" / (dcc + "-" + requested + ".hb")).open("rb") as handle:
             payload = handle.read(_HB.size + 1)
