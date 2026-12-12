@@ -5,6 +5,8 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTranslator } from '../i18n';
 import { NAVIGATION } from '../navigation';
+import light from '../assets/brand/dcc-mcp-wordmark-light.svg';
+import dark from '../assets/brand/dcc-mcp-wordmark-dark.svg';
 import { DashboardShell } from './DashboardShell';
 import { PanelSearchBar } from './PanelSearchBar';
 
@@ -30,10 +32,11 @@ describe('DashboardShell', () => {
   it('names the family once and includes the two theme variants', () => {
     render(<DashboardShell {...props}>Content</DashboardShell>);
     const brand = screen.getByRole('img', { name: 'DCC-MCP' });
-    for (const theme of ['light', 'dark']) {
+    expect(light).not.toEqual(dark);
+    for (const [theme, src] of Object.entries({ light, dark })) {
       const image = brand.querySelector(`.brand-logo-image-${theme}`);
       expect(image).toHaveAttribute('alt', '');
-      expect(image?.getAttribute('src')).toContain(`dcc-mcp-wordmark-${theme}.svg`);
+      expect(image).toHaveAttribute('src', src);
     }
   });
 
