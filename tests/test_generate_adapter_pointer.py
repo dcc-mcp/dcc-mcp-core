@@ -177,6 +177,22 @@ def test_display_name_change_preserves_identifiers_and_refreshes_only_the_pointe
     assert generator.upsert_pointer(updated, block) == updated
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("Tools with ``echo ` DCC-MCP`` for DCC-MCP", "Tools with ``echo ` DCC-MCP`` for DCC Buddy"),
+        ("DCC MCP ```a `` DCC-MCP ` b``` DCC Body", "DCC Buddy ```a `` DCC-MCP ` b``` DCC Buddy"),
+        ("`DCC-MCP` and DCC-MCP with ``DCC-MCP``", "`DCC-MCP` and DCC Buddy with ``DCC-MCP``"),
+        ("[DCC-MCP](DCC-MCP.md) for DCC-MCP", "[DCC Buddy](DCC-MCP.md) for DCC Buddy"),
+        ("[guide](./docs?q=DCC-MCP)[DCC MCP](DCC-MCP.md)", "[guide](./docs?q=DCC-MCP)[DCC Buddy](DCC-MCP.md)"),
+    ],
+)
+def test_pointer_rebrands_prose_without_changing_markdown_literals(source, expected):
+    entry = {"name": "dcc-mcp-example", "description": source}
+    block = generator.render_pointer(entry, host_count=2)
+    assert f"**dcc-mcp-example** — {expected}." in _flat(block)
+
+
 def test_pointer_quotes_the_host_count_derived_from_the_catalog(adapters):
     """The count is generated, so a catalog change cannot leave a stale number behind."""
     block = generator.render_pointer(_entry(adapters, "dcc-mcp-maya"), host_count=len(adapters))

@@ -62,7 +62,15 @@ PRODUCT_NAME = "DCC Buddy"
 
 # Legacy catalogs still use the previous name in prose. Limit the substitution
 # to display text, leaving identifiers, code spans and repository paths alone.
-_PRODUCT_COPY = re.compile(r"(?P<literal>`+[^`]+`+|https?://\S+)|(?<![\w./#@-])DCC(?:[ -]MCP| Body)(?![\w/-])")
+_PRODUCT_COPY = re.compile(
+    r"(?P<literal>"
+    # Both delimiters must be complete backtick runs of the same length.
+    r"(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)"
+    # Keep inline destinations intact, but let the label use the display name.
+    r"|(?<=\]\()\s*(?:<[^>]*>|(?:\\.|[^\\()\s]|\([^()]*\))+)"
+    r"|https?://\S+"
+    r")|(?<![\w./#@-])DCC(?:[ -]MCP| Body)(?![\w/-])"
+)
 
 # PIP-3711 copy constraints. A generated block may never carry a ranking or a
 # market-vacancy claim, and it may never compare on stars or tool counts.

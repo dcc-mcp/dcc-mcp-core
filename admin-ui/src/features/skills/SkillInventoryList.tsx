@@ -1,5 +1,5 @@
 import { ResolvedThemeContext } from '../../theme';
-import { useContext } from 'react';
+import { useContext, useState } from 'react';
 import { skillStateLabel } from './skill-load-state';
 import { RiArrowDownSLine, RiArrowRightLine } from '@remixicon/react';
 import { type InterpolationValues, type MessageKey } from '../../i18n';
@@ -121,7 +121,9 @@ function SkillIdentityCell({
   t: Translator;
   onOpen: (skill: SkillRow) => void;
 }) {
-  const branding = skill.branding ?? null;
+  const logoUrl = skill.branding?.logo_url;
+  const [failedLogo, setFailedLogo] = useState<string>();
+  const logo = logoUrl && logoUrl !== failedLogo ? logoUrl : undefined;
   const theme = useContext(ResolvedThemeContext);
   const dccIcon = resolveDccIcon(skill.dcc_type || skill.dcc_types[0] || '', theme);
 
@@ -131,11 +133,7 @@ function SkillIdentityCell({
         className="skill-inventory-avatar"
         aria-hidden
       >
-        <img src={branding?.logo_url || dccIcon} alt="" onError={(event) => {
-          if (event.currentTarget.src !== new URL(dccIcon, window.location.href).href) {
-            event.currentTarget.src = dccIcon;
-          }
-        }} />
+        <img src={logo ?? dccIcon} alt="" onError={logo ? () => setFailedLogo(logo) : undefined} />
       </div>
       <div className="skill-inventory-identity">
         <div className="skill-inventory-title-line">
