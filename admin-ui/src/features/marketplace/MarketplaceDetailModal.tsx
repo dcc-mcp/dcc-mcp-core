@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { ResolvedThemeContext } from '../../theme';
+import { useContext, useState } from 'react';
 import { DetailDialog } from '../../components/ui/detail-dialog';
 import type { InterpolationValues, MessageKey } from '../../i18n';
 import {
@@ -31,6 +32,7 @@ export function MarketplaceDetailModal({
   onClose,
   t,
 }: MarketplaceDetailModalProps) {
+  const theme = useContext(ResolvedThemeContext);
   const [failedIcon, setFailedIcon] = useState<string | null>(null);
   const [failedShowcase, setFailedShowcase] = useState<string | null>(null);
   if (!entry) return null;
@@ -41,7 +43,7 @@ export function MarketplaceDetailModal({
   const sourceLabel = entry.source_name ?? null;
   const sourceUrl = entry.source_url ?? null;
   const hasUrl = Boolean(entry.url);
-  const dccIcon = entry.dcc.length === 1 ? resolveDccIcon(entry.dcc[0]) : null;
+  const dccIcon = entry.dcc.length === 1 ? resolveDccIcon(entry.dcc[0], theme) : null;
   const icon = entry.icon && entry.icon !== failedIcon ? entry.icon : dccIcon;
   const showcase = entry.showcase && entry.showcase !== failedShowcase ? entry.showcase : null;
   const requirements = [

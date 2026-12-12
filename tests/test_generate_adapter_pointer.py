@@ -151,6 +151,32 @@ def test_pointer_names_the_adapter_and_carries_the_catalog_description(adapters)
     assert "Houdini tools exposed through MCP" in _flat(block)
 
 
+def test_all_adapter_pointers_use_the_product_display_name(adapters):
+    for entry in adapters:
+        block = generator.render_pointer(entry, host_count=len(adapters))
+        assert "## Part of the DCC Buddy host matrix" in block
+        assert "in the DCC Buddy catalog" in _flat(block)
+        assert f"**{entry['name']}**" in block
+        assert "DCC-MCP" not in block and "DCC Body" not in block
+
+
+@pytest.mark.parametrize("old_name", ["DCC-MCP", "DCC MCP", "DCC Body", "DCC Buddy"])
+def test_display_name_change_preserves_identifiers_and_refreshes_only_the_pointer(old_name):
+    literal = "`echo DCC-MCP example` and https://example.org/docs?name=DCC-MCP"
+    description = f"Tools for {old_name} with `dcc-mcp`, DCC_MCP_URL and per-DCC MCP endpoints. See {literal}"
+    entry = {"name": "dcc-mcp-example", "description": description}
+    link = "https://github.com/dcc-mcp/dcc-mcp-core/blob/abc123/dcc-mcp-catalog.yml"
+    block = generator.render_pointer(entry, host_count=2, catalog_url=link)
+    assert "Tools for DCC Buddy with `dcc-mcp`, DCC_MCP_URL and per-DCC MCP endpoints" in _flat(block)
+    assert literal in _flat(block)
+    assert entry["description"] == description
+    assert link in block
+    original = "# Example\r\n\r\n" + generator.POINTER_START + "\r\nold\r\n" + generator.POINTER_END + "\r\n"
+    updated = generator.upsert_pointer(original, block)
+    assert updated == "# Example\r\n\r\n" + block.replace("\n", "\r\n") + "\r\n"
+    assert generator.upsert_pointer(updated, block) == updated
+
+
 def test_pointer_quotes_the_host_count_derived_from_the_catalog(adapters):
     """The count is generated, so a catalog change cannot leave a stale number behind."""
     block = generator.render_pointer(_entry(adapters, "dcc-mcp-maya"), host_count=len(adapters))

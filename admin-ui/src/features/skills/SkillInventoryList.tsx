@@ -1,3 +1,5 @@
+import { ResolvedThemeContext } from '../../theme';
+import { useContext } from 'react';
 import { skillStateLabel } from './skill-load-state';
 import { RiArrowDownSLine, RiArrowRightLine } from '@remixicon/react';
 import { type InterpolationValues, type MessageKey } from '../../i18n';
@@ -120,7 +122,8 @@ function SkillIdentityCell({
   onOpen: (skill: SkillRow) => void;
 }) {
   const branding = skill.branding ?? null;
-  const dccIcon = resolveDccIcon(skill.dcc_type || skill.dcc_types[0] || '');
+  const theme = useContext(ResolvedThemeContext);
+  const dccIcon = resolveDccIcon(skill.dcc_type || skill.dcc_types[0] || '', theme);
 
   return (
     <div className="skill-inventory-skill-cell">

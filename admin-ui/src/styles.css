@@ -207,9 +207,20 @@ select {
   padding: var(--dcc-space-12) var(--dcc-space-16);
 }
 
-.brand-logo {
-  aspect-ratio:  361 / 96;
-  width: 100%;
+.buddy-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dcc-space-8);
+  font-size: var(--dcc-type-16);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sidebar-pages > .brand-logo {
+  aspect-ratio: 361 / 96;
+  flex: none;
+  width: 144px;
+  margin: var(--dcc-space-12) auto;
 }
 
 .brand-logo-image {

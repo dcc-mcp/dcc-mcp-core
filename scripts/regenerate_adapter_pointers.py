@@ -57,7 +57,7 @@ from scripts import generate_adapter_pointer as generator  # noqa: E402
 # Not `docs/...`: a fork can already carry a branch literally named `docs`, and
 # git refuses to create `docs/<name>` under it ("directory file conflict").
 BRANCH_PREFIX = "chore/refresh-catalog-pointer-"
-PR_TITLE = "docs: refresh the generated DCC-MCP host matrix pointer"
+PR_TITLE = f"docs: refresh the generated {generator.PRODUCT_NAME} host matrix pointer"
 
 CURRENT = "current"
 REGENERATED = "regenerated"
@@ -216,10 +216,8 @@ def render_pr_body(entry: dict, *, host_count: int, source_ref: str) -> str:
     """Render the body of the refresh PR for one adapter."""
     name = str(entry.get("name") or "").strip()
     return (
-        "The DCC-MCP catalog now lists"
-        f" **{host_count} host adapters**. This repository's README quoted an older"
-        " count, so the generated pointer block no longer matched what the catalog"
-        " produces.\n\n"
+        f"The {generator.PRODUCT_NAME} catalog lists **{host_count} host adapters**. "
+        "This refresh brings the README in sync with the current catalog and template.\n\n"
         f"This PR re-runs `scripts/generate_adapter_pointer.py` in {source_ref} for"
         f" `{name}` and commits the result. Only the generated block between the"
         " coverage-pointer markers changes; nothing else in the README is touched.\n\n"

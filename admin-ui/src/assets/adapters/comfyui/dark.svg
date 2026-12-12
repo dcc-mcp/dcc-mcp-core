@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" stroke-linejoin="round" stroke-linecap="round">
+<title>DCC Buddy for ComfyUI — Sample an image</title>
+<rect x="0" y="0" width="32" height="32" rx="7" fill="#102544" stroke="none" stroke-width="0"/><path d="M4 5H12V14H4ZM20 16H28V27H20M20 27V16" fill="none" stroke="#F1F7FC" stroke-width="2.6"/><path d="M12 10C19 10 12 21 20 21M5 24L9 20" fill="none" stroke="#88BD6B" stroke-width="3"/>
+</svg>
