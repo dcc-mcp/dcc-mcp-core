@@ -5,6 +5,79 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.6](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.5...v0.22.6) (2026-12-14)
+
+
+### Features
+
+* align admin and documentation with the studio identity ([#3097](https://github.com/dcc-mcp/dcc-mcp-core/issues/3097)) ([9d5ba93](https://github.com/dcc-mcp/dcc-mcp-core/commit/9d5ba939444a31ed891da42c3cc9a3727834ff4c))
+* align DCC Buddy admin and adapter identities ([#3098](https://github.com/dcc-mcp/dcc-mcp-core/issues/3098)) ([6e60142](https://github.com/dcc-mcp/dcc-mcp-core/commit/6e601426082a108356af6a785234009db467d3ef))
+* **deployment:** confirm sidecar identity from the exact host-owned launch ([#3080](https://github.com/dcc-mcp/dcc-mcp-core/issues/3080)) ([02cd0cb](https://github.com/dcc-mcp/dcc-mcp-core/commit/02cd0cbc7038743b71be26b8ebbe704d67f7187e))
+* **factory:** add a non-blocking host-bound instance identity snapshot ([#3078](https://github.com/dcc-mcp/dcc-mcp-core/issues/3078)) ([347c016](https://github.com/dcc-mcp/dcc-mcp-core/commit/347c016235c02b1f939878a75963534c394fb9fa))
+* federate external MCP upstreams through the gateway ([#3052](https://github.com/dcc-mcp/dcc-mcp-core/issues/3052)) ([73eda83](https://github.com/dcc-mcp/dcc-mcp-core/commit/73eda8392e0f039fd918de898c027704b21a7cf4))
+* **gateway:** migrate from dcc-buddy 0.2.2 to agent-buddy 0.3.0 ([#3089](https://github.com/dcc-mcp/dcc-mcp-core/issues/3089)) ([10d7880](https://github.com/dcc-mcp/dcc-mcp-core/commit/10d78805271535aeb9fc6804b0fe9a423147547e))
+* **gateway:** public /v1/events hook stream + buddy skill lifecycle ([#3055](https://github.com/dcc-mcp/dcc-mcp-core/issues/3055)) ([3c2da5f](https://github.com/dcc-mcp/dcc-mcp-core/commit/3c2da5f1b1a6e291b3824e9a1545c2a438fc82e8))
+* **marketplace:** share release notes and publisher provenance across CLI and Desktop ([#3071](https://github.com/dcc-mcp/dcc-mcp-core/issues/3071)) ([49441f7](https://github.com/dcc-mcp/dcc-mcp-core/commit/49441f714a30c9636f3392d9aded97d9d0e091ca))
+* publish versioned DCC review pages through the Gateway ([#3069](https://github.com/dcc-mcp/dcc-mcp-core/issues/3069)) ([0fcbac6](https://github.com/dcc-mcp/dcc-mcp-core/commit/0fcbac612985b919ae1c71af01fb6de0eb9dee78))
+* **release:** add Windows Authenticode signing and verification gate ([#3066](https://github.com/dcc-mcp/dcc-mcp-core/issues/3066)) ([9bf1595](https://github.com/dcc-mcp/dcc-mcp-core/commit/9bf15954d9803f941260bd2f3df375b68dd389fb))
+* **runtime:** add pure instance-reuse decision rule for consecutive tasks ([#3087](https://github.com/dcc-mcp/dcc-mcp-core/issues/3087)) ([ab6e42c](https://github.com/dcc-mcp/dcc-mcp-core/commit/ab6e42c146e02e4b2f8f41b8421a786c803ef7cf))
+* **sandbox:** add unified user-configurable policy engine with env toggle ([#3067](https://github.com/dcc-mcp/dcc-mcp-core/issues/3067)) ([4286dcf](https://github.com/dcc-mcp/dcc-mcp-core/commit/4286dcf2b856b62d045ff6b07a70fe41226255d6))
+* **server,updater:** integrate sidecarkit 0.2.1 for auto-update, .old cleanup, and detached restart ([#3072](https://github.com/dcc-mcp/dcc-mcp-core/issues/3072)) ([fb5837e](https://github.com/dcc-mcp/dcc-mcp-core/commit/fb5837e5223287071291ed642333e1076050ad63))
+* **server:** embed the server artwork in Windows release binaries ([a0bc11f](https://github.com/dcc-mcp/dcc-mcp-core/commit/a0bc11f8c5508a59eb219151914de8e5d210da33))
+* sidecar adapter metadata file and affinity-aware sidecar routing ([#3065](https://github.com/dcc-mcp/dcc-mcp-core/issues/3065)) ([d3a97b8](https://github.com/dcc-mcp/dcc-mcp-core/commit/d3a97b882e9f7995034c774f07f4ee911f379ba8))
+
+
+### Bug Fixes
+
+* **actions,rest:** gate fallback validation and align REST host scope with MCP ([5b068e7](https://github.com/dcc-mcp/dcc-mcp-core/commit/5b068e70375b5dd52e33216f2b1b1245f7b31f7d))
+* **actions:** align scoped tool resolution across list, search and dispatch ([1686123](https://github.com/dcc-mcp/dcc-mcp-core/commit/1686123dd0700cfaba1d76f05636fe9aecb090cb))
+* **actions:** align unscoped calls with host-scoped tool resolution ([cc6de00](https://github.com/dcc-mcp/dcc-mcp-core/commit/cc6de0035ac5e037d36026fd64719889bde1447e))
+* **actions:** bind scoped tool dispatch and unload to owning skill ([b1cf4ab](https://github.com/dcc-mcp/dcc-mcp-core/commit/b1cf4ab14a3e3f9359b95b8e61d29e35e455f5d3))
+* **actions:** keep scoped calls on their resolved same-name tool ([9b7c1f9](https://github.com/dcc-mcp/dcc-mcp-core/commit/9b7c1f9ad7752883fe655ccb0a0a868e0e054004))
+* **actions:** pair universal action replacement with its host scope ([fb6703d](https://github.com/dcc-mcp/dcc-mcp-core/commit/fb6703d40e3399cc6c8684a375f7b08887dc66ab))
+* **actions:** scope adapter handler replacement to its own host ([a60cded](https://github.com/dcc-mcp/dcc-mcp-core/commit/a60cded0712f2db706711961347182e8442dc7fd))
+* **actions:** synchronize handler replacement and removal across scopes ([2a931d3](https://github.com/dcc-mcp/dcc-mcp-core/commit/2a931d3980f6db741d4ab3cd42d685225bed2430))
+* **artefact:** force GC disk rescan on freshly opened stores ([#3085](https://github.com/dcc-mcp/dcc-mcp-core/issues/3085)) ([a775927](https://github.com/dcc-mcp/dcc-mcp-core/commit/a775927ca99bad02bef3b6e929ef39261d257696))
+* **buddy:** emit buddy events on MCP search/call and Python hooks ([#3083](https://github.com/dcc-mcp/dcc-mcp-core/issues/3083)) ([d36d306](https://github.com/dcc-mcp/dcc-mcp-core/commit/d36d3068b75a36d8e3522eb38d2855070d81d68a))
+* **catalog:** preserve install SOP metadata in verified refreshes ([#3084](https://github.com/dcc-mcp/dcc-mcp-core/issues/3084)) ([e517183](https://github.com/dcc-mcp/dcc-mcp-core/commit/e5171837bb517c2398d54ae36220cd9effa9061b))
+* **catalog:** promote GIMP 0.6.1 with Core 0.22.2 floor ([#3068](https://github.com/dcc-mcp/dcc-mcp-core/issues/3068)) ([1a0a236](https://github.com/dcc-mcp/dcc-mcp-core/commit/1a0a23654e5ae3788493c711e69640361ad2c57b))
+* **dispatch:** resolve same-name tools by DCC scope across discovery and call ([4d2dfbf](https://github.com/dcc-mcp/dcc-mcp-core/commit/4d2dfbf6e255e5368921a36fcd19c4b54afd43fa))
+* **http-server,sdk:** align scoped tool resolution across discovery and call ([70ac5b6](https://github.com/dcc-mcp/dcc-mcp-core/commit/70ac5b66c2831c41b1c3cb0eff6c1dda117d3ff6))
+* **http-server,sdk:** filter unloaded candidates before limit while keeping untyped loaded tools ([9afcaad](https://github.com/dcc-mcp/dcc-mcp-core/commit/9afcaad81c6f47509e7972544722bd593b991ccb))
+* **http-server,sdk:** preserve dcc-scoped action priority and merge partial search_tools hits ([25a3b4e](https://github.com/dcc-mcp/dcc-mcp-core/commit/25a3b4e341667fcd65e1235f3845b978b94c9556))
+* **http-server:** keep host-scoped definition in stateless wire tool ([cafc067](https://github.com/dcc-mcp/dcc-mcp-core/commit/cafc067f12c5cf1962696b92008a785f7c67dcf4))
+* **http-server:** scope bare-name index and tool-list cache by host ([17163a3](https://github.com/dcc-mcp/dcc-mcp-core/commit/17163a389eac0480db4e13af929ac4cb5907e1be))
+* **http-server:** share effective scope across preflight and dispatch ([a995a0c](https://github.com/dcc-mcp/dcc-mcp-core/commit/a995a0c515a20513dfdb15216656173ce2176e16))
+* **rest:** canonicalize explicit DCC scope to the resolved entry ([95fe2ba](https://github.com/dcc-mcp/dcc-mcp-core/commit/95fe2ba3df0c7bbbb93cdde4885a5fc62ee24438))
+* **rest:** canonicalize explicit scope when no host DCC is configured ([f0532e2](https://github.com/dcc-mcp/dcc-mcp-core/commit/f0532e20851b5c6395c85542b408efe93bf3a95a))
+* restore python handler contracts after scoped dispatch changes ([c781ec0](https://github.com/dcc-mcp/dcc-mcp-core/commit/c781ec0a7edb5b9177a7a5f75e0074a19da0c568))
+* **rest:** reject DCC scope conflicting with a resolved tool ([759ef1c](https://github.com/dcc-mcp/dcc-mcp-core/commit/759ef1cf4126e081e43f2bb5287b3240a4507f67))
+* **rest:** scope dispatch to the resolved slug's catalog entry ([9cac11c](https://github.com/dcc-mcp/dcc-mcp-core/commit/9cac11c24624f66a358ffd6dbab671cee4640431))
+* **rest:** scope thread routing metadata with the dispatched action ([05f2383](https://github.com/dcc-mcp/dcc-mcp-core/commit/05f2383257f4d11088f51cf81b39b74b98dd712f))
+* **scoped-tools:** align CLI discovery with universal skill scopes ([a5fc356](https://github.com/dcc-mcp/dcc-mcp-core/commit/a5fc356b965c1043dc14e3f8e82134c7015c07ff))
+* **scoped-tools:** converge onto current main and satisfy file size gate ([d67f52c](https://github.com/dcc-mcp/dcc-mcp-core/commit/d67f52cb829c59af8b5abc17c81a52f939acd0d6))
+* **scoped-tools:** keep untyped skill tools resolvable under host scope ([34d0f0a](https://github.com/dcc-mcp/dcc-mcp-core/commit/34d0f0a92a59bf226c3ad663fc732b6298ac3bf0))
+* **scoped-tools:** make universal skill tools discoverable and bound search enrichment ([f8c058b](https://github.com/dcc-mcp/dcc-mcp-core/commit/f8c058bd6ac64a502f32af22a889486caabd15f6))
+* **scope:** fail closed on cross-host unscoped handler fallback ([0971b7d](https://github.com/dcc-mcp/dcc-mcp-core/commit/0971b7d8dab2aef2a1613b89f0924a17ccc826d6))
+* **scope:** keep name-only fallback paired with the winning host ([59e6ed4](https://github.com/dcc-mcp/dcc-mcp-core/commit/59e6ed4d21ea3570ffb64b6e2164d5686b737823))
+* **scope:** let host handlers override default-scope skill actions ([3e3e0e9](https://github.com/dcc-mcp/dcc-mcp-core/commit/3e3e0e93931b1980190252c45b5d9d64c7caf027))
+* **scope:** pair unscoped calls with the metadata winner's callback ([e4bd829](https://github.com/dcc-mcp/dcc-mcp-core/commit/e4bd829d554d8ccb2e5df72172a6aea5cf8011d1))
+* **scope:** reconcile name-only fallback when a scoped handler is retired ([012354c](https://github.com/dcc-mcp/dcc-mcp-core/commit/012354c53cc1300dc2b96bf89823f3299bf8be8c))
+* **scope:** release orphaned host handlers on skill unload ([891ca03](https://github.com/dcc-mcp/dcc-mcp-core/commit/891ca037ce6c59a2a8be7657ea2e9ab0b28617f4))
+* **sdk:** dedupe same-name tools before truncating fallback search ([fb217f0](https://github.com/dcc-mcp/dcc-mcp-core/commit/fb217f0032bb60721b3f0b107e9be2ad968e695e))
+* **sdk:** filter incompatible unloaded skill candidates and apply rustfmt ([cad18d6](https://github.com/dcc-mcp/dcc-mcp-core/commit/cad18d6aa5b38bb661c45bec0a2476795d752a24))
+* **sdk:** match fallback query after selecting callable tool variant ([b255bf3](https://github.com/dcc-mcp/dcc-mcp-core/commit/b255bf3a082e6422c792ecd2d42fa2dc04c06d20))
+* **sdk:** omit redundant dcc filter in local search and fall back to tools/list ([df41f3d](https://github.com/dcc-mcp/dcc-mcp-core/commit/df41f3d346e1cb928c2494f072d956be3b76377b))
+* **sdk:** route local discovery via discovery_mcp_url and fall back to gateway on -32601 ([8830bb8](https://github.com/dcc-mcp/dcc-mcp-core/commit/8830bb814d3dc7fdbaefa022273fbee10ad4a92b))
+* **sdk:** scope direct search and describe to the selected host ([2f59707](https://github.com/dcc-mcp/dcc-mcp-core/commit/2f59707e8012aae5402735d412c974576df3318d))
+* **vrs:** fail closed on preflight errors and per-envelope diagnostics ([ee5d9b1](https://github.com/dcc-mcp/dcc-mcp-core/commit/ee5d9b13d4b32f9934407e143644e57d59901c60))
+* **vrs:** require consistent MCP isError flag and isolate error-step negatives ([57f00ae](https://github.com/dcc-mcp/dcc-mcp-core/commit/57f00aeb694f622089754e24931a6fa4619b64af))
+
+
+### Documentation
+
+* add a custom skill authoring guide ([#3095](https://github.com/dcc-mcp/dcc-mcp-core/issues/3095)) ([02fc4f3](https://github.com/dcc-mcp/dcc-mcp-core/commit/02fc4f34523d8e71b6218a3dc7b622d0c781bdbf))
+
 ## [0.22.5](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.4...v0.22.5) (2026-12-06)
 
 
