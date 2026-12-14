@@ -56,7 +56,7 @@
         "blender"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-blender",
-      "version": "0.2.31",
+      "version": "0.2.32",
       "pip_package": "dcc-mcp-blender",
       "pointer": true,
       "registry": "pending",
@@ -83,7 +83,7 @@
         "max"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-3dsmax",
-      "version": "0.2.20",
+      "version": "0.2.21",
       "pip_package": "dcc-mcp-3dsmax",
       "pointer": true,
       "registry": "pending",
@@ -95,7 +95,7 @@
         "photoshop"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-photoshop",
-      "version": "0.1.46",
+      "version": "0.1.47",
       "pip_package": "dcc-mcp-photoshop",
       "pointer": true,
       "registry": "pending",
@@ -107,7 +107,7 @@
         "nuke"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-nuke",
-      "version": "0.22.0",
+      "version": "0.22.1",
       "pip_package": "dcc-mcp-nuke",
       "pointer": true,
       "registry": "pending",

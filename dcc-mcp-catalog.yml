@@ -111,15 +111,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-blender"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-blender/issues"
     tags: ["adapter", "blender", "official", "pip", "addon", "core"]
-    version: "0.2.31"
+    version: "0.2.32"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-blender"
-      url: "https://files.pythonhosted.org/packages/93/04/26f99da905f5cdd146a801a22d26b61f2a0ac0cd38b90ef48358452486a7/dcc_mcp_blender-0.2.31-py3-none-any.whl"
-      sha256: "a2f163ff6940d96e6355a6d0d4e9acdb4ba671867f11dcc872713bb564a026c0"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-blender/fa1a24615c53f2cb0222100fe52128ff51f8640e/install.md"
+      url: "https://files.pythonhosted.org/packages/bc/c3/f005faf69f5b3a7d79ef6f01a358c1ab18893d76dc2e4c62f73b1bf26768/dcc_mcp_blender-0.2.32-py3-none-any.whl"
+      sha256: "d82d81507e5c40dfff9cd4ff91182593766c3a61d47b36e4a73990eba5fc47dc"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-blender/e10312a4e94666d879a754ddf091f158ea58c074/install.md"
 
   - name: "dcc-mcp-houdini"
     description: "Core Houdini adapter for DCC-MCP — Houdini tools exposed through MCP"
@@ -146,15 +146,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-3dsmax"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues"
     tags: ["adapter", "3dsmax", "3ds-max", "official", "pip", "core"]
-    version: "0.2.20"
+    version: "0.2.21"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-3dsmax"
-      url: "https://files.pythonhosted.org/packages/73/38/5519fd247f53add0f6d60deb4a9119355d43010b6c29f63689fbbbca309d/dcc_mcp_3dsmax-0.2.20-py3-none-any.whl"
-      sha256: "89eac339781d17d578f5b22f792fdb3a333742a9b4be2d5bd2b3da053ea354a8"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/6c66e2c752113c7ebcf266ad35aa48e89ed935bd/install.md"
+      url: "https://files.pythonhosted.org/packages/78/43/e3d2e9212d615a23a930d2fbe2f5cee148c4708b8c8be83a97a1c05d6b64/dcc_mcp_3dsmax-0.2.21-py3-none-any.whl"
+      sha256: "6ed65eb9e321db60dbe882da41e759b07df8245054b7f9c162eac2f80ed83302"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/3d316bc8508ea7cde98d201b7720974d2c428b0a/install.md"
 
   - name: "dcc-mcp-photoshop"
     core_requirement: ">=0.22.2,<0.23.0"
@@ -163,16 +163,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-photoshop"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-photoshop/issues"
     tags: ["adapter", "photoshop", "official", "pip", "uxp", "core", "setup"]
-    version: "0.1.46"
+    version: "0.1.47"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-photoshop"
-      url: "https://files.pythonhosted.org/packages/8f/9f/af417693bdc138c7ca6153f9a849fa7714e2c556d389464de4d11779806c/dcc_mcp_photoshop-0.1.46-py3-none-any.whl"
-      sha256: "7783f136abdbe4df860e00a1a5fb540f354e1ad34c04e84df853bf7ffdd4789c"
+      url: "https://files.pythonhosted.org/packages/7a/70/6aba78a60195bd6e39d2ff7915eb19ca4a410d37a23b01116979abb66462/dcc_mcp_photoshop-0.1.47-py3-none-any.whl"
+      sha256: "4bbb3a03ae5046133b1a7b5ea18e778b8000694bfeb4b78bb6723faa28787a77"
       entry_point: "dcc_mcp_photoshop.cli:main"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/8776ede7b6eb6a873ea732e080509b32f0ff00aa/install.md"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/9ef7566acc92d1b055570d49b376a52ae53bd312/install.md"
 
   - name: "dcc-mcp-nuke"
     core_requirement: ">=0.22.2,<0.23.0"
@@ -181,15 +181,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-nuke"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-nuke/issues"
     tags: ["adapter", "nuke", "official", "pip", "compositing"]
-    version: "0.22.0"
+    version: "0.22.1"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-nuke"
-      url: "https://files.pythonhosted.org/packages/c1/de/187821a62882e0b1b07602bbb895e49a844c555c30fcd1423cc291467a4c/dcc_mcp_nuke-0.22.0-py3-none-any.whl"
-      sha256: "fb8eb78b505c411dff26130481eac70d3cac208e41a11b9fae3685e4f3e69b74"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-nuke/6d5e01534be961b92b8912a5ce6bddca8961c75b/install.md"
+      url: "https://files.pythonhosted.org/packages/f9/bb/346a8beecd1d92d0107e947066d1e19a19f401ef1211683e3d10a52d96e4/dcc_mcp_nuke-0.22.1-py3-none-any.whl"
+      sha256: "c4da6823783060f026bcd7189ec72260b80b4b15b2613fa5d2b604eee2f3b72e"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-nuke/a075236d611dc167f18ebb850e309035c5d4001d/install.md"
 
   - name: "dcc-mcp-unreal"
     core_requirement: ">=0.20.13,<0.21.0"
