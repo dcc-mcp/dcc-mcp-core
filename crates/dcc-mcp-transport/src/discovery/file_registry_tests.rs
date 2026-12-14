@@ -557,6 +557,72 @@ fn test_file_registry_prunes_dead_bound_hosts_while_owner_sentinels_are_locked()
     );
 }
 
+/// Regression for the Windows gateway startup eviction: a live sidecar whose
+/// row holds a locked sentinel **and** binds a live DCC host must survive a
+/// fresh reader's prune. Before the fix, the liveness probe used a single
+/// `sysinfo` process snapshot; when that snapshot failed to enumerate a live
+/// pid, the bound host was reported dead and the row was pruned, leaving the
+/// running host undiscoverable.
+#[test]
+fn test_prune_retains_locked_sentinel_with_live_bound_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_pid = std::process::id();
+
+    // The sidecar registers the row and keeps its sentinel lock held, as a
+    // live sidecar does while its DCC host is running.
+    let sidecar = FileRegistry::new(dir.path()).unwrap();
+    let mut entry = ServiceEntry::new("maya", "127.0.0.1", 18812)
+        .with_pid(host_pid)
+        .with_host_pid(host_pid);
+    entry
+        .metadata
+        .insert("dcc_mcp_role".into(), "per-dcc-sidecar".into());
+    let key = entry.key();
+    sidecar.register(entry).unwrap();
+
+    // A fresh reader simulates the gateway starting up and pruning before
+    // election. The sentinel lock is held and the host pid is alive, so the
+    // row must be kept even though the reader does not own the sentinel.
+    let gateway = FileRegistry::new(dir.path()).unwrap();
+    let pruned = gateway.prune_dead_entries().unwrap();
+    assert_eq!(
+        pruned, 0,
+        "a locked sentinel with a live bound host must not be pruned"
+    );
+    assert!(
+        gateway.get(&key).is_some(),
+        "the live sidecar row must remain discoverable"
+    );
+}
+
+/// Same as above for a legacy sidecar row that infers its host from metadata
+/// instead of an explicit `host_pid` field.
+#[test]
+fn test_prune_retains_locked_sentinel_with_live_legacy_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_pid = std::process::id();
+    let sidecar_pid = host_pid.wrapping_add(1);
+
+    let sidecar = FileRegistry::new(dir.path()).unwrap();
+    let mut entry = ServiceEntry::new("maya", "127.0.0.1", 18812).with_pid(host_pid);
+    entry
+        .metadata
+        .insert("dcc_mcp_role".into(), "per-dcc-sidecar".into());
+    entry
+        .metadata
+        .insert("sidecar_pid".into(), sidecar_pid.to_string());
+    let key = entry.key();
+    sidecar.register(entry).unwrap();
+
+    let gateway = FileRegistry::new(dir.path()).unwrap();
+    assert_eq!(
+        gateway.prune_dead_entries().unwrap(),
+        0,
+        "a live legacy-bound host must not be pruned"
+    );
+    assert!(gateway.get(&key).is_some());
+}
+
 #[test]
 fn test_reregister_recreates_missing_owned_sentinel() {
     let dir = tempfile::tempdir().unwrap();
