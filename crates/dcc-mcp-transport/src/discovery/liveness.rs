@@ -11,39 +11,35 @@ const ROLE_METADATA_KEY: &str = "dcc_mcp_role";
 const ROLE_PER_DCC_SIDECAR: &str = "per-dcc-sidecar";
 const SIDECAR_PID_METADATA_KEY: &str = "sidecar_pid";
 
-/// Query the OS directly for the liveness of one PID.
-///
-/// On Windows this uses `OpenProcess`/`GetExitCodeProcess` instead of a
-/// `sysinfo` process snapshot. `sysinfo` decides liveness by enumerating all
-/// processes with `CreateToolhelp32Snapshot`; a failed or incomplete snapshot
-/// makes a *live* PID look absent, which was observed to prune a running DCC
-/// sidecar at gateway startup (a live `host_pid` was reported dead). A direct
-/// per-PID query has no such enumeration dependency.
+/// For registry retention, only a successfully signaled process is dead.
+#[cfg(windows)]
+fn retain_after_wait(result: u32) -> bool {
+    result != windows_sys::Win32::Foundation::WAIT_OBJECT_0
+}
+
+/// Query a process handle directly to avoid incomplete process snapshots.
 #[cfg(windows)]
 fn os_pid_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError};
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
 
     if pid == 0 || pid == u32::MAX {
         return false;
     }
-    const STILL_ACTIVE: u32 = 259;
 
-    // SAFETY: the handle is checked before use and closed on every path.
+    // SAFETY: OpenProcess returns an owned handle on success; close it once.
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if handle.is_null() {
-            // Only ERROR_INVALID_PARAMETER proves the PID does not exist. Any
-            // other failure (notably ERROR_ACCESS_DENIED) means the process
-            // exists, so stay conservative and treat it as alive.
+            // Uncertain observations (including access denied) must not prune.
             return GetLastError() != ERROR_INVALID_PARAMETER;
         }
-        let mut exit_code: u32 = 0;
-        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        let result = WaitForSingleObject(handle, 0);
         CloseHandle(handle);
-        ok != 0 && exit_code == STILL_ACTIVE
+        // WAIT_FAILED is uncertain, not proof of exit.
+        retain_after_wait(result)
     }
 }
 
@@ -57,7 +53,7 @@ fn os_pid_alive(pid: u32) -> bool {
     system.process(process_id).is_some()
 }
 
-/// Return `true` when `pid` refers to a currently running OS process.
+/// Return `true` when `pid` is alive or its Windows status cannot be confirmed.
 pub(super) fn is_pid_alive(pid: u32) -> bool {
     os_pid_alive(pid)
 }
@@ -67,6 +63,7 @@ pub(super) fn is_pid_alive(pid: u32) -> bool {
 /// Each PID is queried directly rather than inferred from a single process
 /// snapshot, so a live sidecar's owner or bound host is never mistaken for a
 /// ghost because an enumeration happened to miss it.
+#[cfg(windows)]
 pub(super) fn dead_pids(pids: &[u32]) -> HashSet<u32> {
     if pids.is_empty() {
         return HashSet::new();
@@ -77,6 +74,25 @@ pub(super) fn dead_pids(pids: &[u32]) -> HashSet<u32> {
     unique
         .into_iter()
         .filter(|pid| !os_pid_alive(*pid))
+        .collect()
+}
+
+/// Return the subset of `pids` that are no longer running, using a single
+/// batched `sysinfo` refresh across all unique PIDs.
+#[cfg(not(windows))]
+pub(super) fn dead_pids(pids: &[u32]) -> HashSet<u32> {
+    if pids.is_empty() {
+        return HashSet::new();
+    }
+    let mut unique: Vec<u32> = pids.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    let query: Vec<Pid> = unique.iter().copied().map(Pid::from_u32).collect();
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::Some(&query), true);
+    unique
+        .into_iter()
+        .filter(|pid| system.process(Pid::from_u32(*pid)).is_none())
         .collect()
 }
 
@@ -123,17 +139,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn liveness_detects_exited_child() {
-        let mut child = std::process::Command::new("cmd")
-            .args(["/C", "exit 0"])
-            .spawn()
-            .expect("spawn cmd");
-        let pid = child.id();
-        let status = child.wait().expect("wait for child");
-        assert!(status.success());
-        assert!(
-            !is_pid_alive(pid),
-            "an exited child PID {pid} must be reported dead"
-        );
+    fn liveness_retains_process_when_wait_cannot_confirm_exit() {
+        use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        assert!(retain_after_wait(WAIT_FAILED));
+        assert!(retain_after_wait(WAIT_TIMEOUT));
+        assert!(!retain_after_wait(WAIT_OBJECT_0));
     }
 }

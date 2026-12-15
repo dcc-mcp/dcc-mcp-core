@@ -623,6 +623,46 @@ fn test_prune_retains_locked_sentinel_with_live_legacy_host() {
     assert!(gateway.get(&key).is_some());
 }
 
+#[cfg(windows)]
+#[test]
+fn fixture_exit_with_status_259() {
+    if std::env::var_os("DCC_MCP_TEST_CHILD_EXIT_259").is_some() {
+        std::process::exit(259);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn test_prune_removes_exited_259_bound_host_while_handle_remains_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let test_name = format!(
+        "{}::fixture_exit_with_status_259",
+        module_path!().trim_start_matches("dcc_mcp_transport::")
+    );
+    let mut host = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test_name])
+        .env("DCC_MCP_TEST_CHILD_EXIT_259", "1")
+        .spawn()
+        .expect("start disposable host");
+    let host_pid = host.id();
+
+    let sidecar = FileRegistry::new(dir.path()).unwrap();
+    let entry = ServiceEntry::new("maya", "127.0.0.1", 18812)
+        .with_pid(std::process::id())
+        .with_host_pid(host_pid);
+    let key = entry.key();
+    sidecar.register(entry).unwrap();
+
+    assert_eq!(
+        host.wait().expect("wait for disposable host").code(),
+        Some(259)
+    );
+    let reader = FileRegistry::new(dir.path()).unwrap();
+    assert_eq!(reader.prune_dead_entries().unwrap(), 1);
+    assert!(reader.get(&key).is_none());
+    drop(host);
+}
+
 #[test]
 fn test_reregister_recreates_missing_owned_sentinel() {
     let dir = tempfile::tempdir().unwrap();
