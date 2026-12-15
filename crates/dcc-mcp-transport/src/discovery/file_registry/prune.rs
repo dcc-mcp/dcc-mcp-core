@@ -146,6 +146,20 @@ impl FileRegistry {
                 };
                 let bound_host_pid = entry.host_pid.or_else(|| legacy_sidecar_host_pid(entry));
                 let host_dead = bound_host_pid.is_some_and(|p| dead.contains(&p));
+                if owner_dead || host_dead {
+                    // Separate owner/host diagnostics so an unexpected
+                    // eviction can be attributed to the exact liveness check
+                    // that fired (e.g. a live bound host reported dead).
+                    tracing::debug!(
+                        dcc_type = %entry.dcc_type,
+                        instance_id = %entry.instance_id,
+                        owner_pid = ?entry.pid,
+                        bound_host_pid = ?bound_host_pid,
+                        owner_dead,
+                        host_dead,
+                        "FileRegistry entry classified dead"
+                    );
+                }
                 owner_dead || host_dead
             })
             .map(ServiceEntry::key)
