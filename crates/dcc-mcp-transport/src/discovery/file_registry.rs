@@ -1013,6 +1013,10 @@ mod diagnostics_tests;
 mod heartbeat_tests;
 
 #[cfg(test)]
+#[path = "file_registry/prune_tests.rs"]
+mod prune_tests;
+
+#[cfg(test)]
 mod logging_tests;
 
 #[cfg(test)]
