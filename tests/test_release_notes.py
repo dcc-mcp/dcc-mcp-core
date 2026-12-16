@@ -449,6 +449,24 @@ def test_legacy_untyped_baseline_commits_are_accepted_only_for_0_22_0() -> None:
     assert later.untyped == (commit,)
 
 
+def test_accepted_untyped_commit_is_version_scoped() -> None:
+    """The 0.22.6 squash-title exception must not weaken the gate elsewhere."""
+    checker = _load_checker_module()
+    sha = "5f925f7e2a7b97b552d73ec1cca14aaab32eeef5"
+    commit = checker.Commit(sha=sha, subject="Use RMCP for MCP 2026 transport (#2975)")
+
+    accepted = checker.check_commits([commit], "", HIDDEN_TYPES, version="0.22.6")
+    assert accepted.legacy_untyped == (commit,)
+    assert accepted.failures == ()
+
+    other_version = checker.check_commits([commit], "", HIDDEN_TYPES, version="0.22.7")
+    assert other_version.legacy_untyped == ()
+    assert other_version.untyped == (commit,)
+
+    other_commit = checker.Commit(sha="f" * 40, subject="Untyped change (#9999)")
+    assert checker.check_commits([other_commit], "", HIDDEN_TYPES, version="0.22.6").untyped == (other_commit,)
+
+
 def test_undeclared_type_is_reported_as_mechanism_a() -> None:
     """A type release-please never declares is dropped, not merely missed.
 
