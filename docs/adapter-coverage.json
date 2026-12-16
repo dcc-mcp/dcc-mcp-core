@@ -44,7 +44,7 @@
         "maya"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-maya",
-      "version": "0.9.50",
+      "version": "0.9.51",
       "pip_package": "dcc-mcp-maya",
       "pointer": true,
       "registry": "pending",
@@ -217,7 +217,7 @@
         "katana"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-katana",
-      "version": "0.5.3",
+      "version": "0.6.0",
       "pip_package": "dcc-mcp-katana",
       "pointer": true,
       "registry": "pending",

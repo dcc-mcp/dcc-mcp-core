@@ -91,16 +91,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-maya"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-maya/issues"
     tags: ["adapter", "maya", "official", "pip", "core"]
-    version: "0.9.50"
+    version: "0.9.51"
     min_core_version: "0.22.2"
     core_requirement: ">=0.22.2,<0.23.0"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-maya"
-      url: "https://files.pythonhosted.org/packages/a7/72/4688f03ef4e7f19bc53ec43ba5739241d52e25870c0e0367aeab1c67f6d7/dcc_mcp_maya-0.9.50-py3-none-any.whl"
-      sha256: "53ea4813ede32bb353a9b7cd674e9bc473f20c8db66e2df425e380e914b0b256"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/ef3c5433d56966f91ed4286c2de8a450664488d3/install.md"
+      url: "https://files.pythonhosted.org/packages/ca/2f/65239424c4af89e8d94af390cdd7ef8d83f9842dcc9160fe4479a08421d4/dcc_mcp_maya-0.9.51-py3-none-any.whl"
+      sha256: "4f64a9a695874c212c06145d5a89e9583c875e00689f343cd311b968e0817944"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/8be28d2c2643f986f0f6c14a0a3958dc0bcea155/install.md"
       sop_version: 1
       sop_schema_digest: "2b3a8a101384a5163c7569c4a2b0de6586c672c5ee291735f94334a33b7d37a0"
 
@@ -336,15 +336,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-katana"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-katana/issues"
     tags: ["adapter", "katana", "official", "pip", "lookdev"]
-    version: "0.5.3"
+    version: "0.6.0"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-katana"
-      url: "https://files.pythonhosted.org/packages/a8/ab/5b8171d8914f3f5c0c10c7e0ec413916535dc7ba257d408fb61c55e497ec/dcc_mcp_katana-0.5.3-py3-none-any.whl"
-      sha256: "30f50f374843bfde314bba382f718631c0e9a71ae65eceb1e722703d8e37bc12"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-katana/27ad0fb1fec6677db5ac1e9d9feb87f09d31d040/install.md"
+      url: "https://files.pythonhosted.org/packages/d8/93/ccb8ac4396b1960c3de97b6c565f31f1ead313a82f33f543602de9b2203d/dcc_mcp_katana-0.6.0-py3-none-any.whl"
+      sha256: "406e6896844a374f71f8ab6effeaa0a73464293cf278c8b154607b37ff0af3d4"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-katana/1e1d10be5be3a1e9abcabf822ea095f9f412a984/install.md"
 
   - name: "dcc-mcp-mobu"
     description: "Autodesk MotionBuilder adapter for DCC-MCP"
