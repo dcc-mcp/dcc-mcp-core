@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from contextlib import contextmanager
 from dataclasses import asdict
 from dataclasses import dataclass
 from enum import Enum
@@ -21,6 +23,7 @@ from threading import Timer
 import time
 from typing import Any
 from typing import Callable
+from typing import Iterator
 from typing import Mapping
 
 from dcc_mcp_core._typing import Protocol
@@ -171,9 +174,17 @@ class LocalMemoryProvider:
         self._lock = RLock()
         with self._connect() as conn:
             conn.execute(_DDL)
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS memory_provider_scope_recent "
+                "ON memory_provider_records(scope, created_unix_secs DESC)"
+            )
 
-    def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self._path), timeout=0.5)
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        # The sqlite transaction context does not close a connection. End
+        # the transaction first, then release the file even on rollback.
+        with closing(sqlite3.connect(str(self._path), timeout=0.5)) as conn, conn:
+            yield conn
 
     def remember(self, request: MemoryRememberRequest) -> MemoryWriteReceipt:
         with self._lock, self._connect() as conn:
@@ -239,7 +250,7 @@ class LocalMemoryProvider:
             return MemoryDeleteReceipt(deleted=0)
         with self._lock, self._connect() as conn:
             cursor = conn.execute("DELETE FROM memory_provider_records WHERE " + " AND ".join(clauses), params)
-        return MemoryDeleteReceipt(deleted=max(0, cursor.rowcount))
+            return MemoryDeleteReceipt(deleted=max(0, cursor.rowcount))
 
     def health(self) -> MemoryHealth:
         try:
@@ -264,7 +275,25 @@ class MemoryCoordinator:
     def _submit(self, operation: Callable[..., Any], argument: Any = None) -> Future[Any]:
         result: Future[Any] = Future()
 
+        deadline = time.monotonic() + self._timeout_secs
+
+        def expire() -> None:
+            if result.done():
+                return
+            try:
+                result.set_exception(TimeoutError("memory provider timed out"))
+            except Exception:
+                # A worker may have completed between the check and set.
+                return
+
         def run() -> None:
+            # A timed-out request can still be waiting behind a slow operation.
+            # It must not perform a deferred write when that worker frees up.
+            if result.done():
+                return
+            if time.monotonic() >= deadline:
+                expire()
+                return
             try:
                 value = operation() if argument is None else operation(argument)
                 if not result.done():
@@ -274,20 +303,20 @@ class MemoryCoordinator:
                     result.set_exception(exc)
 
         worker = self._executor.submit(run)
-
-        def expire() -> None:
-            if result.done():
-                return
-            try:
-                result.set_exception(TimeoutError("memory provider timed out"))
-            except Exception:
-                return
-
-        timer = Timer(self._timeout_secs, expire)
+        if result.done():
+            return result
+        timer = Timer(max(0.0, deadline - time.monotonic()), expire)
         timer.daemon = True
-        timer.start()
-        result.add_done_callback(lambda _future: timer.cancel())
-        result.add_done_callback(lambda future: worker.cancel() if future.cancelled() else None)
+
+        def completed(_future: Future[Any]) -> None:
+            timer.cancel()
+            # Only cancels work that has not started. An in-flight provider
+            # operation still owns its own completion and cleanup.
+            worker.cancel()
+
+        result.add_done_callback(completed)
+        if not result.done():
+            timer.start()
         return result
 
     def recall(self, request: MemoryRecallRequest) -> Future[tuple[MemoryRecord, ...]]:
