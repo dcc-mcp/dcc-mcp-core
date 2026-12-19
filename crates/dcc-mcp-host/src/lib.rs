@@ -647,20 +647,9 @@ impl Shared {
                 Err(mpsc::error::TryRecvError::Disconnected) => break,
             }
         }
-        let more = match rx.try_recv() {
-            Ok(env) => {
-                // We peeked by popping — put it back at the front of
-                // our batch so ordering is preserved.
-                self.observe_dequeue(now, env.submitted_at);
-                out.push(env.job);
-                true
-            }
-            Err(_) => false,
-        };
-        // The `more` peek may have made the batch one bigger than
-        // `max_jobs`. That's acceptable — we promise *at most*
-        // `max_jobs + 1` on the boundary, and callers use `max_jobs`
-        // as a soft cap for fairness rather than a hard limit.
+        // Inspect the receiver without consuming the next job. The pending
+        // counter also includes slots reserved by producers before send.
+        let more = !rx.is_empty();
         self.pending.fetch_sub(out.len(), Ordering::Release);
         (out, more)
     }
@@ -695,14 +684,7 @@ impl Shared {
                 Err(_) => break,
             }
         }
-        let more = match rx.try_recv() {
-            Ok(env) => {
-                self.observe_dequeue(now, env.submitted_at);
-                out.push(env.job);
-                true
-            }
-            Err(_) => false,
-        };
+        let more = !rx.is_empty();
         self.pending.fetch_sub(out.len(), Ordering::Release);
         (out, more)
     }
@@ -1217,14 +1199,12 @@ mod tests {
         for _ in 0..10 {
             handles.push(d.post(|| 1_u32));
         }
-        // Cap at 3 — expect 3 executed (plus at most one peek job)
-        // and more_pending=true.
-        let outcome = d.tick(3);
-        assert!(outcome.jobs_executed >= 3 && outcome.jobs_executed <= 4);
-        assert!(outcome.more_pending);
-        // Drain the rest so awaits resolve cleanly.
-        while d.has_pending() {
-            d.tick(64);
+        for (executed, pending) in [(3, 7), (3, 4), (3, 1), (1, 0)] {
+            let outcome = d.tick(3);
+            assert_eq!(outcome.jobs_executed, executed);
+            assert_eq!(outcome.more_pending, pending > 0);
+            assert_eq!(d.pending(), pending);
+            assert_eq!(d.stats().total_dequeued, (10 - pending) as u64);
         }
         for h in handles {
             h.await.expect("job drained");

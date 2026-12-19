@@ -20,6 +20,7 @@ Contract tested (matches SOLID design notes in the plan):
 from __future__ import annotations
 
 # Import built-in modules
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 from typing import Any
@@ -33,6 +34,7 @@ from dcc_mcp_core.host import DispatchError
 from dcc_mcp_core.host import QueueDispatcher
 from dcc_mcp_core.host import StandaloneHost
 from dcc_mcp_core.host import TickOutcome
+from dcc_mcp_core.readiness import AdapterReadinessBinder
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -100,6 +102,64 @@ def test_tick_outcome_reports_counts(dispatcher: QueueDispatcher) -> None:
 # ---------------------------------------------------------------------------
 # Ordering
 # ---------------------------------------------------------------------------
+
+
+def test_tick_budget_splits_a_blender_refresh_across_two_pumps(dispatcher: QueueDispatcher) -> None:
+    """A Blender idle callback must leave every item beyond its frame budget queued."""
+    seen: list[int] = []
+    handles = [dispatcher.post(lambda index=i: seen.append(index)) for i in range(32)]
+
+    first = dispatcher.tick(max_jobs=16)
+    assert (first.jobs_executed, first.more_pending, dispatcher.pending()) == (16, True, 16)
+    assert seen == list(range(16))
+
+    second = dispatcher.tick()
+    assert (second.jobs_executed, second.more_pending, dispatcher.pending()) == (16, False, 0)
+    assert seen == list(range(32))
+    for handle in handles:
+        assert handle.wait(timeout=1.0) is None
+
+
+def test_tick_budget_keeps_the_next_maya_callback_cancellable(blocking_dispatcher: BlockingDispatcher) -> None:
+    """A headless Maya shutdown can still cancel the next queued scene read."""
+    seen: list[str] = []
+    first = blocking_dispatcher.post(lambda: seen.append("nodes"))
+    next_read = blocking_dispatcher.post(lambda: seen.append("selection"))
+
+    outcome = blocking_dispatcher.tick_blocking(max_jobs=1, timeout_ms=10)
+    assert (outcome.jobs_executed, outcome.more_pending, blocking_dispatcher.pending()) == (1, True, 1)
+    blocking_dispatcher.shutdown()
+    assert first.wait(timeout=1.0) is None
+    with pytest.raises(DispatchError, match="shutdown"):
+        next_read.wait(timeout=1.0)
+    assert seen == ["nodes"]
+
+
+def test_tick_budget_defers_first_pump_readiness(dispatcher: QueueDispatcher) -> None:
+    """Only running the readiness callback can mark the main-thread executor ready."""
+    binder = AdapterReadinessBinder(None, publish=False)
+    binder.mark_dispatcher_ready(
+        True, host_execution_bridge_ready=True, main_thread_executor_ready=False, dcc_ready=False
+    )
+    first = dispatcher.post(lambda: "scene loaded")
+    with ThreadPoolExecutor(max_workers=1) as poster:
+        ready = poster.submit(binder.wait_for_first_pump, dispatcher, timeout_secs=5.0)
+        deadline = time.monotonic() + 2.0
+        while dispatcher.pending() < 2 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert dispatcher.pending() == 2
+
+        assert dispatcher.tick(1).more_pending
+        assert first.wait(timeout=1.0) == "scene loaded"
+        assert dispatcher.pending() == 1
+        assert not ready.done()
+        assert not binder.report_subset()["main_thread_executor"]
+        assert not binder.report_subset()["dcc"]
+
+        assert not dispatcher.tick(1).more_pending
+        assert ready.result(timeout=2.0)
+        assert binder.report_subset()["main_thread_executor"]
+        assert binder.report_subset()["dcc"]
 
 
 def test_fifo_ordering(dispatcher: QueueDispatcher, host: StandaloneHost) -> None:
