@@ -285,7 +285,7 @@ class ObservabilityFacade:
         payload: dict[str, Any] | None = None,
         session_id: str | None = None,
     ) -> dict[str, Any]:
-        event_payload = {"tool_name": tool_name, **(payload or {})}
+        event_payload = {**(payload or {}), "tool_name": tool_name}
         return self.dispatch_lifecycle_event("before_tool_call", event_payload, session_id=session_id)
 
     def dispatch_after_tool_call(
@@ -296,9 +296,7 @@ class ObservabilityFacade:
         payload: dict[str, Any] | None = None,
         session_id: str | None = None,
     ) -> dict[str, Any]:
-        # The explicit tool outcome is authoritative: a caller-supplied
-        # payload must not override it (e.g. ok=False with payload {"ok": True}).
-        event_payload = {"tool_name": tool_name, **(payload or {}), "ok": bool(ok)}
+        event_payload = {**(payload or {}), "tool_name": tool_name, "ok": bool(ok)}
         return self.dispatch_lifecycle_event("after_tool_call", event_payload, session_id=session_id)
 
     # -- skill load persistence -----------------------------------------------

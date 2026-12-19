@@ -698,21 +698,25 @@ def test_relative_socket_endpoint_is_normalised_to_absolute(monkeypatch: pytest.
     assert resolved.startswith("/") and resolved.endswith("buddy-test.sock")
 
 
-def test_after_tool_call_facade_does_not_let_payload_override_ok() -> None:
+@pytest.mark.parametrize("dcc_name", ["maya", "photoshop"])
+def test_tool_call_payload_cannot_override_tool_name_or_outcome(dcc_name: str) -> None:
     from _support import make_test_server
 
-    server = make_test_server(server=SimpleNamespace(), dcc_name="maya")
-    observer = server._get_observability()
-    seen: list[dict] = []
-    original = observer.dispatch_lifecycle_event
+    transport = _RecordingTransport()
+    _buddy.set_buddy_client_for_tests(_buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport))
+    server = make_test_server(server=SimpleNamespace(), dcc_name=dcc_name, _buddy_session_id="s1")
+    payload = {"tool_name": "other.tool", "tag": "keep"}
 
-    def _capture(event, payload, session_id=None):
-        seen.append(dict(payload))
-        return original(event, payload, session_id=session_id)
+    before = server.dispatch_before_tool_call("mesh.bevel", payload=payload)
+    after = server.dispatch_after_tool_call("mesh.bevel", ok=False, payload={**payload, "ok": True})
 
-    observer.dispatch_lifecycle_event = _capture
-    observer.dispatch_after_tool_call("mesh.bevel", ok=False, payload={"ok": True}, session_id="s1")
-    assert seen and seen[0]["ok"] is False
+    assert before == {"tool_name": "mesh.bevel", "tag": "keep"}
+    assert after == {**before, "ok": False}
+    assert payload["tool_name"] == "other.tool"
+    assert [frame["event"] for frame in transport.wait_for_frames(2)] == [
+        {"type": "status", "session": "s1", "status": "busy", "detail": "mesh.bevel"},
+        {"type": "status", "session": "s1", "status": "failed", "detail": "mesh.bevel"},
+    ]
 
 
 def test_disconnected_client_reconnects_in_background(monkeypatch: pytest.MonkeyPatch) -> None:
