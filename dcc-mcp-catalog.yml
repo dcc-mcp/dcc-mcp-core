@@ -163,16 +163,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-photoshop"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-photoshop/issues"
     tags: ["adapter", "photoshop", "official", "pip", "uxp", "core", "setup"]
-    version: "0.1.47"
+    version: "0.1.49"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-photoshop"
-      url: "https://files.pythonhosted.org/packages/7a/70/6aba78a60195bd6e39d2ff7915eb19ca4a410d37a23b01116979abb66462/dcc_mcp_photoshop-0.1.47-py3-none-any.whl"
-      sha256: "4bbb3a03ae5046133b1a7b5ea18e778b8000694bfeb4b78bb6723faa28787a77"
+      url: "https://files.pythonhosted.org/packages/dc/7a/b3759dc93045aed4ca342b9bed028521217bc2e9ed47380638561179df99/dcc_mcp_photoshop-0.1.49-py3-none-any.whl"
+      sha256: "3efdb31ecd2fd54643d24768e6f6eca8503bd4295121c12872631866e1352e2e"
       entry_point: "dcc_mcp_photoshop.cli:main"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/9ef7566acc92d1b055570d49b376a52ae53bd312/install.md"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/dc7062a4424608d7bf7a28c3e42ec72e1863e55b/install.md"
 
   - name: "dcc-mcp-nuke"
     core_requirement: ">=0.22.2,<0.23.0"
@@ -181,15 +181,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-nuke"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-nuke/issues"
     tags: ["adapter", "nuke", "official", "pip", "compositing"]
-    version: "0.22.1"
+    version: "0.23.0"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-nuke"
-      url: "https://files.pythonhosted.org/packages/f9/bb/346a8beecd1d92d0107e947066d1e19a19f401ef1211683e3d10a52d96e4/dcc_mcp_nuke-0.22.1-py3-none-any.whl"
-      sha256: "c4da6823783060f026bcd7189ec72260b80b4b15b2613fa5d2b604eee2f3b72e"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-nuke/a075236d611dc167f18ebb850e309035c5d4001d/install.md"
+      url: "https://files.pythonhosted.org/packages/ae/83/47fde56e905ce7db9cf33c3be096841e09bae82f2e96b4d1e6a65758e928/dcc_mcp_nuke-0.23.0-py3-none-any.whl"
+      sha256: "f0bf3f681bc674d7e75fba2597ee899520da7f84004f44fcd8f25c422e2a92c8"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-nuke/22987677f126b82422060eed62400b3191e4f320/install.md"
 
   - name: "dcc-mcp-unreal"
     core_requirement: ">=0.20.13,<0.21.0"
@@ -336,15 +336,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-katana"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-katana/issues"
     tags: ["adapter", "katana", "official", "pip", "lookdev"]
-    version: "0.6.0"
+    version: "0.6.1"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-katana"
-      url: "https://files.pythonhosted.org/packages/d8/93/ccb8ac4396b1960c3de97b6c565f31f1ead313a82f33f543602de9b2203d/dcc_mcp_katana-0.6.0-py3-none-any.whl"
-      sha256: "406e6896844a374f71f8ab6effeaa0a73464293cf278c8b154607b37ff0af3d4"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-katana/1e1d10be5be3a1e9abcabf822ea095f9f412a984/install.md"
+      url: "https://files.pythonhosted.org/packages/4a/45/6f99e35403cac542ee84ed87232ea375d43348a73ee252a1e2c2262390ee/dcc_mcp_katana-0.6.1-py3-none-any.whl"
+      sha256: "6423fe93259a07ef62505030d58be7be9b4ed98db26261abfaabe72372f2aaa8"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-katana/6db41e483a2684b0fe1a394cd607f8682b673c9d/install.md"
 
   - name: "dcc-mcp-mobu"
     description: "Autodesk MotionBuilder adapter for DCC-MCP"
