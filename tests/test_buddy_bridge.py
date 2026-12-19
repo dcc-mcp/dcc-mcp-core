@@ -698,12 +698,13 @@ def test_relative_socket_endpoint_is_normalised_to_absolute(monkeypatch: pytest.
     assert resolved.startswith("/") and resolved.endswith("buddy-test.sock")
 
 
-def test_tool_call_payload_cannot_override_tool_name_or_outcome() -> None:
+@pytest.mark.parametrize("dcc_name", ["maya", "photoshop"])
+def test_tool_call_payload_cannot_override_tool_name_or_outcome(dcc_name: str) -> None:
     from _support import make_test_server
 
     transport = _RecordingTransport()
     _buddy.set_buddy_client_for_tests(_buddy._StdlibBuddyClient(endpoint="mock://buddy", transport=transport))
-    server = make_test_server(server=SimpleNamespace(), dcc_name="dcc", _buddy_session_id="s1")
+    server = make_test_server(server=SimpleNamespace(), dcc_name=dcc_name, _buddy_session_id="s1")
     payload = {"tool_name": "other.tool", "tag": "keep"}
 
     before = server.dispatch_before_tool_call("mesh.bevel", payload=payload)

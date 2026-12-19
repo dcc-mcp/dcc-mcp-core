@@ -384,6 +384,8 @@ def test_admin_sqlite_lane_multithread_concurrency(tmp_path: Path) -> None:
     _reset_ddl_cache_for_tests()
     db_path = tmp_path / "concurrent_admin.sqlite"
     with sqlite3.connect(str(db_path)) as conn:
+        # Match the gateway's WAL database so readers can run alongside writers.
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
         conn.execute(
             "CREATE TABLE skill_paths_custom (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, created_ms INTEGER NOT NULL)"
         )
