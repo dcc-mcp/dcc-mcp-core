@@ -38,13 +38,13 @@
   {
     "name": "dcc-mcp-katana",
     "dcc_type": "katana",
-    "version": "0.6.0",
+    "version": "0.6.1",
     "min_core_version": "0.22.2",
-    "artifact_url": "https://files.pythonhosted.org/packages/d8/93/ccb8ac4396b1960c3de97b6c565f31f1ead313a82f33f543602de9b2203d/dcc_mcp_katana-0.6.0-py3-none-any.whl",
-    "sha256": "406e6896844a374f71f8ab6effeaa0a73464293cf278c8b154607b37ff0af3d4",
-    "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-katana/1e1d10be5be3a1e9abcabf822ea095f9f412a984/install.md",
-    "source_ref": "1e1d10be5be3a1e9abcabf822ea095f9f412a984",
-    "release_url": "https://github.com/dcc-mcp/dcc-mcp-katana/releases/tag/v0.6.0",
+    "artifact_url": "https://files.pythonhosted.org/packages/4a/45/6f99e35403cac542ee84ed87232ea375d43348a73ee252a1e2c2262390ee/dcc_mcp_katana-0.6.1-py3-none-any.whl",
+    "sha256": "6423fe93259a07ef62505030d58be7be9b4ed98db26261abfaabe72372f2aaa8",
+    "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-katana/6db41e483a2684b0fe1a394cd607f8682b673c9d/install.md",
+    "source_ref": "6db41e483a2684b0fe1a394cd607f8682b673c9d",
+    "release_url": "https://github.com/dcc-mcp/dcc-mcp-katana/releases/tag/v0.6.1",
     "implementation_pr": "https://github.com/dcc-mcp/dcc-mcp-katana/pull/8"
   },
   {
