@@ -95,7 +95,7 @@
         "photoshop"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-photoshop",
-      "version": "0.1.47",
+      "version": "0.1.49",
       "pip_package": "dcc-mcp-photoshop",
       "pointer": true,
       "registry": "pending",
@@ -107,7 +107,7 @@
         "nuke"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-nuke",
-      "version": "0.22.1",
+      "version": "0.23.0",
       "pip_package": "dcc-mcp-nuke",
       "pointer": true,
       "registry": "pending",
@@ -217,7 +217,7 @@
         "katana"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-katana",
-      "version": "0.6.0",
+      "version": "0.6.1",
       "pip_package": "dcc-mcp-katana",
       "pointer": true,
       "registry": "pending",
