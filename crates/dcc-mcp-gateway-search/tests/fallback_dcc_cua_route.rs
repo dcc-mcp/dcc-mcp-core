@@ -1,4 +1,4 @@
-//! Explicit `dcc-cua` fallback routing contract (PIP-3702).
+//! Explicit `dcc-cua` fallback routing contract.
 //!
 //! Three behaviours gate this contract:
 //!
@@ -25,7 +25,7 @@ use uuid::Uuid;
 const READY: StaticCuaProbe = StaticCuaProbe::new(CuaRuntimeState::Ready);
 const MISSING: StaticCuaProbe = StaticCuaProbe::new(CuaRuntimeState::Missing);
 
-// ── Threshold calibration (PIP-3702) ────────────────────────────────────────
+// ── Threshold calibration ───────────────────────────────────────────────────
 
 /// Pin the measured band the confidence gate sits in.
 ///

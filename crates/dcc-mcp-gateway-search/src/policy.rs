@@ -29,7 +29,7 @@ const LAYER_MULT_THIN_HARNESS: f64 = 0.20;
 const PATH_SOURCE_MULT_BUNDLED: f64 = 0.70;
 const PATH_SOURCE_MULT_PLATFORM: f64 = 0.85;
 
-// ── Explicit dcc-cua fallback route (PIP-3702) ───────────────────────────────
+// ── Explicit dcc-cua fallback route ──────────────────────────────────────────
 //
 // Every constant and every judgement below lives in this module on purpose.
 // The fallback must never become a hard-coded `if` at a call site, because the
@@ -281,7 +281,7 @@ pub fn apply_rank_policy(
 mod tests {
     use super::*;
 
-    // ── fallback route (PIP-3702) ─────────────────────────────────────────
+    // ── fallback route ────────────────────────────────────────────────────
 
     const LONG_QUERY: usize = 32;
 
