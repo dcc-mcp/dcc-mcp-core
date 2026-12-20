@@ -215,6 +215,49 @@ pub(super) async fn rest_post_with_trace_context(
     Ok(response)
 }
 
+pub(super) async fn post_jsonrpc_optional(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    req_body: Value,
+    timeout: Duration,
+) -> Result<Value, BackendCallError> {
+    let expected_id = req_body.get("id").cloned().unwrap_or(Value::Null);
+    let mut request = client
+        .post(mcp_url)
+        .timeout(timeout)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(req_body.to_string());
+    if let Some(request_id) = expected_id.as_str() {
+        request = request.header("x-request-id", request_id);
+    }
+
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| BackendCallError::Transport {
+            mcp_url: mcp_url.to_string(),
+            reason: e.to_string(),
+        })?;
+
+    if !resp.status().is_success() {
+        let status = resp.status().to_string();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(BackendCallError::Http {
+            mcp_url: mcp_url.to_string(),
+            status,
+            body,
+        });
+    }
+
+    let text = resp.text().await.map_err(|e| BackendCallError::ReadBody {
+        mcp_url: mcp_url.to_string(),
+        reason: e.to_string(),
+    })?;
+
+    parse_jsonrpc_result(mcp_url, &text, &expected_id)
+}
+
 pub(super) async fn post_jsonrpc(
     client: &reqwest::Client,
     resilience: &GatewayResilienceState,

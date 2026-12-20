@@ -231,7 +231,8 @@ pub(super) async fn dispatch(
                     JsonRpcResponse::method_not_found(request.id, "initialize"),
                 ));
             }
-            if request.method == "resources/templates/list"
+            if request.id.is_some()
+                && request.method == "resources/templates/list"
                 && let Some(params) = request.params.as_ref()
                 && (!params.is_object()
                     || params

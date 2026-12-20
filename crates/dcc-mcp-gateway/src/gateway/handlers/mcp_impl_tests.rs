@@ -1337,3 +1337,360 @@ async fn resources_templates_list_merges_native_and_backend_templates_across_pro
     let _ = stop_ok.send(());
     let _ = stop_old.send(());
 }
+
+#[tokio::test]
+async fn resources_templates_list_isolates_malformed_records_and_paginates_across_backends() {
+    use axum::Router;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use axum::routing::post;
+    use dcc_mcp_transport::discovery::types::ServiceEntry;
+    use tower::ServiceExt;
+
+    async fn spawn_backend(mode: &'static str) -> (u16, tokio::sync::oneshot::Sender<()>) {
+        let app = Router::new().route(
+            "/mcp",
+            post(move |axum::Json(req): axum::Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let cursor = req
+                    .get("params")
+                    .and_then(|p| p.get("cursor"))
+                    .and_then(Value::as_str);
+                let body = match (mode, cursor) {
+                    ("bad", _) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "resourceTemplates": [
+                                {"uriTemplate": "bad://missing-name/{id}"},
+                                {"uriTemplate": "bad://numeric-name/{id}", "name": 42},
+                                {"uriTemplate": "bad://numeric-desc/{id}", "name": "Ok", "description": 123},
+                                {"uriTemplate": "bad://numeric-mime/{id}", "name": "Ok", "mimeType": true},
+                                "not-an-object",
+                                {"uriTemplate": "good://valid/{id}", "name": "Valid", "mimeType": "text/plain"}
+                            ]
+                        }
+                    }),
+                    ("paged", None) => {
+                        let items: Vec<Value> = (0..40)
+                            .map(|i| {
+                                json!({
+                                    "uriTemplate": format!("scene://item/{i:03}/{{part}}"),
+                                    "name": format!("Item {i:03}"),
+                                    "mimeType": "application/json"
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "resourceTemplates": items,
+                                "nextCursor": "page-2"
+                            }
+                        })
+                    }
+                    ("paged", Some("page-2")) => {
+                        let items: Vec<Value> = (40..70)
+                            .map(|i| {
+                                json!({
+                                    "uriTemplate": format!("scene://item/{i:03}/{{part}}"),
+                                    "name": format!("Item {i:03}"),
+                                    "mimeType": "application/json"
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "resourceTemplates": items
+                            }
+                        })
+                    }
+                    _ => unreachable!(),
+                };
+                axum::Json(body)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        (port, tx)
+    }
+
+    let (port_bad, stop_bad) = spawn_backend("bad").await;
+    let (port_paged, stop_paged) = spawn_backend("paged").await;
+
+    let state = test_gateway_state();
+    let bad_entry = ServiceEntry::new("custom", "127.0.0.1", port_bad);
+    let bad_prefix =
+        dcc_mcp_gateway_core::capability_naming::instance_short(&bad_entry.instance_id);
+    let paged_entry = ServiceEntry::new("blender", "127.0.0.1", port_paged);
+    let paged_prefix =
+        dcc_mcp_gateway_core::capability_naming::instance_short(&paged_entry.instance_id);
+    state.registry.register(bad_entry).unwrap();
+    state.registry.register(paged_entry).unwrap();
+
+    let router = crate::gateway::build_gateway_router(state);
+
+    // Collect every page over the modern 2026-07-28 route.
+    let mut cursor: Option<String> = None;
+    let mut modern_uris = Vec::new();
+    let mut pages = 0usize;
+    loop {
+        let mut params = json!({
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            }
+        });
+        if let Some(c) = &cursor {
+            params["cursor"] = json!(c);
+        }
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::post("/mcp")
+                    .header("Host", "127.0.0.1")
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream")
+                    .header("Mcp-Protocol-Version", "2026-07-28")
+                    .header("Mcp-Method", "resources/templates/list")
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": format!("tpl-page-{pages}"),
+                            "method": "resources/templates/list",
+                            "params": params
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 256 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["result"]["resultType"], "complete", "{body}");
+        let items = body["result"]["resourceTemplates"].as_array().unwrap();
+        assert!(!items.is_empty());
+        modern_uris.extend(
+            items
+                .iter()
+                .map(|row| row["uriTemplate"].as_str().unwrap().to_owned()),
+        );
+        pages += 1;
+        cursor = body["result"]
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert!(pages >= 2, "expected paginated output across >64 templates");
+    // 6 native + 1 valid from bad backend + 70 from paged backend = 77.
+    assert_eq!(modern_uris.len(), 77, "{modern_uris:?}");
+    assert!(modern_uris.contains(&format!("good://{bad_prefix}/valid/{{id}}")));
+    assert!(modern_uris.contains(&format!("scene://{paged_prefix}/item/000/{{part}}")));
+    assert!(modern_uris.contains(&format!("scene://{paged_prefix}/item/069/{{part}}")));
+    assert!(!modern_uris.iter().any(|u| u.starts_with("bad://")));
+
+    // Legacy route also isolates malformed records.
+    let legacy_resp = router
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("Host", "127.0.0.1")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 99,
+                        "method": "resources/templates/list",
+                        "params": {}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let legacy_body: Value =
+        serde_json::from_slice(&to_bytes(legacy_resp.into_body(), 256 * 1024).await.unwrap())
+            .unwrap();
+    let legacy_uris: Vec<&str> = legacy_body["result"]["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["uriTemplate"].as_str().unwrap())
+        .collect();
+    assert!(!legacy_uris.iter().any(|u| u.starts_with("bad://")));
+    assert!(legacy_body["result"]["nextCursor"].is_string());
+
+    // Out-of-range cursor returns -32602.
+    let past_end_resp = router
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("Host", "127.0.0.1")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 100,
+                        "method": "resources/templates/list",
+                        "params": {"cursor": dcc_mcp_jsonrpc::encode_cursor(999)}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let past_end_body: Value = serde_json::from_slice(
+        &to_bytes(past_end_resp.into_body(), 128 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(past_end_body["error"]["code"], -32602, "{past_end_body}");
+
+    // Notification (no id) with invalid params must not emit a JSON-RPC error with id: null.
+    let notif_resp = router
+        .oneshot(
+            Request::post("/mcp")
+                .header("Host", "127.0.0.1")
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("Mcp-Protocol-Version", "2026-07-28")
+                .header("Mcp-Method", "resources/templates/list")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "resources/templates/list",
+                        "params": {
+                            "cursor": 123,
+                            "_meta": {
+                                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                "io.modelcontextprotocol/clientCapabilities": {}
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let notif_bytes = to_bytes(notif_resp.into_body(), 128 * 1024).await.unwrap();
+    if !notif_bytes.is_empty()
+        && let Ok(notif_json) = serde_json::from_slice::<Value>(&notif_bytes)
+    {
+        assert!(
+            notif_json.get("error").is_none(),
+            "notification must not return JSON-RPC error: {notif_json}"
+        );
+    }
+
+    let _ = stop_bad.send(());
+    let _ = stop_paged.send(());
+}
+
+#[tokio::test]
+async fn optional_template_discovery_does_not_affect_shared_circuit_breaker() {
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use std::time::Duration;
+
+    async fn spawn_mode_backend(mode: &'static str) -> (u16, tokio::sync::oneshot::Sender<()>) {
+        let app = Router::new().route(
+            "/mcp",
+            post(move |axum::Json(req): axum::Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                match mode {
+                    "unsupported" => (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {"code": -32601, "message": "Method not found"}
+                        })),
+                    ),
+                    "server_error" => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(json!({"error": "boom"})),
+                    ),
+                    _ => unreachable!(),
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        (port, tx)
+    }
+
+    let (port_old, stop_old) = spawn_mode_backend("unsupported").await;
+    let (port_err, stop_err) = spawn_mode_backend("server_error").await;
+
+    let state = test_gateway_state();
+    let old_base = format!("http://127.0.0.1:{port_old}");
+    let err_base = format!("http://127.0.0.1:{port_err}");
+
+    // Seed an open circuit for the legacy backend; `-32601` must NOT clear it.
+    for _ in 0..10 {
+        state.resilience.circuits().on_transport_failure(&old_base);
+    }
+    assert!(state.resilience.circuits().is_open(&old_base));
+    let old_templates = crate::gateway::backend_client::fetch_resource_templates(
+        &state.http_client,
+        &state.resilience,
+        &format!("{old_base}/mcp"),
+        Duration::from_secs(2),
+    )
+    .await;
+    assert!(old_templates.is_empty());
+    assert!(
+        state.resilience.circuits().is_open(&old_base),
+        "-32601 template probe must not reset shared circuit breaker"
+    );
+
+    // Repeated HTTP 500s from template discovery must NOT open the shared circuit.
+    for _ in 0..10 {
+        let templates = crate::gateway::backend_client::fetch_resource_templates(
+            &state.http_client,
+            &state.resilience,
+            &format!("{err_base}/mcp"),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(templates.is_empty());
+    }
+    assert!(
+        !state.resilience.circuits().is_open(&err_base),
+        "optional template discovery 500s must not trip shared circuit breaker"
+    );
+
+    let _ = stop_old.send(());
+    let _ = stop_err.send(());
+}

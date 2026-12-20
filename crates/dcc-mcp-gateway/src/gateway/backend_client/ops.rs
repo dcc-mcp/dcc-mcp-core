@@ -13,8 +13,9 @@ use crate::gateway::resilience::{
 
 use super::error::{BackendCallError, rest_error_prometheus_kind};
 use super::http::{
-    ConditionalPostResponse, percent_encode_uri, post_jsonrpc, post_jsonrpc_with_trace_context,
-    rest_get, rest_post, rest_post_conditional, rest_post_with_trace_context, uuid_like_id,
+    ConditionalPostResponse, percent_encode_uri, post_jsonrpc, post_jsonrpc_optional,
+    post_jsonrpc_with_trace_context, rest_get, rest_post, rest_post_conditional,
+    rest_post_with_trace_context, uuid_like_id,
 };
 use super::probe::{ProbeOutcome, probe_mcp_readiness};
 use super::urls::rest_base_from_mcp_url;
@@ -785,7 +786,7 @@ pub async fn fetch_resources(
 /// `resources/templates/list`, following `nextCursor` up to a bounded cap.
 pub(crate) async fn try_fetch_resource_templates(
     client: &reqwest::Client,
-    resilience: &GatewayResilienceState,
+    _resilience: &GatewayResilienceState,
     mcp_url: &str,
     timeout: Duration,
 ) -> Result<Vec<Value>, BackendCallError> {
@@ -804,7 +805,7 @@ pub(crate) async fn try_fetch_resource_templates(
             "method": "resources/templates/list",
             "params": params,
         });
-        let result = post_jsonrpc(client, resilience, mcp_url, req_body, None, timeout).await?;
+        let result = post_jsonrpc_optional(client, mcp_url, req_body, timeout).await?;
         if let Some(items) = result.get("resourceTemplates").and_then(Value::as_array) {
             out.extend(items.iter().cloned());
         }

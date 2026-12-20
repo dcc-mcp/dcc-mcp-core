@@ -239,6 +239,28 @@ pub async fn aggregate_resource_templates_list(
 
     for (iid, dcc_type, templates) in backend_results {
         for mut template in templates {
+            if let Err(error) =
+                serde_json::from_value::<rmcp::model::ResourceTemplate>(template.clone())
+            {
+                tracing::warn!(
+                    instance_id = %iid,
+                    dcc_type = %dcc_type,
+                    %error,
+                    "Gateway: skipping malformed backend resource template (rmcp schema)",
+                );
+                continue;
+            }
+            if let Err(error) =
+                serde_json::from_value::<dcc_mcp_jsonrpc::McpResourceTemplate>(template.clone())
+            {
+                tracing::warn!(
+                    instance_id = %iid,
+                    dcc_type = %dcc_type,
+                    %error,
+                    "Gateway: skipping malformed backend resource template (jsonrpc schema)",
+                );
+                continue;
+            }
             let backend_uri_template = template
                 .get("uriTemplate")
                 .and_then(Value::as_str)

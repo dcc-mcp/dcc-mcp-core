@@ -39,6 +39,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use types::percent_decode;
 pub use types::{ProducerContent, ResourceError, ResourceProducer, ResourceResult};
 
 use std::sync::Arc;

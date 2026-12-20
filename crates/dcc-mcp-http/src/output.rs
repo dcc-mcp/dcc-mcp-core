@@ -236,7 +236,13 @@ impl ResourceProducer for OutputResourceProducer {
 
     fn read(&self, uri: &str) -> ResourceResult<ProducerContent> {
         let expected = format!("output://instance/{}", self.buffer.instance_id());
-        if uri != expected {
+        let matches = uri == expected
+            || uri
+                .strip_prefix("output://instance/")
+                .is_some_and(|raw_id| {
+                    crate::resources::percent_decode(raw_id) == self.buffer.instance_id()
+                });
+        if !matches {
             return Err(ResourceError::NotFound(uri.to_string()));
         }
         // Parse optional `?since=<ns>` query parameter.
@@ -411,5 +417,25 @@ mod tests {
         } else {
             panic!("expected text content");
         }
+    }
+
+    #[test]
+    fn test_resource_producer_accepts_encoded_and_raw_instance_id() {
+        let buf = OutputBuffer::new("maya/001");
+        buf.push_stdout("slash id line");
+        let prod = OutputResourceProducer::new(buf);
+
+        for uri in ["output://instance/maya%2F001", "output://instance/maya/001"] {
+            let content = prod.read(uri).expect(uri);
+            if let ProducerContent::Text { text, .. } = content {
+                assert!(text.contains("slash id line"));
+            } else {
+                panic!("expected text content for {uri}");
+            }
+        }
+        assert!(matches!(
+            prod.read("output://instance/other"),
+            Err(ResourceError::NotFound(_))
+        ));
     }
 }

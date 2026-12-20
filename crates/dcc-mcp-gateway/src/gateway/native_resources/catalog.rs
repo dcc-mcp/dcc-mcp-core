@@ -508,6 +508,19 @@ entries:
     }
 
     #[test]
+    fn parse_decodes_percent_encoded_query() {
+        let parsed = parse("gateway://catalog?query=maya%20rigging");
+        assert_eq!(
+            parsed,
+            Some(Query::List {
+                query: "maya rigging".to_string(),
+                limit: None,
+                offset: 0,
+            })
+        );
+    }
+
+    #[test]
     fn concurrent_catalog_fixtures_do_not_share_cached_entries() {
         let fixtures = [(ONE_ENTRY_YAML, 1), (TWO_ENTRY_YAML, 2)];
         let workers = fixtures.map(|(fixture, expected_total)| {

@@ -235,7 +235,13 @@ impl ResourceProducer for SessionEventResourceProducer {
     fn read(&self, uri: &str) -> ResourceResult<ProducerContent> {
         let (base, query) = split_query(uri);
         let expected = self.buffer.resource_uri();
-        if base != expected {
+        let matches = base == expected
+            || base
+                .strip_prefix("events://session/")
+                .is_some_and(|raw_id| {
+                    crate::resources::percent_decode(raw_id) == self.buffer.instance_id()
+                });
+        if !matches {
             return Err(ResourceError::NotFound(uri.to_string()));
         }
         let options = parse_read_options(query);
@@ -481,5 +487,28 @@ mod tests {
         for (idx, &id) in seen_ids.iter().enumerate() {
             assert_eq!(id, (idx + 1) as u64, "gap or reorder at index {idx}");
         }
+    }
+
+    #[test]
+    fn session_event_producer_accepts_encoded_and_raw_instance_id() {
+        let buffer = SessionEventBuffer::with_limits("maya/001", 8, 1024);
+        buffer.append_text("python", "stdout", SessionEventLevel::Info, "hello slash");
+        let producer = SessionEventResourceProducer::new(buffer);
+
+        for uri in [
+            "events://session/maya%2F001?limit=1",
+            "events://session/maya/001?limit=1",
+        ] {
+            let content = producer.read(uri).expect(uri);
+            if let ProducerContent::Text { text, .. } = content {
+                assert!(text.contains("hello slash"), "{text}");
+            } else {
+                panic!("expected text content for {uri}");
+            }
+        }
+        assert!(matches!(
+            producer.read("events://session/other?limit=1"),
+            Err(ResourceError::NotFound(_))
+        ));
     }
 }
