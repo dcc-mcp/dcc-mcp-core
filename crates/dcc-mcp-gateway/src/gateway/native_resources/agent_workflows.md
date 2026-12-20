@@ -33,9 +33,9 @@ source or public Skill entrypoint. It currently has no `resources`/`prompts`
 subcommands: `--transport mcp call` sends `tools/call`, without reading this
 guide or consuming initialize instructions. `smoke` retains initialize output
 in diagnostic JSON; that is not gate execution. `dcc-mcp-cli gateway` runs the
-gateway whose `/mcp` endpoint supports `resources/list`, `resources/read`,
+gateway whose `/mcp` endpoint supports `resources/list`, `resources/templates/list`, `resources/read`,
 `prompts/list` and `prompts/get` (including arguments). An MCP client can read
-this guide there; `resources/templates/list` is not currently implemented.
+this guide there.
 Do not claim direct CLI protocol-feature parity or automatic enforcement.
 
 Before creating or materially revising content in any DCC (including Unreal,

@@ -365,6 +365,7 @@ pub(super) async fn dispatch_registered_request(
         "notifications/initialized" => Some(json!({"jsonrpc":"2.0","id":id,"result":{}})),
         "tools/list" => Some(handle_tools_list(gs, id, req).await),
         "resources/list" => Some(handle_resources_list(gs, id).await),
+        "resources/templates/list" => Some(handle_resources_templates_list(gs, id, req).await),
         "resources/read" => Some(handle_resources_read(gs, id, req).await),
         "resources/subscribe" => {
             Some(handle_resource_subscription(gs, id, req, session_id, true).await)
@@ -675,6 +676,14 @@ async fn handle_tools_list(gs: &GatewayState, id: Value, req: &JsonRpcRequest) -
 
 async fn handle_resources_list(gs: &GatewayState, id: Value) -> Value {
     super::resources::handle_resources_list(gs, id).await
+}
+
+async fn handle_resources_templates_list(
+    gs: &GatewayState,
+    id: Value,
+    req: &JsonRpcRequest,
+) -> Value {
+    super::resources::handle_resources_templates_list(gs, id, req).await
 }
 
 async fn handle_resources_read(gs: &GatewayState, id: Value, req: &JsonRpcRequest) -> Value {

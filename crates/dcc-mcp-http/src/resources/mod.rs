@@ -52,7 +52,7 @@ use tokio::sync::broadcast;
 use self::producers::{ArtefactProducer, AuditProducer, CaptureProducer, SceneProducer};
 use self::skill_resources::{SkillResourceProducer, SkillResourceState};
 use self::types::uri_scheme;
-use dcc_mcp_jsonrpc::{McpResource, ReadResourceResult};
+use dcc_mcp_jsonrpc::{McpResource, McpResourceTemplate, ReadResourceResult};
 
 /// Thread-safe registry of resource producers and subscription state.
 ///
@@ -350,6 +350,25 @@ impl ResourceRegistry {
             }
             out.extend(p.list());
         }
+        out
+    }
+
+    /// Enumerate all parameterized URI templates advertised in
+    /// `resources/templates/list`, sorted and deduplicated by `uri_template`.
+    pub fn list_templates(&self) -> Vec<McpResourceTemplate> {
+        let producers: Vec<Arc<dyn ResourceProducer>> = {
+            let guard = self.inner.producers.read();
+            guard.iter().cloned().collect()
+        };
+        let mut out = Vec::new();
+        for p in producers {
+            if p.scheme() == "artefact" && !self.inner.artefact_enabled {
+                continue;
+            }
+            out.extend(p.list_templates());
+        }
+        out.sort_by(|a, b| a.uri_template.cmp(&b.uri_template));
+        out.dedup_by(|a, b| a.uri_template == b.uri_template);
         out
     }
 

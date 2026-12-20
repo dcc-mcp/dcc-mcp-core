@@ -469,9 +469,10 @@ async fn prompt_parameters_reject_non_string_arguments_without_stringification()
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
 }
 
-fn provider_requests() -> [(&'static str, Value); 4] {
+fn provider_requests() -> [(&'static str, Value); 5] {
     [
         ("resources/list", json!({})),
+        ("resources/templates/list", json!({})),
         ("resources/read", json!({"uri": "scene://blender/current"})),
         ("prompts/list", json!({})),
         (

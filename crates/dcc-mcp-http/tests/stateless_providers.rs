@@ -89,6 +89,7 @@ async fn disabled_provider_methods_return_http_not_found() {
         .unwrap();
     for (method, params) in [
         ("resources/list", json!({})),
+        ("resources/templates/list", json!({})),
         ("resources/read", json!({"uri": "scene://current"})),
         ("prompts/list", json!({})),
         ("prompts/get", json!({"name": "missing"})),
@@ -202,5 +203,70 @@ async fn mounted_stateless_providers_match_legacy_content_and_templates() {
     )
     .await;
     assert_eq!(invalid["error"]["code"], -32602);
+    let invalid_templates = request(
+        &client,
+        &url,
+        "resources/templates/list",
+        json!({"cursor": "0é0"}),
+        true,
+    )
+    .await;
+    assert_eq!(invalid_templates["error"]["code"], -32602);
+    handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mounted_resource_templates_match_legacy_and_modern_routes() {
+    let mut config = McpHttpConfig::default();
+    config.server.port = 0;
+    config.gateway.gateway_port = 0;
+    config.features.enable_resources = true;
+    config.features.enable_artefact_resources = true;
+    config.features.enable_prompts = false;
+    let server = McpHttpServer::new(Arc::new(ToolRegistry::new()), config);
+    server
+        .resources()
+        .register_output_buffer(dcc_mcp_http::output::OutputBuffer::new("maya-001"));
+    server.resources().register_session_event_buffer(
+        dcc_mcp_http::session_events::SessionEventBuffer::new("maya-001"),
+    );
+    let handle = server.start().await.expect("start server");
+    let url = format!("http://127.0.0.1:{}/mcp", handle.port);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    let legacy = request(&client, &url, "resources/templates/list", json!({}), false).await;
+    let modern = request(&client, &url, "resources/templates/list", json!({}), true).await;
+    let expected = vec![
+        "artefact://sha256/{sha256}",
+        "audit://recent{?limit}",
+        "events://session/{instance_id}{?cursor,limit,drain}",
+        "output://instance/{instance_id}",
+    ];
+    for body in [&legacy, &modern] {
+        let uris: Vec<&str> = body["result"]["resourceTemplates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["uriTemplate"].as_str().unwrap())
+            .collect();
+        assert_eq!(uris, expected);
+    }
+    assert_eq!(modern["result"]["resultType"], "complete");
+    assert_eq!(modern["result"]["ttlMs"], 0);
+    assert_eq!(modern["result"]["cacheScope"], "private");
+    assert!(modern["result"]["_meta"][dcc_mcp_jsonrpc::SERVER_INFO_META_KEY].is_object());
+
+    let bad_cursor = request(
+        &client,
+        &url,
+        "resources/templates/list",
+        json!({"cursor": "not-hex"}),
+        true,
+    )
+    .await;
+    assert_eq!(bad_cursor["error"]["code"], -32602);
     handle.shutdown().await;
 }

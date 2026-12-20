@@ -39,8 +39,8 @@ pub(crate) use prompts::compute_prompts_fingerprint_with_own;
 pub use prompts::{
     PromptsGetError, aggregate_prompts_list, compute_prompts_fingerprint, route_prompts_get,
 };
-pub use resources::aggregate_resources_list;
 pub(crate) use resources::compute_resources_fingerprint_with_own;
+pub use resources::{aggregate_resource_templates_list, aggregate_resources_list};
 pub(crate) use skill_mgmt::skill_mgmt_dispatch;
 
 use std::time::Duration;

@@ -39,7 +39,7 @@ use tokio::sync::broadcast;
 
 use crate::resources::{ProducerContent, ResourceError, ResourceProducer, ResourceResult};
 pub use dcc_mcp_http_types::output::{OutputEntry, OutputStream};
-use dcc_mcp_jsonrpc::McpResource;
+use dcc_mcp_jsonrpc::{McpResource, McpResourceTemplate};
 
 // ── OutputBuffer ──────────────────────────────────────────────────────────────
 
@@ -217,6 +217,18 @@ impl ResourceProducer for OutputResourceProducer {
             name: format!("DCC output for {}", self.buffer.instance_id()),
             description: Some(
                 "Real-time DCC stdout/stderr/script editor output (ring buffer).".to_string(),
+            ),
+            mime_type: Some("text/plain".to_string()),
+        }]
+    }
+
+    fn list_templates(&self) -> Vec<McpResourceTemplate> {
+        vec![McpResourceTemplate {
+            uri_template: "output://instance/{instance_id}".to_string(),
+            name: "DCC Instance Output".to_string(),
+            description: Some(
+                "Real-time DCC stdout/stderr/script editor output (ring buffer) addressed by instance_id."
+                    .to_string(),
             ),
             mime_type: Some("text/plain".to_string()),
         }]

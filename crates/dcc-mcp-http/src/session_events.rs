@@ -14,7 +14,7 @@ pub use dcc_mcp_http_types::session_events::SessionEventLevel;
 use dcc_mcp_http_types::session_events::{
     SessionEvent, SessionEventPage, SessionEventReadOptions, SessionEventTruncation,
 };
-use dcc_mcp_jsonrpc::McpResource;
+use dcc_mcp_jsonrpc::{McpResource, McpResourceTemplate};
 use parking_lot::RwLock;
 
 /// Default number of events retained per buffer.
@@ -214,6 +214,18 @@ impl ResourceProducer for SessionEventResourceProducer {
             name: format!("Session events for {}", self.buffer.instance_id()),
             description: Some(
                 "Bounded DCC adapter session/job observability events. Supports ?cursor=N&limit=N&drain=true."
+                    .to_string(),
+            ),
+            mime_type: Some("application/json".to_string()),
+        }]
+    }
+
+    fn list_templates(&self) -> Vec<McpResourceTemplate> {
+        vec![McpResourceTemplate {
+            uri_template: "events://session/{instance_id}{?cursor,limit,drain}".to_string(),
+            name: "Session Events".to_string(),
+            description: Some(
+                "Bounded DCC adapter session/job observability events with optional cursor, limit, and drain query parameters."
                     .to_string(),
             ),
             mime_type: Some("application/json".to_string()),

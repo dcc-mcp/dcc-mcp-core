@@ -1127,3 +1127,213 @@ async fn modern_gateway_endpoint_discovers_and_calls_without_a_session() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
+
+#[tokio::test]
+async fn resources_templates_list_merges_native_and_backend_templates_across_protocols() {
+    use axum::Router;
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use axum::routing::post;
+    use dcc_mcp_transport::discovery::types::ServiceEntry;
+    use tower::ServiceExt;
+
+    async fn spawn_templates_backend(
+        mode: &'static str,
+    ) -> (u16, tokio::sync::oneshot::Sender<()>) {
+        let app = Router::new().route(
+            "/mcp",
+            post(move |axum::Json(req): axum::Json<Value>| async move {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let body = match mode {
+                    "templates" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "resourceTemplates": [{
+                                "uriTemplate": "audit://recent{?limit}",
+                                "name": "Recent Audit Entries",
+                                "mimeType": "application/json"
+                            }]
+                        }
+                    }),
+                    "unsupported" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32601, "message": "Method not found"}
+                    }),
+                    _ => unreachable!(),
+                };
+                axum::Json(body)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        (port, tx)
+    }
+
+    let (port_ok, stop_ok) = spawn_templates_backend("templates").await;
+    let (port_old, stop_old) = spawn_templates_backend("unsupported").await;
+
+    let state = test_gateway_state();
+    let entry_ok = ServiceEntry::new("maya", "127.0.0.1", port_ok);
+    let prefix_ok = dcc_mcp_gateway_core::capability_naming::instance_short(&entry_ok.instance_id);
+    let entry_old = ServiceEntry::new("blender", "127.0.0.1", port_old);
+    state.registry.register(entry_ok).unwrap();
+    state.registry.register(entry_old).unwrap();
+
+    let router = crate::gateway::build_gateway_router(state.clone());
+    let expected_native = [
+        "dcc://{dcc_type}/{instance_prefix}",
+        "gateway://catalog/{name}",
+        "gateway://catalog{?query}",
+        "gateway://diagnostics/process{?dcc_type}",
+        "gateway://instances/{instance_id}",
+        "gateway://instances{?include_stale,include_dead}",
+    ];
+    let expected_backend = format!("audit://{prefix_ok}/recent{{?limit}}");
+
+    // Legacy route
+    let legacy_resp = router
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("Host", "127.0.0.1")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 42,
+                        "method": "resources/templates/list",
+                        "params": {}
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(legacy_resp.status(), StatusCode::OK);
+    let legacy_json: Value =
+        serde_json::from_slice(&to_bytes(legacy_resp.into_body(), 128 * 1024).await.unwrap())
+            .unwrap();
+    let legacy_uris: Vec<&str> = legacy_json["result"]["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["uriTemplate"].as_str().unwrap())
+        .collect();
+    for native in expected_native {
+        assert!(
+            legacy_uris.contains(&native),
+            "missing {native}: {legacy_uris:?}"
+        );
+    }
+    assert!(
+        legacy_uris.contains(&expected_backend.as_str()),
+        "missing rewritten backend template {expected_backend}: {legacy_uris:?}"
+    );
+
+    // Modern 2026-07-28 route
+    let modern_resp = router
+        .clone()
+        .oneshot(
+            Request::post("/mcp")
+                .header("Host", "127.0.0.1")
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("Mcp-Protocol-Version", "2026-07-28")
+                .header("Mcp-Method", "resources/templates/list")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": "tpl-modern",
+                        "method": "resources/templates/list",
+                        "params": {
+                            "_meta": {
+                                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                "io.modelcontextprotocol/clientCapabilities": {}
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(modern_resp.status(), StatusCode::OK);
+    let modern_json: Value =
+        serde_json::from_slice(&to_bytes(modern_resp.into_body(), 128 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        modern_json["result"]["resultType"], "complete",
+        "{modern_json}"
+    );
+    assert_eq!(modern_json["result"]["ttlMs"], 0, "{modern_json}");
+    assert_eq!(
+        modern_json["result"]["cacheScope"], "private",
+        "{modern_json}"
+    );
+    assert!(
+        modern_json["result"]["_meta"][dcc_mcp_jsonrpc::SERVER_INFO_META_KEY].is_object(),
+        "{modern_json}"
+    );
+    let modern_uris: Vec<&str> = modern_json["result"]["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["uriTemplate"].as_str().unwrap())
+        .collect();
+    assert_eq!(modern_uris, legacy_uris);
+
+    // Malformed cursor rejected with -32602
+    let bad_cursor_resp = router
+        .oneshot(
+            Request::post("/mcp")
+                .header("Host", "127.0.0.1")
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("Mcp-Protocol-Version", "2026-07-28")
+                .header("Mcp-Method", "resources/templates/list")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": "tpl-bad",
+                        "method": "resources/templates/list",
+                        "params": {
+                            "cursor": 123,
+                            "_meta": {
+                                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                "io.modelcontextprotocol/clientCapabilities": {}
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bad_cursor_json: Value = serde_json::from_slice(
+        &to_bytes(bad_cursor_resp.into_body(), 128 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        bad_cursor_json["error"]["code"], -32602,
+        "{bad_cursor_json}"
+    );
+
+    let _ = stop_ok.send(());
+    let _ = stop_old.send(());
+}

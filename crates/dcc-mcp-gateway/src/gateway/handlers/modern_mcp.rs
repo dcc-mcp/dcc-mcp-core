@@ -143,6 +143,15 @@ impl ServerHandler for GatewayMcpHandler {
         self.dispatch("resources/list", request, context).await
     }
 
+    async fn list_resource_templates(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        self.dispatch("resources/templates/list", request, context)
+            .await
+    }
+
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
@@ -220,6 +229,21 @@ pub(super) async fn dispatch(
                 return Some(response(
                     StatusCode::NOT_FOUND,
                     JsonRpcResponse::method_not_found(request.id, "initialize"),
+                ));
+            }
+            if request.method == "resources/templates/list"
+                && let Some(params) = request.params.as_ref()
+                && (!params.is_object()
+                    || params
+                        .get("cursor")
+                        .is_some_and(|cursor| !cursor.is_string()))
+            {
+                return Some(response(
+                    StatusCode::OK,
+                    JsonRpcResponse::invalid_params(
+                        request.id,
+                        "Invalid or missing pagination parameters",
+                    ),
                 ));
             }
             if let Some(error) = dcc_mcp_jsonrpc::modern_tool_call_parameter_error(&request) {

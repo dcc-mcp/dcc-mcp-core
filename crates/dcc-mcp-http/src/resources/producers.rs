@@ -8,7 +8,7 @@ use parking_lot::RwLock;
 use serde_json::{Value, json};
 
 use super::types::{ProducerContent, ResourceError, ResourceProducer, ResourceResult};
-use dcc_mcp_jsonrpc::McpResource;
+use dcc_mcp_jsonrpc::{McpResource, McpResourceTemplate};
 
 pub(crate) struct SceneProducer {
     pub(crate) snapshot: Arc<RwLock<Option<Value>>>,
@@ -155,6 +155,18 @@ impl ResourceProducer for AuditProducer {
         }]
     }
 
+    fn list_templates(&self) -> Vec<McpResourceTemplate> {
+        vec![McpResourceTemplate {
+            uri_template: "audit://recent{?limit}".to_string(),
+            name: "Recent Audit Entries".to_string(),
+            description: Some(
+                "Tail of the sandbox AuditLog with optional limit query parameter (default 100)."
+                    .to_string(),
+            ),
+            mime_type: Some("application/json".to_string()),
+        }]
+    }
+
     fn read(&self, uri: &str) -> ResourceResult<ProducerContent> {
         let limit = parse_audit_limit(uri).unwrap_or(100);
         let entries = match &self.log {
@@ -228,6 +240,21 @@ impl ResourceProducer for ArtefactProducer {
                 mime_type: fr.mime.clone(),
             })
             .collect()
+    }
+
+    fn list_templates(&self) -> Vec<McpResourceTemplate> {
+        if !self.enabled || self.store.is_none() {
+            return Vec::new();
+        }
+        vec![McpResourceTemplate {
+            uri_template: "artefact://sha256/{sha256}".to_string(),
+            name: "Artefact by SHA-256".to_string(),
+            description: Some(
+                "Content-addressed artefact stored by this DCC server, looked up by SHA-256 digest."
+                    .to_string(),
+            ),
+            mime_type: None,
+        }]
     }
 
     fn read(&self, uri: &str) -> ResourceResult<ProducerContent> {

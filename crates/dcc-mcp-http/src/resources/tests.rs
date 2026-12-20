@@ -550,3 +550,41 @@ fn concurrent_list_and_add_producer_stress() {
         h.join().expect("resource stress thread panicked");
     }
 }
+
+#[test]
+fn list_templates_reflects_enabled_and_registered_producers_sorted() {
+    let disabled = ResourceRegistry::new(false, false);
+    assert!(disabled.list_templates().is_empty());
+
+    let reg = ResourceRegistry::new(true, false);
+    let uris = |r: &ResourceRegistry| -> Vec<String> {
+        r.list_templates()
+            .into_iter()
+            .map(|t| t.uri_template)
+            .collect()
+    };
+    assert_eq!(uris(&reg), vec!["audit://recent{?limit}".to_string()]);
+
+    let reg_artefact = ResourceRegistry::new(true, true);
+    assert_eq!(
+        uris(&reg_artefact),
+        vec![
+            "artefact://sha256/{sha256}".to_string(),
+            "audit://recent{?limit}".to_string(),
+        ]
+    );
+
+    reg_artefact.register_output_buffer(crate::output::OutputBuffer::new("maya-001"));
+    reg_artefact.register_output_buffer(crate::output::OutputBuffer::new("blender-002"));
+    reg_artefact
+        .register_session_event_buffer(crate::session_events::SessionEventBuffer::new("maya-001"));
+    assert_eq!(
+        uris(&reg_artefact),
+        vec![
+            "artefact://sha256/{sha256}".to_string(),
+            "audit://recent{?limit}".to_string(),
+            "events://session/{instance_id}{?cursor,limit,drain}".to_string(),
+            "output://instance/{instance_id}".to_string(),
+        ]
+    );
+}

@@ -5,7 +5,7 @@
 //! crate. The runtime `ResourceProducer` trait stays here because producers are
 //! invoked by the tokio-backed MCP server.
 
-use dcc_mcp_jsonrpc::McpResource;
+use dcc_mcp_jsonrpc::{McpResource, McpResourceTemplate};
 
 pub use dcc_mcp_http_types::resources::{ProducerContent, ResourceError, ResourceResult};
 
@@ -22,6 +22,13 @@ pub trait ResourceProducer: Send + Sync {
     /// empty vector to hide the producer while keeping the scheme
     /// registered (useful for feature-flagged producers).
     fn list(&self) -> Vec<McpResource>;
+
+    /// Parameterized RFC 6570 URI templates this producer surfaces in
+    /// `resources/templates/list`. Defaults to empty so existing custom
+    /// producers remain source-compatible.
+    fn list_templates(&self) -> Vec<McpResourceTemplate> {
+        Vec::new()
+    }
 
     /// Read a resource by full URI.
     fn read(&self, uri: &str) -> ResourceResult<ProducerContent>;

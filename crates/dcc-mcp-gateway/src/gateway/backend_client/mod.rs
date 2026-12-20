@@ -43,9 +43,10 @@ pub(crate) use urls::{health_url_from_mcp_url, readyz_url_from_mcp_url, rest_bas
 
 pub use ops::{
     BackendJsonRpcCallRequest, FetchToolsOutcome, ForwardToolsCallRequest, UnloadedCapabilityHint,
-    call_backend, call_backend_with_observability, fetch_prompts, fetch_resources, fetch_tools,
-    forward_prompts_get, forward_tools_call, read_resource, subscribe_resource, try_describe_tool,
-    try_fetch_prompts, try_fetch_resources, try_fetch_tools, try_fetch_tools_with_etag,
+    call_backend, call_backend_with_observability, fetch_prompts, fetch_resource_templates,
+    fetch_resources, fetch_tools, forward_prompts_get, forward_tools_call, read_resource,
+    subscribe_resource, try_describe_tool, try_fetch_prompts, try_fetch_resources, try_fetch_tools,
+    try_fetch_tools_with_etag,
 };
 
 #[cfg(test)]
