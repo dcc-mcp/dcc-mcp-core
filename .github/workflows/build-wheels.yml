@@ -696,7 +696,7 @@ jobs:
             exit 1
           fi
           python .workflow-tools/scripts/release/windows_authenticode.py \
-            verify-wheel "${windows_wheels[@]}" --require-signing \
+            verify-wheel "${windows_wheels[@]}" --sign-if-configured \
             --publisher "$WINDOWS_SIGNING_PUBLISHER" --thumbprint "$WINDOWS_SIGNING_THUMBPRINT"
 
       - name: Upload verified release distributions for PyPI backfill
@@ -736,7 +736,7 @@ jobs:
         run: |
           set -euo pipefail
           python .workflow-tools/scripts/release/windows_authenticode.py \
-            verify-wheel dist/*.whl --require-signing \
+            verify-wheel dist/*.whl --sign-if-configured \
             --publisher "$WINDOWS_SIGNING_PUBLISHER" --thumbprint "$WINDOWS_SIGNING_THUMBPRINT"
 
   publish-release:

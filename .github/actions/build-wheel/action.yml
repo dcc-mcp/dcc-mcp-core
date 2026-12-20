@@ -243,7 +243,7 @@ runs:
         AUTHENTICODE_SCRIPT: ${{ inputs.authenticode-script }}
       run: |
         set -euo pipefail
-        python "$AUTHENTICODE_SCRIPT" sign-wheel dist/*.whl --require-signing
+        python "$AUTHENTICODE_SCRIPT" sign-wheel dist/*.whl --sign-if-configured
 
     - name: Check wheel contents
       shell: bash

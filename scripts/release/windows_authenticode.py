@@ -6,10 +6,14 @@ Supports signing and post-packaging verification for:
 - Windows Python wheels (``*.whl``), updating ``*.dist-info/RECORD`` after signing
 - Deployable Windows ZIP archives (``*.zip``)
 
-When ``--require-signing`` is set (public release jobs), missing publisher
-identity / signing provider credentials or invalid/unsigned PEs fail closed.
-Ordinary unsigned PR CI runs without ``--require-signing`` and skips signing
-without requiring secrets.
+When ``--require-signing`` is set (or ``WINDOWS_SIGNING_REQUIRED=true``), missing
+publisher identity / signing provider credentials or invalid/unsigned PEs fail
+closed. When ``--sign-if-configured`` is set (open-source release jobs without
+configured code-signing certificates), missing credentials skip Authenticode
+signing cleanly while still enforcing wheel ``RECORD`` / PE structural checks;
+as soon as any signing secret or identity pin is configured, signing and
+verification automatically fail closed. Ordinary unsigned PR CI runs without
+either flag and skips signing without requiring secrets.
 """
 
 from __future__ import annotations
@@ -826,6 +830,44 @@ def verify_zip_pes(
     }
 
 
+def _is_truthy_env(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def is_signing_required_env(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when ``WINDOWS_SIGNING_REQUIRED`` explicitly enforces fail-closed signing."""
+    source = os.environ if env is None else env
+    return _is_truthy_env(source.get("WINDOWS_SIGNING_REQUIRED"))
+
+
+def is_signing_configured(
+    config: SigningProviderConfig | None,
+    *,
+    publisher: str | None = None,
+    thumbprint: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """Return True when any Windows signing credential or identity pin is configured."""
+    if config is not None:
+        return True
+    if (publisher or "").strip() or (thumbprint or "").strip():
+        return True
+    source = os.environ if env is None else env
+    provider = source.get("WINDOWS_SIGNING_PROVIDER", "").strip().lower()
+    if provider and provider != "auto":
+        return True
+    return any(
+        bool(source.get(key, "").strip())
+        for key in (
+            "WINDOWS_SIGNING_PUBLISHER",
+            "WINDOWS_SIGNING_THUMBPRINT",
+            "WINDOWS_SIGNING_PFX_BASE64",
+            "WINDOWS_SIGNING_PFX_PASSWORD",
+            "WINDOWS_SIGNING_CERT_THUMBPRINT",
+        )
+    )
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Windows Authenticode signing and verification gate.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -834,6 +876,15 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         sub = subparsers.add_parser(cmd_name)
         sub.add_argument("targets", nargs="+", type=Path)
         sub.add_argument("--require-signing", action="store_true")
+        sub.add_argument(
+            "--sign-if-configured",
+            action="store_true",
+            help=(
+                "Enforce fail-closed signing and verification whenever signing credentials "
+                "or identity pins are configured (or WINDOWS_SIGNING_REQUIRED=true); "
+                "otherwise verify archive/PE structural integrity and skip Authenticode signing."
+            ),
+        )
         sub.add_argument("--allow-no-pe", action="store_true")
         sub.add_argument("--publisher", default=None)
         sub.add_argument("--thumbprint", default=None)
@@ -846,6 +897,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
         config = resolve_provider_config()
+        effective_require_signing = bool(
+            args.require_signing
+            or is_signing_required_env()
+            or (
+                args.sign_if_configured
+                and is_signing_configured(
+                    config,
+                    publisher=args.publisher,
+                    thumbprint=args.thumbprint,
+                )
+            )
+        )
+        if args.sign_if_configured and not effective_require_signing:
+            print(
+                "::notice::Windows Authenticode signing skipped (no signing credentials configured; "
+                "set WINDOWS_SIGNING_* secrets or WINDOWS_SIGNING_REQUIRED=true to enforce).",
+                file=sys.stderr,
+            )
         results = []
         for target in args.targets:
             if args.command == "sign-wheel":
@@ -853,22 +922,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                     sign_and_verify_wheel(
                         target,
                         config,
-                        require_signing=args.require_signing,
+                        require_signing=effective_require_signing,
                         expect_pe=not args.allow_no_pe,
                         expected_publisher=args.publisher,
                         expected_thumbprint=args.thumbprint,
-                        require_identity=args.require_signing,
+                        require_identity=effective_require_signing,
                     )
                 )
             elif args.command == "verify-wheel":
                 results.append(
                     verify_wheel(
                         target,
-                        require_signing=args.require_signing,
+                        require_signing=effective_require_signing,
                         expect_pe=not args.allow_no_pe,
                         expected_publisher=args.publisher or (config.publisher if config else None),
                         expected_thumbprint=args.thumbprint or (config.thumbprint if config else None),
-                        require_identity=args.require_signing,
+                        require_identity=effective_require_signing,
                     )
                 )
             elif args.command == "sign-pe":
@@ -876,14 +945,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     sign_and_verify_pe(
                         target,
                         config,
-                        require_signing=args.require_signing,
+                        require_signing=effective_require_signing,
                         expected_publisher=args.publisher,
                         expected_thumbprint=args.thumbprint,
-                        require_identity=args.require_signing,
+                        require_identity=effective_require_signing,
                     )
                 )
             elif args.command == "verify-pe":
-                if args.require_signing:
+                if not target.is_file():
+                    raise FileNotFoundError(f"PE file not found: {target}")
+                if effective_require_signing:
                     status = verify_pe_signature(
                         target,
                         expected_publisher=args.publisher or (config.publisher if config else None),
@@ -905,11 +976,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 results.append(
                     verify_zip_pes(
                         target,
-                        require_signing=args.require_signing,
+                        require_signing=effective_require_signing,
                         expect_pe=not args.allow_no_pe,
                         expected_publisher=args.publisher or (config.publisher if config else None),
                         expected_thumbprint=args.thumbprint or (config.thumbprint if config else None),
-                        require_identity=args.require_signing,
+                        require_identity=effective_require_signing,
                     )
                 )
         print(json.dumps(results, indent=2))

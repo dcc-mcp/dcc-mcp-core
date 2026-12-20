@@ -642,13 +642,13 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     assert verifier["runs-on"] == "windows-latest"
     assert "verify-signed-wheels" in build_wheels["jobs"]["publish-release"]["needs"]
     verify_run = "\n".join(s.get("run", "") for s in verifier["steps"])
-    assert "verify-wheel" in verify_run and "--require-signing" in verify_run
+    assert "verify-wheel" in verify_run and "--sign-if-configured" in verify_run
 
-    # Old-tag reuse verifies signatures before republishing to PyPI.
+    # Old-tag reuse verifies signatures before republishing to PyPI when configured.
     reuse = build_wheels["jobs"]["reuse-release-assets"]
     assert reuse["runs-on"] == "windows-latest"
     reuse_run = "\n".join(s.get("run", "") for s in reuse["steps"])
-    assert "verify-wheel" in reuse_run and "--require-signing" in reuse_run
+    assert "verify-wheel" in reuse_run and "--sign-if-configured" in reuse_run
 
     # Reusable workflow forwards the credential set from the caller. PyYAML
     # 1.1 parses the unquoted `on:` key as boolean True.
@@ -671,7 +671,7 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     assert "verify-wheel pkg/dcc-mcp-server-bin/wheels/*.whl" in bin_steps
 
     sem_steps = "\n".join(s.get("run", "") for s in release["jobs"]["build-semantic-wheels"]["steps"])
-    assert "sign-wheel pkg/dcc-mcp-core-semantic/wheels/*.whl --require-signing" in sem_steps
+    assert "sign-wheel pkg/dcc-mcp-core-semantic/wheels/*.whl --sign-if-configured" in sem_steps
 
     # All release signing invocations use the workflow-owned script copy.
     for job_name in ("build-binaries", "build-semantic-wheels"):
@@ -683,3 +683,57 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     # The action uses the caller-supplied workflow script path, so a backfill
     # of an old tag cannot silently use a pre-gate signing implementation.
     assert "AUTHENTICODE_SCRIPT" in action
+
+
+def test_sign_if_configured_skips_when_unconfigured_and_enforces_when_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wheel_path = _build_synthetic_wheel(tmp_path)
+    exe_path = tmp_path / "dcc-mcp-server.exe"
+    exe_path.write_bytes(b"MZ-fake-pe")
+    zip_path = tmp_path / "dcc-mcp-server-bundle.zip"
+    with zipfile.ZipFile(str(zip_path), "w") as zf:
+        zf.writestr("dcc-mcp-server.exe", b"MZ-fake-pe")
+
+    for key in (
+        "WINDOWS_SIGNING_PROVIDER",
+        "WINDOWS_SIGNING_PUBLISHER",
+        "WINDOWS_SIGNING_THUMBPRINT",
+        "WINDOWS_SIGNING_PFX_BASE64",
+        "WINDOWS_SIGNING_PFX_PASSWORD",
+        "WINDOWS_SIGNING_CERT_THUMBPRINT",
+        "WINDOWS_SIGNING_REQUIRED",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    # 1. Unconfigured OSS repo: --sign-if-configured succeeds and verifies RECORD/PE without signing.
+    assert auth.main(["sign-wheel", str(wheel_path), "--sign-if-configured"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out[0]["signed_verified"] is False
+    assert out[0]["pe_count"] == 1
+
+    assert auth.main(["verify-wheel", str(wheel_path), "--sign-if-configured"]) == 0
+    out_v = json.loads(capsys.readouterr().out)
+    assert out_v[0]["signed_verified"] is False
+
+    assert auth.main(["sign-pe", str(exe_path), "--sign-if-configured"]) == 0
+    assert auth.main(["verify-pe", str(exe_path), "--sign-if-configured"]) == 0
+    assert auth.main(["verify-zip", str(zip_path), "--sign-if-configured"]) == 0
+    capsys.readouterr()
+
+    # 2. WINDOWS_SIGNING_REQUIRED=true fails closed even with --sign-if-configured.
+    monkeypatch.setenv("WINDOWS_SIGNING_REQUIRED", "true")
+    assert auth.main(["sign-wheel", str(wheel_path), "--sign-if-configured"]) == 1
+    assert "::error::" in capsys.readouterr().err
+    monkeypatch.delenv("WINDOWS_SIGNING_REQUIRED", raising=False)
+
+    # 3. Partial identity pin (publisher set without signing credentials) fails closed.
+    monkeypatch.setenv("WINDOWS_SIGNING_PUBLISHER", "CN=DCC-MCP")
+    assert auth.main(["sign-wheel", str(wheel_path), "--sign-if-configured"]) == 1
+    assert "::error::" in capsys.readouterr().err
+    monkeypatch.delenv("WINDOWS_SIGNING_PUBLISHER", raising=False)
+
+    # 4. Partial PFX secret (password without PFX blob) fails closed.
+    monkeypatch.setenv("WINDOWS_SIGNING_PFX_PASSWORD", "secret")
+    assert auth.main(["sign-wheel", str(wheel_path), "--sign-if-configured"]) == 1
+    assert "::error::" in capsys.readouterr().err
