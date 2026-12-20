@@ -1104,6 +1104,26 @@ pub async fn subscribe_resource(
     .map_err(|e| e.to_string())
 }
 
+/// Forward a `completion/complete` JSON-RPC request to a backend `/mcp`
+/// endpoint, preserving the structured [`BackendCallError`] so callers can
+/// distinguish `-32602 Invalid params` from transport or unsupported-method
+/// errors.
+pub(crate) async fn complete_argument(
+    client: &reqwest::Client,
+    resilience: &GatewayResilienceState,
+    mcp_url: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, BackendCallError> {
+    let req_body = json!({
+        "jsonrpc": "2.0",
+        "id": uuid_like_id(),
+        "method": dcc_mcp_jsonrpc::COMPLETION_COMPLETE_METHOD,
+        "params": params,
+    });
+    post_jsonrpc(client, resilience, mcp_url, req_body, None, timeout).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::action_matches_group_tool;

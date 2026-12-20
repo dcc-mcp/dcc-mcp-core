@@ -138,6 +138,25 @@ async fn catalog_entries() -> Result<Vec<dcc_mcp_catalog::CatalogEntry>, String>
     LOADER.load_entries().await
 }
 
+/// Return known catalog entry names for `completion/complete`.
+///
+/// Fails soft (returns an empty list) when the marketplace is unreachable and
+/// no local fallback file is present, so autocomplete never errors out.
+pub(crate) async fn entry_names() -> Vec<String> {
+    match catalog_entries().await {
+        Ok(entries) => entries.into_iter().map(|entry| entry.name).collect(),
+        Err(err) => {
+            tracing::debug!(error = %err, "catalog unavailable for completion/complete");
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn clear_cache_for_test() {
+    LOADER.clear_cache().await;
+}
+
 /// Resource pointer emitted in `resources/list`.
 pub fn pointer() -> Value {
     json!({

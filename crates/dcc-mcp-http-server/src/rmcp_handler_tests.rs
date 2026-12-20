@@ -157,3 +157,83 @@ async fn current_thread_list_and_read_resources_do_not_stall_concurrent_tasks() 
         "{debug_repr}"
     );
 }
+
+#[tokio::test]
+async fn legacy_initialize_advertises_completions_only_when_enabled() {
+    use rmcp::model::{
+        ClientCapabilities, Implementation, InitializeRequestParams, NumberOrString,
+    };
+    use rmcp::service::{RequestContext, serve_directly};
+
+    struct DummyPeer;
+    impl ServerHandler for DummyPeer {}
+
+    let make = |with_provider: bool, enable_resources: bool, enable_prompts: bool| {
+        let registry = Arc::new(ToolRegistry::new());
+        let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+        let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+            Arc::clone(&registry),
+            Arc::clone(&dispatcher),
+        ));
+        let state = ServerState::builder(registry, dispatcher, catalog)
+            .with_features(dcc_mcp_http_types::config::FeatureFlags {
+                enable_resources,
+                enable_prompts,
+                enable_skills_extension: false,
+                ..Default::default()
+            })
+            .build();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (_rtx, rrx) = mpsc::sync_channel(1);
+        let provider = with_provider.then(|| {
+            Arc::new(BlockingResourceProvider {
+                entered: tx,
+                release: Mutex::new(rrx),
+            }) as Arc<dyn ResourceProvider>
+        });
+        DccMcpHandler::new(
+            state,
+            Arc::new(RegistryContext {
+                resource_provider: provider,
+                skill_provider: None,
+                prompt_provider: None,
+                readiness: Arc::new(StaticReadiness::fully_ready()),
+                on_skill_catalog_mutated: Arc::new(|| {}),
+            }),
+        )
+    };
+
+    let (stream, _remote) = tokio::io::duplex(1024);
+    let peer_svc = serve_directly(DummyPeer, stream, None);
+    let peer = peer_svc.peer().clone();
+    let params = InitializeRequestParams::new(
+        ClientCapabilities::default(),
+        Implementation::new("probe", "1.0"),
+    );
+
+    let enabled = make(true, true, false)
+        .initialize(
+            params.clone(),
+            RequestContext::new(NumberOrString::Number(1), peer.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(enabled.capabilities.completions.is_some());
+
+    let no_provider = make(false, true, true)
+        .initialize(
+            params.clone(),
+            RequestContext::new(NumberOrString::Number(2), peer.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(no_provider.capabilities.completions.is_none());
+
+    let disabled = make(true, false, false)
+        .initialize(params, RequestContext::new(NumberOrString::Number(3), peer))
+        .await
+        .unwrap();
+    assert!(disabled.capabilities.completions.is_none());
+
+    peer_svc.cancel().await.unwrap();
+}

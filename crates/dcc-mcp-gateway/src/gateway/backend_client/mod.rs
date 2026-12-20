@@ -41,6 +41,7 @@ pub(crate) use probe::{probe_mcp_health, probe_readiness};
 #[allow(unused_imports)]
 pub(crate) use urls::{health_url_from_mcp_url, readyz_url_from_mcp_url, rest_base_from_mcp_url};
 
+pub(crate) use ops::complete_argument;
 pub use ops::{
     BackendJsonRpcCallRequest, FetchToolsOutcome, ForwardToolsCallRequest, UnloadedCapabilityHint,
     call_backend, call_backend_with_observability, fetch_prompts, fetch_resource_templates,

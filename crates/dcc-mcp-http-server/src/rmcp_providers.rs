@@ -15,7 +15,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use dcc_mcp_jsonrpc::{
-    GetPromptResult, GetSkillResult, ListSkillsResult, McpPrompt, McpResource, McpResourceTemplate,
+    CompletionValues, GetPromptResult, GetSkillResult, ListSkillsResult, McpPrompt, McpResource,
+    McpResourceTemplate,
     ReadResourceDirectoryResult, ReadResourceResult,
 };
 use dcc_mcp_skills::SkillCatalog;
@@ -76,6 +77,21 @@ pub trait ResourceProvider: Send + Sync {
         uri: &str,
         catalog: &Arc<SkillCatalog>,
     ) -> Result<ReadResourceResult, ProviderError>;
+
+    /// Complete a resource template variable value.
+    ///
+    /// Defaults to an empty completion list so existing custom providers
+    /// remain source-compatible.
+    fn complete_resource_argument(
+        &self,
+        _uri: &str,
+        _argument_name: &str,
+        _argument_value: &str,
+        _context: Option<&HashMap<String, String>>,
+        _catalog: &Arc<SkillCatalog>,
+    ) -> Result<CompletionValues, ProviderError> {
+        Ok(CompletionValues::empty())
+    }
 }
 
 /// Provides the MCP Skills extension independently from the generic Resources
@@ -131,4 +147,19 @@ pub trait PromptProvider: Send + Sync {
         args: &HashMap<String, String>,
         catalog: &Arc<SkillCatalog>,
     ) -> Result<GetPromptResult, ProviderError>;
+
+    /// Complete a prompt argument value.
+    ///
+    /// Defaults to an empty completion list so existing custom providers
+    /// remain source-compatible.
+    fn complete_prompt_argument(
+        &self,
+        _name: &str,
+        _argument_name: &str,
+        _argument_value: &str,
+        _context: Option<&HashMap<String, String>>,
+        _catalog: &Arc<SkillCatalog>,
+    ) -> Result<CompletionValues, ProviderError> {
+        Ok(CompletionValues::empty())
+    }
 }

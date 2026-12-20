@@ -23,6 +23,7 @@ pub(crate) fn build_initialize_result(
     session_id: Option<&str>,
     params: &InitializeRequestParams,
     skills_extension_enabled: bool,
+    completions_enabled: bool,
 ) -> InitializeResult {
     let negotiated = negotiate_protocol_version(Some(params.protocol_version.as_str()));
 
@@ -51,6 +52,7 @@ pub(crate) fn build_initialize_result(
         state,
         client_wants_delta,
         skills_extension_enabled,
+        completions_enabled,
     ));
     result.protocol_version = parse_protocol_version(negotiated);
     result.server_info =
@@ -68,6 +70,7 @@ pub(crate) fn build_initialize_result_from_value(
     session_id: Option<&str>,
     params: Option<&Value>,
     skills_extension_enabled: bool,
+    completions_enabled: bool,
 ) -> InitializeResult {
     let p = params.cloned().unwrap_or(json!({}));
     let capabilities: ClientCapabilities =
@@ -82,13 +85,20 @@ pub(crate) fn build_initialize_result_from_value(
     if let Some(version) = p.get("protocolVersion").and_then(|v| v.as_str()) {
         init_params = init_params.with_protocol_version(parse_protocol_version(version));
     }
-    build_initialize_result(state, session_id, &init_params, skills_extension_enabled)
+    build_initialize_result(
+        state,
+        session_id,
+        &init_params,
+        skills_extension_enabled,
+        completions_enabled,
+    )
 }
 
 pub(crate) fn server_capabilities(
     state: &ServerState,
     client_wants_delta: bool,
     skills_extension_enabled: bool,
+    completions_enabled: bool,
 ) -> ServerCapabilities {
     let mut caps = match (
         state.features.enable_resources,
@@ -140,6 +150,9 @@ pub(crate) fn server_capabilities(
                 .unwrap_or_default(),
         );
         caps.extensions = Some(extensions);
+    }
+    if completions_enabled {
+        caps.completions = Some(JsonObject::new());
     }
     caps
 }

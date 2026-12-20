@@ -34,6 +34,19 @@ pub trait ResourceProducer: Send + Sync {
 
     /// Read a resource by full URI.
     fn read(&self, uri: &str) -> ResourceResult<ProducerContent>;
+
+    /// Optionally return completion candidates for a template variable in `uri`.
+    ///
+    /// Returning `None` indicates this producer has no completions for the
+    /// requested URI/argument pair.
+    fn complete_argument(
+        &self,
+        _uri: &str,
+        _argument_name: &str,
+        _argument_value: &str,
+    ) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// Extract the scheme portion (everything before the first `:`) of a URI.

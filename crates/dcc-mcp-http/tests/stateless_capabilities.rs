@@ -76,6 +76,9 @@ async fn http_capabilities_match_provider_support_without_changing_legacy() {
                 if enable_prompts {
                     expected["prompts"] = json!({"listChanged": false});
                 }
+                if enable_resources || enable_prompts {
+                    expected["completions"] = json!({});
+                }
                 assert_eq!(
                     discovery["result"]["capabilities"], expected,
                     "resources={enable_resources}, prompts={enable_prompts}"
@@ -107,6 +110,10 @@ async fn http_capabilities_match_provider_support_without_changing_legacy() {
             assert!(capabilities.get("extensions").is_none());
             assert_eq!(capabilities.get("resources").is_some(), enable_resources);
             assert_eq!(capabilities.get("prompts").is_some(), enable_prompts);
+            assert_eq!(
+                capabilities.get("completions").is_some(),
+                enable_resources || enable_prompts
+            );
             assert_eq!(capabilities["tools"]["listChanged"], true);
             handle.shutdown().await;
         }

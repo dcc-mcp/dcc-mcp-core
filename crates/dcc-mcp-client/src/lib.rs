@@ -6,10 +6,12 @@
 use std::time::Duration;
 
 use dcc_mcp_jsonrpc::{
-    CallToolResult, GetPromptResult, InitializeResult, JsonRpcNotification, JsonRpcRequest,
-    JsonRpcResponse, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
-    ListToolsResult, MCP_LEGACY_PROTOCOL_VERSION, MCP_SESSION_HEADER, McpPrompt, McpResource,
-    McpResourceTemplate, McpTool, ReadResourceResult, SUPPORTED_PROTOCOL_VERSIONS,
+    COMPLETION_COMPLETE_METHOD, CallToolResult, CompleteParams, CompleteResult, CompletionArgument,
+    CompletionContext, CompletionRef, GetPromptResult, InitializeResult, JsonRpcNotification,
+    JsonRpcRequest, JsonRpcResponse, ListPromptsResult, ListResourceTemplatesResult,
+    ListResourcesResult, ListToolsResult, MCP_LEGACY_PROTOCOL_VERSION, MCP_SESSION_HEADER,
+    McpPrompt, McpResource, McpResourceTemplate, McpTool, ReadResourceResult,
+    SUPPORTED_PROTOCOL_VERSIONS,
 };
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use serde_json::{Value, json};
@@ -374,6 +376,26 @@ impl McpHttpClient {
         Ok(serde_json::from_value(result)?)
     }
 
+    pub async fn completion_complete(
+        &mut self,
+        reference: CompletionRef,
+        argument: CompletionArgument,
+        context: Option<CompletionContext>,
+    ) -> Result<CompleteResult, McpClientError> {
+        let params = CompleteParams {
+            r#ref: reference,
+            argument,
+            context,
+        };
+        let result = self
+            .request(
+                COMPLETION_COMPLETE_METHOD,
+                Some(serde_json::to_value(params)?),
+            )
+            .await?;
+        Ok(serde_json::from_value(result)?)
+    }
+
     async fn ensure_initialized(&mut self) -> Result<(), McpClientError> {
         if !self.initialized {
             self.initialize().await?;
@@ -696,6 +718,35 @@ mod tests {
                 "result": {"description": "Rendered scene review", "messages": [{"role": "user", "content": {"type": "text", "text": "Review frame 1001"}}]}
             })
             .to_string(),
+            "completion/complete" => {
+                let ref_type = request.pointer("/params/ref/type").and_then(Value::as_str);
+                let arg_val = request
+                    .pointer("/params/argument/value")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let ctx_dcc = request
+                    .pointer("/params/context/arguments/dcc")
+                    .and_then(Value::as_str);
+                let completion = match (ref_type, ctx_dcc) {
+                    (Some("ref/prompt"), Some("maya")) => json!({
+                        "values": ["maya-anim", "maya-rig"],
+                        "total": 2,
+                        "hasMore": false
+                    }),
+                    (Some("ref/resource"), _) => json!({
+                        "values": [format!("{arg_val}-001")],
+                        "total": 105,
+                        "hasMore": true
+                    }),
+                    _ => json!({"values": [], "total": 0, "hasMore": false}),
+                };
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"completion": completion}
+                })
+                .to_string()
+            }
             _ => panic!("unexpected method {method}"),
         });
         if method == "notifications/initialized" {
@@ -792,6 +843,40 @@ mod tests {
         arguments.insert("frame".to_string(), json!("1001"));
         let prompt = client.prompts_get("review_scene", arguments).await.unwrap();
         assert_eq!(prompt.messages[0].role, "user");
+    }
+
+    #[tokio::test]
+    async fn completion_complete_round_trips_prompt_and_resource_refs() {
+        let fixture = fixture().await;
+        let mut client = McpHttpClient::new(&fixture.url).unwrap();
+
+        let mut ctx_args = std::collections::BTreeMap::new();
+        ctx_args.insert("dcc".to_string(), "maya".to_string());
+        let prompt_res = client
+            .completion_complete(
+                CompletionRef::prompt("review_scene"),
+                CompletionArgument::new("skill", "ma"),
+                Some(CompletionContext {
+                    arguments: Some(ctx_args),
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prompt_res.completion.values, vec!["maya-anim", "maya-rig"]);
+        assert_eq!(prompt_res.completion.total, Some(2));
+        assert_eq!(prompt_res.completion.has_more, Some(false));
+
+        let resource_res = client
+            .completion_complete(
+                CompletionRef::resource("gateway://instances/{instance_id}"),
+                CompletionArgument::new("instance_id", "inst"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resource_res.completion.values, vec!["inst-001"]);
+        assert_eq!(resource_res.completion.total, Some(105));
+        assert_eq!(resource_res.completion.has_more, Some(true));
     }
 
     #[test]

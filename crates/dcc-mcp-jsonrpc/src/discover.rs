@@ -118,6 +118,7 @@ mod tests {
                     list_changed: true,
                 }),
                 prompts: Some(Discover2026PromptsCapability { list_changed: true }),
+                completions: None,
                 extensions: Some(ServerExtensionsCapability {
                     tasks: Some(TasksCapability {}),
                     ..Default::default()
@@ -246,6 +247,7 @@ mod tests {
                 tools: Some(Discover2026ToolsCapability { list_changed: true }),
                 resources: None,
                 prompts: None,
+                completions: None,
                 extensions: Some(ServerExtensionsCapability {
                     tasks: Some(TasksCapability {}),
                     ..Default::default()

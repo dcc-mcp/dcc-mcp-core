@@ -53,7 +53,7 @@ use tokio::sync::broadcast;
 use self::producers::{ArtefactProducer, AuditProducer, CaptureProducer, SceneProducer};
 use self::skill_resources::{SkillResourceProducer, SkillResourceState};
 use self::types::uri_scheme;
-use dcc_mcp_jsonrpc::{McpResource, McpResourceTemplate, ReadResourceResult};
+use dcc_mcp_jsonrpc::{CompletionValues, McpResource, McpResourceTemplate, ReadResourceResult};
 
 /// Thread-safe registry of resource producers and subscription state.
 ///
@@ -395,6 +395,44 @@ impl ResourceRegistry {
             });
         }
         Err(ResourceError::NotFound(uri.to_string()))
+    }
+
+    /// Collect completion suggestions for a template argument in `uri` across
+    /// all producers registered for that URI scheme.
+    pub fn complete_argument(
+        &self,
+        uri: &str,
+        argument_name: &str,
+        argument_value: &str,
+    ) -> ResourceResult<CompletionValues> {
+        let scheme = uri_scheme(uri)
+            .ok_or_else(|| ResourceError::NotFound(format!("invalid URI (no scheme): {uri}")))?;
+        if scheme == "artefact" && !self.inner.artefact_enabled {
+            return Err(ResourceError::NotEnabled(format!(
+                "artefact resources not enabled: {uri}"
+            )));
+        }
+        let matching: Vec<Arc<dyn ResourceProducer>> = {
+            let producers = self.inner.producers.read();
+            producers
+                .iter()
+                .filter(|p| p.scheme() == scheme)
+                .cloned()
+                .collect()
+        };
+        if matching.is_empty() {
+            return Err(ResourceError::NotFound(uri.to_string()));
+        }
+        let mut candidates = Vec::new();
+        for producer in matching {
+            if let Some(items) = producer.complete_argument(uri, argument_name, argument_value) {
+                candidates.extend(items);
+            }
+        }
+        Ok(CompletionValues::from_candidates(
+            candidates,
+            argument_value,
+        ))
     }
 
     /// Record a subscription for `session_id -> uri`.
