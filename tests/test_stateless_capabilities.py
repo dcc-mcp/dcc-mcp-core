@@ -66,9 +66,12 @@ def test_stateless_discovery_advertises_only_implemented_capabilities(enable_res
         expected["extensions"]["io.modelcontextprotocol/skills"] = {"directoryRead": True}
     if enable_prompts:
         expected["prompts"] = {"listChanged": False}
+    if enable_resources or enable_prompts:
+        expected["completions"] = {}
     assert response["result"]["capabilities"] == expected
     # Both extensions are advertised only on the stateless lifecycle.
     assert "extensions" not in legacy["result"]["capabilities"]
     assert ("resources" in legacy["result"]["capabilities"]) is enable_resources
     assert ("prompts" in legacy["result"]["capabilities"]) is enable_prompts
+    assert ("completions" in legacy["result"]["capabilities"]) is (enable_resources or enable_prompts)
     assert legacy["result"]["capabilities"]["tools"]["listChanged"] is True
