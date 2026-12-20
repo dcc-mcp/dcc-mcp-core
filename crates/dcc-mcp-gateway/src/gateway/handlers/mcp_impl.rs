@@ -375,6 +375,9 @@ pub(super) async fn dispatch_registered_request(
         }
         "prompts/list" => Some(handle_prompts_list(gs, id).await),
         "prompts/get" => Some(handle_prompts_get(gs, id, &id_str, req).await),
+        "completion/complete" => {
+            Some(super::completion::handle_completion_complete(gs, id, req).await)
+        }
         "tools/call" => Some(handle_tools_call(gs, id, &id_str, req, session_id, headers).await),
         other => Some(json!({
             "jsonrpc": "2.0", "id": id,
@@ -452,6 +455,7 @@ async fn handle_initialize(
                 "tools": {"listChanged": true},
                 "resources": {"listChanged": true, "subscribe": true},
                 "prompts": {"listChanged": true},
+                "completions": {},
                 "experimental": {
                     "dcc-mcp": {
                         "compactResponses": {

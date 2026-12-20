@@ -276,6 +276,19 @@ impl ResourceProducer for OutputResourceProducer {
             text,
         })
     }
+
+    fn complete_argument(
+        &self,
+        uri: &str,
+        argument_name: &str,
+        _argument_value: &str,
+    ) -> Option<Vec<String>> {
+        if uri.starts_with("output://") && argument_name == "instance_id" {
+            Some(vec![self.buffer.instance_id().to_string()])
+        } else {
+            None
+        }
+    }
 }
 
 // ── OutputCapture (Python-facing high-level wrapper) ──────────────────────────

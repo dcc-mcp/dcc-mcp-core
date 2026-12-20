@@ -19,17 +19,18 @@ use std::future::Future;
 use std::sync::Arc;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CustomRequest, CustomResult, ErrorCode,
-    GetPromptRequestParams, GetPromptResponse, GetSkillRequestParams, Implementation,
-    InitializeRequestParams, InitializeResult, ListPromptsResult as RmcpListPromptsResult,
+    CallToolRequestParams, CallToolResponse, CompleteRequestMethod, CompleteRequestParams,
+    CompleteResult, CustomRequest, CustomResult, ErrorCode, GetPromptRequestParams,
+    GetPromptResponse, GetSkillRequestParams, Implementation, InitializeRequestParams,
+    InitializeResult, ListPromptsResult as RmcpListPromptsResult,
     ListResourceTemplatesRequestMethod,
     ListResourceTemplatesResult as RmcpListResourceTemplatesResult, ListResourcesRequestMethod,
     ListResourcesResult as RmcpListResourcesResult, ListSkillsResult as RmcpListSkillsResult,
     ListToolsResult, LoggingLevel, MetaObject, PaginatedRequestParams, ProtocolVersion,
     ReadResourceDirectoryRequestMethod, ReadResourceDirectoryRequestParams,
     ReadResourceDirectoryResult as RmcpReadResourceDirectoryResult, ReadResourceRequestMethod,
-    ReadResourceRequestParams, ReadResourceResponse, ServerConfig, SetLevelRequestParams,
-    SubscribeRequestParams, Tool as RmcpTool, UnsubscribeRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, Reference, ServerConfig,
+    SetLevelRequestParams, SubscribeRequestParams, Tool as RmcpTool, UnsubscribeRequestParams,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
@@ -119,6 +120,12 @@ impl DccMcpHandler {
         })
     }
 
+    fn completions_enabled(&self) -> bool {
+        self.resources_provider().is_some()
+            || self.prompts_provider().is_some()
+            || self.skills_provider().is_some()
+    }
+
     /// Validate DCC parameters that SDK decoding can otherwise drop or treat
     /// as an unknown method. Unavailable providers still use SDK dispatch.
     #[cfg(feature = "mcp-2026-07-28")]
@@ -157,6 +164,9 @@ impl DccMcpHandler {
             "skills/list" if skills => invalid_pagination_shape(params),
             "resources/directory/read" if skills => {
                 empty("uri") || invalid_pagination_shape(params)
+            }
+            "completion/complete" if self.completions_enabled() => {
+                invalid_completion_params(params)
             }
             _ => false,
         };
@@ -232,6 +242,9 @@ impl ServerHandler for DccMcpHandler {
             capability.list_changed = Some(false);
             capabilities.prompts = Some(capability);
         }
+        if self.completions_enabled() {
+            capabilities.completions = Some(Default::default());
+        }
         if self.skills_provider().is_some() {
             capabilities.extensions.get_or_insert_default().insert(
                 rmcp::model::SKILLS_EXTENSION_ID.into(),
@@ -305,6 +318,7 @@ impl ServerHandler for DccMcpHandler {
                 sid.as_deref(),
                 &request,
                 false,
+                self.completions_enabled(),
             ))
         }
     }
@@ -328,6 +342,7 @@ impl ServerHandler for DccMcpHandler {
                     sid.as_deref(),
                     request.params.as_ref(),
                     false,
+                    self.completions_enabled(),
                 );
                 let value = serde_json::to_value(result)
                     .map_err(|e| McpError::internal_error(e.to_string(), None))?;
@@ -870,6 +885,107 @@ impl ServerHandler for DccMcpHandler {
         }
     }
 
+    // ── Completion ──────────────────────────────────────────────────────────
+
+    fn complete(
+        &self,
+        request: CompleteRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<CompleteResult, McpError>> + Send + '_ {
+        async move {
+            if !self.completions_enabled() {
+                return Err(McpError::method_not_found::<CompleteRequestMethod>());
+            }
+            let modern = is_modern(&context);
+            let arg_name = request.argument.name;
+            let arg_value = request.argument.value;
+            if arg_name.trim().is_empty() {
+                return Err(McpError::invalid_params(
+                    "completion/complete requires a non-empty argument.name",
+                    None,
+                ));
+            }
+            let ctx_args = request.context.and_then(|c| c.arguments);
+            let catalog = self.state.catalog.clone();
+
+            let values = match request.r#ref {
+                Reference::Prompt(prompt_ref) => {
+                    if prompt_ref.name.trim().is_empty() {
+                        return Err(McpError::invalid_params(
+                            "completion/complete ref/prompt requires a non-empty name",
+                            None,
+                        ));
+                    }
+                    let Some(provider) = self.prompts_provider_arc() else {
+                        return Err(McpError::invalid_params("Prompts not enabled", None));
+                    };
+                    let name = prompt_ref.name;
+                    tokio::task::spawn_blocking(move || {
+                        provider.complete_prompt_argument(
+                            &name,
+                            &arg_name,
+                            &arg_value,
+                            ctx_args.as_ref(),
+                            &catalog,
+                        )
+                    })
+                    .await
+                    .map_err(|error| {
+                        McpError::internal_error(
+                            format!("completion/complete task failed: {error}"),
+                            None,
+                        )
+                    })?
+                    .map_err(|e| provider_error_to_mcp(&e, modern))?
+                }
+                Reference::Resource(resource_ref) => {
+                    if resource_ref.uri.trim().is_empty() {
+                        return Err(McpError::invalid_params(
+                            "completion/complete ref/resource requires a non-empty uri",
+                            None,
+                        ));
+                    }
+                    if resource_ref.uri.starts_with("skill://") && self.skills_provider().is_some()
+                    {
+                        dcc_mcp_jsonrpc::CompletionValues::empty()
+                    } else {
+                        let Some(provider) = self.resources_provider_arc() else {
+                            return Err(McpError::invalid_params("Resources not enabled", None));
+                        };
+                        let uri = resource_ref.uri;
+                        tokio::task::spawn_blocking(move || {
+                            provider.complete_resource_argument(
+                                &uri,
+                                &arg_name,
+                                &arg_value,
+                                ctx_args.as_ref(),
+                                &catalog,
+                            )
+                        })
+                        .await
+                        .map_err(|error| {
+                            McpError::internal_error(
+                                format!("completion/complete task failed: {error}"),
+                                None,
+                            )
+                        })?
+                        .map_err(|e| provider_error_to_mcp(&e, modern))?
+                    }
+                }
+                _ => {
+                    return Err(McpError::invalid_params(
+                        "Unsupported completion reference type",
+                        None,
+                    ));
+                }
+            };
+
+            let mut result = CompleteResult::new(rmcp_adapter::completion_values_to_rmcp(&values));
+            self.server_info(&mut result.meta, &context);
+            Ok(result)
+        }
+    }
+
     #[cfg(feature = "mcp-2026-07-28")]
     async fn get_task(
         &self,
@@ -1060,6 +1176,55 @@ fn invalid_pagination_shape(params: Option<&Value>) -> bool {
                 .get("cursor")
                 .is_some_and(|cursor| !cursor.is_string())
     })
+}
+
+#[cfg(feature = "mcp-2026-07-28")]
+fn invalid_completion_params(params: Option<&Value>) -> bool {
+    let Some(obj) = params.and_then(Value::as_object) else {
+        return true;
+    };
+    let Some(ref_obj) = obj.get("ref").and_then(Value::as_object) else {
+        return true;
+    };
+    let valid_ref = match ref_obj.get("type").and_then(Value::as_str) {
+        Some("ref/prompt") => ref_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty()),
+        Some("ref/resource") => ref_obj
+            .get("uri")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty()),
+        _ => false,
+    };
+    if !valid_ref {
+        return true;
+    }
+    let Some(arg_obj) = obj.get("argument").and_then(Value::as_object) else {
+        return true;
+    };
+    let valid_arg = arg_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        && arg_obj.get("value").is_some_and(Value::is_string);
+    if !valid_arg {
+        return true;
+    }
+    if let Some(ctx) = obj.get("context") {
+        let Some(ctx_obj) = ctx.as_object() else {
+            return true;
+        };
+        if let Some(args) = ctx_obj.get("arguments") {
+            let valid_args = args
+                .as_object()
+                .is_some_and(|m| m.values().all(Value::is_string));
+            if !valid_args {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Convert a [`ProviderError`] to an rmcp [`McpError`].

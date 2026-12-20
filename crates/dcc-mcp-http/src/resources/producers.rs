@@ -291,4 +291,35 @@ impl ResourceProducer for ArtefactProducer {
             bytes,
         })
     }
+
+    fn complete_argument(
+        &self,
+        uri: &str,
+        argument_name: &str,
+        _argument_value: &str,
+    ) -> Option<Vec<String>> {
+        if !self.enabled || !uri.starts_with("artefact://") {
+            return None;
+        }
+        if !matches!(argument_name, "sha256" | "digest") {
+            return None;
+        }
+        let store = self.store.as_ref()?;
+        let refs = store
+            .list(dcc_mcp_artefact::ArtefactFilter::default())
+            .unwrap_or_default();
+        let candidates = refs
+            .into_iter()
+            .filter_map(|fr| {
+                fr.uri
+                    .strip_prefix("artefact://sha256/")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        fr.digest
+                            .map(|d| d.strip_prefix("sha256:").unwrap_or(&d).to_string())
+                    })
+            })
+            .collect();
+        Some(candidates)
+    }
 }

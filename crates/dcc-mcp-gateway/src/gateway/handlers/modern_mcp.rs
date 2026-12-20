@@ -100,13 +100,13 @@ fn conversion_error(error: serde_json::Error) -> ErrorData {
 
 impl ServerHandler for GatewayMcpHandler {
     fn get_info(&self) -> ServerConfig {
-        let mut config = ServerConfig::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_resources()
-                .enable_prompts()
-                .build(),
-        );
+        let mut caps = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .enable_prompts()
+            .build();
+        caps.completions = Some(Default::default());
+        let mut config = ServerConfig::new(caps);
         config.server_info =
             Implementation::new(self.0.server_name.clone(), self.0.server_version.clone());
         config.instructions = Some("Use resources/read with gateway://docs/agent-workflows for gateway discovery and per-DCC execution.".into());
@@ -178,6 +178,14 @@ impl ServerHandler for GatewayMcpHandler {
         self.dispatch::<_, GetPromptResult>("prompts/get", request, context)
             .await
             .map(Into::into)
+    }
+
+    async fn complete(
+        &self,
+        request: CompleteRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CompleteResult, ErrorData> {
+        self.dispatch("completion/complete", request, context).await
     }
 }
 

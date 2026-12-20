@@ -28,6 +28,7 @@
 //! | `sse.rs`                  | `format_sse_event` + `encode_cursor` / `decode_cursor` pagination helpers |
 //! | `notification_builder.rs` | `NotificationBuilder` / `JsonRpcRequestBuilder` — fluent envelope construction (#484) |
 
+mod completion;
 mod discover;
 mod envelope;
 mod envelope_validation;
@@ -44,6 +45,10 @@ mod sse;
 mod standard_headers;
 mod tools;
 
+pub use completion::{
+    COMPLETION_COMPLETE_METHOD, CompleteParams, CompleteResult, CompletionArgument,
+    CompletionContext, CompletionRef, CompletionValues, MAX_COMPLETION_VALUES,
+};
 pub use discover::{
     Discover2026PromptsCapability, Discover2026ResourcesCapability, Discover2026ToolsCapability,
     DiscoverCapabilities, DiscoverServerInfo, SKILLS_EXTENSION_ID, ServerDiscoverResult,
@@ -61,10 +66,11 @@ pub use jsonrpc::{
     JsonRpcResponse, error_codes,
 };
 pub use lifecycle::{
-    ClientCapabilities, ClientInfo, ClientRoot, DiscoverResult, ElicitationCapability,
-    ElicitationCreateParams, ElicitationCreateResult, InitializeParams, InitializeResult,
-    LoggingCapability, LoggingSetLevelParams, PromptsCapability, ResourcesCapability,
-    RootsListResult, ServerCapabilities, ServerInfo, StatelessServerCapabilities, ToolsCapability,
+    ClientCapabilities, ClientInfo, ClientRoot, CompletionsCapability, DiscoverResult,
+    ElicitationCapability, ElicitationCreateParams, ElicitationCreateResult, InitializeParams,
+    InitializeResult, LoggingCapability, LoggingSetLevelParams, PromptsCapability,
+    ResourcesCapability, RootsListResult, ServerCapabilities, ServerInfo,
+    StatelessServerCapabilities, ToolsCapability,
 };
 pub use modern::{
     CACHEABLE_RESULT_METHODS, CacheScope, CompleteResultType, SERVER_INFO_META_KEY,

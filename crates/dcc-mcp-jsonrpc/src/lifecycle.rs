@@ -64,6 +64,10 @@ pub struct ServerCapabilities {
     pub resources: Option<ResourcesCapability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompts: Option<PromptsCapability>,
+    /// Server supports `completion/complete` for prompt arguments and resource
+    /// templates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completions: Option<CompletionsCapability>,
     /// Server supports client-driven log threshold control via
     /// `logging/setLevel` and emits `notifications/message`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -100,6 +104,9 @@ pub struct PromptsCapability {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LoggingCapability {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CompletionsCapability {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoggingSetLevelParams {
@@ -149,6 +156,10 @@ pub struct StatelessServerCapabilities {
     pub resources: Option<ResourcesCapability>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompts: Option<PromptsCapability>,
+    /// Server supports `completion/complete` for prompt arguments and resource
+    /// templates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completions: Option<CompletionsCapability>,
     /// Declared MCP extensions, keyed by extension identifier.
     ///
     /// Declaring an extension is a promise to implement every method it

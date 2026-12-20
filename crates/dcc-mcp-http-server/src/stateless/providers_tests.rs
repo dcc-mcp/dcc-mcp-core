@@ -28,6 +28,8 @@ struct FixtureProvider {
     prompts: Vec<McpPrompt>,
     diagnostics: Option<Value>,
     error: Option<ProviderError>,
+    resource_completions: Vec<String>,
+    prompt_completions: Vec<String>,
     calls: AtomicUsize,
 }
 
@@ -58,6 +60,30 @@ impl ResourceProvider for FixtureProvider {
                 contents: vec![content],
             })
             .ok_or_else(|| ProviderError::NotFound(uri.into()))
+    }
+
+    fn complete_resource_argument(
+        &self,
+        uri: &str,
+        argument_name: &str,
+        argument_value: &str,
+        _context: Option<&HashMap<String, String>>,
+        _catalog: &Arc<SkillCatalog>,
+    ) -> Result<dcc_mcp_jsonrpc::CompletionValues, ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if !uri.starts_with("output://") && !uri.starts_with("artefact://") {
+            return Err(ProviderError::NotFound(uri.into()));
+        }
+        if !matches!(argument_name, "instance_id" | "sha256") {
+            return Ok(dcc_mcp_jsonrpc::CompletionValues::empty());
+        }
+        Ok(dcc_mcp_jsonrpc::CompletionValues::from_candidates(
+            self.resource_completions.clone(),
+            argument_value,
+        ))
     }
 }
 
@@ -99,6 +125,30 @@ impl PromptProvider for FixtureProvider {
                 content: McpPromptContent::text(format!("{name}: {asset}; {note}")),
             }],
         })
+    }
+
+    fn complete_prompt_argument(
+        &self,
+        name: &str,
+        argument_name: &str,
+        argument_value: &str,
+        _context: Option<&HashMap<String, String>>,
+        _catalog: &Arc<SkillCatalog>,
+    ) -> Result<dcc_mcp_jsonrpc::CompletionValues, ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        let Some(prompt) = self.prompts.iter().find(|prompt| prompt.name == name) else {
+            return Err(ProviderError::NotFound(name.into()));
+        };
+        if !prompt.arguments.iter().any(|arg| arg.name == argument_name) {
+            return Err(ProviderError::NotFound(argument_name.into()));
+        }
+        Ok(dcc_mcp_jsonrpc::CompletionValues::from_candidates(
+            self.prompt_completions.clone(),
+            argument_value,
+        ))
     }
 }
 
@@ -686,6 +736,13 @@ async fn discover_advertises_only_wired_enabled_provider_capabilities() {
         let capabilities = &response["result"]["capabilities"];
         assert_eq!(capabilities.get("resources").is_some(), resources_enabled);
         assert_eq!(capabilities.get("prompts").is_some(), prompts_enabled);
+        assert_eq!(
+            capabilities.get("completions").is_some(),
+            resources_enabled || prompts_enabled
+        );
+        if resources_enabled || prompts_enabled {
+            assert_eq!(capabilities["completions"], json!({}));
+        }
         if resources_enabled {
             assert_eq!(capabilities["resources"]["subscribe"], false);
             assert_eq!(capabilities["resources"]["listChanged"], false);
@@ -707,7 +764,111 @@ async fn discover_does_not_advertise_absent_resource_or_prompt_providers() {
 
     assert!(capabilities.get("resources").is_none());
     assert!(capabilities.get("prompts").is_none());
+    assert!(capabilities.get("completions").is_none());
     assert!(capabilities.get("tasks").is_none());
+}
+
+#[tokio::test]
+async fn completion_complete_filters_truncates_and_omits_cache_fields() {
+    let candidates: Vec<String> = (0..120).map(|i| format!("maya-asset-{i:03}")).collect();
+    let provider = Arc::new(FixtureProvider {
+        prompts: vec![prompt("maya_review")],
+        prompt_completions: candidates.clone(),
+        resource_completions: vec!["maya-01".into(), "blender-02".into(), "Maya-02".into()],
+        ..FixtureProvider::default()
+    });
+    let service = service(Some(provider), true, true);
+
+    let prompt_resp = call(
+        &service,
+        "completion/complete",
+        Some(json!({
+            "ref": {"type": "ref/prompt", "name": "maya_review"},
+            "argument": {"name": "asset", "value": "maya-asset-"}
+        })),
+    )
+    .await;
+    let completion = &prompt_resp["result"]["completion"];
+    assert_eq!(completion["values"].as_array().unwrap().len(), 100);
+    assert_eq!(completion["values"][0], "maya-asset-000");
+    assert_eq!(completion["values"][99], "maya-asset-099");
+    assert_eq!(completion["total"], 120);
+    assert_eq!(completion["hasMore"], true);
+    assert_eq!(prompt_resp["result"]["resultType"], "complete");
+    assert!(prompt_resp["result"]["_meta"][dcc_mcp_jsonrpc::SERVER_INFO_META_KEY].is_object());
+    assert!(prompt_resp["result"].get("ttlMs").is_none());
+    assert!(prompt_resp["result"].get("cacheScope").is_none());
+
+    let res_resp = call(
+        &service,
+        "completion/complete",
+        Some(json!({
+            "ref": {"type": "ref/resource", "uri": "output://instance/{instance_id}"},
+            "argument": {"name": "instance_id", "value": "ma"}
+        })),
+    )
+    .await;
+    assert_eq!(
+        res_resp["result"]["completion"],
+        json!({
+            "values": ["maya-01", "Maya-02"],
+            "total": 2,
+            "hasMore": false
+        })
+    );
+    assert!(res_resp["result"].get("ttlMs").is_none());
+    assert!(res_resp["result"].get("cacheScope").is_none());
+}
+
+#[tokio::test]
+async fn completion_complete_rejects_invalid_params_and_respects_disabled_features() {
+    let provider = populated_provider();
+    let service_enabled = service(Some(Arc::clone(&provider)), true, true);
+    for params in [
+        json!({}),
+        json!({"ref": {"type": "ref/tool", "name": "x"}, "argument": {"name": "a", "value": ""}}),
+        json!({"ref": {"type": "ref/prompt", "name": " "}, "argument": {"name": "a", "value": ""}}),
+        json!({"ref": {"type": "ref/prompt", "name": "maya_review"}, "argument": {"name": "", "value": ""}}),
+        json!({"ref": {"type": "ref/prompt", "name": "maya_review"}, "argument": {"name": "asset", "value": 42}}),
+        json!({"ref": {"type": "ref/prompt", "name": "missing"}, "argument": {"name": "asset", "value": ""}}),
+        json!({"ref": {"type": "ref/resource", "uri": "unknown://x"}, "argument": {"name": "id", "value": ""}}),
+        json!({"ref": {"type": "ref/prompt", "name": "maya_review"}, "argument": {"name": "asset", "value": ""}, "context": {"arguments": {"k": 1}}}),
+    ] {
+        assert_error(
+            &call(&service_enabled, "completion/complete", Some(params)).await,
+            -32602,
+        );
+    }
+
+    // Prompts disabled, resources enabled -> ref/prompt returns -32602.
+    let res_only = service(Some(Arc::clone(&provider)), true, false);
+    assert_error(
+        &call(
+            &res_only,
+            "completion/complete",
+            Some(json!({
+                "ref": {"type": "ref/prompt", "name": "maya_review"},
+                "argument": {"name": "asset", "value": ""}
+            })),
+        )
+        .await,
+        -32602,
+    );
+
+    // Both disabled -> -32601 Method not found.
+    let disabled = service(Some(provider), false, false);
+    assert_error(
+        &call(
+            &disabled,
+            "completion/complete",
+            Some(json!({
+                "ref": {"type": "ref/prompt", "name": "maya_review"},
+                "argument": {"name": "asset", "value": ""}
+            })),
+        )
+        .await,
+        -32601,
+    );
 }
 
 /// The extension is served through `resources/read`, so declaring it forces

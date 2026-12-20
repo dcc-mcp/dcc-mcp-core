@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
-    CallToolResult as RmcpCallToolResult, ContentBlock, ErrorCode,
-    GetPromptResult as RmcpGetPromptResult, GetSkillResult as RmcpGetSkillResult,
+    CallToolResult as RmcpCallToolResult, CompletionInfo as RmcpCompletionInfo, ContentBlock,
+    ErrorCode, GetPromptResult as RmcpGetPromptResult, GetSkillResult as RmcpGetSkillResult,
     ListResourcesResult as RmcpListResourcesResult, ListSkillsResult as RmcpListSkillsResult,
     MetaObject, Prompt as RmcpPrompt, PromptArgument as RmcpPromptArgument,
     PromptMessage as RmcpPromptMessage, ReadResourceResult as RmcpReadResourceResult,
@@ -26,9 +26,10 @@ use rmcp::model::{
 use serde_json::Value;
 
 use dcc_mcp_jsonrpc::{
-    CallToolResult as DccCallToolResult, GetPromptResult as DccGetPromptResult,
-    GetSkillResult as DccGetSkillResult, ListSkillsResult as DccListSkillsResult, McpPrompt,
-    McpPromptContent, McpResource, McpResourceTemplate, McpTool, McpToolAnnotations,
+    CallToolResult as DccCallToolResult, CompletionValues as DccCompletionValues,
+    GetPromptResult as DccGetPromptResult, GetSkillResult as DccGetSkillResult,
+    ListSkillsResult as DccListSkillsResult, McpPrompt, McpPromptContent, McpResource,
+    McpResourceTemplate, McpTool, McpToolAnnotations,
     ReadResourceDirectoryResult as DccReadResourceDirectoryResult,
     ReadResourceResult as DccReadResourceResult, Skill as DccSkill,
     SkillResources as DccSkillResources, ToolContent,
@@ -446,6 +447,23 @@ pub fn get_prompt_result_to_rmcp(r: &DccGetPromptResult) -> RmcpGetPromptResult 
     let mut result = RmcpGetPromptResult::new(messages);
     result.description = r.description.clone();
     result
+}
+
+// ── CompletionValues → rmcp::CompletionInfo ─────────────────────────────────
+
+/// Convert our [`CompletionValues`](DccCompletionValues) to rmcp's
+/// [`CompletionInfo`](RmcpCompletionInfo), capping at `MAX_VALUES` (100).
+#[must_use]
+pub fn completion_values_to_rmcp(v: &DccCompletionValues) -> RmcpCompletionInfo {
+    let total = v.total.or_else(|| u32::try_from(v.values.len()).ok());
+    let mut values = v.values.clone();
+    let truncated = values.len() > RmcpCompletionInfo::MAX_VALUES;
+    if truncated {
+        values.truncate(RmcpCompletionInfo::MAX_VALUES);
+    }
+    let has_more = v.has_more.unwrap_or(false) || truncated;
+    RmcpCompletionInfo::with_pagination(values, total, has_more)
+        .expect("completion values truncated to rmcp MAX_VALUES")
 }
 
 #[cfg(test)]

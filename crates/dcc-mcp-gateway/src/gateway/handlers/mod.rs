@@ -22,6 +22,7 @@ pub(crate) use super::state::{GatewayState, ResolveInstanceError};
 pub(crate) use dcc_mcp_jsonrpc::negotiate_protocol_version;
 pub(crate) use dcc_mcp_transport::discovery::types::ServiceStatus;
 
+mod completion;
 #[cfg(feature = "admin")]
 mod debug_openapi;
 mod feedback;

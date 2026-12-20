@@ -253,6 +253,19 @@ impl ResourceProducer for SessionEventResourceProducer {
             text,
         })
     }
+
+    fn complete_argument(
+        &self,
+        uri: &str,
+        argument_name: &str,
+        _argument_value: &str,
+    ) -> Option<Vec<String>> {
+        if uri.starts_with("events://") && argument_name == "instance_id" {
+            Some(vec![self.buffer.instance_id().to_string()])
+        } else {
+            None
+        }
+    }
 }
 
 fn normalized_limit(limit: usize) -> usize {

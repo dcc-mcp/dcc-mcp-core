@@ -588,3 +588,56 @@ fn list_templates_reflects_enabled_and_registered_producers_sorted() {
         ]
     );
 }
+
+#[test]
+fn complete_argument_returns_output_events_and_artefact_candidates() {
+    use dcc_mcp_artefact::{ArtefactBody, ArtefactStore};
+
+    let store = Arc::new(dcc_mcp_artefact::InMemoryArtefactStore::new());
+    let fr = store
+        .put(ArtefactBody::Inline(b"hello completion".to_vec()))
+        .unwrap();
+    let expected_sha = fr
+        .uri
+        .strip_prefix("artefact://sha256/")
+        .unwrap()
+        .to_string();
+
+    let reg = ResourceRegistry::new_with_artefact_store(true, true, store);
+    reg.register_output_buffer(crate::output::OutputBuffer::new("maya-001"));
+    reg.register_output_buffer(crate::output::OutputBuffer::new("blender-002"));
+    reg.register_session_event_buffer(crate::session_events::SessionEventBuffer::new("maya-001"));
+    reg.register_session_event_buffer(crate::session_events::SessionEventBuffer::new(
+        "houdini-003",
+    ));
+
+    let output = reg
+        .complete_argument("output://instance/{instance_id}", "instance_id", "ma")
+        .unwrap();
+    assert_eq!(output.values, vec!["maya-001"]);
+    assert_eq!(output.total, Some(1));
+    assert_eq!(output.has_more, Some(false));
+
+    let events = reg
+        .complete_argument("events://session/{instance_id}", "instance_id", "")
+        .unwrap();
+    assert_eq!(events.values, vec!["houdini-003", "maya-001"]);
+
+    let artefact = reg
+        .complete_argument("artefact://sha256/{sha256}", "sha256", &expected_sha[..6])
+        .unwrap();
+    assert_eq!(artefact.values, vec![expected_sha]);
+
+    // Unknown scheme -> NotFound.
+    assert!(matches!(
+        reg.complete_argument("missing://x", "id", ""),
+        Err(ResourceError::NotFound(_))
+    ));
+
+    // Artefact disabled -> NotEnabled.
+    let disabled = ResourceRegistry::new(true, false);
+    assert!(matches!(
+        disabled.complete_argument("artefact://sha256/{sha256}", "sha256", ""),
+        Err(ResourceError::NotEnabled(_))
+    ));
+}
