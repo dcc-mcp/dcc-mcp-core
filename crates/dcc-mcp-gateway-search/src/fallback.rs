@@ -1,4 +1,4 @@
-//! Explicit `dcc-cua` fallback contract (PIP-3702).
+//! Explicit `dcc-cua` fallback contract.
 //!
 //! Some tasks have no scriptable interface: the target host only exposes a
 //! GUI, or the best-matching skill is documentation-only. Ordering cannot

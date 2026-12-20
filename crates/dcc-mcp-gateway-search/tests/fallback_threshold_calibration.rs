@@ -1,4 +1,4 @@
-//! Reproducible calibration for [`FALLBACK_MIN_CONFIDENT_SCORE`] (PIP-3702).
+//! Reproducible calibration for [`FALLBACK_MIN_CONFIDENT_SCORE`].
 //!
 //! The confidence gate's doc comment publishes measured score bands. Numbers in
 //! a comment rot silently, so this test recomputes them from the committed seed

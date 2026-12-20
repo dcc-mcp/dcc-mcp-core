@@ -21,14 +21,14 @@ pub fn search<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> Ve
 ///
 /// The returned page never carries fallback advice; use
 /// [`search_page_with_fallback`] on surfaces that can offer the `dcc-cua`
-/// route (PIP-3702).
+/// route.
 #[must_use]
 pub fn search_page<R: SearchRecord + Clone>(records: &[R], query: &SearchQuery) -> SearchPage<R> {
     search_page_internal(records, query, None)
 }
 
 /// Paginated search that attaches explicit `dcc-cua` fallback advice when the
-/// result set cannot serve the request (PIP-3702).
+/// result set cannot serve the request.
 ///
 /// `probe` is only consulted when the fallback criteria fire, so a search that
 /// is answered normally never pays for a runtime check.

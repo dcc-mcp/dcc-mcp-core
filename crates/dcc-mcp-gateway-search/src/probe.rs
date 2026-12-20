@@ -1,5 +1,4 @@
-//! `dcc-mcp-cli`-backed availability probe for the `dcc-cua` runtime (PIP-3702,
-//! PIP-4981).
+//! `dcc-mcp-cli`-backed availability probe for the `dcc-cua` runtime.
 //!
 //! This is the only module in the crate that touches the outside world, and it
 //! is never invoked implicitly: a caller opts in by passing a probe to
@@ -20,7 +19,7 @@
 //! SKILL.md contract requires explicit authorization first. It is published as
 //! advice through [`crate::fallback::preflight_commands`] instead.
 //!
-//! # Spawn-free hot-path probe (PIP-4981)
+//! # Spawn-free hot-path probe
 //!
 //! [`PathCuaProbe`] answers the one routing question that can be answered
 //! without starting a process — *is the `dcc-cua` runtime installed at all* —
@@ -127,7 +126,7 @@ impl CuaRuntimeProbe for CliCuaProbe {
 /// Beyond `PATH` it consults the same locations the executor
 /// (`python/dcc_mcp_core/cua_cli.py::resolve_cua_command`) resolves, using only
 /// filesystem checks: the directory beside `dccmcp` or its compatible alias, the standard install
-/// directories, and a versioned standalone install (PIP-4981). A hit is
+/// directories, and a versioned standalone install. A hit is
 /// reported as `Unverified` (actionable), never as a false `Missing` block.
 ///
 /// Callers that need real liveness use [`CliCuaProbe`] instead, off the hot
@@ -581,7 +580,7 @@ mod tests {
         );
     }
 
-    // ── Off-PATH runtime detection (PIP-4981) ───────────────────────────────
+    // ── Off-PATH runtime detection ──────────────────────────────────────────
 
     use crate::fallback::build_fallback;
     use crate::policy::{FALLBACK_REASON_CUA_UNAVAILABLE, FallbackTrigger};
@@ -600,7 +599,7 @@ mod tests {
 
     /// A legal install in `DCC_MCP_INSTALL_DIR` that is **not** on `PATH` must
     /// be reported as present (actionable `Unverified`), not blocked. This is
-    /// the false-negative PIP-4981 removes.
+    /// the false-negative that off-PATH detection removes.
     #[test]
     fn an_off_path_install_dir_is_detected_and_the_fallback_is_actionable() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -631,7 +630,7 @@ mod tests {
         );
     }
 
-    /// The PIP-3702 boundary is unchanged: when no runtime exists anywhere,
+    /// The fallback boundary is unchanged: when no runtime exists anywhere,
     /// the route stays blocked with `cua_runtime_unavailable`.
     #[test]
     fn a_truly_absent_runtime_is_still_missing_and_blocked() {
