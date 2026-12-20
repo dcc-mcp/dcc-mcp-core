@@ -72,6 +72,9 @@ on:
       WINDOWS_SIGNING_PFX_PASSWORD:
         description: "Password for the PFX certificate."
         required: false
+      WINDOWS_SIGNING_REQUIRED:
+        description: "Set to true to enforce fail-closed Windows Authenticode signing even when credentials are missing."
+        required: false
 
 concurrency:
   # Scope by the resolved checkout target so a release-driven build for tag
@@ -207,6 +210,7 @@ jobs:
       WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
       WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
       WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      WINDOWS_SIGNING_REQUIRED: ${{ (vars.WINDOWS_SIGNING_REQUIRED == 'true' || vars.WINDOWS_SIGNING_REQUIRED == '1' || vars.WINDOWS_SIGNING_REQUIRED == 'yes' || vars.WINDOWS_SIGNING_REQUIRED == 'on' || secrets.WINDOWS_SIGNING_REQUIRED == 'true' || secrets.WINDOWS_SIGNING_REQUIRED == '1' || secrets.WINDOWS_SIGNING_REQUIRED == 'yes' || secrets.WINDOWS_SIGNING_REQUIRED == 'on') && 'true' || 'false' }}
       SIGN_RELEASE_WHEELS: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
@@ -404,6 +408,7 @@ jobs:
       WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
       WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
       WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      WINDOWS_SIGNING_REQUIRED: ${{ (vars.WINDOWS_SIGNING_REQUIRED == 'true' || vars.WINDOWS_SIGNING_REQUIRED == '1' || vars.WINDOWS_SIGNING_REQUIRED == 'yes' || vars.WINDOWS_SIGNING_REQUIRED == 'on' || secrets.WINDOWS_SIGNING_REQUIRED == 'true' || secrets.WINDOWS_SIGNING_REQUIRED == '1' || secrets.WINDOWS_SIGNING_REQUIRED == 'yes' || secrets.WINDOWS_SIGNING_REQUIRED == 'on') && 'true' || 'false' }}
       SIGN_RELEASE_WHEELS: ${{ inputs['release-tag-name'] != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
@@ -628,12 +633,31 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: read
-    # Verification only needs the identity anchors passed explicitly below;
-    # no provider config is loaded, so an incomplete provider secret cannot
-    # fail an otherwise valid signed wheel.
+    # Verification only needs the identity anchors passed explicitly below plus
+    # a non-secret WINDOWS_SIGNING_REQUIRED boolean derived from the full
+    # signing configuration; no provider credentials are exposed to this
+    # read-only job, so an incomplete provider secret cannot fail an otherwise
+    # valid signed wheel or leak private keys.
     env:
       WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
       WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+      WINDOWS_SIGNING_REQUIRED: >-
+        ${{ (
+          vars.WINDOWS_SIGNING_REQUIRED == 'true' ||
+          vars.WINDOWS_SIGNING_REQUIRED == '1' ||
+          vars.WINDOWS_SIGNING_REQUIRED == 'yes' ||
+          vars.WINDOWS_SIGNING_REQUIRED == 'on' ||
+          secrets.WINDOWS_SIGNING_REQUIRED == 'true' ||
+          secrets.WINDOWS_SIGNING_REQUIRED == '1' ||
+          secrets.WINDOWS_SIGNING_REQUIRED == 'yes' ||
+          secrets.WINDOWS_SIGNING_REQUIRED == 'on' ||
+          (secrets.WINDOWS_SIGNING_PROVIDER != '' && secrets.WINDOWS_SIGNING_PROVIDER != 'auto') ||
+          secrets.WINDOWS_SIGNING_PUBLISHER != '' ||
+          secrets.WINDOWS_SIGNING_THUMBPRINT != '' ||
+          secrets.WINDOWS_SIGNING_PFX_BASE64 != '' ||
+          secrets.WINDOWS_SIGNING_PFX_PASSWORD != '' ||
+          secrets.WINDOWS_SIGNING_CERT_THUMBPRINT != ''
+        ) && 'true' || 'false' }}
     steps:
       - name: Checkout immutable distribution verification tooling
         uses: actions/checkout@v6
@@ -685,7 +709,8 @@ jobs:
       - name: Verify reused Windows wheels are signed
         # Digests prove the bytes match the GitHub Release, but not that the
         # archived Windows wheels passed the Authenticode gate. Fail closed
-        # before these artefacts can be republished to PyPI.
+        # whenever signing is configured or WINDOWS_SIGNING_REQUIRED is enabled;
+        # fully unconfigured open-source repositories skip signing with a notice.
         shell: bash
         run: |
           set -euo pipefail
@@ -696,7 +721,7 @@ jobs:
             exit 1
           fi
           python .workflow-tools/scripts/release/windows_authenticode.py \
-            verify-wheel "${windows_wheels[@]}" --require-signing \
+            verify-wheel "${windows_wheels[@]}" --sign-if-configured \
             --publisher "$WINDOWS_SIGNING_PUBLISHER" --thumbprint "$WINDOWS_SIGNING_THUMBPRINT"
 
       - name: Upload verified release distributions for PyPI backfill
@@ -718,6 +743,23 @@ jobs:
     env:
       WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
       WINDOWS_SIGNING_THUMBPRINT: ${{ secrets.WINDOWS_SIGNING_THUMBPRINT }}
+      WINDOWS_SIGNING_REQUIRED: >-
+        ${{ (
+          vars.WINDOWS_SIGNING_REQUIRED == 'true' ||
+          vars.WINDOWS_SIGNING_REQUIRED == '1' ||
+          vars.WINDOWS_SIGNING_REQUIRED == 'yes' ||
+          vars.WINDOWS_SIGNING_REQUIRED == 'on' ||
+          secrets.WINDOWS_SIGNING_REQUIRED == 'true' ||
+          secrets.WINDOWS_SIGNING_REQUIRED == '1' ||
+          secrets.WINDOWS_SIGNING_REQUIRED == 'yes' ||
+          secrets.WINDOWS_SIGNING_REQUIRED == 'on' ||
+          (secrets.WINDOWS_SIGNING_PROVIDER != '' && secrets.WINDOWS_SIGNING_PROVIDER != 'auto') ||
+          secrets.WINDOWS_SIGNING_PUBLISHER != '' ||
+          secrets.WINDOWS_SIGNING_THUMBPRINT != '' ||
+          secrets.WINDOWS_SIGNING_PFX_BASE64 != '' ||
+          secrets.WINDOWS_SIGNING_PFX_PASSWORD != '' ||
+          secrets.WINDOWS_SIGNING_CERT_THUMBPRINT != ''
+        ) && 'true' || 'false' }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -736,7 +778,7 @@ jobs:
         run: |
           set -euo pipefail
           python .workflow-tools/scripts/release/windows_authenticode.py \
-            verify-wheel dist/*.whl --require-signing \
+            verify-wheel dist/*.whl --sign-if-configured \
             --publisher "$WINDOWS_SIGNING_PUBLISHER" --thumbprint "$WINDOWS_SIGNING_THUMBPRINT"
 
   publish-release:

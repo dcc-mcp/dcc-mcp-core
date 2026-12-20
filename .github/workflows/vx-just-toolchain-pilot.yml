@@ -42,7 +42,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     env:
-      VX_EXPECT_VERSION: "0.9.34"
+      VX_EXPECT_VERSION: "0.9.40"
       VX_NO_UPDATE_NOTIFIER: "1"
       VX_TELEMETRY: "0"
       NO_COLOR: "1"
@@ -55,14 +55,14 @@ jobs:
         with:
           persist-credentials: false
 
-      # Ref pinned to the reviewed v0.9.34 release commit; `version` is explicit
+      # Ref pinned to the reviewed v0.9.40 release commit; `version` is explicit
       # because the action's version input defaults to `latest` and ignores the
       # ref. cache:false prevents a stale cached binary from skipping install,
       # so the harness below proves the pinned binary actually executes.
       - name: Setup vx (pinned)
-        uses: loonghao/vx@debe4f035713d28366ec0c322e0b87de2a25d2f2 # v0.9.34
+        uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab # v0.9.40
         with:
-          version: "0.9.34"
+          version: "0.9.40"
           cache: false
 
       - name: Assert vx.lock presence (fail closed)
