@@ -187,6 +187,24 @@ impl ServerHandler for GatewayMcpHandler {
     ) -> Result<CompleteResult, ErrorData> {
         self.dispatch("completion/complete", request, context).await
     }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        if request.method == dcc_mcp_jsonrpc::COMPLETION_COMPLETE_METHOD {
+            let message = dcc_mcp_jsonrpc::validate_complete_params(request.params.as_ref())
+                .err()
+                .unwrap_or("Invalid completion/complete parameters");
+            return Err(ErrorData::invalid_params(message, None));
+        }
+        Err(ErrorData::new(
+            ErrorCode::METHOD_NOT_FOUND,
+            request.method,
+            None,
+        ))
+    }
 }
 
 pub(super) fn uses_modern_header(headers: &HeaderMap) -> bool {
@@ -254,6 +272,9 @@ pub(super) async fn dispatch(
                         "Invalid or missing pagination parameters",
                     ),
                 ));
+            }
+            if let Some(error) = dcc_mcp_jsonrpc::modern_completion_parameter_error(&request) {
+                return Some(response(StatusCode::OK, error));
             }
             if let Some(error) = dcc_mcp_jsonrpc::modern_tool_call_parameter_error(&request) {
                 // The stateless route returns before handle_tools_call, where

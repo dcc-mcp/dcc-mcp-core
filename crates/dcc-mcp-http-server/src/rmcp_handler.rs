@@ -121,9 +121,7 @@ impl DccMcpHandler {
     }
 
     fn completions_enabled(&self) -> bool {
-        self.resources_provider().is_some()
-            || self.prompts_provider().is_some()
-            || self.skills_provider().is_some()
+        self.resources_provider().is_some() || self.prompts_provider().is_some()
     }
 
     /// Validate DCC parameters that SDK decoding can otherwise drop or treat
@@ -166,7 +164,7 @@ impl DccMcpHandler {
                 empty("uri") || invalid_pagination_shape(params)
             }
             "completion/complete" if self.completions_enabled() => {
-                invalid_completion_params(params)
+                dcc_mcp_jsonrpc::validate_complete_params(params).is_err()
             }
             _ => false,
         };
@@ -347,6 +345,14 @@ impl ServerHandler for DccMcpHandler {
                 let value = serde_json::to_value(result)
                     .map_err(|e| McpError::internal_error(e.to_string(), None))?;
                 return Ok(CustomResult(value));
+            }
+            if request.method == dcc_mcp_jsonrpc::COMPLETION_COMPLETE_METHOD
+                && self.completions_enabled()
+            {
+                let message = dcc_mcp_jsonrpc::validate_complete_params(request.params.as_ref())
+                    .err()
+                    .unwrap_or("Invalid completion/complete parameters");
+                return Err(McpError::invalid_params(message, None));
             }
             Err(McpError::new(
                 ErrorCode::METHOD_NOT_FOUND,
@@ -945,32 +951,27 @@ impl ServerHandler for DccMcpHandler {
                             None,
                         ));
                     }
-                    if resource_ref.uri.starts_with("skill://") && self.skills_provider().is_some()
-                    {
-                        dcc_mcp_jsonrpc::CompletionValues::empty()
-                    } else {
-                        let Some(provider) = self.resources_provider_arc() else {
-                            return Err(McpError::invalid_params("Resources not enabled", None));
-                        };
-                        let uri = resource_ref.uri;
-                        tokio::task::spawn_blocking(move || {
-                            provider.complete_resource_argument(
-                                &uri,
-                                &arg_name,
-                                &arg_value,
-                                ctx_args.as_ref(),
-                                &catalog,
-                            )
-                        })
-                        .await
-                        .map_err(|error| {
-                            McpError::internal_error(
-                                format!("completion/complete task failed: {error}"),
-                                None,
-                            )
-                        })?
-                        .map_err(|e| provider_error_to_mcp(&e, modern))?
-                    }
+                    let Some(provider) = self.resources_provider_arc() else {
+                        return Err(McpError::invalid_params("Resources not enabled", None));
+                    };
+                    let uri = resource_ref.uri;
+                    tokio::task::spawn_blocking(move || {
+                        provider.complete_resource_argument(
+                            &uri,
+                            &arg_name,
+                            &arg_value,
+                            ctx_args.as_ref(),
+                            &catalog,
+                        )
+                    })
+                    .await
+                    .map_err(|error| {
+                        McpError::internal_error(
+                            format!("completion/complete task failed: {error}"),
+                            None,
+                        )
+                    })?
+                    .map_err(|e| provider_error_to_mcp(&e, modern))?
                 }
                 _ => {
                     return Err(McpError::invalid_params(
@@ -1176,55 +1177,6 @@ fn invalid_pagination_shape(params: Option<&Value>) -> bool {
                 .get("cursor")
                 .is_some_and(|cursor| !cursor.is_string())
     })
-}
-
-#[cfg(feature = "mcp-2026-07-28")]
-fn invalid_completion_params(params: Option<&Value>) -> bool {
-    let Some(obj) = params.and_then(Value::as_object) else {
-        return true;
-    };
-    let Some(ref_obj) = obj.get("ref").and_then(Value::as_object) else {
-        return true;
-    };
-    let valid_ref = match ref_obj.get("type").and_then(Value::as_str) {
-        Some("ref/prompt") => ref_obj
-            .get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty()),
-        Some("ref/resource") => ref_obj
-            .get("uri")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty()),
-        _ => false,
-    };
-    if !valid_ref {
-        return true;
-    }
-    let Some(arg_obj) = obj.get("argument").and_then(Value::as_object) else {
-        return true;
-    };
-    let valid_arg = arg_obj
-        .get("name")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-        && arg_obj.get("value").is_some_and(Value::is_string);
-    if !valid_arg {
-        return true;
-    }
-    if let Some(ctx) = obj.get("context") {
-        let Some(ctx_obj) = ctx.as_object() else {
-            return true;
-        };
-        if let Some(args) = ctx_obj.get("arguments") {
-            let valid_args = args
-                .as_object()
-                .is_some_and(|m| m.values().all(Value::is_string));
-            if !valid_args {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Convert a [`ProviderError`] to an rmcp [`McpError`].

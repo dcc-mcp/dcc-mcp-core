@@ -48,6 +48,7 @@ mod tools;
 pub use completion::{
     COMPLETION_COMPLETE_METHOD, CompleteParams, CompleteResult, CompletionArgument,
     CompletionContext, CompletionRef, CompletionValues, MAX_COMPLETION_VALUES,
+    modern_completion_parameter_error, validate_complete_params,
 };
 pub use discover::{
     Discover2026PromptsCapability, Discover2026ResourcesCapability, Discover2026ToolsCapability,

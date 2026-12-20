@@ -60,65 +60,14 @@ fn invalid_params_response(id: Value, message: impl Into<String>) -> Value {
 }
 
 fn parse_complete_params(raw: Value) -> Result<CompleteParams, String> {
-    let obj = raw
-        .as_object()
-        .ok_or_else(|| "completion/complete params must be an object".to_string())?;
-    let ref_obj = obj
-        .get("ref")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "completion/complete requires a 'ref' object".to_string())?;
-    match ref_obj.get("type").and_then(Value::as_str) {
-        Some("ref/prompt") => {
-            if ref_obj
-                .get("name")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s.trim().is_empty())
-            {
-                return Err("completion/complete ref/prompt requires a non-empty 'name'".into());
-            }
-        }
-        Some("ref/resource") => {
-            if ref_obj
-                .get("uri")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s.trim().is_empty())
-            {
-                return Err("completion/complete ref/resource requires a non-empty 'uri'".into());
-            }
-        }
-        _ => {
-            return Err(
-                "completion/complete ref.type must be 'ref/prompt' or 'ref/resource'".into(),
-            );
-        }
-    }
-    let arg_obj = obj
-        .get("argument")
-        .and_then(Value::as_object)
-        .ok_or_else(|| "completion/complete requires an 'argument' object".to_string())?;
-    if arg_obj
-        .get("name")
-        .and_then(Value::as_str)
-        .is_none_or(|s| s.trim().is_empty())
-    {
-        return Err("completion/complete requires a non-empty 'argument.name'".into());
-    }
-    if !arg_obj.get("value").is_some_and(Value::is_string) {
-        return Err("completion/complete requires a string 'argument.value'".into());
-    }
-    if let Some(ctx) = obj.get("context") {
-        let ctx_obj = ctx
-            .as_object()
-            .ok_or_else(|| "completion/complete context must be an object".to_string())?;
-        if let Some(args) = ctx_obj.get("arguments")
-            && !args
-                .as_object()
-                .is_some_and(|m| m.values().all(Value::is_string))
-        {
-            return Err("completion/complete context.arguments must map strings to strings".into());
-        }
-    }
+    dcc_mcp_jsonrpc::validate_complete_params(Some(&raw)).map_err(str::to_string)?;
     serde_json::from_value(raw).map_err(|e| format!("invalid completion/complete params: {e}"))
+}
+
+fn matches_native_uri(uri: &str, base: &str) -> bool {
+    uri.strip_prefix(base).is_some_and(|rest| {
+        rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('{')
+    })
 }
 
 async fn resolve_completion(
@@ -140,7 +89,7 @@ async fn complete_resource(
     let arg_value = params.argument.value.as_str();
 
     // Gateway-native: gateway://instances/{instance_id}
-    if uri.starts_with(native_resources::instances::ROOT_URI) {
+    if matches_native_uri(uri, native_resources::instances::ROOT_URI) {
         if !matches!(arg_name, "instance_id" | "instance_prefix") {
             return Err((
                 INVALID_PARAMS,
@@ -161,7 +110,7 @@ async fn complete_resource(
     }
 
     // Gateway-native: gateway://diagnostics/process{?dcc_type}
-    if uri.starts_with(native_resources::diagnostics::PROCESS_URI) {
+    if matches_native_uri(uri, native_resources::diagnostics::PROCESS_URI) {
         if arg_name != "dcc_type" {
             return Err((
                 INVALID_PARAMS,
@@ -180,7 +129,7 @@ async fn complete_resource(
     }
 
     // Gateway-native: gateway://catalog/{name}
-    if uri.starts_with(native_resources::catalog::ROOT_URI) {
+    if matches_native_uri(uri, native_resources::catalog::ROOT_URI) {
         if arg_name != "name" {
             return Err((
                 INVALID_PARAMS,
@@ -198,10 +147,12 @@ async fn complete_resource(
             .as_ref()
             .and_then(|ctx| ctx.arguments.as_ref())
             .and_then(|args| args.get("dcc_type"))
-            .map(String::as_str);
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
         let uri_dcc = uri
             .strip_prefix("dcc://")
             .and_then(|rest| rest.split('/').next())
+            .map(str::trim)
             .filter(|seg| !seg.is_empty() && !seg.contains('{'));
         let filter_dcc = context_dcc.or(uri_dcc);
         let entries = gs.live_instances_async().await;
@@ -213,7 +164,7 @@ async fn complete_resource(
             "instance_prefix" | "instance_id" => {
                 let candidates: Vec<String> = entries
                     .into_iter()
-                    .filter(|e| filter_dcc.is_none_or(|d| e.dcc_type == d))
+                    .filter(|e| filter_dcc.is_none_or(|d| e.dcc_type.eq_ignore_ascii_case(d)))
                     .map(|e| {
                         let full = e.instance_id.to_string();
                         if arg_name == "instance_prefix" {
@@ -343,7 +294,7 @@ async fn forward_completion(
                 .get("completion")
                 .cloned()
                 .and_then(|v| serde_json::from_value::<CompletionValues>(v).ok())
-                .map(|v| CompletionValues::truncate(v.values))
+                .map(CompletionValues::normalize_pagination)
                 .unwrap_or_else(CompletionValues::empty);
             Ok(values)
         }
@@ -668,5 +619,259 @@ entries:
             json!(["maya"]),
             "{comp_json}"
         );
+    }
+
+    #[tokio::test]
+    async fn gateway_completion_enforces_uri_boundaries_and_dcc_type_context() {
+        let gs = test_gateway_state("0.1.0");
+        let maya = ServiceEntry::new("maya", "127.0.0.1", 19106);
+        let maya_short: String = maya.instance_id.to_string().chars().take(8).collect();
+        let blender = ServiceEntry::new("blender", "127.0.0.1", 19107);
+        let blender_short: String = blender.instance_id.to_string().chars().take(8).collect();
+        gs.registry.register(maya).unwrap();
+        gs.registry.register(blender).unwrap();
+
+        for bogus_uri in [
+            "gateway://instances-bogus",
+            "gateway://catalog-bogus",
+            "gateway://diagnostics/process-bogus",
+        ] {
+            let resp = call_legacy(
+                &gs,
+                "completion/complete",
+                json!({
+                    "ref": {"type": "ref/resource", "uri": bogus_uri},
+                    "argument": {"name": "instance_id", "value": ""}
+                }),
+            )
+            .await;
+            assert_eq!(
+                resp["error"]["code"], INVALID_PARAMS,
+                "expected -32602 for {bogus_uri}: {resp}"
+            );
+        }
+
+        // Empty context.arguments.dcc_type must not filter out all instances.
+        let empty_ctx = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "dcc://{dcc_type}/{instance_prefix}"},
+                "argument": {"name": "instance_prefix", "value": ""},
+                "context": {"arguments": {"dcc_type": ""}}
+            }),
+        )
+        .await;
+        let vals: Vec<&str> = empty_ctx["result"]["completion"]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(vals.contains(&maya_short.as_str()), "{empty_ctx}");
+        assert!(vals.contains(&blender_short.as_str()), "{empty_ctx}");
+
+        // Case-insensitive context.arguments.dcc_type matches registered instance.
+        let upper_ctx = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "dcc://{dcc_type}/{instance_prefix}"},
+                "argument": {"name": "instance_prefix", "value": ""},
+                "context": {"arguments": {"dcc_type": "MAYA"}}
+            }),
+        )
+        .await;
+        assert_eq!(
+            upper_ctx["result"]["completion"]["values"],
+            json!([maya_short]),
+            "{upper_ctx}"
+        );
+    }
+
+    #[tokio::test]
+    async fn gateway_completion_forwards_resource_preserves_pagination_and_passthrough_errors() {
+        let app = Router::new().route(
+            "/mcp",
+            post(|body: String| async move {
+                let req: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(req["method"], "completion/complete");
+                let uri = req["params"]["ref"]["uri"].as_str().unwrap_or("");
+                if uri == "output://instance/{instance_id}" {
+                    let values: Vec<String> = (0..100).map(|i| format!("out-{i:03}")).collect();
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "completion": {
+                                "values": values,
+                                "total": 135,
+                                "hasMore": true
+                            }
+                        }
+                    }))
+                } else if uri == "events://session/{instance_id}" {
+                    let values: Vec<String> = (0..100).map(|i| format!("ev-{i:03}")).collect();
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "completion": {
+                                "values": values,
+                                "hasMore": true
+                            }
+                        }
+                    }))
+                } else {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "error": {
+                            "code": INVALID_PARAMS,
+                            "message": "Unknown backend resource"
+                        }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let gs = test_gateway_state("0.1.0");
+        let live = ServiceEntry::new("maya", "127.0.0.1", port);
+        let live_id = live.instance_id;
+        gs.registry.register(live).unwrap();
+
+        let encoded_output = dcc_mcp_gateway_core::resource_uri::encode_resource_uri(
+            &live_id,
+            "output://instance/{instance_id}",
+        )
+        .unwrap();
+        let ok = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": encoded_output},
+                "argument": {"name": "instance_id", "value": "out-"}
+            }),
+        )
+        .await;
+        assert_eq!(
+            ok["result"]["completion"]["values"]
+                .as_array()
+                .unwrap()
+                .len(),
+            100
+        );
+        assert_eq!(ok["result"]["completion"]["total"], 135, "{ok}");
+        assert_eq!(ok["result"]["completion"]["hasMore"], true, "{ok}");
+
+        let encoded_events = dcc_mcp_gateway_core::resource_uri::encode_resource_uri(
+            &live_id,
+            "events://session/{instance_id}",
+        )
+        .unwrap();
+        let no_total = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": encoded_events},
+                "argument": {"name": "instance_id", "value": "ev-"}
+            }),
+        )
+        .await;
+        assert_eq!(
+            no_total["result"]["completion"]["values"]
+                .as_array()
+                .unwrap()
+                .len(),
+            100
+        );
+        assert!(
+            no_total["result"]["completion"].get("total").is_none(),
+            "{no_total}"
+        );
+        assert_eq!(
+            no_total["result"]["completion"]["hasMore"], true,
+            "{no_total}"
+        );
+
+        let encoded_bad =
+            dcc_mcp_gateway_core::resource_uri::encode_resource_uri(&live_id, "unknown://missing")
+                .unwrap();
+        let err = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": encoded_bad},
+                "argument": {"name": "instance_id", "value": ""}
+            }),
+        )
+        .await;
+        assert_eq!(err["error"]["code"], INVALID_PARAMS, "{err}");
+
+        let _ = tx.send(());
+    }
+
+    #[tokio::test]
+    async fn gateway_modern_2026_07_28_rejects_malformed_completion_with_invalid_params() {
+        let gs = test_gateway_state("0.1.0");
+        let entry = ServiceEntry::new("maya", "127.0.0.1", 19108);
+        gs.registry.register(entry).unwrap();
+        let router = crate::gateway::build_gateway_router(gs);
+
+        for params in [
+            json!({}),
+            json!({"ref": {"type": "ref/tool", "name": "x"}, "argument": {"name": "a", "value": ""}}),
+            json!({"ref": {"type": "ref/prompt", "name": "p", "title": 123}, "argument": {"name": "a", "value": ""}}),
+            json!({"ref": {"type": "ref/prompt", "name": "p"}}),
+            json!({"ref": {"type": "ref/prompt", "name": "p"}, "argument": {"name": "a", "value": 42}}),
+            json!({"ref": {"type": "ref/prompt", "name": "p"}, "argument": {"name": "a", "value": ""}, "context": {"arguments": {"k": 1}}}),
+        ] {
+            let mut full_params = params.clone();
+            full_params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {}
+            });
+            let resp = router
+                .clone()
+                .oneshot(
+                    Request::post("/mcp")
+                        .header("Host", "127.0.0.1")
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json, text/event-stream")
+                        .header("Mcp-Protocol-Version", "2026-07-28")
+                        .header("Mcp-Method", "completion/complete")
+                        .body(Body::from(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": "bad",
+                                "method": "completion/complete",
+                                "params": full_params
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "params={params}");
+            let body: Value =
+                serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(
+                body["error"]["code"], INVALID_PARAMS,
+                "params={params}, body={body}"
+            );
+        }
     }
 }
