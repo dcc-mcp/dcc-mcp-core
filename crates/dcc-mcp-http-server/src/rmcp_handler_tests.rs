@@ -237,3 +237,58 @@ async fn legacy_initialize_advertises_completions_only_when_enabled() {
 
     peer_svc.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn skill_provider_alone_does_not_advertise_completions() {
+    use rmcp::model::{
+        ClientCapabilities, Implementation, InitializeRequestParams, NumberOrString,
+    };
+    use rmcp::service::{RequestContext, serve_directly};
+
+    struct DummyPeer;
+    impl ServerHandler for DummyPeer {}
+
+    let registry = Arc::new(ToolRegistry::new());
+    let dispatcher = Arc::new(ToolDispatcher::new((*registry).clone()));
+    let catalog = Arc::new(SkillCatalog::new_with_dispatcher(
+        Arc::clone(&registry),
+        Arc::clone(&dispatcher),
+    ));
+    let state = ServerState::builder(registry, dispatcher, catalog)
+        .with_features(dcc_mcp_http_types::config::FeatureFlags {
+            enable_resources: true,
+            enable_prompts: false,
+            enable_skills_extension: true,
+            ..Default::default()
+        })
+        .build();
+    let handler = DccMcpHandler::new(
+        state,
+        Arc::new(RegistryContext {
+            resource_provider: None,
+            skill_provider: Some(Arc::new(
+                crate::skill_catalog_provider::SkillCatalogProvider,
+            )),
+            prompt_provider: None,
+            readiness: Arc::new(StaticReadiness::fully_ready()),
+            on_skill_catalog_mutated: Arc::new(|| {}),
+        }),
+    );
+
+    assert!(handler.get_info().capabilities.completions.is_none());
+
+    let (stream, _remote) = tokio::io::duplex(1024);
+    let peer_svc = serve_directly(DummyPeer, stream, None);
+    let peer = peer_svc.peer().clone();
+    let params = InitializeRequestParams::new(
+        ClientCapabilities::default(),
+        Implementation::new("probe", "1.0"),
+    );
+    let init = handler
+        .initialize(params, RequestContext::new(NumberOrString::Number(1), peer))
+        .await
+        .unwrap();
+    assert!(init.capabilities.completions.is_none());
+
+    peer_svc.cancel().await.unwrap();
+}

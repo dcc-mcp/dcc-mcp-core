@@ -122,6 +122,36 @@ impl CompletionValues {
         }
     }
 
+    /// Preserve upstream pagination metadata while enforcing
+    /// [`MAX_COMPLETION_VALUES`] on `values`.
+    ///
+    /// When `total` is absent, falls back to the raw value count unless the
+    /// upstream response already indicated `hasMore: true` (in which case
+    /// `total` remains `None` to avoid fabricating an exact count).
+    /// `hasMore` is `true` if either the upstream response reported `true` or
+    /// this call had to truncate `values`.
+    #[must_use]
+    pub fn normalize_pagination(mut self) -> Self {
+        let raw_len = self.values.len();
+        let truncated = raw_len > MAX_COMPLETION_VALUES;
+        if truncated {
+            self.values.truncate(MAX_COMPLETION_VALUES);
+        }
+        let upstream_has_more = self.has_more.unwrap_or(false);
+        let total = self.total.or_else(|| {
+            if upstream_has_more && !truncated {
+                None
+            } else {
+                u32::try_from(raw_len).ok()
+            }
+        });
+        Self {
+            values: self.values,
+            total,
+            has_more: Some(upstream_has_more || truncated),
+        }
+    }
+
     /// Deduplicate, filter (case-insensitive prefix/substring), deterministically
     /// sort (prefix matches first, then lexicographical), and cap at
     /// [`MAX_COMPLETION_VALUES`].
@@ -140,9 +170,7 @@ impl CompletionValues {
                 continue;
             }
             let lower = value.to_ascii_lowercase();
-            if query.is_empty() {
-                matched.push((true, lower, value));
-            } else if lower.starts_with(&query) {
+            if query.is_empty() || lower.starts_with(&query) {
                 matched.push((true, lower, value));
             } else if lower.contains(&query) {
                 matched.push((false, lower, value));
@@ -172,6 +200,87 @@ impl CompleteResult {
     pub fn new(completion: CompletionValues) -> Self {
         Self { completion }
     }
+}
+
+/// Validate the JSON-RPC parameter shape for `completion/complete`.
+///
+/// Rejects missing/non-object params, unsupported `ref.type`, empty
+/// `ref.name`/`ref.uri`, non-string `ref.title`, empty `argument.name`,
+/// non-string `argument.value`, and malformed `context.arguments`.
+pub fn validate_complete_params(params: Option<&serde_json::Value>) -> Result<(), &'static str> {
+    use serde_json::Value;
+
+    let obj = params
+        .and_then(Value::as_object)
+        .ok_or("completion/complete params must be an object")?;
+    let ref_obj = obj
+        .get("ref")
+        .and_then(Value::as_object)
+        .ok_or("completion/complete requires a 'ref' object")?;
+    match ref_obj.get("type").and_then(Value::as_str) {
+        Some("ref/prompt") => {
+            if ref_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err("completion/complete ref/prompt requires a non-empty 'name'");
+            }
+            if ref_obj.get("title").is_some_and(|v| !v.is_string()) {
+                return Err("completion/complete ref.title must be a string");
+            }
+        }
+        Some("ref/resource") => {
+            if ref_obj
+                .get("uri")
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err("completion/complete ref/resource requires a non-empty 'uri'");
+            }
+        }
+        _ => return Err("completion/complete ref.type must be 'ref/prompt' or 'ref/resource'"),
+    }
+    let arg_obj = obj
+        .get("argument")
+        .and_then(Value::as_object)
+        .ok_or("completion/complete requires an 'argument' object")?;
+    if arg_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err("completion/complete requires a non-empty 'argument.name'");
+    }
+    if !arg_obj.get("value").is_some_and(Value::is_string) {
+        return Err("completion/complete requires a string 'argument.value'");
+    }
+    if let Some(ctx) = obj.get("context") {
+        let ctx_obj = ctx
+            .as_object()
+            .ok_or("completion/complete context must be an object")?;
+        if let Some(args) = ctx_obj.get("arguments")
+            && !args
+                .as_object()
+                .is_some_and(|m| m.values().all(Value::is_string))
+        {
+            return Err("completion/complete context.arguments must map strings to strings");
+        }
+    }
+    Ok(())
+}
+
+/// Preserve the `-32602 Invalid params` contract for `completion/complete`
+/// before SDK deserialization falls back to `CustomRequest` (`-32601`).
+pub fn modern_completion_parameter_error(
+    request: &crate::JsonRpcRequest,
+) -> Option<crate::JsonRpcResponse> {
+    if request.method != COMPLETION_COMPLETE_METHOD || request.id.is_none() {
+        return None;
+    }
+    validate_complete_params(request.params.as_ref())
+        .err()
+        .map(|message| crate::JsonRpcResponse::invalid_params(request.id.clone(), message))
 }
 
 #[cfg(test)]
@@ -325,5 +434,104 @@ mod tests {
             serde_json::to_value(crate::ServerCapabilities::default()).unwrap(),
             json!({})
         );
+    }
+
+    #[test]
+    fn normalize_pagination_preserves_upstream_total_and_has_more() {
+        let hundred: Vec<String> = (0..100).map(|i| format!("v-{i:03}")).collect();
+        let with_total = CompletionValues {
+            values: hundred.clone(),
+            total: Some(135),
+            has_more: Some(true),
+        }
+        .normalize_pagination();
+        assert_eq!(with_total.values.len(), 100);
+        assert_eq!(with_total.total, Some(135));
+        assert_eq!(with_total.has_more, Some(true));
+
+        let without_total = CompletionValues {
+            values: hundred,
+            total: None,
+            has_more: Some(true),
+        }
+        .normalize_pagination();
+        assert_eq!(without_total.values.len(), 100);
+        assert_eq!(without_total.total, None);
+        assert_eq!(without_total.has_more, Some(true));
+
+        let over: Vec<String> = (0..105).map(|i| format!("v-{i:03}")).collect();
+        let truncated = CompletionValues {
+            values: over,
+            total: None,
+            has_more: Some(false),
+        }
+        .normalize_pagination();
+        assert_eq!(truncated.values.len(), 100);
+        assert_eq!(truncated.total, Some(105));
+        assert_eq!(truncated.has_more, Some(true));
+
+        let small = CompletionValues {
+            values: vec!["a".into(), "b".into()],
+            total: None,
+            has_more: None,
+        }
+        .normalize_pagination();
+        assert_eq!(small.total, Some(2));
+        assert_eq!(small.has_more, Some(false));
+    }
+
+    #[test]
+    fn validate_complete_params_rejects_malformed_shapes_including_title() {
+        assert!(
+            validate_complete_params(Some(&json!({
+                "ref": {"type": "ref/prompt", "name": "review", "title": "Review"},
+                "argument": {"name": "skill", "value": "ma"},
+                "context": {"arguments": {"dcc": "maya"}}
+            })))
+            .is_ok()
+        );
+        for invalid in [
+            None,
+            Some(json!({})),
+            Some(
+                json!({"ref": {"type": "ref/tool", "name": "x"}, "argument": {"name": "a", "value": ""}}),
+            ),
+            Some(
+                json!({"ref": {"type": "ref/prompt", "name": "  "}, "argument": {"name": "a", "value": ""}}),
+            ),
+            Some(
+                json!({"ref": {"type": "ref/prompt", "name": "p", "title": 123}, "argument": {"name": "a", "value": ""}}),
+            ),
+            Some(
+                json!({"ref": {"type": "ref/prompt", "name": "p", "title": null}, "argument": {"name": "a", "value": ""}}),
+            ),
+            Some(
+                json!({"ref": {"type": "ref/resource", "uri": ""}, "argument": {"name": "a", "value": ""}}),
+            ),
+            Some(json!({"ref": {"type": "ref/prompt", "name": "p"}})),
+            Some(
+                json!({"ref": {"type": "ref/prompt", "name": "p"}, "argument": {"name": "a", "value": 42}}),
+            ),
+            Some(
+                json!({"ref": {"type": "ref/prompt", "name": "p"}, "argument": {"name": "a", "value": ""}, "context": "bad"}),
+            ),
+            Some(
+                json!({"ref": {"type": "ref/prompt", "name": "p"}, "argument": {"name": "a", "value": ""}, "context": {"arguments": {"k": 1}}}),
+            ),
+        ] {
+            assert!(
+                validate_complete_params(invalid.as_ref()).is_err(),
+                "expected invalid: {invalid:?}"
+            );
+        }
+
+        let req = crate::JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(7)),
+            method: COMPLETION_COMPLETE_METHOD.into(),
+            params: Some(json!({"ref": {"type": "ref/prompt", "name": "p", "title": 123}})),
+        };
+        let err = modern_completion_parameter_error(&req).expect("expected -32602");
+        assert_eq!(err.error.unwrap().code, crate::error_codes::INVALID_PARAMS);
     }
 }
