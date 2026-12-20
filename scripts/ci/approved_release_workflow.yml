@@ -254,6 +254,7 @@ jobs:
       WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
       WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
       WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      WINDOWS_SIGNING_REQUIRED: ${{ (vars.WINDOWS_SIGNING_REQUIRED == 'true' || vars.WINDOWS_SIGNING_REQUIRED == '1' || vars.WINDOWS_SIGNING_REQUIRED == 'yes' || vars.WINDOWS_SIGNING_REQUIRED == 'on' || secrets.WINDOWS_SIGNING_REQUIRED == 'true' || secrets.WINDOWS_SIGNING_REQUIRED == '1' || secrets.WINDOWS_SIGNING_REQUIRED == 'yes' || secrets.WINDOWS_SIGNING_REQUIRED == 'on') && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -559,6 +560,7 @@ jobs:
       WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
       WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
       WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      WINDOWS_SIGNING_REQUIRED: ${{ (vars.WINDOWS_SIGNING_REQUIRED == 'true' || vars.WINDOWS_SIGNING_REQUIRED == '1' || vars.WINDOWS_SIGNING_REQUIRED == 'yes' || vars.WINDOWS_SIGNING_REQUIRED == 'on' || secrets.WINDOWS_SIGNING_REQUIRED == 'true' || secrets.WINDOWS_SIGNING_REQUIRED == '1' || secrets.WINDOWS_SIGNING_REQUIRED == 'yes' || secrets.WINDOWS_SIGNING_REQUIRED == 'on') && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -830,6 +832,7 @@ jobs:
       WINDOWS_SIGNING_MACHINE_STORE: ${{ secrets.WINDOWS_SIGNING_MACHINE_STORE }}
       WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
       WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      WINDOWS_SIGNING_REQUIRED: ${{ secrets.WINDOWS_SIGNING_REQUIRED }}
 
   # ── Guard against a silently absent wheel chain ───────────────────────
   #

@@ -547,6 +547,7 @@ EXPECTED_SIGNING_ENV = {
     "WINDOWS_SIGNING_MACHINE_STORE",
     "WINDOWS_SIGNING_PFX_BASE64",
     "WINDOWS_SIGNING_PFX_PASSWORD",
+    "WINDOWS_SIGNING_REQUIRED",
 }
 
 
@@ -636,6 +637,7 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     upload_marker = "name: Upload wheel"
     assert sign_marker in action and upload_marker in action
     assert action.index(sign_marker) < action.index(upload_marker)
+    assert 'python "$AUTHENTICODE_SCRIPT" sign-wheel dist/*.whl --sign-if-configured' in action
 
     # Downloaded Windows wheels are verified before publication.
     verifier = build_wheels["jobs"]["verify-signed-wheels"]
@@ -650,6 +652,38 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     reuse_run = "\n".join(s.get("run", "") for s in reuse["steps"])
     assert "verify-wheel" in reuse_run and "--sign-if-configured" in reuse_run
 
+    # Read-only verification jobs derive a non-secret WINDOWS_SIGNING_REQUIRED
+    # signal from all signing indicators without exposing private-key secrets.
+    private_signing_keys = {
+        "WINDOWS_SIGNING_PROVIDER",
+        "WINDOWS_SIGNING_PFX_BASE64",
+        "WINDOWS_SIGNING_PFX_PASSWORD",
+        "WINDOWS_SIGNING_CERT_THUMBPRINT",
+    }
+    derived_indicators = (
+        "vars.WINDOWS_SIGNING_REQUIRED",
+        "secrets.WINDOWS_SIGNING_REQUIRED",
+        "secrets.WINDOWS_SIGNING_PROVIDER",
+        "secrets.WINDOWS_SIGNING_PUBLISHER",
+        "secrets.WINDOWS_SIGNING_THUMBPRINT",
+        "secrets.WINDOWS_SIGNING_PFX_BASE64",
+        "secrets.WINDOWS_SIGNING_PFX_PASSWORD",
+        "secrets.WINDOWS_SIGNING_CERT_THUMBPRINT",
+    )
+    for ro_job in (verifier, reuse):
+        ro_env = ro_job.get("env", {})
+        assert "WINDOWS_SIGNING_REQUIRED" in ro_env
+        assert private_signing_keys.isdisjoint(set(ro_env))
+        required_expr = str(ro_env["WINDOWS_SIGNING_REQUIRED"])
+        for indicator in derived_indicators:
+            assert indicator in required_expr
+
+    # Build/signing jobs propagate WINDOWS_SIGNING_REQUIRED from vars or secrets.
+    for job_name in ("windows", "windows-py37"):
+        required_expr = str(build_wheels["jobs"][job_name]["env"]["WINDOWS_SIGNING_REQUIRED"])
+        assert "vars.WINDOWS_SIGNING_REQUIRED" in required_expr
+        assert "secrets.WINDOWS_SIGNING_REQUIRED" in required_expr
+
     # Reusable workflow forwards the credential set from the caller. PyYAML
     # 1.1 parses the unquoted `on:` key as boolean True.
     triggers = build_wheels.get("on", build_wheels.get(True, {}))
@@ -659,6 +693,9 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     release = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
     for job_name in ("build-binaries", "build-semantic-wheels"):
         assert _signing_env_names(release["jobs"][job_name]) >= EXPECTED_SIGNING_ENV
+        required_expr = str(release["jobs"][job_name]["env"]["WINDOWS_SIGNING_REQUIRED"])
+        assert "vars.WINDOWS_SIGNING_REQUIRED" in required_expr
+        assert "secrets.WINDOWS_SIGNING_REQUIRED" in required_expr
 
     # The reusable caller forwards the signing secrets as well.
     caller_secrets = release["jobs"]["build-wheels"]["secrets"]
@@ -667,6 +704,7 @@ def test_release_and_build_wheels_workflows_wire_authenticode_gates() -> None:
     bin_steps = "\n".join(s.get("run", "") for s in release["jobs"]["build-binaries"]["steps"])
     assert ".workflow-tools/scripts/release/windows_authenticode.py" in bin_steps
     assert "sign-pe target/x86_64-pc-windows-msvc/release/dcc-mcp-server.exe" in bin_steps
+    assert "--sign-if-configured" in bin_steps
     assert "verify-zip" in bin_steps
     assert "verify-wheel pkg/dcc-mcp-server-bin/wheels/*.whl" in bin_steps
 
@@ -737,3 +775,159 @@ def test_sign_if_configured_skips_when_unconfigured_and_enforces_when_configured
     monkeypatch.setenv("WINDOWS_SIGNING_PFX_PASSWORD", "secret")
     assert auth.main(["sign-wheel", str(wheel_path), "--sign-if-configured"]) == 1
     assert "::error::" in capsys.readouterr().err
+    monkeypatch.delenv("WINDOWS_SIGNING_PFX_PASSWORD", raising=False)
+
+    # 5. build-wheels.yml invocation form: --sign-if-configured --publisher "" --thumbprint "".
+    assert (
+        auth.main(["verify-wheel", str(wheel_path), "--sign-if-configured", "--publisher", "", "--thumbprint", ""]) == 0
+    )
+    out_empty_flags = json.loads(capsys.readouterr().out)
+    assert out_empty_flags[0]["signed_verified"] is False
+
+    # Same invocation fails closed when the derived WINDOWS_SIGNING_REQUIRED flag is true.
+    monkeypatch.setenv("WINDOWS_SIGNING_REQUIRED", "true")
+    assert (
+        auth.main(["verify-wheel", str(wheel_path), "--sign-if-configured", "--publisher", "", "--thumbprint", ""]) == 1
+    )
+    assert "::error::" in capsys.readouterr().err
+
+
+def test_verify_commands_preserve_env_identity_anchors_without_provider_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wheel_path = _build_synthetic_wheel(tmp_path)
+    exe_path = tmp_path / "dcc-mcp-server.exe"
+    exe_path.write_bytes(b"MZ-signed")
+    zip_path = tmp_path / "dcc-mcp-server-bundle.zip"
+    with zipfile.ZipFile(str(zip_path), "w") as zf:
+        zf.writestr("dcc-mcp-server.exe", b"MZ-signed")
+
+    for key in (
+        "WINDOWS_SIGNING_PROVIDER",
+        "WINDOWS_SIGNING_PFX_BASE64",
+        "WINDOWS_SIGNING_PFX_PASSWORD",
+        "WINDOWS_SIGNING_CERT_THUMBPRINT",
+        "WINDOWS_SIGNING_REQUIRED",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("WINDOWS_SIGNING_PUBLISHER", "CN=DCC-MCP")
+    monkeypatch.setenv("WINDOWS_SIGNING_THUMBPRINT", "AABBCCDD")
+
+    seen_calls: list[dict[str, object]] = []
+
+    def _fake_verify(
+        path: Path,
+        *,
+        expected_publisher: str | None = None,
+        expected_thumbprint: str | None = None,
+        require_timestamp: bool = True,
+        require_identity: bool = False,
+    ) -> auth.PeSignatureStatus:
+        seen_calls.append(
+            {
+                "name": path.name,
+                "publisher": expected_publisher,
+                "thumbprint": expected_thumbprint,
+                "require_timestamp": require_timestamp,
+                "require_identity": require_identity,
+            }
+        )
+        return auth.PeSignatureStatus(
+            path=str(path),
+            status="Valid",
+            status_message="Signature verified.",
+            signer_subject="CN=DCC-MCP",
+            signer_thumbprint="AABBCCDD",
+            has_timestamp=True,
+            timestamp_protocol=auth.RFC3161_PROTOCOL,
+        )
+
+    monkeypatch.setattr(auth, "verify_pe_signature", _fake_verify)
+
+    for cmd, target in (
+        ("verify-wheel", wheel_path),
+        ("verify-pe", exe_path),
+        ("verify-zip", zip_path),
+    ):
+        assert auth.main([cmd, str(target), "--sign-if-configured"]) == 0
+        capsys.readouterr()
+
+    assert len(seen_calls) == 3
+    for call in seen_calls:
+        assert call["publisher"] == "CN=DCC-MCP"
+        assert call["thumbprint"] == "AABBCCDD"
+        assert call["require_timestamp"] is True
+        assert call["require_identity"] is True
+
+
+def test_sign_if_configured_enforces_identity_when_provider_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wheel_path = _build_synthetic_wheel(tmp_path)
+    exe_path = tmp_path / "dcc-mcp-server.exe"
+    exe_path.write_bytes(b"MZ-unsigned")
+
+    for key in (
+        "WINDOWS_SIGNING_PROVIDER",
+        "WINDOWS_SIGNING_PFX_BASE64",
+        "WINDOWS_SIGNING_PFX_PASSWORD",
+        "WINDOWS_SIGNING_REQUIRED",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("WINDOWS_SIGNING_CERT_THUMBPRINT", "AABBCCDD")
+    monkeypatch.setenv("WINDOWS_SIGNING_PUBLISHER", "CN=DCC-MCP")
+    monkeypatch.setenv("WINDOWS_SIGNING_THUMBPRINT", "AABBCCDD")
+
+    signed_paths: list[str] = []
+    seen_verify: list[dict[str, object]] = []
+
+    monkeypatch.setattr(auth, "sign_pe_files", lambda paths, _cfg: signed_paths.extend(Path(p).name for p in paths))
+
+    def _fake_verify(
+        path: Path,
+        *,
+        expected_publisher: str | None = None,
+        expected_thumbprint: str | None = None,
+        require_timestamp: bool = True,
+        require_identity: bool = False,
+    ) -> auth.PeSignatureStatus:
+        seen_verify.append(
+            {
+                "name": path.name,
+                "publisher": expected_publisher,
+                "thumbprint": expected_thumbprint,
+                "require_identity": require_identity,
+            }
+        )
+        return auth.PeSignatureStatus(
+            path=str(path),
+            status="Valid",
+            status_message="Signature verified.",
+            signer_subject="CN=DCC-MCP",
+            signer_thumbprint="AABBCCDD",
+            has_timestamp=True,
+            timestamp_protocol=auth.RFC3161_PROTOCOL,
+        )
+
+    monkeypatch.setattr(auth, "verify_pe_signature", _fake_verify)
+
+    assert auth.main(["sign-wheel", str(wheel_path), "--sign-if-configured"]) == 0
+    out_w = json.loads(capsys.readouterr().out)
+    assert out_w[0]["signed_verified"] is True
+
+    assert auth.main(["sign-pe", str(exe_path), "--sign-if-configured"]) == 0
+    out_p = json.loads(capsys.readouterr().out)
+    assert out_p[0]["signed_verified"] is True
+
+    assert signed_paths == ["_core.pyd", "dcc-mcp-server.exe"]
+    assert seen_verify == [
+        {"name": "_core.pyd", "publisher": "CN=DCC-MCP", "thumbprint": "AABBCCDD", "require_identity": True},
+        {
+            "name": "dcc-mcp-server.exe",
+            "publisher": "CN=DCC-MCP",
+            "thumbprint": "AABBCCDD",
+            "require_identity": True,
+        },
+    ]

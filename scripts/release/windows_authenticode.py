@@ -10,10 +10,10 @@ When ``--require-signing`` is set (or ``WINDOWS_SIGNING_REQUIRED=true``), missin
 publisher identity / signing provider credentials or invalid/unsigned PEs fail
 closed. When ``--sign-if-configured`` is set (open-source release jobs without
 configured code-signing certificates), missing credentials skip Authenticode
-signing cleanly while still enforcing wheel ``RECORD`` / PE structural checks;
-as soon as any signing secret or identity pin is configured, signing and
-verification automatically fail closed. Ordinary unsigned PR CI runs without
-either flag and skips signing without requiring secrets.
+signing cleanly while still enforcing wheel ``RECORD`` verification and PE file
+presence checks; as soon as any signing secret or identity pin is configured,
+signing and verification automatically fail closed. Ordinary unsigned PR CI
+runs without either flag and skips signing without requiring secrets.
 """
 
 from __future__ import annotations
@@ -882,7 +882,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             help=(
                 "Enforce fail-closed signing and verification whenever signing credentials "
                 "or identity pins are configured (or WINDOWS_SIGNING_REQUIRED=true); "
-                "otherwise verify archive/PE structural integrity and skip Authenticode signing."
+                "otherwise verify wheel RECORD / PE presence and skip Authenticode signing."
             ),
         )
         sub.add_argument("--allow-no-pe", action="store_true")
@@ -915,6 +915,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "set WINDOWS_SIGNING_* secrets or WINDOWS_SIGNING_REQUIRED=true to enforce).",
                 file=sys.stderr,
             )
+        env_publisher = os.environ.get("WINDOWS_SIGNING_PUBLISHER", "").strip() or None
+        env_thumbprint = os.environ.get("WINDOWS_SIGNING_THUMBPRINT", "").strip() or None
+        resolved_publisher = (args.publisher or "").strip() or (config.publisher if config else None) or env_publisher
+        resolved_thumbprint = (
+            (args.thumbprint or "").strip() or (config.thumbprint if config else None) or env_thumbprint
+        )
         results = []
         for target in args.targets:
             if args.command == "sign-wheel":
@@ -924,8 +930,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         config,
                         require_signing=effective_require_signing,
                         expect_pe=not args.allow_no_pe,
-                        expected_publisher=args.publisher,
-                        expected_thumbprint=args.thumbprint,
+                        expected_publisher=resolved_publisher,
+                        expected_thumbprint=resolved_thumbprint,
                         require_identity=effective_require_signing,
                     )
                 )
@@ -935,8 +941,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         target,
                         require_signing=effective_require_signing,
                         expect_pe=not args.allow_no_pe,
-                        expected_publisher=args.publisher or (config.publisher if config else None),
-                        expected_thumbprint=args.thumbprint or (config.thumbprint if config else None),
+                        expected_publisher=resolved_publisher,
+                        expected_thumbprint=resolved_thumbprint,
                         require_identity=effective_require_signing,
                     )
                 )
@@ -946,8 +952,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         target,
                         config,
                         require_signing=effective_require_signing,
-                        expected_publisher=args.publisher,
-                        expected_thumbprint=args.thumbprint,
+                        expected_publisher=resolved_publisher,
+                        expected_thumbprint=resolved_thumbprint,
                         require_identity=effective_require_signing,
                     )
                 )
@@ -957,8 +963,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if effective_require_signing:
                     status = verify_pe_signature(
                         target,
-                        expected_publisher=args.publisher or (config.publisher if config else None),
-                        expected_thumbprint=args.thumbprint or (config.thumbprint if config else None),
+                        expected_publisher=resolved_publisher,
+                        expected_thumbprint=resolved_thumbprint,
                         require_timestamp=True,
                         require_identity=True,
                     )
@@ -978,8 +984,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         target,
                         require_signing=effective_require_signing,
                         expect_pe=not args.allow_no_pe,
-                        expected_publisher=args.publisher or (config.publisher if config else None),
-                        expected_thumbprint=args.thumbprint or (config.thumbprint if config else None),
+                        expected_publisher=resolved_publisher,
+                        expected_thumbprint=resolved_thumbprint,
                         require_identity=effective_require_signing,
                     )
                 )
