@@ -23,6 +23,64 @@ fn poll_once<F: std::future::Future + Unpin>(fut: &mut F) -> Poll<F::Output> {
 }
 
 #[test]
+fn tick_budget_preserves_fifo_and_cancellation_during_a_concurrent_post() {
+    let d = QueueDispatcher::with_capacity(2);
+    let producer = d.clone();
+    let mut first = d.post(move || {
+        // Refill the one released slot while the tick is executing its first callback.
+        std::thread::spawn(move || producer.post(|| "later"))
+            .join()
+            .unwrap()
+    });
+    let mut queued = d.post(|| "queued");
+
+    assert_eq!(d.tick(0).jobs_executed, 0);
+    assert_eq!(d.pending(), 2);
+    let outcome = d.tick(1);
+    assert_eq!(outcome.jobs_executed, 1);
+    assert!(outcome.more_pending);
+    let Poll::Ready(Ok(mut later)) = poll_once(&mut first) else {
+        panic!("the first callback should have returned the new handle");
+    };
+    assert!(poll_once(&mut queued).is_pending());
+    assert!(poll_once(&mut later).is_pending());
+    assert_eq!(d.pending(), 2);
+
+    assert_eq!(d.tick(1).jobs_executed, 1);
+    assert!(matches!(poll_once(&mut queued), Poll::Ready(Ok("queued"))));
+    assert!(poll_once(&mut later).is_pending());
+    d.shutdown();
+    assert!(matches!(
+        poll_once(&mut later),
+        Poll::Ready(Err(DispatchError::Shutdown))
+    ));
+    assert_eq!(d.pending(), 0);
+    assert_eq!(d.stats().total_dequeued, 2);
+}
+
+#[tokio::test]
+async fn tick_budget_includes_the_job_that_wakes_a_blocking_dispatcher() {
+    let d = BlockingDispatcher::new();
+    let mut waiting = Box::pin(d.tick_blocking(1, Duration::from_secs(5)));
+    // Enter the empty-queue receive path before making both jobs ready.
+    assert!(poll_once(&mut waiting).is_pending());
+    let mut first = d.post(|| 1);
+    let mut next = d.post(|| 2);
+
+    let outcome = waiting.await;
+    assert_eq!(outcome.jobs_executed, 1);
+    assert!(outcome.more_pending);
+    assert!(matches!(poll_once(&mut first), Poll::Ready(Ok(1))));
+    assert!(poll_once(&mut next).is_pending());
+    assert_eq!(d.pending(), 1);
+
+    let last = d.tick_blocking(1, Duration::ZERO).await;
+    assert_eq!(last.jobs_executed, 1);
+    assert!(!last.more_pending);
+    assert!(matches!(poll_once(&mut next), Poll::Ready(Ok(2))));
+}
+
+#[test]
 fn dyn_dispatcher_post_from_non_tokio_thread_resolves_without_runtime() {
     let dispatcher: Arc<dyn DccDispatcher> = Arc::new(QueueDispatcher::new());
     const BURST: usize = 200;
