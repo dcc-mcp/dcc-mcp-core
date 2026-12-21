@@ -1354,3 +1354,7 @@ mod rest_impl_safety_tests;
 #[cfg(test)]
 #[path = "rest_impl_readyz_tests.rs"]
 mod rest_impl_readyz_tests;
+
+#[cfg(test)]
+#[path = "rest_impl_correlation_tests.rs"]
+mod rest_impl_correlation_tests;
