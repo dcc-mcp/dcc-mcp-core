@@ -114,10 +114,18 @@ fn entry_to_worker(
         .unwrap_or(0);
     let dispatch_status = metadata_text(e, DISPATCH_STATUS_METADATA_KEY);
     let dispatch_has_mcp_url = metadata_text(e, MCP_URL_METADATA_KEY).is_some();
+    // Registration, readiness and dispatch stay distinct (#3119): a declared
+    // `dispatch_status=ready` row whose cached HTTP readiness probe is red must
+    // not be shown as callable in the admin Instances panel, matching the
+    // `gateway://instances`, `/v1/instances` and `/v1/readyz` projections.
+    let effective = crate::gateway::instance_diagnostics::EffectiveReadiness::from_diagnostics(
+        gs.instance_diagnostics.get(&e.instance_id).as_ref(),
+    );
     let dispatch_ready = dispatch_status.as_deref() == Some(DISPATCH_STATUS_READY)
         && dispatch_has_mcp_url
         && matches!(e.status, ServiceStatus::Available | ServiceStatus::Busy)
-        && !stale;
+        && !stale
+        && !effective.is_not_ready();
     let gateway_runtime_mode = metadata_text(e, GATEWAY_RUNTIME_MODE_METADATA_KEY);
     let gateway_guardian_enabled = metadata_bool(e, GATEWAY_GUARDIAN_ENABLED_METADATA_KEY);
     let recovery_driver =
@@ -296,5 +304,59 @@ mod tests {
                 expected.unwrap_or("unknown")
             );
         }
+    }
+
+    /// #3119: the admin Instances panel must agree with the gateway's other
+    /// dispatch projections across a readiness failure and its recovery. A
+    /// declared-ready row drops out of the callable set when its cached probe
+    /// is red, then re-enters when the probe recovers.
+    #[test]
+    fn dispatch_ready_tracks_cached_readiness_across_failure_and_recovery() {
+        use crate::gateway::admin::tests::admin_tests::make_gateway_state;
+        use crate::gateway::backend_client::probe::ProbeFailure;
+        use dcc_mcp_skill_rest::ReadinessReport;
+
+        let gs = make_gateway_state();
+        let mut entry = ServiceEntry::new("painter", "127.0.0.1", 18778);
+        entry.status = ServiceStatus::Available;
+        entry
+            .metadata
+            .insert(DISPATCH_STATUS_METADATA_KEY.into(), "ready".into());
+        entry.metadata.insert(
+            MCP_URL_METADATA_KEY.into(),
+            "http://127.0.0.1:18778/mcp".into(),
+        );
+        let instance_id = entry.instance_id;
+
+        // No probe cached: absence of data must not gate dispatch.
+        let worker = entry_to_worker(&entry, &gs, &InstanceContext::default());
+        assert!(worker.dispatch_ready);
+
+        // Probe failed: registered/online but not dispatchable.
+        gs.instance_diagnostics.record_probe_failure(
+            instance_id,
+            ProbeFailure {
+                kind: "unreachable".to_string(),
+                message: "connection refused".to_string(),
+                probed_url: "http://127.0.0.1:18778/v1/readyz".to_string(),
+            },
+        );
+        let worker = entry_to_worker(&entry, &gs, &InstanceContext::default());
+        assert!(!worker.dispatch_ready);
+
+        // Probe recovered green: dispatchable again.
+        gs.instance_diagnostics.record_readiness(
+            instance_id,
+            ReadinessReport {
+                process: true,
+                dcc: true,
+                skill_catalog: true,
+                dispatcher: true,
+                host_execution_bridge: true,
+                main_thread_executor: true,
+            },
+        );
+        let worker = entry_to_worker(&entry, &gs, &InstanceContext::default());
+        assert!(worker.dispatch_ready);
     }
 }
