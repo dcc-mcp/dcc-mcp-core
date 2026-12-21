@@ -336,8 +336,9 @@ impl BatchDispatchResponse {
     /// Verify internal consistency of a deserialized response envelope.
     ///
     /// Rejects forged aggregate statuses (for example `status: "succeeded"` when
-    /// any step failed or was not executed), mismatched summaries, and out-of-order
-    /// indices.
+    /// any step failed or was not executed), mismatched summaries, out-of-order
+    /// indices, non-empty `output` on failed or not-executed steps, and steps
+    /// executed after a failure in `stop_on_error` mode.
     pub fn verify_integrity(&self) -> Result<(), BatchValidationError> {
         if self.schema_version != BATCH_DISPATCH_SCHEMA_VERSION {
             return Err(BatchValidationError::UnsupportedSchemaVersion {
@@ -353,6 +354,7 @@ impl BatchDispatchResponse {
             return Err(BatchValidationError::EmptyOps);
         }
 
+        let mut halted = false;
         for (expected_index, step) in self.results.iter().enumerate() {
             if step.index != expected_index {
                 return Err(BatchValidationError::ResultIndexMismatch {
@@ -362,13 +364,25 @@ impl BatchDispatchResponse {
             }
             let consistent = match step.status {
                 BatchOpStatus::Succeeded => step.ok && step.error.is_none(),
-                BatchOpStatus::Failed => !step.ok && step.error.is_some(),
-                BatchOpStatus::NotExecuted => !step.ok && step.error.is_none(),
+                BatchOpStatus::Failed => !step.ok && step.error.is_some() && step.output.is_none(),
+                BatchOpStatus::NotExecuted => {
+                    !step.ok && step.error.is_none() && step.output.is_none()
+                }
             };
             if !consistent {
                 return Err(BatchValidationError::InconsistentStepResult {
                     index: expected_index,
                 });
+            }
+            if self.mode == BatchFailureMode::StopOnError {
+                if halted && step.status != BatchOpStatus::NotExecuted {
+                    return Err(BatchValidationError::InconsistentStepResult {
+                        index: expected_index,
+                    });
+                }
+                if step.status == BatchOpStatus::Failed {
+                    halted = true;
+                }
             }
         }
 
@@ -457,7 +471,7 @@ pub enum BatchValidationError {
     },
     /// A step result index did not match its array position.
     ResultIndexMismatch { expected: usize, actual: usize },
-    /// A step result had contradictory `ok`, `status`, or `error` fields.
+    /// A step result violated `ok`/`status`/`error`/`output` or failure-mode invariants.
     InconsistentStepResult { index: usize },
     /// A response `summary` did not match its `results` counts.
     SummaryMismatch,
@@ -526,7 +540,10 @@ impl fmt::Display for BatchValidationError {
                 )
             }
             Self::InconsistentStepResult { index } => {
-                write!(f, "result[{index}] has inconsistent ok/status/error fields")
+                write!(
+                    f,
+                    "result[{index}] violates step field or failure-mode invariants"
+                )
             }
             Self::SummaryMismatch => write!(f, "batch summary counts do not match results"),
             Self::AggregateStatusMismatch { expected, actual } => {
@@ -978,6 +995,128 @@ mod tests {
                 expected: 1,
                 actual: 3
             })
+        );
+    }
+
+    #[test]
+    fn verify_integrity_rejects_execution_after_stop_on_error_failure() {
+        let failed_then_succeeded = BatchDispatchResponse::from_results(
+            Some("req-stop-seq-1".to_string()),
+            BatchFailureMode::StopOnError,
+            vec![
+                BatchOpResult::failed(0, None, "maya.create", "FAIL", "boom", None),
+                BatchOpResult::succeeded(1, None, "blender.render", None),
+            ],
+        );
+        assert_eq!(
+            failed_then_succeeded.verify_integrity(),
+            Err(BatchValidationError::InconsistentStepResult { index: 1 })
+        );
+
+        let failed_then_failed = BatchDispatchResponse::from_results(
+            Some("req-stop-seq-2".to_string()),
+            BatchFailureMode::StopOnError,
+            vec![
+                BatchOpResult::failed(0, None, "maya.create", "FAIL", "first", None),
+                BatchOpResult::failed(1, None, "houdini.cook", "FAIL", "second", None),
+            ],
+        );
+        assert_eq!(
+            failed_then_failed.verify_integrity(),
+            Err(BatchValidationError::InconsistentStepResult { index: 1 })
+        );
+
+        let continue_allows_after_failure = BatchDispatchResponse::from_results(
+            Some("req-cont-seq".to_string()),
+            BatchFailureMode::Continue,
+            vec![
+                BatchOpResult::failed(0, None, "maya.create", "FAIL", "boom", None),
+                BatchOpResult::succeeded(1, None, "blender.render", None),
+            ],
+        );
+        assert!(continue_allows_after_failure.verify_integrity().is_ok());
+
+        let deserialized: BatchDispatchResponse = serde_json::from_value(json!({
+            "schema_version": 1,
+            "mode": "stop_on_error",
+            "status": "partial_failure",
+            "ok": false,
+            "summary": { "total": 2, "succeeded": 1, "failed": 1, "not_executed": 0 },
+            "results": [
+                {
+                    "index": 0,
+                    "op": "maya.create",
+                    "ok": false,
+                    "status": "failed",
+                    "error": { "code": "FAIL", "message": "boom" }
+                },
+                {
+                    "index": 1,
+                    "op": "blender.render",
+                    "ok": true,
+                    "status": "succeeded"
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            deserialized.verify_integrity(),
+            Err(BatchValidationError::InconsistentStepResult { index: 1 })
+        );
+    }
+
+    #[test]
+    fn verify_integrity_rejects_output_on_failed_or_not_executed_steps() {
+        let failed_with_output: BatchDispatchResponse = serde_json::from_value(json!({
+            "schema_version": 1,
+            "mode": "continue",
+            "status": "failed",
+            "ok": false,
+            "summary": { "total": 1, "succeeded": 0, "failed": 1, "not_executed": 0 },
+            "results": [
+                {
+                    "index": 0,
+                    "op": "houdini.cook",
+                    "ok": false,
+                    "status": "failed",
+                    "output": { "partial": true },
+                    "error": { "code": "COOK_FAILED", "message": "boom" }
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            failed_with_output.verify_integrity(),
+            Err(BatchValidationError::InconsistentStepResult { index: 0 })
+        );
+
+        let not_executed_with_output: BatchDispatchResponse = serde_json::from_value(json!({
+            "schema_version": 1,
+            "mode": "stop_on_error",
+            "status": "failed",
+            "ok": false,
+            "summary": { "total": 2, "succeeded": 0, "failed": 1, "not_executed": 1 },
+            "results": [
+                {
+                    "index": 0,
+                    "op": "maya.create",
+                    "ok": false,
+                    "status": "failed",
+                    "error": { "code": "FAIL", "message": "boom" }
+                },
+                {
+                    "index": 1,
+                    "op": "blender.render",
+                    "ok": false,
+                    "status": "not_executed",
+                    "output": { "unexpected": 1 }
+                }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            not_executed_with_output.verify_integrity(),
+            Err(BatchValidationError::InconsistentStepResult { index: 1 })
         );
     }
 

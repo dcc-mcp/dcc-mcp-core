@@ -120,8 +120,9 @@ optional fields so future protocol revisions can evolve additively.
   result slice **never** produces `"succeeded"`.
 - `ok` on the envelope is strictly `status == "succeeded"`.
 - `verify_integrity()` detects forged aggregate statuses, mismatched summary
-  counts, contradictory step fields (`ok` vs `status` vs `error`), and
-  out-of-order `index` values.
+  counts, contradictory step fields (`ok` vs `status` vs `error` vs `output`),
+  execution after a failure in `stop_on_error` mode, and out-of-order `index`
+  values.
 
 ## Correlation and Rollback Boundaries
 
