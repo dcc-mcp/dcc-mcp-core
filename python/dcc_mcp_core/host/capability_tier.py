@@ -22,7 +22,7 @@ Four tiers are defined by :class:`CapabilityTier`:
 
 Typical usage::
 
-    from dcc_mcp_core.capability_tier import (
+    from dcc_mcp_core.host.capability_tier import (
         CapabilityTier,
         HostContext,
         ToolCapabilityRegistry,
@@ -301,6 +301,8 @@ def build_host_limited_error(
     if alternative:
         payload["context"]["alternative_tool"] = alternative
         payload["prompt"] = f"Try `{alternative}` instead."
+    else:
+        payload["prompt"] = f"Remove the {tool} call on {host} or pick another tool supported by this host version."
     return payload
 
 

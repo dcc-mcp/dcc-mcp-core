@@ -7,15 +7,15 @@ import json
 import pytest
 
 import dcc_mcp_core
-from dcc_mcp_core import capability_tier
-from dcc_mcp_core.capability_tier import CAPABILITY_TIER_ERROR_CODE
-from dcc_mcp_core.capability_tier import CapabilityAssessment
-from dcc_mcp_core.capability_tier import CapabilityTier
-from dcc_mcp_core.capability_tier import HostContext
-from dcc_mcp_core.capability_tier import ToolCapabilityRegistry
-from dcc_mcp_core.capability_tier import ToolCapabilityRule
-from dcc_mcp_core.capability_tier import build_host_limited_error
-from dcc_mcp_core.capability_tier import parse_capability_tier
+from dcc_mcp_core.host import capability_tier as host_capability_tier
+from dcc_mcp_core.host.capability_tier import CAPABILITY_TIER_ERROR_CODE
+from dcc_mcp_core.host.capability_tier import CapabilityAssessment
+from dcc_mcp_core.host.capability_tier import CapabilityTier
+from dcc_mcp_core.host.capability_tier import HostContext
+from dcc_mcp_core.host.capability_tier import ToolCapabilityRegistry
+from dcc_mcp_core.host.capability_tier import ToolCapabilityRule
+from dcc_mcp_core.host.capability_tier import build_host_limited_error
+from dcc_mcp_core.host.capability_tier import parse_capability_tier
 from dcc_mcp_core.result_envelope import ToolResultEnvelope
 
 
@@ -62,7 +62,7 @@ def test_module_exposes_four_tiers_and_canonical_codes() -> None:
         "untested",
     }
     assert CAPABILITY_TIER_ERROR_CODE == "host_limited"
-    assert capability_tier.__all__
+    assert host_capability_tier.__all__
 
 
 def test_all_four_tiers_are_deterministically_assessed() -> None:
@@ -182,7 +182,7 @@ def test_host_limited_error_payload_is_stable_and_honest() -> None:
     assert minimal["error"] == "host_limited"
     assert minimal["context"]["limitation"]
     assert "alternative_tool" not in minimal["context"]
-    assert "prompt" not in minimal
+    assert "prompt" in minimal
 
 
 def test_assessment_error_payload_delegates_to_canonical_helper() -> None:
@@ -265,13 +265,13 @@ def test_whitespace_only_fields_and_tool_normalization() -> None:
         payload["context"]["limitation"] == "This tool is not available on this host because of host API limitations."
     )
     assert "alternative_tool" not in payload["context"]
-    assert "prompt" not in payload
+    assert "prompt" in payload
     assert payload["message"].startswith("bake is host_limited on blender:")
 
 
 def test_top_level_lazy_exports_and_envelope_compatibility() -> None:
-    for name in capability_tier.__all__:
-        assert getattr(dcc_mcp_core, name) is getattr(capability_tier, name)
+    for name in host_capability_tier.__all__:
+        assert getattr(dcc_mcp_core, name) is getattr(host_capability_tier, name)
         assert name in dcc_mcp_core.__all__
 
     payload = _registry().grade("bake_simulation", "blender", "4.2", "windows").error_payload()
