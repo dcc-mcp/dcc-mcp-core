@@ -66,6 +66,7 @@ impl TraceContext {
     pub fn from_headers(headers: &HeaderMap) -> Self {
         let request_id = header_str(headers, "x-request-id")
             .or_else(|| header_str(headers, "x-correlation-id"))
+            .or_else(|| header_str(headers, "x-dcc-mcp-request-id"))
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         Self::from_headers_with_request_id(headers, request_id)
     }

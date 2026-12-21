@@ -104,6 +104,8 @@ impl AuditSink for DefaultAuditSink {
             session_id    = ?entry.session_id,
             transport     = ?entry.transport,
             agent_id      = ?entry.agent_context.as_ref().and_then(|ctx| ctx.agent_id.as_deref()),
+            trace_id      = %entry.trace_context.trace_id,
+            parent_request_id = ?entry.trace_context.parent_request_id,
             request_id    = %entry.request_id,
             is_error      = entry.is_error,
             result_preview = %entry.result_preview,

@@ -137,7 +137,7 @@ pub(crate) async fn response_json(resp: Response) -> (StatusCode, Value) {
     (status, body)
 }
 
-async fn response_json_with_headers(resp: Response) -> (StatusCode, HeaderMap, Value) {
+pub(super) async fn response_json_with_headers(resp: Response) -> (StatusCode, HeaderMap, Value) {
     let status = resp.status();
     let headers = resp.headers().clone();
     let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();

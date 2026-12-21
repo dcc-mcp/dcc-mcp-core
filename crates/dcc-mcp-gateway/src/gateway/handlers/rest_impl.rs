@@ -572,7 +572,7 @@ pub async fn handle_v1_search(
                 raw_query,
                 raw_dcc,
             );
-            return resolve_instance_negotiated_response(&headers, &body, err);
+            return resolve_instance_negotiated_response(&headers, &body, &trace_context, err);
         }
     };
     crate::gateway::capability::search_response::execute_rest_search_flow(
@@ -840,16 +840,7 @@ async fn describe_slug_response(
                 Some(slug),
                 None,
                 true,
-                &TraceContext {
-                    trace_id: metadata.trace_id.clone(),
-                    request_id: metadata.request_id.clone(),
-                    span_id: None,
-                    parent_span_id: None,
-                    parent_request_id: None,
-                    trace_flags: None,
-                    trace_state: None,
-                    trace_id_generated: trace_context.trace_id_generated,
-                },
+                trace_context,
             );
             let selected_hit = search_id.as_deref().and_then(|search_id| {
                 gs.search_telemetry
@@ -897,16 +888,7 @@ async fn describe_slug_response(
                 Some(slug),
                 None,
                 false,
-                &TraceContext {
-                    trace_id: metadata.trace_id.clone(),
-                    request_id: metadata.request_id.clone(),
-                    span_id: None,
-                    parent_span_id: None,
-                    parent_request_id: None,
-                    trace_flags: None,
-                    trace_state: None,
-                    trace_id_generated: trace_context.trace_id_generated,
-                },
+                trace_context,
             );
             let selected_hit = search_id.as_deref().and_then(|search_id| {
                 gs.search_telemetry
@@ -944,7 +926,7 @@ pub async fn handle_v1_dcc_instance_describe(
     let agent_context = AgentContext::from_request_parts_with_server_network(&headers, None, None);
     let backend_tool = q.backend_tool.trim();
     if backend_tool.is_empty() {
-        let metadata = RestResponseMetadata::from_headers(&headers)
+        let metadata = RestResponseMetadata::from_trace_context(&trace_context)
             .with_index_generation(index_generation(&gs.capability_index));
         return service_error_response_with_metadata(
             &headers,
@@ -967,7 +949,7 @@ pub async fn handle_v1_dcc_instance_describe(
     {
         Ok(e) => e,
         Err(err) => {
-            return resolve_instance_negotiated_response(&headers, &body, err);
+            return resolve_instance_negotiated_response(&headers, &body, &trace_context, err);
         }
     };
 
@@ -1185,7 +1167,7 @@ pub async fn handle_v1_dcc_instance_call(
     {
         Ok(e) => e,
         Err(err) => {
-            return resolve_instance_negotiated_response(&headers, &body, err);
+            return resolve_instance_negotiated_response(&headers, &body, &trace_context, err);
         }
     };
     if gs
@@ -1281,10 +1263,11 @@ pub(crate) fn resolve_instance_http_response(err: ResolveInstanceError) -> impl 
 fn resolve_instance_negotiated_response(
     headers: &HeaderMap,
     body: &Value,
+    trace_context: &TraceContext,
     err: ResolveInstanceError,
 ) -> Response {
     let (status, legacy) = resolve_instance_error_parts(&err);
-    let metadata = RestResponseMetadata::from_headers(headers);
+    let metadata = RestResponseMetadata::from_trace_context(trace_context);
     negotiated_response_with_metadata(headers, body, status, legacy, None, &metadata, false)
 }
 
@@ -1371,3 +1354,7 @@ mod rest_impl_safety_tests;
 #[cfg(test)]
 #[path = "rest_impl_readyz_tests.rs"]
 mod rest_impl_readyz_tests;
+
+#[cfg(test)]
+#[path = "rest_impl_correlation_tests.rs"]
+mod rest_impl_correlation_tests;

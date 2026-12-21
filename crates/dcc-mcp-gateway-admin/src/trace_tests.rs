@@ -510,6 +510,34 @@ fn trace_context_generates_ids_when_headers_are_absent() {
 }
 
 #[test]
+fn trace_context_request_id_header_precedence() {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-dcc-mcp-request-id", "req-gateway".parse().unwrap());
+    assert_eq!(
+        TraceContext::from_headers(&headers).request_id,
+        "req-gateway"
+    );
+
+    headers.insert("x-correlation-id", "req-corr".parse().unwrap());
+    assert_eq!(TraceContext::from_headers(&headers).request_id, "req-corr");
+
+    headers.insert("x-request-id", "req-primary".parse().unwrap());
+    assert_eq!(
+        TraceContext::from_headers(&headers).request_id,
+        "req-primary"
+    );
+
+    // Blank primary header falls back to the next non-empty correlation header.
+    let mut blank_primary = HeaderMap::new();
+    blank_primary.insert("x-request-id", "   ".parse().unwrap());
+    blank_primary.insert("x-dcc-mcp-request-id", "req-fallback".parse().unwrap());
+    assert_eq!(
+        TraceContext::from_headers(&blank_primary).request_id,
+        "req-fallback"
+    );
+}
+
+#[test]
 fn trace_context_child_request_preserves_trace_with_distinct_request_id() {
     let mut headers = HeaderMap::new();
     headers.insert("x-request-id", "batch-parent".parse().unwrap());
