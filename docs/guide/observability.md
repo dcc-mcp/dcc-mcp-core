@@ -133,6 +133,66 @@ Gateway observability keeps these identifiers separate:
 `traceparent`, `tracestate`, `X-Request-Id`, and
 `X-Dcc-Mcp-Parent-Request-Id` when available.
 
+### Correlation Field Contract & Retention
+
+Use `request_id` as the canonical per-request correlation key across CLI,
+gateway, runtime, and adapter logs, alongside optional `session_id` and
+`job_id`:
+
+- **Precedence (REST/HTTP)**: `X-Request-Id` → `X-Correlation-Id` →
+  `X-Dcc-Mcp-Request-Id` → generated UUID v4 (blank/whitespace-only values are
+  treated as absent). Use `dcc_mcp_protocols::resolve_request_id(Option<&str>)`
+  when resolving correlation IDs in Rust code.
+- **Precedence (MCP `/mcp`)**: JSON-RPC `id` is preserved as `request_id` and
+  is never overwritten by transport headers.
+- **Response propagation**: Gateway REST responses always echo both
+  `X-Request-Id` and `X-Dcc-Mcp-Request-Id`. Endpoints that emit response
+  metadata (`/v1/search`, `/v1/describe`, `/v1/load_skill`, `/v1/call_batch`)
+  include `request_id` and `trace_id` in the body; `/v1/call` keeps its
+  backend/error body unwrapped and carries `request_id` in HTTP headers.
+- **Error envelope (`ToolCallErrorEnvelope`)**: Carries optional `request_id`,
+  `session_id`, and `job_id` fields (`#[serde(default, skip_serializing_if = "Option::is_none")]`).
+  Legacy callers and payloads that omit these fields remain fully compatible.
+  `with_request_id`, `with_session_id`, and `with_job_id` ignore blank inputs;
+  `ensure_request_id()` preserves an existing non-empty value or generates a
+  UUID v4.
+- **Structured logs**: Gateway `DefaultAuditSink` logs emit `request_id`,
+  `trace_id`, `parent_request_id`, `session_id`, `dcc_type`, and `instance_id`
+  on each call record so logs can be correlated with `grep`.
+- **Retention**: In-memory ring buffers keep recent calls/traces bounded for
+  low overhead. Set `DCC_MCP_GATEWAY_AUDIT_DIR` to persist bounded JSONL
+  (`audit.jsonl` and `traces.jsonl`, capped by `DCC_MCP_GATEWAY_AUDIT_MAX_ROWS`,
+  default `5000` rows per file), or enable `admin-persist-sqlite` for durable
+  local storage. Adapter `SessionEventBuffer` instances drop oldest entries
+  when capacity is reached.
+
+Example (`ToolCallErrorEnvelope` with optional correlation fields):
+
+```json
+{
+  "layer": "instance",
+  "code": "EXECUTION_FAILED",
+  "message": "Cook failed",
+  "trace_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "request_id": "req-houdini-42",
+  "session_id": "sess-houdini-1",
+  "job_id": "job-99"
+}
+```
+
+Example (REST header propagation and debug lookup):
+
+```bash
+curl -i -X POST http://127.0.0.1:9765/v1/call \
+  -H 'content-type: application/json' \
+  -H 'x-request-id: req-maya-42' \
+  -d '{"tool_slug":"maya.abcdef01.create_sphere","arguments":{"radius":2.0}}'
+
+# Look up the correlated trace or debug bundle using the same request_id
+curl http://127.0.0.1:9765/admin/api/traces/req-maya-42
+curl http://127.0.0.1:9765/v1/debug/bundles/req-maya-42
+```
+
 ### Rust Config (programmatic)
 
 ```rust

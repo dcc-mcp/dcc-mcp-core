@@ -24,7 +24,7 @@ pub use bridge::{
     BridgeParseError, BridgeReady, BridgeRequest, BridgeResponse, RequestId, RpcError,
 };
 #[allow(deprecated)]
-pub use error_envelope::{DccMcpError, ToolCallErrorEnvelope};
+pub use error_envelope::{DccMcpError, ToolCallErrorEnvelope, resolve_request_id};
 pub use types::{
     DEFAULT_MIME_TYPE, PromptArgument, PromptDefinition, ResourceAnnotations, ResourceDefinition,
     ResourceTemplateDefinition, ToolAnnotations, ToolDefinition,

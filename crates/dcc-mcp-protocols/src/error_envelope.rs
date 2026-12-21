@@ -67,6 +67,38 @@ pub struct ToolCallErrorEnvelope {
     /// Unique identifier for correlating this error with server-side logs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
+
+    /// Per-request correlation identifier echoed from the caller or generated
+    /// at the request boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+
+    /// Optional MCP or host session identifier associated with the failed call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+
+    /// Optional asynchronous job identifier associated with the failed call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+}
+
+/// Resolve a correlation `request_id` by preserving a caller-provided non-empty
+/// value (trimmed of surrounding HTTP/transport whitespace) or generating a
+/// fresh UUID v4 when absent or blank.
+#[must_use]
+pub fn resolve_request_id(provided: Option<&str>) -> String {
+    provided
+        .and_then(normalize_correlation_id)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+fn normalize_correlation_id(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 /// Compatibility name for the MCP `tools/call` wire envelope.
@@ -94,6 +126,9 @@ impl ToolCallErrorEnvelope {
             hint: None,
             details: None,
             trace_id: Some(uuid::Uuid::new_v4().to_string()),
+            request_id: None,
+            session_id: None,
+            job_id: None,
         }
     }
 
@@ -112,6 +147,45 @@ impl ToolCallErrorEnvelope {
     /// Attach a trace ID for log correlation.
     pub fn with_trace_id(mut self, trace_id: impl Into<String>) -> Self {
         self.trace_id = Some(trace_id.into());
+        self
+    }
+
+    /// Attach a caller-supplied or gateway-assigned `request_id`.
+    /// Empty or whitespace-only values are ignored.
+    pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
+        let value = request_id.into();
+        if let Some(normalized) = normalize_correlation_id(&value) {
+            self.request_id = Some(normalized);
+        }
+        self
+    }
+
+    /// Ensure `request_id` is populated, preserving an existing non-empty
+    /// value verbatim and generating a UUID v4 otherwise.
+    #[must_use]
+    pub fn ensure_request_id(mut self) -> Self {
+        let resolved = resolve_request_id(self.request_id.as_deref());
+        self.request_id = Some(resolved);
+        self
+    }
+
+    /// Attach an optional `session_id` for cross-layer log correlation.
+    /// Empty or whitespace-only values are ignored.
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        let value = session_id.into();
+        if let Some(normalized) = normalize_correlation_id(&value) {
+            self.session_id = Some(normalized);
+        }
+        self
+    }
+
+    /// Attach an optional `job_id` for async-job log correlation.
+    /// Empty or whitespace-only values are ignored.
+    pub fn with_job_id(mut self, job_id: impl Into<String>) -> Self {
+        let value = job_id.into();
+        if let Some(normalized) = normalize_correlation_id(&value) {
+            self.job_id = Some(normalized);
+        }
         self
     }
 
@@ -208,11 +282,75 @@ mod tests {
             hint: None,
             details: None,
             trace_id: None,
+            request_id: None,
+            session_id: None,
+            job_id: None,
         };
         let json = err.to_json();
         assert!(!json.contains("hint"));
         assert!(!json.contains("details"));
         assert!(!json.contains("trace_id"));
+        assert!(!json.contains("request_id"));
+        assert!(!json.contains("session_id"));
+        assert!(!json.contains("job_id"));
+    }
+
+    #[test]
+    fn test_resolve_request_id_preserves_or_generates() {
+        assert_eq!(resolve_request_id(Some("req-maya-42")), "req-maya-42");
+        assert_eq!(
+            resolve_request_id(Some("  req-houdini-7  ")),
+            "req-houdini-7"
+        );
+
+        let generated_from_none = resolve_request_id(None);
+        let generated_from_blank = resolve_request_id(Some("   "));
+        assert_eq!(generated_from_none.len(), 36);
+        assert_eq!(generated_from_blank.len(), 36);
+        assert_ne!(generated_from_none, generated_from_blank);
+    }
+
+    #[test]
+    fn test_correlation_fields_roundtrip_and_ensure_request_id() {
+        let err = ToolCallErrorEnvelope::new("instance", "EXECUTION_FAILED", "Cook failed")
+            .with_request_id("req-42")
+            .with_session_id("sess-houdini-1")
+            .with_job_id("job-99")
+            .ensure_request_id();
+        assert_eq!(err.request_id.as_deref(), Some("req-42"));
+        assert_eq!(err.session_id.as_deref(), Some("sess-houdini-1"));
+        assert_eq!(err.job_id.as_deref(), Some("job-99"));
+
+        let json = err.to_json();
+        let parsed: ToolCallErrorEnvelope = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, err);
+
+        // Blank correlation values are ignored; ensure_request_id generates one.
+        let generated = ToolCallErrorEnvelope::new("gateway", "TIMEOUT", "Timed out")
+            .with_request_id("   ")
+            .with_session_id("")
+            .with_job_id("  ")
+            .ensure_request_id();
+        assert!(
+            generated
+                .request_id
+                .as_deref()
+                .is_some_and(|v| v.len() == 36)
+        );
+        assert!(generated.session_id.is_none());
+        assert!(generated.job_id.is_none());
+    }
+
+    #[test]
+    fn test_legacy_json_without_correlation_fields_deserializes() {
+        let legacy = r#"{"layer":"registry","code":"ACTION_NOT_FOUND","message":"Unknown tool"}"#;
+        let parsed: ToolCallErrorEnvelope = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.layer, "registry");
+        assert_eq!(parsed.code, "ACTION_NOT_FOUND");
+        assert_eq!(parsed.request_id, None);
+        assert_eq!(parsed.session_id, None);
+        assert_eq!(parsed.job_id, None);
+        assert_eq!(parsed.trace_id, None);
     }
 
     #[test]

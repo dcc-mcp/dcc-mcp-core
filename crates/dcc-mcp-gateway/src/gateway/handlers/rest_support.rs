@@ -20,10 +20,6 @@ pub(crate) struct RestResponseMetadata {
 }
 
 impl RestResponseMetadata {
-    pub(super) fn from_headers(headers: &HeaderMap) -> Self {
-        Self::from_trace_context(&TraceContext::from_headers(headers))
-    }
-
     pub(crate) fn from_trace_context(trace_context: &TraceContext) -> Self {
         Self {
             request_id: trace_context.request_id.clone(),
