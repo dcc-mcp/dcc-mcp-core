@@ -299,16 +299,28 @@ impl ResourceProducer for ArtefactProducer {
         _argument_value: &str,
     ) -> Option<Vec<String>> {
         let base = uri.split_once('?').map_or(uri, |(b, _)| b);
-        let valid_template = base
-            .strip_prefix("artefact://sha256/")
-            .is_some_and(|rest| !rest.contains('/'));
-        if !self.enabled || !valid_template {
+        if !self.enabled {
             return None;
         }
-        if !matches!(argument_name, "sha256" | "digest") {
+        let rest = base.strip_prefix("artefact://sha256/")?;
+        if rest.is_empty() || rest.contains('/') {
             return None;
         }
         let store = self.store.as_ref()?;
+        let is_template = matches!(rest, "{sha256}" | "{digest}");
+        if is_template {
+            let expected_arg = rest.trim_matches(['{', '}']);
+            if argument_name != expected_arg {
+                return None;
+            }
+        } else {
+            if !matches!(argument_name, "sha256" | "digest") {
+                return None;
+            }
+            if store.head(base).ok().flatten().is_none() {
+                return None;
+            }
+        }
         let refs = store
             .list(dcc_mcp_artefact::ArtefactFilter::default())
             .unwrap_or_default();

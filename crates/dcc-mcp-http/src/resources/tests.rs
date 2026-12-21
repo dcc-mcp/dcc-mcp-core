@@ -626,7 +626,7 @@ fn complete_argument_returns_output_events_and_artefact_candidates() {
     let artefact = reg
         .complete_argument("artefact://sha256/{sha256}", "sha256", &expected_sha[..6])
         .unwrap();
-    assert_eq!(artefact.values, vec![expected_sha]);
+    assert_eq!(artefact.values, vec![expected_sha.clone()]);
 
     // Unknown scheme -> NotFound.
     assert!(matches!(
@@ -654,13 +654,22 @@ fn complete_argument_returns_output_events_and_artefact_candidates() {
         .unwrap();
     assert!(static_output.values.is_empty());
 
-    // Invalid built-in template paths -> NotFound.
+    // Invalid built-in template paths, unknown resource IDs, and bogus placeholders -> NotFound.
     for bad_uri in [
         "output://bogus/{instance_id}",
+        "output://instance/",
+        "output://instance/other",
+        "output://instance/{x}",
         "output://instance/a/b",
         "events://bogus/{instance_id}",
+        "events://session/",
+        "events://session/other",
+        "events://session/{x}",
         "events://session/a/b",
         "artefact://unknown/{sha256}",
+        "artefact://sha256/",
+        "artefact://sha256/missing",
+        "artefact://sha256/{x}",
         "artefact://sha256/a/b",
     ] {
         let arg = if bad_uri.starts_with("artefact://") {
@@ -676,6 +685,24 @@ fn complete_argument_returns_output_events_and_artefact_candidates() {
             "expected NotFound for {bad_uri}"
         );
     }
+
+    // Valid concrete owned URIs still accept completion for their declared identifier.
+    let owned_output = reg
+        .complete_argument("output://instance/maya-001", "instance_id", "")
+        .unwrap();
+    assert_eq!(owned_output.values, vec!["maya-001"]);
+    let owned_events = reg
+        .complete_argument("events://session/maya-001", "instance_id", "")
+        .unwrap();
+    assert_eq!(owned_events.values, vec!["maya-001"]);
+    let owned_artefact = reg
+        .complete_argument(&format!("artefact://sha256/{expected_sha}"), "sha256", "")
+        .unwrap();
+    assert_eq!(owned_artefact.values, vec![expected_sha.clone()]);
+    assert!(matches!(
+        reg.complete_argument("artefact://sha256/{sha256}", "digest", ""),
+        Err(ResourceError::NotFound(_))
+    ));
 
     // Valid template with unsupported argument -> NotFound.
     assert!(matches!(
