@@ -1108,10 +1108,12 @@ pub async fn subscribe_resource(
 /// Forward a `completion/complete` JSON-RPC request to a backend `/mcp`
 /// endpoint, preserving the structured [`BackendCallError`] so callers can
 /// distinguish `-32602 Invalid params` from transport or unsupported-method
-/// errors. Isolated from the shared business circuit breaker and backend error
-/// metrics so optional completion failures never trip healthy REST traffic.
+/// errors. Uses a read-only open-circuit check while avoiding mutations to the
+/// shared business circuit breaker and backend error metrics so optional
+/// completion failures never trip healthy REST traffic.
 pub(crate) async fn complete_argument(
     client: &reqwest::Client,
+    resilience: &GatewayResilienceState,
     mcp_url: &str,
     params: Value,
     timeout: Duration,
@@ -1122,7 +1124,7 @@ pub(crate) async fn complete_argument(
         "method": dcc_mcp_jsonrpc::COMPLETION_COMPLETE_METHOD,
         "params": params,
     });
-    post_jsonrpc_isolated(client, mcp_url, req_body, None, timeout).await
+    post_jsonrpc_isolated(client, resilience, mcp_url, req_body, None, timeout).await
 }
 
 #[cfg(test)]

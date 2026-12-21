@@ -690,3 +690,50 @@ fn complete_argument_returns_output_events_and_artefact_candidates() {
         Err(ResourceError::NotEnabled(_))
     ));
 }
+
+#[test]
+fn complete_argument_recognizes_skill_declared_custom_scheme_resources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let resources_dir = tmp.path().join("resources");
+    std::fs::create_dir_all(&resources_dir).unwrap();
+    std::fs::write(resources_dir.join("polySphere.txt"), "polySphere help").unwrap();
+    std::fs::write(
+        resources_dir.join("resources.yaml"),
+        r#"
+resources:
+  - uri: maya-cmds://help/polySphere
+    name: polySphere Help
+    mimeType: text/plain
+    source:
+      type: file
+      path: polySphere.txt
+"#,
+    )
+    .unwrap();
+
+    let reg = ResourceRegistry::new(true, false);
+    let metadata = dcc_mcp_models::SkillMetadata {
+        name: "maya-help".to_string(),
+        skill_path: tmp.path().to_string_lossy().into_owned(),
+        resources_file: Some("resources/resources.yaml".to_string()),
+        ..Default::default()
+    };
+    reg.sync_skill_resources(|visit| visit(&metadata));
+
+    let known = reg
+        .complete_argument("maya-cmds://help/polySphere", "arg", "")
+        .unwrap();
+    assert!(known.values.is_empty());
+    assert_eq!(known.total, Some(0));
+    assert_eq!(known.has_more, Some(false));
+
+    let known_with_query = reg
+        .complete_argument("maya-cmds://help/polySphere?lang=en", "arg", "")
+        .unwrap();
+    assert!(known_with_query.values.is_empty());
+
+    assert!(matches!(
+        reg.complete_argument("maya-cmds://help/missing", "arg", ""),
+        Err(ResourceError::NotFound(_))
+    ));
+}

@@ -90,6 +90,10 @@ impl SkillResourceEntry {
     }
 }
 
+pub(crate) fn has_skill_resource(state: &Arc<RwLock<SkillResourceState>>, uri: &str) -> bool {
+    state.read().entries.contains_key(uri)
+}
+
 pub(crate) fn read_skill_resource(
     state: &Arc<RwLock<SkillResourceState>>,
     uri: &str,
