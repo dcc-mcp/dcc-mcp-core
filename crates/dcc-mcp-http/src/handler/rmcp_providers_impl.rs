@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use dcc_mcp_http_server::rmcp_providers::{PromptProvider, ProviderError, ResourceProvider};
-use dcc_mcp_jsonrpc::{GetPromptResult, McpPrompt, McpResource, ReadResourceResult};
+use dcc_mcp_jsonrpc::{
+    GetPromptResult, McpPrompt, McpResource, McpResourceTemplate, ReadResourceResult,
+};
 use dcc_mcp_skills::SkillCatalog;
 
 use crate::prompts::{PromptError, PromptRegistry};
@@ -27,6 +29,13 @@ impl ResourceProvider for ResourceRegistryProvider {
             catalog.for_each_loaded_metadata(|md| visit(md));
         });
         self.registry.list()
+    }
+
+    fn list_templates(&self, catalog: &Arc<SkillCatalog>) -> Vec<McpResourceTemplate> {
+        self.registry.sync_skill_resources(|visit| {
+            catalog.for_each_loaded_metadata(|md| visit(md));
+        });
+        self.registry.list_templates()
     }
 
     fn read_resource(

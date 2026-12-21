@@ -17,13 +17,18 @@ use serde_json::{Value, json};
 use dcc_mcp_gateway_core::resource_uri::encode_resource_uri;
 use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry};
 
-use super::super::backend_client::fetch_resources;
+use super::super::backend_client::{fetch_resource_templates, fetch_resources};
 use super::super::capability_service::safe_discovery_target;
 use super::super::handlers::resources::GATEWAY_EVENTS_URI;
 use super::super::http_registration::entry_discovery_mcp_url;
-use super::super::native_resources::pointers_for_list as gateway_native_pointers;
+use super::super::native_resources::{
+    pointers_for_list as gateway_native_pointers, templates_for_list as gateway_native_templates,
+};
 use super::super::state::GatewayState;
 use super::helpers::{is_fingerprint_eligible_instance, live_backends};
+use dcc_mcp_jsonrpc::{decode_cursor, encode_cursor};
+
+const RESOURCE_TEMPLATES_PAGE_SIZE: usize = 64;
 
 fn backend_mcp_url(entry: &ServiceEntry) -> String {
     entry_discovery_mcp_url(entry)
@@ -178,6 +183,133 @@ pub async fn aggregate_resources_list(gs: &GatewayState) -> Value {
     }
 
     json!({"resources": merged})
+}
+
+async fn fetch_resource_templates_for_entries(
+    entries: &[ServiceEntry],
+    client: &reqwest::Client,
+    resilience: &crate::gateway::resilience::GatewayResilienceState,
+    backend_timeout: Duration,
+) -> Vec<(uuid::Uuid, String, Vec<Value>)> {
+    let futs = entries.iter().map(|entry| async move {
+        if !safe_discovery_target(entry) || entry_discovery_mcp_url(entry).is_empty() {
+            tracing::warn!(instance = %entry.instance_id, "skipping resource templates fetch for unsafe backend target");
+            return (entry.instance_id, entry.dcc_type.clone(), Vec::new());
+        }
+        let url = backend_mcp_url(entry);
+        let templates = fetch_resource_templates(client, resilience, &url, backend_timeout).await;
+        (entry.instance_id, entry.dcc_type.clone(), templates)
+    });
+    join_all(futs).await
+}
+
+/// Build the unified, deterministically sorted and paginated
+/// `resources/templates/list` result across gateway-native templates and all
+/// live backends.
+///
+/// Backend `uriTemplate` values are rewritten through [`encode_resource_uri`]
+/// so multiple backends can expose the same template scheme without collision
+/// and expanded URIs route back through `resources/read`.
+///
+/// Fail-soft: backends that return `-32601` or fail to respond contribute zero
+/// templates without failing the aggregated response.
+pub async fn aggregate_resource_templates_list(
+    gs: &GatewayState,
+    cursor: Option<&str>,
+) -> Result<Value, &'static str> {
+    let offset = match cursor {
+        None => 0,
+        Some(raw) => {
+            if raw.len() > 40 || !raw.is_ascii() {
+                return Err("cursor is not valid");
+            }
+            decode_cursor(raw).ok_or("cursor is not valid")?
+        }
+    };
+
+    let mut merged: Vec<Value> = gateway_native_templates();
+    let instances = live_backends(gs).await;
+    let backend_results = fetch_resource_templates_for_entries(
+        &instances,
+        &gs.http_client,
+        &gs.resilience,
+        gs.backend_timeout,
+    )
+    .await;
+
+    for (iid, dcc_type, templates) in backend_results {
+        for mut template in templates {
+            if let Err(error) =
+                serde_json::from_value::<rmcp::model::ResourceTemplate>(template.clone())
+            {
+                tracing::warn!(
+                    instance_id = %iid,
+                    dcc_type = %dcc_type,
+                    %error,
+                    "Gateway: skipping malformed backend resource template (rmcp schema)",
+                );
+                continue;
+            }
+            if let Err(error) =
+                serde_json::from_value::<dcc_mcp_jsonrpc::McpResourceTemplate>(template.clone())
+            {
+                tracing::warn!(
+                    instance_id = %iid,
+                    dcc_type = %dcc_type,
+                    %error,
+                    "Gateway: skipping malformed backend resource template (jsonrpc schema)",
+                );
+                continue;
+            }
+            let backend_uri_template = template
+                .get("uriTemplate")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let Some(backend_uri_template) = backend_uri_template else {
+                continue;
+            };
+            let Some(prefixed) = encode_resource_uri(&iid, &backend_uri_template) else {
+                tracing::warn!(
+                    instance_id = %iid,
+                    dcc_type = %dcc_type,
+                    uri_template = %backend_uri_template,
+                    "Gateway: backend resource uriTemplate has no scheme — skipping",
+                );
+                continue;
+            };
+            if let Some(obj) = template.as_object_mut() {
+                obj.insert("uriTemplate".to_string(), Value::String(prefixed));
+                obj.insert("_instance_id".to_string(), Value::String(iid.to_string()));
+                obj.insert("_dcc_type".to_string(), Value::String(dcc_type.clone()));
+            }
+            merged.push(template);
+        }
+    }
+
+    merged.sort_by(|a, b| {
+        a.get("uriTemplate")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .cmp(b.get("uriTemplate").and_then(Value::as_str).unwrap_or(""))
+    });
+    merged.dedup_by(|a, b| {
+        a.get("uriTemplate").and_then(Value::as_str) == b.get("uriTemplate").and_then(Value::as_str)
+    });
+
+    if offset > merged.len() {
+        return Err("cursor is past the end of the listing");
+    }
+    let end = offset
+        .saturating_add(RESOURCE_TEMPLATES_PAGE_SIZE)
+        .min(merged.len());
+    let next_cursor = (end < merged.len()).then(|| encode_cursor(end));
+    let page = merged[offset..end].to_vec();
+
+    let mut result = json!({"resourceTemplates": page});
+    if let Some(next_cursor) = next_cursor {
+        result["nextCursor"] = Value::String(next_cursor);
+    }
+    Ok(result)
 }
 
 /// Compute a fingerprint of the aggregated resource set across every live

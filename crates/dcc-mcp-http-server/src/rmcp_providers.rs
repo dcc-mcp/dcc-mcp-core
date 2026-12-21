@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use dcc_mcp_jsonrpc::{
-    GetPromptResult, GetSkillResult, ListSkillsResult, McpPrompt, McpResource,
+    GetPromptResult, GetSkillResult, ListSkillsResult, McpPrompt, McpResource, McpResourceTemplate,
     ReadResourceDirectoryResult, ReadResourceResult,
 };
 use dcc_mcp_skills::SkillCatalog;
@@ -61,6 +61,14 @@ impl std::error::Error for ProviderError {}
 pub trait ResourceProvider: Send + Sync {
     /// List all resources, refreshing skill-declared resources first.
     fn list_resources(&self, catalog: &Arc<SkillCatalog>) -> Vec<McpResource>;
+
+    /// List parameterized RFC 6570 URI templates.
+    ///
+    /// Defaults to empty so existing custom `ResourceProvider`
+    /// implementations remain source-compatible.
+    fn list_templates(&self, _catalog: &Arc<SkillCatalog>) -> Vec<McpResourceTemplate> {
+        Vec::new()
+    }
 
     /// Read a single resource by URI.
     fn read_resource(

@@ -11,6 +11,36 @@ pub(super) async fn handle_resources_list(gs: &GatewayState, id: Value) -> Value
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
+pub(super) async fn handle_resources_templates_list(
+    gs: &GatewayState,
+    id: Value,
+    req: &super::mcp_impl::JsonRpcRequest,
+) -> Value {
+    let cursor = match req.params.as_ref().and_then(|params| params.get("cursor")) {
+        None => None,
+        Some(Value::String(cursor)) => Some(cursor.as_str()),
+        Some(_) => {
+            return json!({
+                "jsonrpc": "2.0", "id": id,
+                "error": {
+                    "code": dcc_mcp_jsonrpc::error_codes::INVALID_PARAMS,
+                    "message": "cursor must be a string"
+                }
+            });
+        }
+    };
+    match aggregator::aggregate_resource_templates_list(gs, cursor).await {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(message) => json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": {
+                "code": dcc_mcp_jsonrpc::error_codes::INVALID_PARAMS,
+                "message": message
+            }
+        }),
+    }
+}
+
 pub(super) async fn handle_resources_read(
     gs: &GatewayState,
     id: Value,

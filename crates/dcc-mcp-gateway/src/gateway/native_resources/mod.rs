@@ -64,6 +64,60 @@ pub fn pointers_for_list() -> Vec<Value> {
     out
 }
 
+/// Parameterized RFC 6570 URI templates exposed natively by the gateway.
+///
+/// Returned in deterministic `uriTemplate` order by
+/// `aggregator::resources::aggregate_resource_templates_list`.
+pub fn templates_for_list() -> Vec<Value> {
+    use serde_json::json;
+
+    let mut templates = vec![
+        json!({
+            "uriTemplate": "dcc://{dcc_type}/{instance_prefix}",
+            "name": "DCC instance details",
+            "description": "Read metadata for a live DCC instance by dcc_type and UUID prefix.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uriTemplate": "gateway://catalog/{name}",
+            "name": "Public DCC-MCP catalog entry",
+            "description": "Read a single adapter, skill pack, or plugin entry from the public marketplace catalog by name.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uriTemplate": "gateway://catalog{?query}",
+            "name": "Public DCC-MCP catalog query",
+            "description": "Filter the public DCC-MCP catalog index by keyword.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uriTemplate": "gateway://diagnostics/process{?dcc_type}",
+            "name": "Gateway process & instance health",
+            "description": "Inspect live, stale, and unhealthy instance counts, optionally filtered by dcc_type.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uriTemplate": "gateway://instances/{instance_id}",
+            "name": "DCC instance lookup",
+            "description": "Read a single registered DCC instance by full UUID or unique prefix.",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uriTemplate": "gateway://instances{?include_stale,include_dead}",
+            "name": "DCC instance registry query",
+            "description": "List registered DCC instances with optional diagnostic flags for stale or dead entries.",
+            "mimeType": "application/json"
+        }),
+    ];
+    templates.sort_by(|a, b| {
+        a["uriTemplate"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["uriTemplate"].as_str().unwrap_or(""))
+    });
+    templates
+}
+
 /// Parsed dispatch target across every gateway-native resource family.
 ///
 /// Each variant wraps the family's own `Query` enum so the per-family

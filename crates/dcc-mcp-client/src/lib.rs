@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use dcc_mcp_jsonrpc::{
     CallToolResult, GetPromptResult, InitializeResult, JsonRpcNotification, JsonRpcRequest,
-    JsonRpcResponse, ListPromptsResult, ListResourcesResult, ListToolsResult,
-    MCP_LEGACY_PROTOCOL_VERSION, MCP_SESSION_HEADER, McpPrompt, McpResource, McpTool,
-    ReadResourceResult, SUPPORTED_PROTOCOL_VERSIONS,
+    JsonRpcResponse, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
+    ListToolsResult, MCP_LEGACY_PROTOCOL_VERSION, MCP_SESSION_HEADER, McpPrompt, McpResource,
+    McpResourceTemplate, McpTool, ReadResourceResult, SUPPORTED_PROTOCOL_VERSIONS,
 };
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
 use serde_json::{Value, json};
@@ -290,6 +290,37 @@ impl McpHttpClient {
             cursor = page.next_cursor;
             if cursor.is_none() {
                 return Ok(resources);
+            }
+        }
+    }
+
+    pub async fn resources_templates_list(
+        &mut self,
+    ) -> Result<ListResourceTemplatesResult, McpClientError> {
+        let result = self
+            .request("resources/templates/list", Some(json!({})))
+            .await?;
+        Ok(serde_json::from_value(result)?)
+    }
+
+    pub async fn resources_templates_list_all(
+        &mut self,
+    ) -> Result<Vec<McpResourceTemplate>, McpClientError> {
+        let mut cursor = None;
+        let mut templates = Vec::new();
+        loop {
+            let mut params = serde_json::Map::new();
+            if let Some(cursor) = cursor.take() {
+                params.insert("cursor".to_string(), Value::String(cursor));
+            }
+            let page: ListResourceTemplatesResult = serde_json::from_value(
+                self.request("resources/templates/list", Some(Value::Object(params)))
+                    .await?,
+            )?;
+            templates.extend(page.resource_templates);
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return Ok(templates);
             }
         }
     }
@@ -617,6 +648,24 @@ mod tests {
                 })
                 .to_string()
             }
+            "resources/templates/list" => {
+                let first_page = request.pointer("/params/cursor").is_none();
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": if first_page {
+                        json!({
+                            "resourceTemplates": [{"uriTemplate": "audit://recent{?limit}", "name": "Recent Audit Entries", "mimeType": "application/json"}],
+                            "nextCursor": "template-page-2"
+                        })
+                    } else {
+                        json!({
+                            "resourceTemplates": [{"uriTemplate": "artefact://sha256/{sha256}", "name": "Artefact by SHA-256"}]
+                        })
+                    }
+                })
+                .to_string()
+            }
             "resources/read" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -716,6 +765,20 @@ mod tests {
         let resources = client.resources_list_all().await.unwrap();
         assert_eq!(resources.len(), 2);
         assert_eq!(resources[1].uri, "scene://selection");
+        let first_template_page = client.resources_templates_list().await.unwrap();
+        assert_eq!(first_template_page.resource_templates.len(), 1);
+        assert_eq!(
+            first_template_page.resource_templates[0].uri_template,
+            "audit://recent{?limit}"
+        );
+        assert_eq!(
+            first_template_page.next_cursor.as_deref(),
+            Some("template-page-2")
+        );
+        let templates = client.resources_templates_list_all().await.unwrap();
+        assert_eq!(templates.len(), 2);
+        assert_eq!(templates[0].uri_template, "audit://recent{?limit}");
+        assert_eq!(templates[1].uri_template, "artefact://sha256/{sha256}");
         let resource = client.resources_read("scene://active").await.unwrap();
         assert_eq!(
             resource.contents[0].text.as_deref(),

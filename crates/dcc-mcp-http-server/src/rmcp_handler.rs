@@ -22,10 +22,11 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CustomRequest, CustomResult, ErrorCode,
     GetPromptRequestParams, GetPromptResponse, GetSkillRequestParams, Implementation,
     InitializeRequestParams, InitializeResult, ListPromptsResult as RmcpListPromptsResult,
-    ListResourcesRequestMethod, ListResourcesResult as RmcpListResourcesResult,
-    ListSkillsResult as RmcpListSkillsResult, ListToolsResult, LoggingLevel, MetaObject,
-    PaginatedRequestParams, ProtocolVersion, ReadResourceDirectoryRequestMethod,
-    ReadResourceDirectoryRequestParams,
+    ListResourceTemplatesRequestMethod,
+    ListResourceTemplatesResult as RmcpListResourceTemplatesResult, ListResourcesRequestMethod,
+    ListResourcesResult as RmcpListResourcesResult, ListSkillsResult as RmcpListSkillsResult,
+    ListToolsResult, LoggingLevel, MetaObject, PaginatedRequestParams, ProtocolVersion,
+    ReadResourceDirectoryRequestMethod, ReadResourceDirectoryRequestParams,
     ReadResourceDirectoryResult as RmcpReadResourceDirectoryResult, ReadResourceRequestMethod,
     ReadResourceRequestParams, ReadResourceResponse, ServerConfig, SetLevelRequestParams,
     SubscribeRequestParams, Tool as RmcpTool, UnsubscribeRequestParams,
@@ -151,6 +152,7 @@ impl DccMcpHandler {
                     })
             }
             "resources/list" if resources => invalid_pagination_shape(params),
+            "resources/templates/list" if resources => invalid_pagination_shape(params),
             "prompts/list" if prompts => invalid_pagination_shape(params),
             "skills/list" if skills => invalid_pagination_shape(params),
             "resources/directory/read" if skills => {
@@ -616,6 +618,54 @@ impl ServerHandler for DccMcpHandler {
 
             let (resources, cursor) = self.page(rmcp_resources, request, &context)?;
             let mut result = RmcpListResourcesResult::with_all_items(resources);
+            result.next_cursor = cursor;
+            self.server_info(&mut result.meta, &context);
+            Ok(result)
+        }
+    }
+
+    fn list_resource_templates(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<RmcpListResourceTemplatesResult, McpError>> + Send + '_ {
+        async move {
+            let resource_provider = self.resources_provider_arc();
+            let skill_provider = self.skills_provider_arc();
+            if resource_provider.is_none() && skill_provider.is_none() {
+                return Err(McpError::method_not_found::<
+                    ListResourceTemplatesRequestMethod,
+                >());
+            }
+            let catalog = self.state.catalog.clone();
+            let templates = tokio::task::spawn_blocking(move || {
+                let mut templates = resource_provider
+                    .as_ref()
+                    .map(|provider| provider.list_templates(&catalog))
+                    .unwrap_or_default();
+                templates.sort_by(|a, b| a.uri_template.cmp(&b.uri_template));
+                templates.dedup_by(|a, b| a.uri_template == b.uri_template);
+                templates
+            })
+            .await
+            .map_err(|error| {
+                McpError::internal_error(
+                    format!("list_resource_templates task failed: {error}"),
+                    None,
+                )
+            })?;
+            let rmcp_templates: Vec<_> = templates
+                .iter()
+                .map(rmcp_adapter::resource_template_to_rmcp)
+                .collect();
+
+            debug!(
+                count = rmcp_templates.len(),
+                "rmcp: listed resource templates"
+            );
+
+            let (resource_templates, cursor) = self.page(rmcp_templates, request, &context)?;
+            let mut result = RmcpListResourceTemplatesResult::with_all_items(resource_templates);
             result.next_cursor = cursor;
             self.server_info(&mut result.meta, &context);
             Ok(result)

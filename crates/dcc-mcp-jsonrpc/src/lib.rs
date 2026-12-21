@@ -22,7 +22,7 @@
 //! | `lifecycle.rs`            | `initialize` / `ServerCapabilities` / `ClientRoot` / `RootsListResult` / `LoggingSetLevelParams` / `ElicitationCreate*` (2025-x only) |
 //! | `discover.rs`             | `ServerDiscoverResult` / `DiscoverCapabilities` / `TasksCapability` / `StatelessRequestMeta` (2026-07-28) |
 //! | `tools.rs`                | `ListToolsResult` / `McpTool` / `McpToolAnnotations` / `CallTool*` / `ToolContent` |
-//! | `resources.rs`            | `McpResource` / `ListResourcesResult` / `ReadResource*` / `ResourceContents` / `SubscribeResourceParams` + `RESOURCE_NOT_ENABLED_ERROR` |
+//! | `resources.rs`            | `McpResource` / `ListResourcesResult` / `McpResourceTemplate` / `ListResourceTemplatesResult` / `ReadResource*` / `ResourceContents` / `SubscribeResourceParams` + `RESOURCE_NOT_ENABLED_ERROR` |
 //! | `skills.rs`               | `io.modelcontextprotocol/skills` extension: `Skill` / `SkillResources` / `ListSkillsResult` / `GetSkill*` / `ReadResourceDirectory*` |
 //! | `prompts.rs`              | `McpPrompt` / `McpPromptArgument` / `ListPromptsResult` / `GetPrompt*` / `McpPromptMessage` / `McpPromptContent` |
 //! | `sse.rs`                  | `format_sse_event` + `encode_cursor` / `decode_cursor` pagination helpers |
@@ -80,8 +80,9 @@ pub use prompts::{
     McpPromptContent, McpPromptMessage,
 };
 pub use resources::{
-    ListResourcesResult, McpResource, RESOURCE_NOT_ENABLED_ERROR, ReadResourceParams,
-    ReadResourceResult, ResourceContents, SubscribeResourceParams,
+    ListResourceTemplatesResult, ListResourcesResult, McpResource, McpResourceTemplate,
+    RESOURCE_NOT_ENABLED_ERROR, ReadResourceParams, ReadResourceResult, ResourceContents,
+    SubscribeResourceParams,
 };
 pub use skills::{
     DYNAMIC_RESOURCES, GetSkillParams, GetSkillResult, ListSkillsResult,

@@ -8,8 +8,8 @@ use dcc_mcp_actions::{ToolDispatcher, ToolRegistry};
 use dcc_mcp_http_types::config::FeatureFlags;
 use dcc_mcp_jsonrpc::{
     GetPromptResult, JsonRpcRequest, JsonRpcRequestBuilder, McpPrompt, McpPromptArgument,
-    McpPromptContent, McpPromptMessage, McpResource, ReadResourceResult, ResourceContents,
-    encode_cursor,
+    McpPromptContent, McpPromptMessage, McpResource, McpResourceTemplate, ReadResourceResult,
+    ResourceContents, encode_cursor,
 };
 use dcc_mcp_skill_rest::StaticReadiness;
 use dcc_mcp_skills::SkillCatalog;
@@ -23,6 +23,7 @@ use crate::server_state::ServerState;
 #[derive(Default)]
 struct FixtureProvider {
     resources: Vec<McpResource>,
+    templates: Vec<McpResourceTemplate>,
     contents: HashMap<String, ResourceContents>,
     prompts: Vec<McpPrompt>,
     diagnostics: Option<Value>,
@@ -34,6 +35,11 @@ impl ResourceProvider for FixtureProvider {
     fn list_resources(&self, _catalog: &Arc<SkillCatalog>) -> Vec<McpResource> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.resources.clone()
+    }
+
+    fn list_templates(&self, _catalog: &Arc<SkillCatalog>) -> Vec<McpResourceTemplate> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.templates.clone()
     }
 
     fn read_resource(
@@ -101,6 +107,15 @@ fn resource(uri: &str, name: &str, mime_type: &str) -> McpResource {
         uri: uri.into(),
         name: name.into(),
         description: Some(format!("Current {name}")),
+        mime_type: Some(mime_type.into()),
+    }
+}
+
+fn resource_template(uri_template: &str, name: &str, mime_type: &str) -> McpResourceTemplate {
+    McpResourceTemplate {
+        uri_template: uri_template.into(),
+        name: name.into(),
+        description: Some(format!("Template for {name}")),
         mime_type: Some(mime_type.into()),
     }
 }
@@ -338,6 +353,16 @@ async fn resource_and_prompt_lists_have_deterministic_complete_pagination() {
                 )
             })
             .collect(),
+        templates: (0..130)
+            .rev()
+            .map(|index| {
+                resource_template(
+                    &format!("scene://blender/{{asset}}_{index:03}"),
+                    "Scene template",
+                    "application/json",
+                )
+            })
+            .collect(),
         prompts: (0..130)
             .rev()
             .map(|index| prompt(&format!("maya_review_{index:03}")))
@@ -347,6 +372,12 @@ async fn resource_and_prompt_lists_have_deterministic_complete_pagination() {
     let service = service(Some(provider), true, true);
     for (method, key, identity, prefix) in [
         ("resources/list", "resources", "uri", "scene://blender/"),
+        (
+            "resources/templates/list",
+            "resourceTemplates",
+            "uriTemplate",
+            "scene://blender/{asset}_",
+        ),
         ("prompts/list", "prompts", "name", "maya_review_"),
     ] {
         let mut cursor: Option<Value> = None;
@@ -409,7 +440,7 @@ async fn invalid_cursor_types_unicode_and_overflow_fail_without_panics_or_fake_p
         json!(encode_cursor(usize::MAX)),
     ];
     let service = service(Some(populated_provider()), true, true);
-    for method in ["resources/list", "prompts/list"] {
+    for method in ["resources/list", "resources/templates/list", "prompts/list"] {
         for cursor in &cursors {
             let response = call(&service, method, Some(json!({"cursor": cursor}))).await;
             assert_error(&response, -32602);
@@ -469,9 +500,10 @@ async fn prompt_parameters_reject_non_string_arguments_without_stringification()
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
 }
 
-fn provider_requests() -> [(&'static str, Value); 4] {
+fn provider_requests() -> [(&'static str, Value); 5] {
     [
         ("resources/list", json!({})),
+        ("resources/templates/list", json!({})),
         ("resources/read", json!({"uri": "scene://blender/current"})),
         ("prompts/list", json!({})),
         (

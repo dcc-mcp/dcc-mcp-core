@@ -5,7 +5,9 @@
 //! crate. The runtime `ResourceProducer` trait stays here because producers are
 //! invoked by the tokio-backed MCP server.
 
-use dcc_mcp_jsonrpc::McpResource;
+use std::borrow::Cow;
+
+use dcc_mcp_jsonrpc::{McpResource, McpResourceTemplate};
 
 pub use dcc_mcp_http_types::resources::{ProducerContent, ResourceError, ResourceResult};
 
@@ -23,6 +25,13 @@ pub trait ResourceProducer: Send + Sync {
     /// registered (useful for feature-flagged producers).
     fn list(&self) -> Vec<McpResource>;
 
+    /// Parameterized RFC 6570 URI templates this producer surfaces in
+    /// `resources/templates/list`. Defaults to empty so existing custom
+    /// producers remain source-compatible.
+    fn list_templates(&self) -> Vec<McpResourceTemplate> {
+        Vec::new()
+    }
+
     /// Read a resource by full URI.
     fn read(&self, uri: &str) -> ResourceResult<ProducerContent>;
 }
@@ -31,4 +40,41 @@ pub trait ResourceProducer: Send + Sync {
 pub(crate) fn uri_scheme(uri: &str) -> Option<&str> {
     let idx = uri.find(':')?;
     Some(&uri[..idx])
+}
+
+/// Decode RFC 3986 percent-encoded bytes (e.g. `%2F` -> `/`) without treating
+/// `+` as space. Returns the original slice untouched when no `%` is present
+/// or when decoded bytes are not valid UTF-8.
+pub(crate) fn percent_decode(input: &str) -> Cow<'_, str> {
+    if !input.as_bytes().contains(&b'%') {
+        return Cow::Borrowed(input);
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    match String::from_utf8(out) {
+        Ok(decoded) => Cow::Owned(decoded),
+        Err(_) => Cow::Borrowed(input),
+    }
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }

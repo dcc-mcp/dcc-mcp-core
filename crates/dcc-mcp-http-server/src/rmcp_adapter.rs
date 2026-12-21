@@ -18,16 +18,17 @@ use rmcp::model::{
     ListResourcesResult as RmcpListResourcesResult, ListSkillsResult as RmcpListSkillsResult,
     MetaObject, Prompt as RmcpPrompt, PromptArgument as RmcpPromptArgument,
     PromptMessage as RmcpPromptMessage, ReadResourceResult as RmcpReadResourceResult,
-    Resource as RmcpResource, ResourceContents, Role, Skill as RmcpSkill,
-    SkillFrontmatter as RmcpSkillFrontmatter, SkillResource as RmcpSkillResource,
-    SkillResources as RmcpSkillResources, Tool as RmcpTool, ToolAnnotations as RmcpToolAnnotations,
+    Resource as RmcpResource, ResourceContents, ResourceTemplate as RmcpResourceTemplate, Role,
+    Skill as RmcpSkill, SkillFrontmatter as RmcpSkillFrontmatter,
+    SkillResource as RmcpSkillResource, SkillResources as RmcpSkillResources, Tool as RmcpTool,
+    ToolAnnotations as RmcpToolAnnotations,
 };
 use serde_json::Value;
 
 use dcc_mcp_jsonrpc::{
     CallToolResult as DccCallToolResult, GetPromptResult as DccGetPromptResult,
     GetSkillResult as DccGetSkillResult, ListSkillsResult as DccListSkillsResult, McpPrompt,
-    McpPromptContent, McpResource, McpTool, McpToolAnnotations,
+    McpPromptContent, McpResource, McpResourceTemplate, McpTool, McpToolAnnotations,
     ReadResourceDirectoryResult as DccReadResourceDirectoryResult,
     ReadResourceResult as DccReadResourceResult, Skill as DccSkill,
     SkillResources as DccSkillResources, ToolContent,
@@ -343,6 +344,22 @@ pub fn resource_to_rmcp(r: &McpResource) -> RmcpResource {
     resource
 }
 
+// ── McpResourceTemplate → rmcp::ResourceTemplate ────────────────────────────
+
+/// Convert our internal [`McpResourceTemplate`] to rmcp's
+/// [`ResourceTemplate`](RmcpResourceTemplate).
+#[must_use]
+pub fn resource_template_to_rmcp(t: &McpResourceTemplate) -> RmcpResourceTemplate {
+    let mut template = RmcpResourceTemplate::new(&t.uri_template, &t.name);
+    if let Some(d) = &t.description {
+        template = template.with_description(d.clone());
+    }
+    if let Some(m) = &t.mime_type {
+        template = template.with_mime_type(m.clone());
+    }
+    template
+}
+
 // ── ReadResourceResult → rmcp::ReadResourceResult ───────────────────────────
 
 /// Convert our [`ReadResourceResult`](DccReadResourceResult) to rmcp's
@@ -487,6 +504,26 @@ mod tests {
         assert_eq!(rmcp.uri, "scene://current");
         assert_eq!(rmcp.name, "Current Scene");
         assert_eq!(rmcp.description.as_deref(), Some("Current DCC scene state"));
+        assert_eq!(rmcp.mime_type.as_deref(), Some("application/json"));
+        assert!(rmcp.annotations.is_none());
+    }
+
+    #[test]
+    fn test_resource_template_conversion() {
+        let template = McpResourceTemplate {
+            uri_template: "audit://recent{?limit}".to_string(),
+            name: "Recent Audit Entries".to_string(),
+            description: Some("Tail of the sandbox AuditLog.".to_string()),
+            mime_type: Some("application/json".to_string()),
+        };
+
+        let rmcp = resource_template_to_rmcp(&template);
+        assert_eq!(rmcp.uri_template, "audit://recent{?limit}");
+        assert_eq!(rmcp.name, "Recent Audit Entries");
+        assert_eq!(
+            rmcp.description.as_deref(),
+            Some("Tail of the sandbox AuditLog.")
+        );
         assert_eq!(rmcp.mime_type.as_deref(), Some("application/json"));
         assert!(rmcp.annotations.is_none());
     }

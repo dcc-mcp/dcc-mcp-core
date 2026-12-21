@@ -13,8 +13,9 @@ use crate::gateway::resilience::{
 
 use super::error::{BackendCallError, rest_error_prometheus_kind};
 use super::http::{
-    ConditionalPostResponse, percent_encode_uri, post_jsonrpc, post_jsonrpc_with_trace_context,
-    rest_get, rest_post, rest_post_conditional, rest_post_with_trace_context, uuid_like_id,
+    ConditionalPostResponse, percent_encode_uri, post_jsonrpc, post_jsonrpc_optional,
+    post_jsonrpc_with_trace_context, rest_get, rest_post, rest_post_conditional,
+    rest_post_with_trace_context, uuid_like_id,
 };
 use super::probe::{ProbeOutcome, probe_mcp_readiness};
 use super::urls::rest_base_from_mcp_url;
@@ -776,6 +777,66 @@ pub async fn fetch_resources(
         Ok(resources) => resources,
         Err(e) => {
             tracing::warn!(mcp_url = %mcp_url, error = %e, "Backend GET /v1/resources failed");
+            Vec::new()
+        }
+    }
+}
+
+/// Fetch parameterized resource templates from a backend via MCP JSON-RPC
+/// `resources/templates/list`, following `nextCursor` up to a bounded cap.
+pub(crate) async fn try_fetch_resource_templates(
+    client: &reqwest::Client,
+    _resilience: &GatewayResilienceState,
+    mcp_url: &str,
+    timeout: Duration,
+) -> Result<Vec<Value>, BackendCallError> {
+    const MAX_TEMPLATE_PAGES: usize = 16;
+
+    let mut cursor: Option<String> = None;
+    let mut out = Vec::new();
+    for _ in 0..MAX_TEMPLATE_PAGES {
+        let params = match &cursor {
+            Some(c) => json!({ "cursor": c }),
+            None => json!({}),
+        };
+        let req_body = json!({
+            "jsonrpc": "2.0",
+            "id": uuid_like_id(),
+            "method": "resources/templates/list",
+            "params": params,
+        });
+        let result = post_jsonrpc_optional(client, mcp_url, req_body, timeout).await?;
+        if let Some(items) = result.get("resourceTemplates").and_then(Value::as_array) {
+            out.extend(items.iter().cloned());
+        }
+        cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Fetch resource templates from a backend; fail-soft on errors (including
+/// `-32601 Method not found` from older backends).
+pub async fn fetch_resource_templates(
+    client: &reqwest::Client,
+    resilience: &GatewayResilienceState,
+    mcp_url: &str,
+    timeout: Duration,
+) -> Vec<Value> {
+    match try_fetch_resource_templates(client, resilience, mcp_url, timeout).await {
+        Ok(templates) => templates,
+        Err(BackendCallError::Backend { code: -32601, .. }) => {
+            tracing::debug!(mcp_url = %mcp_url, "Backend does not implement resources/templates/list");
+            Vec::new()
+        }
+        Err(e) => {
+            tracing::warn!(mcp_url = %mcp_url, error = %e, "Backend resources/templates/list failed");
             Vec::new()
         }
     }
