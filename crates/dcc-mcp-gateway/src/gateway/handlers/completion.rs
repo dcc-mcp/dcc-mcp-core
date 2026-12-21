@@ -70,9 +70,9 @@ fn matches_native_uri(uri: &str, base: &str) -> bool {
     })
 }
 
-fn matches_native_uri_no_subpath(uri: &str, base: &str) -> bool {
-    uri.strip_prefix(base)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('?') || rest.starts_with('{'))
+fn matches_process_uri(uri: &str) -> bool {
+    uri.strip_prefix(native_resources::diagnostics::PROCESS_URI)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('?') || rest == "{?dcc_type}")
 }
 
 async fn resolve_completion(
@@ -115,7 +115,7 @@ async fn complete_resource(
     }
 
     // Gateway-native: gateway://diagnostics/process{?dcc_type}
-    if matches_native_uri_no_subpath(uri, native_resources::diagnostics::PROCESS_URI) {
+    if matches_process_uri(uri) {
         if arg_name != "dcc_type" {
             return Err((
                 INVALID_PARAMS,
@@ -288,6 +288,7 @@ async fn forward_completion(
     })?;
     match crate::gateway::backend_client::complete_argument(
         &gs.http_client,
+        &gs.resilience,
         &url,
         body,
         gs.backend_timeout,
@@ -945,31 +946,46 @@ entries:
             "{forwarded}"
         );
 
-        let diag_ok = call_legacy(
-            &gs,
-            "completion/complete",
-            json!({
-                "ref": {"type": "ref/resource", "uri": "gateway://diagnostics/process?dcc_type=maya"},
-                "argument": {"name": "dcc_type", "value": "ma"}
-            }),
-        )
-        .await;
-        assert_eq!(
-            diag_ok["result"]["completion"]["values"],
-            json!(["maya"]),
-            "{diag_ok}"
-        );
+        for diag_uri in [
+            "gateway://diagnostics/process",
+            "gateway://diagnostics/process?dcc_type=maya",
+            "gateway://diagnostics/process{?dcc_type}",
+        ] {
+            let diag_ok = call_legacy(
+                &gs,
+                "completion/complete",
+                json!({
+                    "ref": {"type": "ref/resource", "uri": diag_uri},
+                    "argument": {"name": "dcc_type", "value": "ma"}
+                }),
+            )
+            .await;
+            assert_eq!(
+                diag_ok["result"]["completion"]["values"],
+                json!(["maya"]),
+                "uri={diag_uri}, body={diag_ok}"
+            );
+        }
 
-        let diag_bad = call_legacy(
-            &gs,
-            "completion/complete",
-            json!({
-                "ref": {"type": "ref/resource", "uri": "gateway://diagnostics/process/missing"},
-                "argument": {"name": "dcc_type", "value": ""}
-            }),
-        )
-        .await;
-        assert_eq!(diag_bad["error"]["code"], INVALID_PARAMS, "{diag_bad}");
+        for bad_diag_uri in [
+            "gateway://diagnostics/process/missing",
+            "gateway://diagnostics/process{x}",
+            "gateway://diagnostics/process{}",
+        ] {
+            let diag_bad = call_legacy(
+                &gs,
+                "completion/complete",
+                json!({
+                    "ref": {"type": "ref/resource", "uri": bad_diag_uri},
+                    "argument": {"name": "dcc_type", "value": ""}
+                }),
+            )
+            .await;
+            assert_eq!(
+                diag_bad["error"]["code"], INVALID_PARAMS,
+                "uri={bad_diag_uri}, body={diag_bad}"
+            );
+        }
 
         let _ = tx.send(());
     }

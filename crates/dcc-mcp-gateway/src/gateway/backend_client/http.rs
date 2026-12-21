@@ -272,16 +272,25 @@ pub(super) async fn post_jsonrpc(
     .await
 }
 
-/// Send a JSON-RPC POST without consulting or mutating shared circuit-breaker
-/// state and without recording business backend error metrics. Intended for
-/// optional, fail-soft calls such as `completion/complete`.
+/// Send a JSON-RPC POST with a read-only circuit-breaker check, without
+/// mutating shared circuit-breaker state or recording business backend error
+/// metrics. Intended for optional, fail-soft calls such as
+/// `completion/complete`.
 pub(super) async fn post_jsonrpc_isolated(
     client: &reqwest::Client,
+    resilience: &GatewayResilienceState,
     mcp_url: &str,
     req_body: Value,
     session_id: Option<&str>,
     timeout: Duration,
 ) -> Result<Value, BackendCallError> {
+    let circuit_key = rest_base_from_mcp_url(mcp_url);
+    if resilience.circuits().is_open(&circuit_key) {
+        return Err(BackendCallError::Transport {
+            mcp_url: mcp_url.to_string(),
+            reason: format!("circuit breaker open (backend {circuit_key})"),
+        });
+    }
     let expected_id = req_body.get("id").cloned().unwrap_or(Value::Null);
     send_jsonrpc_post(
         client,

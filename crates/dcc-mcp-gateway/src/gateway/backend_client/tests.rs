@@ -1364,9 +1364,15 @@ async fn complete_argument_is_isolated_from_shared_circuit_breaker() {
 
     // Repeated 5xx completion errors must not trip the shared business breaker.
     for _ in 0..3 {
-        let err = complete_argument(&client, &mcp_url, params.clone(), Duration::from_secs(2))
-            .await
-            .expect_err("expected HTTP 500 error");
+        let err = complete_argument(
+            &client,
+            &resilience,
+            &mcp_url,
+            params.clone(),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect_err("expected HTTP 500 error");
         assert!(matches!(err, BackendCallError::Http { .. }), "got {err:?}");
         assert!(
             !resilience.circuits().is_open(&circuit_key),
@@ -1379,9 +1385,15 @@ async fn complete_argument_is_isolated_from_shared_circuit_breaker() {
     // failure counter, so one more real failure must open the breaker.
     resilience.circuits().on_transport_failure(&circuit_key);
     assert!(!resilience.circuits().is_open(&circuit_key));
-    let method_err = complete_argument(&client, &mcp_url, params, Duration::from_secs(2))
-        .await
-        .expect_err("expected -32601 error");
+    let method_err = complete_argument(
+        &client,
+        &resilience,
+        &mcp_url,
+        params.clone(),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect_err("expected -32601 error");
     assert!(
         matches!(
             method_err,
@@ -1395,6 +1407,31 @@ async fn complete_argument_is_isolated_from_shared_circuit_breaker() {
     assert!(
         resilience.circuits().is_open(&circuit_key),
         "expected -32601 from completion/complete must not clear shared failure count"
+    );
+
+    // Once the shared business breaker IS open, completion/complete must
+    // short-circuit without issuing a network request to the degraded backend.
+    let hits_before_open = hits.load(Ordering::Relaxed);
+    let open_err = complete_argument(
+        &client,
+        &resilience,
+        &mcp_url,
+        params,
+        Duration::from_secs(2),
+    )
+    .await
+    .expect_err("expected short-circuit when circuit breaker is open");
+    assert!(
+        matches!(
+            &open_err,
+            BackendCallError::Transport { reason, .. } if reason.contains("circuit breaker open")
+        ),
+        "got {open_err:?}"
+    );
+    assert_eq!(
+        hits.load(Ordering::Relaxed),
+        hits_before_open,
+        "completion/complete must not hit backend while shared circuit breaker is open"
     );
 
     let _ = stop.send(());

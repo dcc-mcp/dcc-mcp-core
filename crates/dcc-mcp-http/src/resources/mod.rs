@@ -412,6 +412,7 @@ impl ResourceRegistry {
                 "artefact resources not enabled: {uri}"
             )));
         }
+        let base_uri = uri.split_once('?').map_or(uri, |(base, _)| base);
         let matching: Vec<Arc<dyn ResourceProducer>> = {
             let producers = self.inner.producers.read();
             producers
@@ -420,9 +421,6 @@ impl ResourceRegistry {
                 .cloned()
                 .collect()
         };
-        if matching.is_empty() {
-            return Err(ResourceError::NotFound(uri.to_string()));
-        }
         let mut matched_any = false;
         let mut candidates = Vec::new();
         for producer in &matching {
@@ -437,10 +435,12 @@ impl ResourceRegistry {
                 argument_value,
             ));
         }
-        let base_uri = uri.split_once('?').map_or(uri, |(base, _)| base);
         let is_known_static = matching
             .iter()
-            .any(|p| p.list().iter().any(|r| r.uri == uri || r.uri == base_uri));
+            .any(|p| p.list().iter().any(|r| r.uri == uri || r.uri == base_uri))
+            || skill_resources::has_skill_resource(&self.inner.skill_resources, uri)
+            || (base_uri != uri
+                && skill_resources::has_skill_resource(&self.inner.skill_resources, base_uri));
         if is_known_static {
             return Ok(CompletionValues::empty());
         }
