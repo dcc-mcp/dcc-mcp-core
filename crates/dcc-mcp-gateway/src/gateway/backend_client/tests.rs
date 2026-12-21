@@ -1,5 +1,5 @@
 use super::error::BackendCallError;
-use super::http::{post_jsonrpc, uuid_like_id};
+use super::http::{post_jsonrpc, post_jsonrpc_isolated, uuid_like_id};
 use super::urls::{healthz_url_from_mcp_url, rest_base_from_mcp_url};
 use super::*;
 
@@ -477,6 +477,73 @@ async fn post_jsonrpc_omits_session_header_when_none() {
         "no session id → no Mcp-Session-Id header leaks to the backend",
     );
     let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn post_jsonrpc_decodes_sse_completion_response() {
+    // A backend may answer the completion forwarding POST with a
+    // `text/event-stream` body advertising the correlated JSON-RPC result.
+    let app = axum::Router::new().route(
+        "/mcp",
+        axum::routing::post(|| async {
+            let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"gw-1\",\"result\":{\"values\":[\"alpha\",\"beta\"]}}\n\n";
+            axum::response::Response::builder()
+                .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                .body(axum::body::Body::from(body))
+                .unwrap()
+        }),
+    );
+    let (mcp_url, stop) = spawn_fake_backend(app).await;
+
+    let result = post_jsonrpc_isolated(
+        &reqwest::Client::new(),
+        &crate::gateway::resilience::GatewayResilienceState::default(),
+        &mcp_url,
+        json!({"jsonrpc":"2.0","id":"gw-1","method":"completion/complete"}),
+        None,
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("SSE completion response must decode to the correlated result");
+
+    assert_eq!(result, json!({"values": ["alpha", "beta"]}));
+    let _ = stop.send(());
+}
+
+#[test]
+fn parse_jsonrpc_result_decodes_sse_with_multiline_data_and_other_ids() {
+    let body = concat!(
+        ": keepalive\n\n",
+        "event: message\n",
+        "data: {\"jsonrpc\":\"2.0\",\n",
+        "data: \"id\":\"other\",\"result\":{\"values\":[\"wrong\"]}}\n\n",
+        "event: message\n",
+        "data: {\"jsonrpc\":\"2.0\",\"id\":\"gw-1\",\n",
+        "data: \"result\":{\"values\":[\"right\"]}}\n\n",
+    );
+    let result = super::http::parse_jsonrpc_result("http://x/mcp", body, &json!("gw-1"))
+        .expect("must match the correlated SSE event");
+    assert_eq!(result, json!({"values": ["right"]}));
+}
+
+#[test]
+fn parse_jsonrpc_result_sse_without_matching_id_is_invalid_json() {
+    let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"other\",\"result\":{}}\n\n";
+    let error = super::http::parse_jsonrpc_result("http://x/mcp", body, &json!("gw-1"))
+        .expect_err("an SSE event for another request must not be used");
+    assert!(matches!(error, BackendCallError::InvalidJson { .. }));
+}
+
+#[test]
+fn parse_jsonrpc_result_preserves_plain_json_backend_error() {
+    let body =
+        r#"{"jsonrpc":"2.0","id":"gw-1","error":{"code":-32601,"message":"Method not found"}}"#;
+    let error = super::http::parse_jsonrpc_result("http://x/mcp", body, &json!("gw-1"))
+        .expect_err("plain JSON backend errors must still propagate");
+    assert!(matches!(
+        error,
+        BackendCallError::Backend { code: -32601, .. }
+    ));
 }
 
 #[tokio::test]
