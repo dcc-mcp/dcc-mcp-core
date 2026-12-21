@@ -16,8 +16,7 @@ use std::sync::Arc;
 
 use dcc_mcp_jsonrpc::{
     CompletionValues, GetPromptResult, GetSkillResult, ListSkillsResult, McpPrompt, McpResource,
-    McpResourceTemplate,
-    ReadResourceDirectoryResult, ReadResourceResult,
+    McpResourceTemplate, ReadResourceDirectoryResult, ReadResourceResult,
 };
 use dcc_mcp_skills::SkillCatalog;
 use serde_json::Value;

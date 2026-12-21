@@ -14,9 +14,8 @@ use crate::gateway::resilience::{
 use super::error::{BackendCallError, rest_error_prometheus_kind};
 use super::http::{
     ConditionalPostResponse, percent_encode_uri, post_jsonrpc, post_jsonrpc_isolated,
-    post_jsonrpc_optional,
-    post_jsonrpc_with_trace_context, rest_get, rest_post, rest_post_conditional,
-    rest_post_with_trace_context, uuid_like_id,
+    post_jsonrpc_optional, post_jsonrpc_with_trace_context, rest_get, rest_post,
+    rest_post_conditional, rest_post_with_trace_context, uuid_like_id,
 };
 use super::probe::{ProbeOutcome, probe_mcp_readiness};
 use super::urls::rest_base_from_mcp_url;

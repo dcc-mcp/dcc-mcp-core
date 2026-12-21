@@ -441,10 +441,48 @@ impl ResourceRegistry {
             || skill_resources::has_skill_resource(&self.inner.skill_resources, uri)
             || (base_uri != uri
                 && skill_resources::has_skill_resource(&self.inner.skill_resources, base_uri));
-        if is_known_static {
+        let is_known_template_arg = matching.iter().any(|p| {
+            p.list_templates()
+                .iter()
+                .any(|t| Self::template_declares_arg(&t.uri_template, uri, base_uri, argument_name))
+        });
+        if is_known_static || is_known_template_arg {
             return Ok(CompletionValues::empty());
         }
         Err(ResourceError::NotFound(uri.to_string()))
+    }
+
+    fn template_declares_arg(
+        uri_template: &str,
+        uri: &str,
+        base_uri: &str,
+        argument_name: &str,
+    ) -> bool {
+        let template_base = uri_template
+            .split_once("{?")
+            .map_or(uri_template, |(base, _)| base);
+        let uri_matches = uri == uri_template
+            || uri == template_base
+            || (base_uri != uri && base_uri == template_base);
+        if !uri_matches {
+            return false;
+        }
+        let mut rest = uri_template;
+        while let Some(open) = rest.find('{') {
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('}') else {
+                break;
+            };
+            let expr = after[..close].trim_start_matches(['?', '&', '/', '+', '#', '.', ';']);
+            for part in expr.split(',') {
+                let var = part.trim_end_matches('*').split(':').next().unwrap_or("");
+                if var == argument_name {
+                    return true;
+                }
+            }
+            rest = &after[close + 1..];
+        }
+        false
     }
 
     /// Record a subscription for `session_id -> uri`.
