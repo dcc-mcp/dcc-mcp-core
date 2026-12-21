@@ -321,8 +321,8 @@ export function MarketplacePanel({
         });
         await installedQuery.refetch();
         setInstallNotice({
-          name: entry.name,
-          dcc,
+          name: result.name || entry.name,
+          dcc: result.dcc || dcc,
           reload_required: result.reload_required,
           action: 'install',
         });
@@ -477,11 +477,11 @@ export function MarketplacePanel({
       {installNotice ? (
         <div className="marketplace-install-notice" role="status">
           <span>
-            {installNotice.action === 'update'
-              ? t('marketplace.update.success', { name: installNotice.name, dcc: installNotice.dcc })
-              : installedByKey.has(`${installNotice.name}:${installNotice.dcc}`)
-                ? t('marketplace.install.success', { name: installNotice.name, dcc: installNotice.dcc })
-                : t('marketplace.uninstall.success', { name: installNotice.name, dcc: installNotice.dcc })}
+            {installNotice.action === 'uninstall'
+              ? t('marketplace.uninstall.success', { name: installNotice.name, dcc: installNotice.dcc })
+              : installNotice.action === 'update'
+                ? t('marketplace.update.success', { name: installNotice.name, dcc: installNotice.dcc })
+                : t('marketplace.install.success', { name: installNotice.name, dcc: installNotice.dcc })}
             {installNotice.reload_required ? (
               <span className="marketplace-reload-hint">
                 {' '}{t('marketplace.install.reloadTriggered')}
@@ -489,9 +489,7 @@ export function MarketplacePanel({
             ) : null}
           </span>
           <div className="marketplace-install-notice-actions">
-            {installNotice.action !== 'uninstall' &&
-             installedByKey.has(`${installNotice.name}:${installNotice.dcc}`) &&
-             onNavigateToSkills ? (
+            {installNotice.action !== 'uninstall' && onNavigateToSkills ? (
               <button
                 type="button"
                 className="marketplace-install-notice-link"
