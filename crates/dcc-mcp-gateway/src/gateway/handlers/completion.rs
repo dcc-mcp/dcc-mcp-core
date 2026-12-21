@@ -11,6 +11,7 @@ use dcc_mcp_gateway_core::resource_uri::decode_resource_uri;
 use dcc_mcp_jsonrpc::{
     CompleteParams, CompletionRef, CompletionValues, error_codes::INVALID_PARAMS,
 };
+use dcc_mcp_transport::discovery::types::ServiceEntry;
 
 use super::*;
 use crate::gateway::backend_client::error::BackendCallError;
@@ -64,18 +65,40 @@ fn parse_complete_params(raw: Value) -> Result<CompleteParams, String> {
     serde_json::from_value(raw).map_err(|e| format!("invalid completion/complete params: {e}"))
 }
 
-enum NativeTemplateKind {
+enum NativeTemplateKind<'a> {
     Root,
     Query,
-    Path,
+    /// A concrete path segment that must resolve to a real resource identity.
+    PathConcrete(&'a str),
+    /// A declared URI-template placeholder, carried for argument-name binding.
+    PathTemplate(&'static str),
 }
 
-fn classify_native_uri(
-    uri: &str,
+impl NativeTemplateKind<'_> {
+    fn allows_query(&self) -> bool {
+        matches!(self, Self::Root | Self::Query)
+    }
+
+    fn allows_path(&self) -> bool {
+        matches!(
+            self,
+            Self::Root | Self::PathConcrete(_) | Self::PathTemplate(_)
+        )
+    }
+
+    /// Reject an argument name that does not match the URI's declared
+    /// placeholder (e.g. `instance_prefix` against `{instance_id}`).
+    fn rejects_unbound_arg(&self, arg_name: &str) -> bool {
+        matches!(self, Self::PathTemplate(placeholder) if *placeholder != format!("{{{arg_name}}}"))
+    }
+}
+
+fn classify_native_uri<'a>(
+    uri: &'a str,
     base: &str,
     query_template_suffix: &str,
-    allowed_path_placeholders: &[&str],
-) -> Option<NativeTemplateKind> {
+    allowed_path_placeholders: &[&'static str],
+) -> Option<NativeTemplateKind<'a>> {
     let rest = uri.strip_prefix(base)?;
     if rest.is_empty() {
         return Some(NativeTemplateKind::Root);
@@ -89,12 +112,23 @@ fn classify_native_uri(
         }
         if seg.contains('{') || seg.contains('}') {
             return allowed_path_placeholders
-                .contains(&seg)
-                .then_some(NativeTemplateKind::Path);
+                .iter()
+                .copied()
+                .find(|placeholder| *placeholder == seg)
+                .map(NativeTemplateKind::PathTemplate);
         }
-        return Some(NativeTemplateKind::Path);
+        return Some(NativeTemplateKind::PathConcrete(seg));
     }
     None
+}
+
+/// True when `segment` names a live instance by full UUID or unique prefix.
+fn instance_segment_is_known(entries: &[ServiceEntry], segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    entries.iter().any(|entry| {
+        entry.instance_id.to_string().eq_ignore_ascii_case(segment)
+            || entry.instance_id.simple().to_string().starts_with(&lower)
+    })
 }
 
 fn matches_process_uri(uri: &str) -> bool {
@@ -146,22 +180,34 @@ async fn complete_resource(
         "{?include_stale,include_dead}",
         &["{instance_id}", "{instance_prefix}"],
     ) {
-        let allows_query_arg = matches!(kind, NativeTemplateKind::Root | NativeTemplateKind::Query);
-        let allows_path_arg = matches!(kind, NativeTemplateKind::Root | NativeTemplateKind::Path);
+        let allows_query_arg = kind.allows_query();
+        let allows_path_arg = kind.allows_path();
         if allows_query_arg && matches!(arg_name, "include_stale" | "include_dead") {
             return Ok(CompletionValues::from_candidates(
                 ["false", "true"],
                 arg_value,
             ));
         }
-        if !allows_path_arg || !matches!(arg_name, "instance_id" | "instance_prefix") {
+        if !allows_path_arg
+            || !matches!(arg_name, "instance_id" | "instance_prefix")
+            || kind.rejects_unbound_arg(arg_name)
+        {
             return Err((
                 INVALID_PARAMS,
                 format!("Unsupported argument '{arg_name}' for resource '{uri}'"),
             ));
         }
+        let live = gs.live_instances_async().await;
+        if let NativeTemplateKind::PathConcrete(segment) = &kind
+            && !instance_segment_is_known(&live, segment)
+        {
+            return Err((
+                INVALID_PARAMS,
+                format!("Unknown instance '{segment}' for resource '{uri}'"),
+            ));
+        }
         let mut candidates = Vec::new();
-        for entry in gs.live_instances_async().await {
+        for entry in live {
             let full = entry.instance_id.to_string();
             let short = full.chars().take(8).collect::<String>();
             if arg_name == "instance_prefix" {
@@ -199,10 +245,10 @@ async fn complete_resource(
         "{?query}",
         &["{name}"],
     ) {
-        let valid_query = matches!(kind, NativeTemplateKind::Root | NativeTemplateKind::Query)
-            && arg_name == "query";
-        let valid_path = matches!(kind, NativeTemplateKind::Root | NativeTemplateKind::Path)
-            && arg_name == "name";
+        let valid_query =
+            kind.allows_query() && arg_name == "query" && !kind.rejects_unbound_arg(arg_name);
+        let valid_path =
+            kind.allows_path() && arg_name == "name" && !kind.rejects_unbound_arg(arg_name);
         if !valid_query && !valid_path {
             return Err((
                 INVALID_PARAMS,
@@ -210,6 +256,14 @@ async fn complete_resource(
             ));
         }
         let candidates = native_resources::catalog::entry_names().await;
+        if let NativeTemplateKind::PathConcrete(segment) = &kind
+            && !candidates.iter().any(|name| name == segment)
+        {
+            return Err((
+                INVALID_PARAMS,
+                format!("Unknown catalog entry '{segment}' for resource '{uri}'"),
+            ));
+        }
         return Ok(CompletionValues::from_candidates(candidates, arg_value));
     }
 
@@ -248,9 +302,14 @@ async fn complete_resource(
                 Ok(CompletionValues::from_candidates(candidates, arg_value))
             }
             "instance_prefix" | "instance_id"
-                if matches!(inst_seg, "{instance_prefix}" | "{instance_id}")
-                    || !inst_seg.contains('{') =>
+                if inst_seg == format!("{{{arg_name}}}") || !inst_seg.contains('{') =>
             {
+                if !inst_seg.contains('{') && !instance_segment_is_known(&entries, inst_seg) {
+                    return Err((
+                        INVALID_PARAMS,
+                        format!("Unknown instance '{inst_seg}' for resource '{uri}'"),
+                    ));
+                }
                 let candidates: Vec<String> = entries
                     .into_iter()
                     .filter(|e| filter_dcc.is_none_or(|d| e.dcc_type.eq_ignore_ascii_case(d)))
@@ -394,7 +453,6 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use axum::routing::post;
     use dcc_mcp_test_utils::EnvVarsGuard;
-    use dcc_mcp_transport::discovery::types::ServiceEntry;
     use std::io::Write;
     use tempfile::NamedTempFile;
     use tower::ServiceExt;
@@ -1180,5 +1238,129 @@ entries:
                 "bad_uri={bad_uri} arg={arg} body={err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn completion_binds_template_placeholders_and_validates_concrete_identities() {
+        let gs = test_gateway_state("0.1.0");
+        let maya = ServiceEntry::new("maya", "127.0.0.1", 19111);
+        let maya_id = maya.instance_id.to_string();
+        let maya_prefix: String = maya_id.chars().take(8).collect();
+        gs.registry.register(maya).unwrap();
+
+        // Concrete instance identity must resolve; unknown concrete IDs are
+        // rejected with -32602 rather than leaking the full candidate list.
+        let known = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": format!("gateway://instances/{maya_prefix}")},
+                "argument": {"name": "instance_id", "value": ""}
+            }),
+        )
+        .await;
+        assert!(known.get("result").is_some(), "body={known}");
+        assert!(
+            known["result"]["completion"]["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == Some(&maya_id))
+        );
+
+        let unknown = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://instances/not-registered"},
+                "argument": {"name": "instance_id", "value": ""}
+            }),
+        )
+        .await;
+        assert_eq!(unknown["error"]["code"], INVALID_PARAMS, "body={unknown}");
+
+        // Argument name must match the placeholder declared by the template:
+        // `instance_prefix` is not valid against `{instance_id}`, and vice versa.
+        for (uri, arg) in [
+            ("gateway://instances/{instance_id}", "instance_prefix"),
+            ("dcc://{dcc_type}/{instance_prefix}", "instance_id"),
+        ] {
+            let err = call_legacy(
+                &gs,
+                "completion/complete",
+                json!({
+                    "ref": {"type": "ref/resource", "uri": uri},
+                    "argument": {"name": arg, "value": ""},
+                    "context": {"arguments": {"dcc_type": "maya"}}
+                }),
+            )
+            .await;
+            assert_eq!(
+                err["error"]["code"], INVALID_PARAMS,
+                "uri={uri} arg={arg} body={err}"
+            );
+        }
+
+        // A concrete native `dcc://maya/<id>` must resolve to a live instance.
+        let dcc_unknown = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "dcc://maya/not-registered"},
+                "argument": {"name": "instance_prefix", "value": ""}
+            }),
+        )
+        .await;
+        assert_eq!(
+            dcc_unknown["error"]["code"], INVALID_PARAMS,
+            "body={dcc_unknown}"
+        );
+
+        // Catalog concrete path: unknown entry is rejected, known entry
+        // completes successfully.
+        let mut catalog_file = NamedTempFile::new().unwrap();
+        catalog_file
+            .write_all(
+                br#"
+version: "1"
+entries:
+  - name: dcc-mcp-maya-skills
+    description: Maya skills
+    dcc: [maya]
+    url: https://example.com/maya
+"#,
+            )
+            .unwrap();
+        let catalog_path = catalog_file.path().to_str().unwrap().to_string();
+        let _env = EnvVarsGuard::set(&[
+            ("DCC_MCP_MARKETPLACE_OFFLINE", Some("1")),
+            ("DCC_MCP_CATALOG_PATH", Some(&catalog_path)),
+        ]);
+        native_resources::catalog::clear_cache_for_test().await;
+
+        let cat_known = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://catalog/dcc-mcp-maya-skills"},
+                "argument": {"name": "name", "value": ""}
+            }),
+        )
+        .await;
+        assert!(cat_known.get("result").is_some(), "body={cat_known}");
+
+        let cat_unknown = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://catalog/not-a-real-entry"},
+                "argument": {"name": "name", "value": ""}
+            }),
+        )
+        .await;
+        assert_eq!(
+            cat_unknown["error"]["code"], INVALID_PARAMS,
+            "body={cat_unknown}"
+        );
     }
 }

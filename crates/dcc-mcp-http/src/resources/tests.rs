@@ -761,6 +761,38 @@ fn complete_argument_returns_output_events_and_artefact_candidates() {
 }
 
 #[test]
+fn complete_argument_propagates_artefact_store_head_errors() {
+    use dcc_mcp_artefact::{
+        ArtefactBody, ArtefactError, ArtefactFilter, ArtefactResult, ArtefactStore, FileRef,
+    };
+
+    struct HeadFailingStore;
+    impl ArtefactStore for HeadFailingStore {
+        fn put(&self, _body: ArtefactBody) -> ArtefactResult<FileRef> {
+            unreachable!("not used by completion")
+        }
+        fn get(&self, _uri: &str) -> ArtefactResult<Option<ArtefactBody>> {
+            unreachable!("not used by completion")
+        }
+        fn head(&self, _uri: &str) -> ArtefactResult<Option<FileRef>> {
+            Err(ArtefactError::Io(std::io::Error::other("disk offline")))
+        }
+        fn delete(&self, _uri: &str) -> ArtefactResult<()> {
+            unreachable!("not used by completion")
+        }
+        fn list(&self, _filter: ArtefactFilter) -> ArtefactResult<Vec<FileRef>> {
+            unreachable!("list runs only after a successful head")
+        }
+    }
+
+    let reg = ResourceRegistry::new_with_artefact_store(true, true, Arc::new(HeadFailingStore));
+    let err = reg
+        .complete_argument("artefact://sha256/deadbeef", "sha256", "")
+        .expect_err("a store I/O failure must not be reported as NotFound");
+    assert!(matches!(err, ResourceError::Read(_)), "got: {err}");
+}
+
+#[test]
 fn complete_argument_recognizes_skill_declared_custom_scheme_resources() {
     let tmp = tempfile::tempdir().unwrap();
     let resources_dir = tmp.path().join("resources");

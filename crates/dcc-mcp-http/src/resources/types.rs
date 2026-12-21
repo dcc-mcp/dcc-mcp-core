@@ -47,6 +47,22 @@ pub trait ResourceProducer: Send + Sync {
     ) -> Option<Vec<String>> {
         None
     }
+
+    /// Fallible variant of [`ResourceProducer::complete_argument`] that lets a
+    /// producer distinguish a backend/store failure from "no completion".
+    ///
+    /// The default delegates to `complete_argument`, so existing producers are
+    /// source-compatible. Producers that touch fallible storage override this
+    /// to return `Err(ResourceError::Read(..))` for I/O failures; the registry
+    /// maps that to an internal error instead of `NotFound`.
+    fn complete_argument_checked(
+        &self,
+        uri: &str,
+        argument_name: &str,
+        argument_value: &str,
+    ) -> ResourceResult<Option<Vec<String>>> {
+        Ok(self.complete_argument(uri, argument_name, argument_value))
+    }
 }
 
 /// Extract the scheme portion (everything before the first `:`) of a URI.

@@ -296,32 +296,55 @@ impl ResourceProducer for ArtefactProducer {
         &self,
         uri: &str,
         argument_name: &str,
-        _argument_value: &str,
+        argument_value: &str,
     ) -> Option<Vec<String>> {
+        self.complete_argument_checked(uri, argument_name, argument_value)
+            .ok()
+            .flatten()
+    }
+
+    fn complete_argument_checked(
+        &self,
+        uri: &str,
+        argument_name: &str,
+        _argument_value: &str,
+    ) -> ResourceResult<Option<Vec<String>>> {
         let base = uri.split_once('?').map_or(uri, |(b, _)| b);
         if !self.enabled {
-            return None;
+            return Ok(None);
         }
-        let rest = base.strip_prefix("artefact://sha256/")?;
+        let Some(rest) = base.strip_prefix("artefact://sha256/") else {
+            return Ok(None);
+        };
         if rest.is_empty() || rest.contains('/') {
-            return None;
+            return Ok(None);
         }
-        let store = self.store.as_ref()?;
+        let Some(store) = self.store.as_ref() else {
+            return Ok(None);
+        };
         let is_template = matches!(rest, "{sha256}" | "{digest}");
         if is_template {
             let expected_arg = rest.trim_matches(['{', '}']);
             if argument_name != expected_arg {
-                return None;
+                return Ok(None);
             }
         } else {
             if !matches!(argument_name, "sha256" | "digest") {
-                return None;
+                return Ok(None);
             }
-            store.head(base).ok().flatten()?;
+            // A concrete digest is a known identity only when the store can
+            // confirm it exists. Propagate I/O failures instead of collapsing
+            // them into "unknown artefact" (`Ok(None)`).
+            let head = store
+                .head(base)
+                .map_err(|e| ResourceError::Read(e.to_string()))?;
+            if head.is_none() {
+                return Ok(None);
+            }
         }
         let refs = store
             .list(dcc_mcp_artefact::ArtefactFilter::default())
-            .unwrap_or_default();
+            .map_err(|e| ResourceError::Read(e.to_string()))?;
         let candidates = refs
             .into_iter()
             .filter_map(|fr| {
@@ -334,6 +357,6 @@ impl ResourceProducer for ArtefactProducer {
                     })
             })
             .collect();
-        Some(candidates)
+        Ok(Some(candidates))
     }
 }

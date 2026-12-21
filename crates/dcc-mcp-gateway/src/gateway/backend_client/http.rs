@@ -420,10 +420,10 @@ fn decode_sse_jsonrpc_payload(text: &str, expected_id: &Value) -> Option<Value> 
         if current.is_empty() {
             return;
         }
-        if let Ok(value) = serde_json::from_str::<Value>(&current.join("\n")) {
-            if value.get("id") == Some(expected_id) {
-                *matched = Some(value);
-            }
+        if let Ok(value) = serde_json::from_str::<Value>(&current.join("\n"))
+            && value.get("id") == Some(expected_id)
+        {
+            *matched = Some(value);
         }
         current.clear();
     }
