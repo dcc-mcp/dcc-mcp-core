@@ -107,6 +107,9 @@ fn classify_native_uri<'a>(
         return Some(NativeTemplateKind::Query);
     }
     if let Some(seg) = rest.strip_prefix('/') {
+        // Strip the query before validating the path identity: a legitimate
+        // query value may contain `/` or braces (e.g. `?next=/foo`).
+        let seg = concrete_segment(seg);
         if seg.is_empty() || seg.contains('/') {
             return None;
         }
@@ -1425,16 +1428,13 @@ entries:
         let hyphen: String = id.chars().take(13).collect();
         gs.registry.register(maya).unwrap();
 
-        // Concrete URI with a query resolves (#1); short prefix rejected (#4);
-        // hyphenated prefix matches the read path (#5).
-        assert!(
-            ok(
-                &gs,
-                &format!("gateway://instances/{short}?x=1"),
-                "instance_id"
-            )
-            .await
-        );
+        // Query values may contain `/` or braces: the classifier must strip
+        // the query before validating path identity (#1). Short prefix
+        // rejected (#4); hyphenated prefix matches the read path (#5).
+        let uri = format!("gateway://instances/{short}?next=/foo");
+        assert!(ok(&gs, &uri, "instance_id").await);
+        let uri = format!("gateway://instances/{short}?q={{x}}");
+        assert!(ok(&gs, &uri, "instance_id").await);
         assert_eq!(
             code(&gs, "gateway://instances/a", "instance_id").await,
             INVALID_PARAMS
@@ -1469,7 +1469,15 @@ entries:
             ("DCC_MCP_CATALOG_PATH", Some(&path)),
         ]);
         native_resources::catalog::clear_cache_for_test().await;
-        assert!(ok(&gs, "gateway://catalog/dcc-mcp-maya-skills?fresh=1", "name").await);
+        assert!(
+            ok(
+                &gs,
+                "gateway://catalog/dcc-mcp-maya-skills?next=/foo",
+                "name"
+            )
+            .await
+        );
+        assert!(ok(&gs, "gateway://catalog/dcc-mcp-maya-skills?q={x}", "name").await);
         drop(_env);
 
         let mut broken = NamedTempFile::new().unwrap();
