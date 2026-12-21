@@ -260,7 +260,11 @@ impl ResourceProducer for SessionEventResourceProducer {
         argument_name: &str,
         _argument_value: &str,
     ) -> Option<Vec<String>> {
-        if uri.starts_with("events://") && argument_name == "instance_id" {
+        let base = uri.split_once('?').map_or(uri, |(b, _)| b);
+        let valid_template = base
+            .strip_prefix("events://session/")
+            .is_some_and(|rest| !rest.contains('/'));
+        if valid_template && argument_name == "instance_id" {
             Some(vec![self.buffer.instance_id().to_string()])
         } else {
             None

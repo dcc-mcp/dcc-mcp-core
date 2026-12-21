@@ -634,6 +634,55 @@ fn complete_argument_returns_output_events_and_artefact_candidates() {
         Err(ResourceError::NotFound(_))
     ));
 
+    // Unknown URI under a registered scheme -> NotFound.
+    assert!(matches!(
+        reg.complete_argument("scene://missing", "node", ""),
+        Err(ResourceError::NotFound(_))
+    ));
+
+    // Known static resource without completion hook -> empty success.
+    let static_scene = reg
+        .complete_argument("scene://current", "node", "")
+        .unwrap();
+    assert!(static_scene.values.is_empty());
+    assert_eq!(static_scene.total, Some(0));
+    assert_eq!(static_scene.has_more, Some(false));
+
+    // Known static output resource with non-matching arg -> empty success.
+    let static_output = reg
+        .complete_argument("output://instance/maya-001", "since", "")
+        .unwrap();
+    assert!(static_output.values.is_empty());
+
+    // Invalid built-in template paths -> NotFound.
+    for bad_uri in [
+        "output://bogus/{instance_id}",
+        "output://instance/a/b",
+        "events://bogus/{instance_id}",
+        "events://session/a/b",
+        "artefact://unknown/{sha256}",
+        "artefact://sha256/a/b",
+    ] {
+        let arg = if bad_uri.starts_with("artefact://") {
+            "sha256"
+        } else {
+            "instance_id"
+        };
+        assert!(
+            matches!(
+                reg.complete_argument(bad_uri, arg, ""),
+                Err(ResourceError::NotFound(_))
+            ),
+            "expected NotFound for {bad_uri}"
+        );
+    }
+
+    // Valid template with unsupported argument -> NotFound.
+    assert!(matches!(
+        reg.complete_argument("output://instance/{instance_id}", "bogus", ""),
+        Err(ResourceError::NotFound(_))
+    ));
+
     // Artefact disabled -> NotEnabled.
     let disabled = ResourceRegistry::new(true, false);
     assert!(matches!(

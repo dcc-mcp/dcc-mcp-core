@@ -455,15 +455,13 @@ pub fn get_prompt_result_to_rmcp(r: &DccGetPromptResult) -> RmcpGetPromptResult 
 /// [`CompletionInfo`](RmcpCompletionInfo), capping at `MAX_VALUES` (100).
 #[must_use]
 pub fn completion_values_to_rmcp(v: &DccCompletionValues) -> RmcpCompletionInfo {
-    let total = v.total.or_else(|| u32::try_from(v.values.len()).ok());
-    let mut values = v.values.clone();
-    let truncated = values.len() > RmcpCompletionInfo::MAX_VALUES;
-    if truncated {
-        values.truncate(RmcpCompletionInfo::MAX_VALUES);
-    }
-    let has_more = v.has_more.unwrap_or(false) || truncated;
-    RmcpCompletionInfo::with_pagination(values, total, has_more)
-        .expect("completion values truncated to rmcp MAX_VALUES")
+    let normalized = v.clone().normalize_pagination();
+    RmcpCompletionInfo::with_pagination(
+        normalized.values,
+        normalized.total,
+        normalized.has_more.unwrap_or(false),
+    )
+    .expect("completion values truncated to rmcp MAX_VALUES")
 }
 
 #[cfg(test)]
@@ -639,5 +637,37 @@ mod tests {
             }
             _ => panic!("expected TextResourceContents"),
         }
+    }
+
+    #[test]
+    fn test_completion_values_to_rmcp_preserves_unknown_total_when_has_more() {
+        let partial = DccCompletionValues {
+            values: vec!["a".to_string()],
+            total: None,
+            has_more: Some(true),
+        };
+        let info = completion_values_to_rmcp(&partial);
+        assert_eq!(info.values, vec!["a".to_string()]);
+        assert_eq!(info.total, None);
+        assert_eq!(info.has_more, Some(true));
+
+        let over = DccCompletionValues {
+            values: (0..105).map(|i| format!("v-{i:03}")).collect(),
+            total: None,
+            has_more: Some(true),
+        };
+        let over_info = completion_values_to_rmcp(&over);
+        assert_eq!(over_info.values.len(), 100);
+        assert_eq!(over_info.total, None);
+        assert_eq!(over_info.has_more, Some(true));
+
+        let exact = DccCompletionValues {
+            values: vec!["x".to_string(), "y".to_string()],
+            total: None,
+            has_more: None,
+        };
+        let exact_info = completion_values_to_rmcp(&exact);
+        assert_eq!(exact_info.total, Some(2));
+        assert_eq!(exact_info.has_more, Some(false));
     }
 }

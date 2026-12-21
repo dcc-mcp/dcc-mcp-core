@@ -152,12 +152,8 @@ fn build_service(
 async fn dispatch_request(
     request: Request<Body>,
     service: StreamableHttpService<DccMcpHandler, LocalSessionManager>,
-    #[cfg_attr(not(feature = "mcp-2026-07-28"), allow(unused_variables))] server_state: Arc<
-        dcc_mcp_http_server::ServerState,
-    >,
-    #[cfg_attr(not(feature = "mcp-2026-07-28"), allow(unused_variables))] registry_context: Arc<
-        RegistryContext,
-    >,
+    server_state: Arc<dcc_mcp_http_server::ServerState>,
+    registry_context: Arc<RegistryContext>,
     max_request_body_bytes: usize,
 ) -> Result<Response<Body>, std::convert::Infallible> {
     if request.method() != http::Method::POST {
@@ -280,6 +276,25 @@ async fn dispatch_request(
         }
     }
 
+    if let Some(message) = parsed.as_ref()
+        && message.get("method").and_then(Value::as_str)
+            == Some(dcc_mcp_jsonrpc::COMPLETION_COMPLETE_METHOD)
+    {
+        let completions_enabled = (server_state.features.enable_resources
+            && registry_context.resource_provider.is_some())
+            || (server_state.features.enable_prompts && registry_context.prompt_provider.is_some());
+        if completions_enabled
+            && let Err(reason) = dcc_mcp_jsonrpc::validate_complete_params(message.get("params"))
+        {
+            let id = message.get("id").cloned();
+            if id.is_some() {
+                let error = dcc_mcp_jsonrpc::JsonRpcResponse::invalid_params(id, reason);
+                return Ok(legacy_json_response(error, StatusCode::OK));
+            }
+            return Ok(empty_response(StatusCode::ACCEPTED));
+        }
+    }
+
     let is_initialize = parsed
         .as_ref()
         .and_then(|value| value.get("method"))
@@ -360,6 +375,16 @@ fn body_limit_exceeded(error: &(dyn std::error::Error + 'static)) -> bool {
         current = error.source();
     }
     false
+}
+
+fn legacy_json_response(response: impl serde::Serialize, status: StatusCode) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&response).expect("JSON-RPC error serializes"),
+        ))
+        .expect("valid response")
 }
 
 #[cfg(feature = "mcp-2026-07-28")]

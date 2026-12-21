@@ -217,9 +217,12 @@ async fn http_completion_complete_loopback_enforces_invalid_params_on_both_proto
         json!({}),
         json!({"ref": {"type": "ref/tool", "name": "x"}, "argument": {"name": "a", "value": ""}}),
         json!({"ref": {"type": "ref/prompt", "name": "p", "title": 123}, "argument": {"name": "a", "value": ""}}),
+        json!({"ref": {"type": "ref/prompt", "name": "p", "title": null}, "argument": {"name": "a", "value": ""}}),
         json!({"ref": {"type": "ref/prompt", "name": "p"}}),
         json!({"ref": {"type": "ref/prompt", "name": "p"}, "argument": {"name": "a", "value": 42}}),
         json!({"ref": {"type": "ref/prompt", "name": "p"}, "argument": {"name": "a", "value": ""}, "context": {"arguments": {"k": 1}}}),
+        json!({"ref": {"type": "ref/resource", "uri": "output://instance/{instance_id}"}, "argument": {"name": "instance_id", "value": "ma"}, "context": null}),
+        json!({"ref": {"type": "ref/resource", "uri": "output://instance/{instance_id}"}, "argument": {"name": "instance_id", "value": "ma"}, "context": {"arguments": null}}),
         json!({"ref": {"type": "ref/resource", "uri": "skill://nonexistent/SKILL.md"}, "argument": {"name": "uri", "value": ""}}),
     ];
 
