@@ -102,12 +102,11 @@ class HostContext:
     platform: str = ""
 
     def __post_init__(self) -> None:
-        if not isinstance(self.host, str) or not self.host.strip():
+        object.__setattr__(self, "host", _validate_text(self.host, "HostContext.host"))
+        if not self.host:
             raise ValueError("HostContext.host must be a non-empty string")
-        if not isinstance(self.version, str):
-            raise TypeError("HostContext.version must be a string")
-        if not isinstance(self.platform, str):
-            raise TypeError("HostContext.platform must be a string")
+        object.__setattr__(self, "version", _validate_text(self.version, "HostContext.version"))
+        object.__setattr__(self, "platform", _validate_text(self.platform, "HostContext.platform"))
 
     @property
     def normalized_host(self) -> str:
@@ -128,13 +127,14 @@ def _validate_optional_text(value: str | None, field_name: str) -> str | None:
         return None
     if not isinstance(value, str):
         raise TypeError(f"{field_name} must be a string or None")
-    return value
+    stripped = value.strip()
+    return stripped or None
 
 
 def _validate_text(value: str, field_name: str) -> str:
     if not isinstance(value, str):
         raise TypeError(f"{field_name} must be a string")
-    return value
+    return value.strip()
 
 
 @dataclass(frozen=True)
@@ -155,22 +155,23 @@ class ToolCapabilityRule:
     alternative_tool: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.tool, str) or not self.tool.strip():
+        object.__setattr__(self, "tool", _validate_text(self.tool, "ToolCapabilityRule.tool"))
+        if not self.tool:
             raise ValueError("ToolCapabilityRule.tool must be a non-empty string")
         object.__setattr__(self, "tier", parse_capability_tier(self.tier))
-        object.__setattr__(self, "host", _validate_text(self.host, "host").strip().lower())
-        object.__setattr__(self, "host_version", _validate_text(self.host_version, "host_version").strip().lower())
-        object.__setattr__(self, "platform", _validate_text(self.platform, "platform").strip().lower())
+        object.__setattr__(self, "host", _validate_text(self.host, "host").lower())
+        object.__setattr__(self, "host_version", _validate_text(self.host_version, "host_version").lower())
+        object.__setattr__(self, "platform", _validate_text(self.platform, "platform").lower())
         object.__setattr__(self, "limitation", _validate_optional_text(self.limitation, "limitation"))
         object.__setattr__(self, "alternative_tool", _validate_optional_text(self.alternative_tool, "alternative_tool"))
         if not self.limitation and self.tier in (CapabilityTier.PARTIAL, CapabilityTier.HOST_LIMITED):
             raise ValueError(f"{self.tier.value} rules must provide a limitation")
-        if self.tier == CapabilityTier.HOST_LIMITED and not self.host:
-            raise ValueError("host_limited rules must declare a host")
+        if self.tier == CapabilityTier.HOST_LIMITED and self.host in ("", "*"):
+            raise ValueError("host_limited rules must declare a specific host")
 
     def matches(self, tool: str, context: HostContext) -> bool:
         """Return ``True`` when this rule applies to the tool and host."""
-        if self.tool != tool:
+        if self.tool != _validate_text(tool, "tool"):
             return False
         if self.host and self.host != context.normalized_host:
             return False
@@ -201,9 +202,11 @@ class CapabilityAssessment:
     alternative_tool: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.tool, str) or not self.tool.strip():
+        object.__setattr__(self, "tool", _validate_text(self.tool, "CapabilityAssessment.tool"))
+        if not self.tool:
             raise ValueError("CapabilityAssessment.tool must be a non-empty string")
-        if not isinstance(self.host, str) or not self.host.strip():
+        object.__setattr__(self, "host", _validate_text(self.host, "CapabilityAssessment.host"))
+        if not self.host:
             raise ValueError("CapabilityAssessment.host must be a non-empty string")
         object.__setattr__(self, "tier", parse_capability_tier(self.tier))
         object.__setattr__(self, "host_version", _validate_text(self.host_version, "host_version"))
@@ -235,8 +238,12 @@ class CapabilityAssessment:
         """Return the honest capability error for a ``host_limited`` tool.
 
         This is the same payload as :func:`build_host_limited_error`, so callers
-        holding an assessment do not need to pass the context again.
+        holding an assessment do not need to pass the context again. Raises
+        ``ValueError`` for any other tier so an unverified tool cannot be
+        reported as host-limited.
         """
+        if self.tier is not CapabilityTier.HOST_LIMITED:
+            raise ValueError(f"error_payload is only valid for host_limited assessments, got {self.tier.value!r}")
         return build_host_limited_error(
             self.tool,
             self.host,
@@ -264,12 +271,14 @@ def build_host_limited_error(
     a non-empty ``limitation`` explanation and context describing the tool and
     host. It never raises ``NotImplementedError`` and never reports success.
     """
-    if not isinstance(tool, str) or not tool.strip():
+    tool = _validate_text(tool, "tool")
+    if not tool:
         raise ValueError("tool must be a non-empty string")
-    if not isinstance(host, str) or not host.strip():
+    host = _validate_text(host, "host")
+    if not host:
         raise ValueError("host must be a non-empty string")
-    _validate_text(host_version, "host_version")
-    _validate_text(platform, "platform")
+    host_version = _validate_text(host_version, "host_version")
+    platform = _validate_text(platform, "platform")
     explanation = _validate_optional_text(limitation, "limitation")
     alternative = _validate_optional_text(alternative_tool, "alternative_tool")
     text = _validate_optional_text(message, "message")
@@ -316,7 +325,8 @@ class ToolCapabilityRegistry:
 
     def assess(self, tool: str, context: HostContext) -> CapabilityAssessment:
         """Resolve the tier for ``tool`` in ``context``, defaulting to ``untested``."""
-        if not isinstance(tool, str) or not tool.strip():
+        tool = _validate_text(tool, "tool")
+        if not tool:
             raise ValueError("tool must be a non-empty string")
         if not isinstance(context, HostContext):
             raise TypeError("context must be a HostContext")

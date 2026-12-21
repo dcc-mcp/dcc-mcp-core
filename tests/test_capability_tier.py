@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+import dcc_mcp_core
 from dcc_mcp_core import capability_tier
 from dcc_mcp_core.capability_tier import CAPABILITY_TIER_ERROR_CODE
 from dcc_mcp_core.capability_tier import CapabilityAssessment
@@ -15,6 +16,7 @@ from dcc_mcp_core.capability_tier import ToolCapabilityRegistry
 from dcc_mcp_core.capability_tier import ToolCapabilityRule
 from dcc_mcp_core.capability_tier import build_host_limited_error
 from dcc_mcp_core.capability_tier import parse_capability_tier
+from dcc_mcp_core.result_envelope import ToolResultEnvelope
 
 
 def _registry() -> ToolCapabilityRegistry:
@@ -207,7 +209,7 @@ def test_invalid_rule_and_context_inputs_are_rejected() -> None:
         ToolCapabilityRule(tool="render", tier=CapabilityTier.PARTIAL)
     with pytest.raises(ValueError, match="limitation"):
         ToolCapabilityRule(tool="bake", tier=CapabilityTier.HOST_LIMITED, host="blender")
-    with pytest.raises(ValueError, match="must declare a host"):
+    with pytest.raises(ValueError, match="must declare a specific host"):
         ToolCapabilityRule(tool="bake", tier=CapabilityTier.HOST_LIMITED, limitation="No API")
     with pytest.raises(TypeError):
         ToolCapabilityRule(tool="render", tier=CapabilityTier.PARTIAL, limitation=123)  # type: ignore[arg-type]
@@ -222,3 +224,59 @@ def test_invalid_rule_and_context_inputs_are_rejected() -> None:
         _registry().assess("create_mesh", "blender")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="non-empty"):
         build_host_limited_error("", "blender")
+
+
+@pytest.mark.parametrize("tier", [CapabilityTier.VERIFIED, CapabilityTier.PARTIAL, CapabilityTier.UNTESTED])
+def test_error_payload_rejects_non_host_limited_assessments(tier: CapabilityTier) -> None:
+    assessment = CapabilityAssessment(tool="render", host="blender", tier=tier)
+    with pytest.raises(ValueError, match="only valid for host_limited"):
+        assessment.error_payload()
+
+
+def test_whitespace_only_fields_and_tool_normalization() -> None:
+    with pytest.raises(ValueError, match="limitation"):
+        ToolCapabilityRule(tool="render", tier=CapabilityTier.PARTIAL, limitation="   ")
+    with pytest.raises(ValueError, match="limitation"):
+        ToolCapabilityRule(tool="bake", tier=CapabilityTier.HOST_LIMITED, host="blender", limitation="  \t ")
+    with pytest.raises(ValueError, match="specific host"):
+        ToolCapabilityRule(tool="bake", tier=CapabilityTier.HOST_LIMITED, host="*", limitation="No API")
+    with pytest.raises(ValueError, match="non-empty"):
+        ToolCapabilityRule(tool="   ", tier=CapabilityTier.VERIFIED)
+
+    rule = ToolCapabilityRule(tool=" render ", tier=CapabilityTier.VERIFIED, host=" Blender ", host_version=" 4.2 ")
+    assert rule.tool == "render"
+    assert rule.matches("render", HostContext("blender", "4.2"))
+    assert rule.matches(" render ", HostContext("blender", "4.2"))
+    assert not rule.matches("other", HostContext("blender", "4.2"))
+
+    assert HostContext(" blender ", " 4.2 ", " windows ").normalized_host == "blender"
+    assert _registry().grade(" create_mesh ", " blender ", " 4.2 ", " windows ").tool == "create_mesh"
+
+    payload = build_host_limited_error(
+        " bake ",
+        " blender ",
+        limitation="   ",
+        alternative_tool="  ",
+        message="  ",
+    )
+    assert payload["context"]["tool"] == "bake"
+    assert payload["context"]["host"] == "blender"
+    assert (
+        payload["context"]["limitation"] == "This tool is not available on this host because of host API limitations."
+    )
+    assert "alternative_tool" not in payload["context"]
+    assert "prompt" not in payload
+    assert payload["message"].startswith("bake is host_limited on blender:")
+
+
+def test_top_level_lazy_exports_and_envelope_compatibility() -> None:
+    for name in capability_tier.__all__:
+        assert getattr(dcc_mcp_core, name) is getattr(capability_tier, name)
+        assert name in dcc_mcp_core.__all__
+
+    payload = _registry().grade("bake_simulation", "blender", "4.2", "windows").error_payload()
+    envelope = ToolResultEnvelope.from_dict(payload, strict=True)
+    assert envelope.success is False
+    assert envelope.error == CAPABILITY_TIER_ERROR_CODE
+    assert envelope.context["capability_tier"] == "host_limited"
+    assert envelope.context["alternative_tool"] == "bake_simulation_external"
