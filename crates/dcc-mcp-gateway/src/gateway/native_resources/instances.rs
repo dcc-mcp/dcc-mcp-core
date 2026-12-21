@@ -285,7 +285,8 @@ pub async fn build_payload(gs: &GatewayState, query: &Query) -> Result<Value, St
             } else {
                 page.iter()
                     .map(|e| {
-                        let mut row = compact_instance_json(e, stale_timeout);
+                        let diag = gs.instance_diagnostics.get(&e.instance_id);
+                        let mut row = compact_instance_json(e, stale_timeout, diag.as_ref());
                         row["capabilities"] =
                             super::super::capability_projection::capabilities_json(
                                 e,
@@ -334,7 +335,11 @@ pub async fn build_payload(gs: &GatewayState, query: &Query) -> Result<Value, St
 /// readiness/dispatch signals. Omits `lifecycle`, `gateway`, `metadata`,
 /// `diagnostics`, `pool`, `host_execution`, and other verbose blocks
 /// unless `verbose=true`.
-pub fn compact_instance_json(e: &ServiceEntry, stale_timeout: std::time::Duration) -> Value {
+pub fn compact_instance_json(
+    e: &ServiceEntry,
+    stale_timeout: std::time::Duration,
+    diagnostics: Option<&super::super::instance_diagnostics::InstanceDiagnostics>,
+) -> Value {
     let stale = e.is_stale(stale_timeout)
         || matches!(
             e.status,
@@ -352,6 +357,11 @@ pub fn compact_instance_json(e: &ServiceEntry, stale_timeout: std::time::Duratio
         .metadata
         .get("dispatch_status")
         .map(|s| s.trim().to_ascii_lowercase());
+    // A registered, process-alive row is not enough to be dispatchable: the
+    // cached HTTP readiness probe must not contradict the declared claim
+    // (#3119). Registration, readiness and dispatch stay distinct fields.
+    let effective =
+        super::super::instance_diagnostics::EffectiveReadiness::from_diagnostics(diagnostics);
     let dispatch_ready = dispatch_status.as_deref() == Some("ready")
         && super::super::http_registration::entry_has_mcp_endpoint(e)
         && matches!(
@@ -359,7 +369,8 @@ pub fn compact_instance_json(e: &ServiceEntry, stale_timeout: std::time::Duratio
             dcc_mcp_transport::discovery::types::ServiceStatus::Available
                 | dcc_mcp_transport::discovery::types::ServiceStatus::Busy
         )
-        && !stale;
+        && !stale
+        && !effective.is_not_ready();
     let dispatch_ready_value = if dispatch_status.is_some() {
         Value::Bool(dispatch_ready)
     } else {
@@ -394,8 +405,12 @@ pub fn compact_instance_json(e: &ServiceEntry, stale_timeout: std::time::Duratio
             "reported": dispatch_status.is_some(),
             "ready":    dispatch_ready_value,
             "status":   dispatch_status.as_deref().unwrap_or("not_reported"),
+            "readiness_status": effective.label(),
         },
     });
+    if let Some(reason) = effective.reason() {
+        row["dispatch"]["readiness_reason"] = Value::String(reason.to_string());
+    }
     row["transport"] = super::super::capability_projection::transport_ready_json(&row);
     row["dispatch_ready"] = super::super::capability_projection::dispatch_ready_json(&row);
     row
@@ -775,7 +790,7 @@ mod tests {
         let mut entry = ServiceEntry::new("blender", "127.0.0.1", 9876);
         entry.version = Some("4.2.0".to_string());
         entry.scene = Some("/tmp/test.blend".to_string());
-        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30));
+        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30), None);
 
         // Required identity fields
         assert!(json["instance_id"].is_string());
@@ -824,7 +839,7 @@ mod tests {
         entry.last_heartbeat = std::time::SystemTime::now()
             .checked_sub(std::time::Duration::from_secs(120))
             .unwrap();
-        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30));
+        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30), None);
         assert_eq!(json["status"], "stale");
         assert_eq!(json["stale"], true);
         // ADR 018: instance_status for stale entry
@@ -844,13 +859,59 @@ mod tests {
                 "http://127.0.0.1:9878/mcp".to_string(),
             ),
         ]);
-        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30));
+        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30), None);
         assert_eq!(json["dispatch"]["ready"], true);
         assert_eq!(json["dispatch"]["reported"], true);
         assert_eq!(json["dispatch"]["status"], "ready");
         // ADR 018: instance_status for dispatch-ready entry
         assert_eq!(json["instance_status"]["dispatch_status"], "ready");
         assert_eq!(json["instance_status"]["retryable"], true);
+    }
+
+    #[test]
+    fn compact_json_registered_but_probe_failed_is_not_dispatchable() {
+        // #3119: the default (compact) discovery view must agree with tool
+        // dispatch. A registered entry with a declared dispatch_status=ready
+        // whose readiness probe failed must not be shown as dispatchable.
+        use crate::gateway::backend_client::probe::ProbeFailure;
+        use crate::gateway::instance_diagnostics::InstanceDiagnostics;
+
+        let mut entry = ServiceEntry::new("painter", "127.0.0.1", 9880);
+        entry.status = dcc_mcp_transport::discovery::types::ServiceStatus::Available;
+        entry.metadata = std::collections::HashMap::from([
+            ("dispatch_status".to_string(), "ready".to_string()),
+            (
+                "mcp_url".to_string(),
+                "http://127.0.0.1:9880/mcp".to_string(),
+            ),
+        ]);
+        let diag = InstanceDiagnostics {
+            probe_failure: Some(ProbeFailure {
+                kind: "unreachable".to_string(),
+                message: "GET http://127.0.0.1:9880/v1/readyz failed: connection refused"
+                    .to_string(),
+                probed_url: "http://127.0.0.1:9880/v1/readyz".to_string(),
+            }),
+            ..Default::default()
+        };
+
+        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30), Some(&diag));
+        assert_eq!(json["status"], "available", "registration is distinct");
+        assert_eq!(
+            json["dispatch"]["status"], "ready",
+            "declared claim preserved"
+        );
+        assert_eq!(
+            json["dispatch"]["ready"], false,
+            "not usable while probe red"
+        );
+        assert_eq!(json["dispatch_ready"], false);
+        assert_eq!(json["dispatch"]["readiness_status"], "not_ready");
+        assert!(
+            json["dispatch"]["readiness_reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("connection refused"))
+        );
     }
 
     #[test]
@@ -862,7 +923,7 @@ mod tests {
             .metadata
             .insert("dispatch_status".into(), "ready".into());
 
-        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30));
+        let json = compact_instance_json(&entry, std::time::Duration::from_secs(30), None);
 
         assert_eq!(json["mcp_url"], "http://127.0.0.1:9878/mcp");
         assert_eq!(json["status"], "busy");

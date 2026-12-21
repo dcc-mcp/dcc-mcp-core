@@ -1,4 +1,6 @@
 use super::*;
+use crate::gateway::backend_client::probe::ProbeFailure;
+use dcc_mcp_skill_rest::ReadinessReport;
 use dcc_mcp_transport::discovery::types::{GATEWAY_SENTINEL_DCC_TYPE, ServiceEntry, ServiceStatus};
 use std::sync::Arc;
 use tokio::sync::{RwLock, broadcast, watch};
@@ -569,6 +571,78 @@ fn test_entry_json_exposes_gateway_recovery_metadata() {
         .insert("gateway_guardian_enabled".into(), "false".into());
     let row = entry_to_json(&entry, Duration::from_secs(30), None);
     assert_eq!(row["gateway"]["recovery_driver"], "embedded_election");
+}
+
+#[test]
+fn registered_adapter_with_failed_readiness_probe_is_not_dispatchable() {
+    // #3119: a registered, process-alive adapter whose readiness endpoint is
+    // unreachable must not be presented as dispatchable, and the probe reason
+    // must be exposed separately from the declared dispatch status.
+    let mut entry = ServiceEntry::new("painter", "127.0.0.1", 28812).with_pid(4242);
+    entry.status = ServiceStatus::Available;
+    entry
+        .metadata
+        .insert("mcp_url".into(), "http://127.0.0.1:28812/mcp".into());
+    entry
+        .metadata
+        .insert("dispatch_status".into(), "ready".into());
+
+    let diag = InstanceDiagnostics {
+        probe_failure: Some(ProbeFailure {
+            kind: "unreachable".to_string(),
+            message: "GET http://127.0.0.1:28812/v1/readyz failed: connection refused".to_string(),
+            probed_url: "http://127.0.0.1:28812/v1/readyz".to_string(),
+        }),
+        ..Default::default()
+    };
+
+    let row = entry_to_json(&entry, Duration::from_secs(30), Some(&diag));
+    assert_eq!(row["status"], "available", "registration stays distinct");
+    assert_eq!(
+        row["dispatch"]["status"], "ready",
+        "declared claim is preserved"
+    );
+    assert_eq!(
+        row["dispatch"]["ready"], false,
+        "not usable while probe is red"
+    );
+    assert_eq!(row["dispatch"]["readiness_status"], "not_ready");
+    assert!(
+        row["dispatch"]["readiness_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("connection refused"))
+    );
+    assert_eq!(row["host_execution"]["status"], "unknown");
+}
+
+#[test]
+fn registered_adapter_becomes_dispatchable_again_after_readiness_recovers() {
+    // #3119: the same adapter must flip back into the usable set once the
+    // readiness probe reports green again, with no registry mutation.
+    let mut entry = ServiceEntry::new("painter", "127.0.0.1", 28812).with_pid(4242);
+    entry.status = ServiceStatus::Available;
+    entry
+        .metadata
+        .insert("mcp_url".into(), "http://127.0.0.1:28812/mcp".into());
+    entry
+        .metadata
+        .insert("dispatch_status".into(), "ready".into());
+
+    let diag = InstanceDiagnostics {
+        readiness: Some(ReadinessReport {
+            process: true,
+            dcc: true,
+            skill_catalog: true,
+            dispatcher: true,
+            host_execution_bridge: true,
+            main_thread_executor: true,
+        }),
+        ..Default::default()
+    };
+    let row = entry_to_json(&entry, Duration::from_secs(30), Some(&diag));
+    assert_eq!(row["dispatch"]["ready"], true);
+    assert_eq!(row["dispatch"]["readiness_status"], "ready");
+    assert_eq!(row["host_execution"]["status"], "ready");
 }
 
 #[test]
