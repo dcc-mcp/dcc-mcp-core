@@ -123,12 +123,23 @@ fn classify_native_uri<'a>(
 }
 
 /// True when `segment` names a live instance by full UUID or unique prefix.
+///
+/// Accepts both hyphenated UUID prefixes (as the native `dcc://` resource read
+/// path does) and hyphen-free `simple()` prefixes, case-insensitively.
 fn instance_segment_is_known(entries: &[ServiceEntry], segment: &str) -> bool {
     let lower = segment.to_ascii_lowercase();
     entries.iter().any(|entry| {
-        entry.instance_id.to_string().eq_ignore_ascii_case(segment)
+        let full = entry.instance_id.to_string();
+        full.eq_ignore_ascii_case(segment)
+            || full.to_ascii_lowercase().starts_with(&lower)
             || entry.instance_id.simple().to_string().starts_with(&lower)
     })
+}
+
+/// Strip a query string from a concrete path segment so identity checks see
+/// only the identifier, consistent with the per-family resource parsers.
+fn concrete_segment(segment: &str) -> &str {
+    segment.split_once('?').map_or(segment, |(head, _)| head)
 }
 
 fn matches_process_uri(uri: &str) -> bool {
@@ -198,13 +209,22 @@ async fn complete_resource(
             ));
         }
         let live = gs.live_instances_async().await;
-        if let NativeTemplateKind::PathConcrete(segment) = &kind
-            && !instance_segment_is_known(&live, segment)
-        {
-            return Err((
-                INVALID_PARAMS,
-                format!("Unknown instance '{segment}' for resource '{uri}'"),
-            ));
+        if let NativeTemplateKind::PathConcrete(raw_segment) = &kind {
+            let segment = concrete_segment(raw_segment);
+            if segment.len() < crate::gateway::state::MIN_PREFIX_LEN {
+                return Err((
+                    INVALID_PARAMS,
+                    format!(
+                        "Instance prefix '{segment}' is shorter than the minimum length for '{uri}'"
+                    ),
+                ));
+            }
+            if !instance_segment_is_known(&live, segment) {
+                return Err((
+                    INVALID_PARAMS,
+                    format!("Unknown instance '{segment}' for resource '{uri}'"),
+                ));
+            }
         }
         let mut candidates = Vec::new();
         for entry in live {
@@ -255,14 +275,21 @@ async fn complete_resource(
                 format!("Unsupported argument '{arg_name}' for resource '{uri}'"),
             ));
         }
-        let candidates = native_resources::catalog::entry_names().await;
-        if let NativeTemplateKind::PathConcrete(segment) = &kind
-            && !candidates.iter().any(|name| name == segment)
-        {
-            return Err((
-                INVALID_PARAMS,
-                format!("Unknown catalog entry '{segment}' for resource '{uri}'"),
-            ));
+        let candidates = match native_resources::catalog::entry_names().await {
+            Ok(names) => names,
+            Err(err) => {
+                tracing::debug!(error = %err, "catalog unavailable for completion/complete");
+                return Ok(CompletionValues::empty());
+            }
+        };
+        if let NativeTemplateKind::PathConcrete(raw_segment) = &kind {
+            let segment = concrete_segment(raw_segment);
+            if !candidates.iter().any(|name| name == segment) {
+                return Err((
+                    INVALID_PARAMS,
+                    format!("Unknown catalog entry '{segment}' for resource '{uri}'"),
+                ));
+            }
         }
         return Ok(CompletionValues::from_candidates(candidates, arg_value));
     }
@@ -296,6 +323,22 @@ async fn complete_resource(
         let uri_dcc = (!dcc_seg.contains('{')).then_some(dcc_seg);
         let filter_dcc = context_dcc.or(uri_dcc);
         let entries = gs.live_instances_async().await;
+        // A concrete instance segment must resolve to a live instance of the
+        // DCC type named by the URI (when concrete), regardless of which
+        // argument is being completed — including `dcc_type`.
+        if !inst_seg.contains('{') {
+            let typed: Vec<ServiceEntry> = entries
+                .iter()
+                .filter(|e| uri_dcc.is_none_or(|d| e.dcc_type.eq_ignore_ascii_case(d)))
+                .cloned()
+                .collect();
+            if !instance_segment_is_known(&typed, inst_seg) {
+                return Err((
+                    INVALID_PARAMS,
+                    format!("Unknown instance '{inst_seg}' for resource '{uri}'"),
+                ));
+            }
+        }
         return match arg_name {
             "dcc_type" if dcc_seg == "{dcc_type}" => {
                 let candidates: Vec<String> = entries.into_iter().map(|e| e.dcc_type).collect();
@@ -304,12 +347,6 @@ async fn complete_resource(
             "instance_prefix" | "instance_id"
                 if inst_seg == format!("{{{arg_name}}}") || !inst_seg.contains('{') =>
             {
-                if !inst_seg.contains('{') && !instance_segment_is_known(&entries, inst_seg) {
-                    return Err((
-                        INVALID_PARAMS,
-                        format!("Unknown instance '{inst_seg}' for resource '{uri}'"),
-                    ));
-                }
                 let candidates: Vec<String> = entries
                     .into_iter()
                     .filter(|e| filter_dcc.is_none_or(|d| e.dcc_type.eq_ignore_ascii_case(d)))
@@ -1361,6 +1398,142 @@ entries:
         assert_eq!(
             cat_unknown["error"]["code"], INVALID_PARAMS,
             "body={cat_unknown}"
+        );
+    }
+
+    #[tokio::test]
+    async fn completion_concrete_identity_checks_match_read_path_semantics() {
+        let gs = test_gateway_state("0.1.0");
+        let maya = ServiceEntry::new("maya", "127.0.0.1", 19121);
+        let maya_id = maya.instance_id.to_string();
+        let maya_prefix: String = maya_id.chars().take(8).collect();
+        let hyphen_prefix: String = maya_id.chars().take(13).collect();
+        gs.registry.register(maya).unwrap();
+
+        // #1: a concrete instance URI carrying a query must still resolve.
+        let with_query = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": format!("gateway://instances/{maya_prefix}?fresh=1")},
+                "argument": {"name": "instance_id", "value": ""}
+            }),
+        )
+        .await;
+        assert!(with_query.get("result").is_some(), "body={with_query}");
+
+        // #2: a concrete instance of the wrong DCC type is unknown, including
+        // when completing `dcc_type` (which used to bypass the identity check).
+        let wrong_type = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": format!("dcc://blender/{maya_id}")},
+                "argument": {"name": "dcc_type", "value": ""}
+            }),
+        )
+        .await;
+        assert_eq!(
+            wrong_type["error"]["code"], INVALID_PARAMS,
+            "body={wrong_type}"
+        );
+        let wrong_type_prefix = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": format!("dcc://blender/{maya_prefix}")},
+                "argument": {"name": "instance_prefix", "value": ""}
+            }),
+        )
+        .await;
+        assert_eq!(
+            wrong_type_prefix["error"]["code"], INVALID_PARAMS,
+            "body={wrong_type_prefix}"
+        );
+
+        // #4: a concrete instance prefix shorter than the read-path minimum
+        // is rejected for gateway://instances but remains valid for dcc://.
+        let short = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://instances/a"},
+                "argument": {"name": "instance_id", "value": ""}
+            }),
+        )
+        .await;
+        assert_eq!(short["error"]["code"], INVALID_PARAMS, "body={short}");
+
+        // #5: a hyphenated UUID prefix accepted by the native dcc:// read path
+        // must also pass completion's concrete-identity check.
+        let hyphenated = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": format!("dcc://maya/{hyphen_prefix}")},
+                "argument": {"name": "instance_prefix", "value": ""}
+            }),
+        )
+        .await;
+        assert!(hyphenated.get("result").is_some(), "body={hyphenated}");
+
+        // #3: catalog concrete name with a query still resolves.
+        let mut catalog_file = NamedTempFile::new().unwrap();
+        catalog_file
+            .write_all(
+                br#"
+version: "1"
+entries:
+  - name: dcc-mcp-maya-skills
+    description: Maya skills
+    dcc: [maya]
+    url: https://example.com/maya
+"#,
+            )
+            .unwrap();
+        let catalog_path = catalog_file.path().to_str().unwrap().to_string();
+        let _env = EnvVarsGuard::set(&[
+            ("DCC_MCP_MARKETPLACE_OFFLINE", Some("1")),
+            ("DCC_MCP_CATALOG_PATH", Some(&catalog_path)),
+        ]);
+        native_resources::catalog::clear_cache_for_test().await;
+        let cat_query = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://catalog/dcc-mcp-maya-skills?fresh=1"},
+                "argument": {"name": "name", "value": ""}
+            }),
+        )
+        .await;
+        assert!(cat_query.get("result").is_some(), "body={cat_query}");
+        drop(_env);
+
+        // #3 (fail-soft): a failed catalog load (malformed YAML) returns
+        // empty completion instead of -32602 for a concrete name.
+        let mut broken_catalog = NamedTempFile::new().unwrap();
+        broken_catalog
+            .write_all(b"version: \"1\"\nentries: [this is: not: valid: yaml\n")
+            .unwrap();
+        let broken_path = broken_catalog.path().to_str().unwrap().to_string();
+        native_resources::catalog::clear_cache_for_test().await;
+        let _env_fail = EnvVarsGuard::set(&[
+            ("DCC_MCP_MARKETPLACE_OFFLINE", Some("1")),
+            ("DCC_MCP_CATALOG_PATH", Some(&broken_path)),
+        ]);
+        native_resources::catalog::clear_cache_for_test().await;
+        let cat_unavailable = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://catalog/dcc-mcp-maya-skills"},
+                "argument": {"name": "name", "value": ""}
+            }),
+        )
+        .await;
+        assert!(
+            cat_unavailable.get("result").is_some(),
+            "body={cat_unavailable}"
         );
     }
 }
