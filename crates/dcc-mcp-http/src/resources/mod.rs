@@ -424,7 +424,8 @@ impl ResourceRegistry {
         let mut matched_any = false;
         let mut candidates = Vec::new();
         for producer in &matching {
-            if let Some(items) = producer.complete_argument(uri, argument_name, argument_value) {
+            let items = producer.complete_argument_checked(uri, argument_name, argument_value)?;
+            if let Some(items) = items {
                 matched_any = true;
                 candidates.extend(items);
             }
