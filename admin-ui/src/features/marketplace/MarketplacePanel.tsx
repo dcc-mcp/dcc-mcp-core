@@ -310,19 +310,21 @@ export function MarketplacePanel({
 
   const performInstall = useCallback(
     async (entry: MarketplaceEntry, dcc: string) => {
-      const key = `${entry.name}:${dcc}`;
+      const shared = entry.dcc.some((host) => host.toLowerCase() === 'any') || entry.dcc.length > 1;
+      const requestDcc = shared ? 'any' : dcc;
+      const key = `${entry.name}:${requestDcc}`;
       setInstallingKey(key);
       setInstallNotice(null);
       try {
         const result: MarketplaceInstallResult = await installMut.mutateAsync({
           name: entry.name,
-          dcc,
+          dcc: requestDcc,
           force: forceInstall,
         });
         await installedQuery.refetch();
         setInstallNotice({
           name: result.name || entry.name,
-          dcc: result.dcc || dcc,
+          dcc: result.dcc || requestDcc,
           reload_required: result.reload_required,
           action: 'install',
         });

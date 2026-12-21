@@ -877,4 +877,92 @@ test.describe('Marketplace Panel', () => {
     await expect(statusLine).not.toContainText('Unexpected token');
     await expect(statusLine).not.toContainText('<!doctype');
   });
+
+  test('shows shared coverage and no redundant Install buttons after a shared any install', async ({ page }) => {
+    const state: MockState = {
+      catalog: [
+        {
+          name: 'dcc-asset-pexels-video',
+          description: 'Shared media assets',
+          dcc: ['after-effects', 'premiere'],
+          tags: [],
+          version: '0.1.0',
+        },
+      ],
+      installed: [],
+      sources: [],
+      outdated: [],
+    };
+    await mockMarketplaceApi(page, state);
+
+    const installRequests: { name: string; dcc: string }[] = [];
+    await page.route('**/admin/api/marketplace/install', async (route) => {
+      const payload = route.request().postDataJSON() as { name: string; dcc: string };
+      installRequests.push(payload);
+      state.installed.push({
+        name: payload.name,
+        dcc: payload.dcc,
+        version: '0.1.0',
+        install_type: 'git',
+        path: `/fake/path/${payload.name}`,
+        source_name: 'builtin',
+        source_url: 'https://github.com/dcc-mcp/marketplace',
+        installed_at_ms: Date.now(),
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          installed: true,
+          name: payload.name,
+          dcc: payload.dcc,
+          version: '0.1.0',
+          path: `/fake/path/${payload.name}`,
+          skill_search_path: '/fake/path',
+          install_type: 'git',
+          reload_required: true,
+        }),
+      });
+    });
+
+    await gotoMarketplace(page);
+    const card = page.locator('.marketplace-card[data-name="dcc-asset-pexels-video"]');
+    await expect(card).toBeVisible();
+    await expect(card.locator('.marketplace-card-chip-action')).toHaveCount(2);
+    await card.locator('.marketplace-card-chip-action').first().click();
+    await expect(card.locator('.marketplace-card-state-installed')).toHaveText('Installed (shared)');
+    expect(installRequests).toEqual([{ name: 'dcc-asset-pexels-video', dcc: 'any', force: false }]);
+    await expect(card.locator('.marketplace-card-chip-action')).toHaveCount(0);
+    await expect(card.locator('.marketplace-card-chip-installed')).toHaveCount(2);
+
+    // Dismiss the transient notice so only the persistent card state remains.
+    await page.locator('.marketplace-install-notice-close').click();
+    await expect(card.locator('.marketplace-card-state-installed')).toHaveText('Installed (shared)');
+    await expect(card.locator('.marketplace-card-chip-action')).toHaveCount(0);
+
+    const uninstallRequests: { name: string; dcc: string }[] = [];
+    await page.route('**/admin/api/marketplace/uninstall', async (route) => {
+      const payload = route.request().postDataJSON() as { name: string; dcc: string };
+      uninstallRequests.push(payload);
+      state.installed = state.installed.filter(
+        (pkg: any) => !(pkg.name === payload.name && pkg.dcc === payload.dcc),
+      );
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          uninstalled: true,
+          name: payload.name,
+          dcc: payload.dcc,
+          path: `/fake/path/${payload.name}`,
+          removed_state: true,
+          removed_files: true,
+          reload_required: true,
+        }),
+      });
+    });
+    await card.getByTitle('Uninstall shared install (premiere)').click();
+    await expect(card.locator('.marketplace-card-chip-installed')).toHaveCount(0);
+    expect(uninstallRequests).toEqual([{ name: 'dcc-asset-pexels-video', dcc: 'any' }]);
+  });
 });
