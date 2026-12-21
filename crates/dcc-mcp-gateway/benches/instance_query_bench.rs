@@ -79,7 +79,7 @@ fn bench_parse_with_filters(c: &mut Criterion) {
 fn bench_compact_json(c: &mut Criterion) {
     let entry = make_instance("blender", 9876, "4.2.0", ServiceStatus::Available);
     c.bench_function("instances/compact_json/single", |b| {
-        b.iter(|| instances::compact_instance_json(black_box(&entry), STALE_TIMEOUT))
+        b.iter(|| instances::compact_instance_json(black_box(&entry), STALE_TIMEOUT, None))
     });
 }
 
@@ -89,7 +89,7 @@ fn bench_compact_json_bulk(c: &mut Criterion) {
         b.iter(|| {
             let mut total = 0usize;
             for entry in &corpus {
-                let json = instances::compact_instance_json(black_box(entry), STALE_TIMEOUT);
+                let json = instances::compact_instance_json(black_box(entry), STALE_TIMEOUT, None);
                 total += serde_json::to_string(&json).unwrap().len();
             }
             black_box(total)
@@ -190,7 +190,7 @@ fn compact_json_size_target() {
     let mut total_size = 0usize;
 
     for entry in &corpus {
-        let json = instances::compact_instance_json(entry, STALE_TIMEOUT);
+        let json = instances::compact_instance_json(entry, STALE_TIMEOUT, None);
         let size = serde_json::to_string(&json).unwrap().len();
         max_size = max_size.max(size);
         total_size += size;

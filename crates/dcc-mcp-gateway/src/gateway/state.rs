@@ -58,7 +58,9 @@ use super::http_registration::{
     HttpInstanceRegistry, entry_discovery_mcp_url, entry_has_mcp_endpoint, entry_mcp_url,
     entry_registry_source,
 };
-use super::instance_diagnostics::{InstanceDiagnostics, InstanceDiagnosticsStore};
+use super::instance_diagnostics::{
+    EffectiveReadiness, InstanceDiagnostics, InstanceDiagnosticsStore,
+};
 use super::mdns_registration::MdnsInstanceRegistry;
 use super::relay_registration::RelayInstanceRegistry;
 use super::resilience::GatewayResilienceState;
@@ -948,20 +950,30 @@ fn gateway_json(e: &ServiceEntry) -> Value {
     })
 }
 
-fn dispatch_json(e: &ServiceEntry, stale: bool) -> Value {
+fn dispatch_json(
+    e: &ServiceEntry,
+    stale: bool,
+    diagnostics: Option<&InstanceDiagnostics>,
+) -> Value {
     let dispatch_status = first_metadata_value(&e.metadata, &["dispatch_status"])
         .map(|value| value.trim().to_ascii_lowercase());
+    // Declared dispatch readiness is only a claim. The cached HTTP readiness
+    // probe is the observation that decides whether the adapter is actually
+    // usable right now (#3119): a registered, process-alive adapter whose
+    // readiness endpoint is unreachable must not look dispatchable.
+    let effective = EffectiveReadiness::from_diagnostics(diagnostics);
     let ready = dispatch_status.as_deref() == Some("ready")
         && entry_has_mcp_endpoint(e)
         && matches!(e.status, ServiceStatus::Available | ServiceStatus::Busy)
-        && !stale;
+        && !stale
+        && !effective.is_not_ready();
     let ready_value = if dispatch_status.is_some() {
         Value::Bool(ready)
     } else {
         Value::Null
     };
 
-    json!({
+    let mut row = json!({
         "reported": dispatch_status.is_some(),
         "status": dispatch_status.as_deref().unwrap_or("not_reported"),
         "ready": ready_value,
@@ -970,7 +982,15 @@ fn dispatch_json(e: &ServiceEntry, stale: bool) -> Value {
         "host_rpc_scheme": first_metadata_value(&e.metadata, &["host_rpc_scheme"]),
         "failure_stage": first_metadata_value(&e.metadata, &["failure_stage"]),
         "failure_reason": first_metadata_value(&e.metadata, &["failure_reason"]),
-    })
+        // Kept distinct from the declared `status` and the registry `status`:
+        // readiness is what the last HTTP probe observed, not what the entry
+        // registered or declared. `unknown` means no probe has reported yet.
+        "readiness_status": effective.label(),
+    });
+    if let Some(reason) = effective.reason() {
+        row["readiness_reason"] = Value::String(reason.to_string());
+    }
+    row
 }
 
 /// Build the unified `instance_status` block per ADR 018.
@@ -1107,7 +1127,7 @@ pub fn entry_to_json(
         "lifecycle":       lifecycle_json(e),
         "gateway":         gateway_json(e),
         "instance_status": instance_status_json(e, stale),
-        "dispatch":        dispatch_json(e, stale),
+        "dispatch":        dispatch_json(e, stale, diagnostics),
         "metadata":        e.metadata,
         "pool": {
             "capacity": e.capacity,

@@ -220,6 +220,74 @@ impl HostExecutionStatus {
     }
 }
 
+/// Effective HTTP-readiness verdict for an instance, derived from the cached
+/// readiness probe (issue #3119).
+///
+/// Registration (`ServiceStatus`) and declared dispatch metadata describe what
+/// an adapter *claims*; this verdict describes what the gateway last observed
+/// on its readiness endpoint. Keeping them separate prevents a registered,
+/// process-alive adapter whose readiness endpoint stopped answering from being
+/// presented as dispatchable. A failed probe is reported as [`Self::NotReady`]
+/// with the probe's own reason; it is never reinterpreted as a compatibility or
+/// version mismatch (that must come from effective compatibility data, not a
+/// timeout).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EffectiveReadiness {
+    /// The cached probe reported all base routing bits green (or a legacy
+    /// health endpoint answered — there is no report to contradict dispatch).
+    Ready,
+    /// The cached probe reported red readiness bits or could not be read.
+    /// Carries a short reason that does not guess at compatibility.
+    NotReady { reason: String },
+    /// No probe result has been cached yet. Absence of data is not proof of
+    /// unreadiness, so callers must not gate dispatch on `Unknown`.
+    Unknown,
+}
+
+impl EffectiveReadiness {
+    #[must_use]
+    pub fn from_diagnostics(diag: Option<&InstanceDiagnostics>) -> Self {
+        let Some(diag) = diag else {
+            return Self::Unknown;
+        };
+        if let Some(failure) = &diag.probe_failure {
+            return Self::NotReady {
+                reason: failure.message.clone(),
+            };
+        }
+        match diag.readiness.as_ref() {
+            Some(report) if !report.is_ready() => Self::NotReady {
+                reason: report.status_hint(),
+            },
+            Some(_) => Self::Ready,
+            None => Self::Unknown,
+        }
+    }
+
+    /// True only for a positive observation that readiness is currently red.
+    #[must_use]
+    pub fn is_not_ready(&self) -> bool {
+        matches!(self, Self::NotReady { .. })
+    }
+
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::NotReady { .. } => "not_ready",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::NotReady { reason } => Some(reason),
+            _ => None,
+        }
+    }
+}
+
 /// Build the `backend` object attached to gateway call errors.
 #[must_use]
 pub fn backend_error_attachment(
@@ -277,6 +345,77 @@ mod tests {
         let err = r#"http://127.0.0.1:8765: HTTP 409 Conflict: {"kind":"thread-affinity-violation","message":"x"}"#;
         let body = parse_rest_error_json(err).expect("json body");
         assert_eq!(body["kind"], "thread-affinity-violation");
+    }
+
+    #[test]
+    fn effective_readiness_is_unknown_without_a_probe() {
+        assert_eq!(
+            EffectiveReadiness::from_diagnostics(None),
+            EffectiveReadiness::Unknown
+        );
+        assert_eq!(
+            EffectiveReadiness::from_diagnostics(Some(&InstanceDiagnostics::default())),
+            EffectiveReadiness::Unknown
+        );
+    }
+
+    #[test]
+    fn effective_readiness_is_ready_for_a_green_report() {
+        let diag = InstanceDiagnostics {
+            readiness: Some(ReadinessReport {
+                process: true,
+                dcc: true,
+                skill_catalog: true,
+                dispatcher: true,
+                host_execution_bridge: true,
+                main_thread_executor: true,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            EffectiveReadiness::from_diagnostics(Some(&diag)),
+            EffectiveReadiness::Ready
+        );
+    }
+
+    #[test]
+    fn effective_readiness_is_not_ready_for_a_red_report_with_reason() {
+        let diag = InstanceDiagnostics {
+            readiness: Some(ReadinessReport {
+                process: true,
+                dcc: false,
+                skill_catalog: true,
+                dispatcher: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let verdict = EffectiveReadiness::from_diagnostics(Some(&diag));
+        assert!(verdict.is_not_ready());
+        assert!(verdict.reason().is_some_and(|r| r.contains("dcc=false")));
+    }
+
+    #[test]
+    fn effective_readiness_uses_probe_failure_reason_not_a_compatibility_guess() {
+        // A failed readiness probe is a transport/HTTP failure. It must be
+        // reported with the probe's own detail and never relabelled as a
+        // version or compatibility mismatch (issue #3119).
+        let diag = InstanceDiagnostics {
+            probe_failure: Some(ProbeFailure {
+                kind: "unreachable".to_string(),
+                message: "GET http://127.0.0.1:1234/v1/readyz failed: connection refused"
+                    .to_string(),
+                probed_url: "http://127.0.0.1:1234/v1/readyz".to_string(),
+            }),
+            ..Default::default()
+        };
+        let verdict = EffectiveReadiness::from_diagnostics(Some(&diag));
+        assert_eq!(verdict.label(), "not_ready");
+        assert!(verdict.is_not_ready());
+        let reason = verdict.reason().expect("reason present");
+        assert!(reason.contains("connection refused"));
+        assert!(!reason.to_ascii_lowercase().contains("compatib"));
+        assert!(!reason.to_ascii_lowercase().contains("version"));
     }
 
     #[test]
