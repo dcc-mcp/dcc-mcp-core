@@ -1,6 +1,7 @@
 //! dcc-mcp-protocols: MCP protocol type definitions and DCC adapter traits.
 
 pub mod adapters;
+pub mod batch_dispatch;
 pub mod bridge;
 pub mod capacity_contract;
 pub mod error_envelope;
