@@ -407,15 +407,67 @@ pub(super) async fn post_jsonrpc_with_trace_context(
     out
 }
 
+/// Decode the JSON-RPC payload correlated with `expected_id` from a
+/// `text/event-stream` response body.
+///
+/// Backends may answer a JSON-RPC POST with SSE because the gateway advertises
+/// `application/json, text/event-stream` in its `Accept` header. Each SSE
+/// event can carry multiple `data:` lines (joined with `\n` per the SSE spec).
+/// Events that are not valid JSON or that belong to another request are
+/// skipped so the correlated completion result reaches the caller.
+fn decode_sse_jsonrpc_payload(text: &str, expected_id: &Value) -> Option<Value> {
+    fn flush(current: &mut Vec<String>, matched: &mut Option<Value>, expected_id: &Value) {
+        if current.is_empty() {
+            return;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(&current.join("\n")) {
+            if value.get("id") == Some(expected_id) {
+                *matched = Some(value);
+            }
+        }
+        current.clear();
+    }
+
+    let mut current: Vec<String> = Vec::new();
+    let mut matched: Option<Value> = None;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix("data:") {
+            // WHATWG SSE: a single leading space after `data:` is optional.
+            let data = rest.strip_prefix(' ').unwrap_or(rest);
+            if data != "[DONE]" {
+                current.push(data.to_string());
+            }
+        } else if line.trim().is_empty() {
+            flush(&mut current, &mut matched, expected_id);
+            if matched.is_some() {
+                break;
+            }
+        }
+    }
+    if matched.is_none() {
+        flush(&mut current, &mut matched, expected_id);
+    }
+    matched
+}
+
 pub(super) fn parse_jsonrpc_result(
     mcp_url: &str,
     text: &str,
     expected_id: &Value,
 ) -> Result<Value, BackendCallError> {
-    let parsed: Value = serde_json::from_str(text).map_err(|e| BackendCallError::InvalidJson {
-        mcp_url: mcp_url.to_string(),
-        reason: e.to_string(),
-    })?;
+    // Preserve the plain JSON path first; only decode SSE when the body is
+    // not a bare JSON document, so existing JSON semantics and errors stay
+    // unchanged.
+    let parsed: Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(e) => decode_sse_jsonrpc_payload(text, expected_id).ok_or_else(|| {
+            BackendCallError::InvalidJson {
+                mcp_url: mcp_url.to_string(),
+                reason: e.to_string(),
+            }
+        })?,
+    };
 
     if parsed.get("id") != Some(expected_id) {
         return Err(BackendCallError::ResponseIdMismatch {
