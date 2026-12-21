@@ -681,6 +681,11 @@ impl GatewayState {
     }
 }
 
+/// Minimum length of an instance UUID prefix accepted by the read path.
+/// Shared with `completion/complete` so advertised concrete references match
+/// what the resource read path will actually resolve.
+pub(crate) const MIN_PREFIX_LEN: usize = 4;
+
 /// Shared resolver shared by the `Arc`-free and async entry points.
 ///
 /// When `session_key` is `None` the sticky/bound rungs of the ladder are
@@ -693,7 +698,6 @@ pub(crate) fn resolve_instance_candidates(
     session_key: Option<&str>,
     resolver: Option<&InstanceResolver>,
 ) -> Result<ResolvedInstance, ResolveInstanceError> {
-    const MIN_PREFIX_LEN: usize = 4;
     if let Some(raw_hint) = instance_hint.map(str::trim).filter(|hint| !hint.is_empty()) {
         // An alias registered by `bind_instance(alias = "main")` is resolved
         // before UUID/prefix matching so a friendly name never collides with a
