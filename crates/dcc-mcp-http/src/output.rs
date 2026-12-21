@@ -284,10 +284,13 @@ impl ResourceProducer for OutputResourceProducer {
         _argument_value: &str,
     ) -> Option<Vec<String>> {
         let base = uri.split_once('?').map_or(uri, |(b, _)| b);
-        let valid_template = base
-            .strip_prefix("output://instance/")
-            .is_some_and(|rest| !rest.contains('/'));
-        if valid_template && argument_name == "instance_id" {
+        let rest = base.strip_prefix("output://instance/")?;
+        if rest.is_empty() || rest.contains('/') {
+            return None;
+        }
+        let is_template = rest == "{instance_id}";
+        let is_owned = crate::resources::percent_decode(rest) == self.buffer.instance_id();
+        if (is_template || is_owned) && argument_name == "instance_id" {
             Some(vec![self.buffer.instance_id().to_string()])
         } else {
             None

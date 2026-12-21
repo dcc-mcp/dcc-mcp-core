@@ -260,11 +260,18 @@ impl ResourceProducer for SessionEventResourceProducer {
         argument_name: &str,
         _argument_value: &str,
     ) -> Option<Vec<String>> {
-        let base = uri.split_once('?').map_or(uri, |(b, _)| b);
-        let valid_template = base
-            .strip_prefix("events://session/")
-            .is_some_and(|rest| !rest.contains('/'));
-        if valid_template && argument_name == "instance_id" {
+        let (base, is_query_template) = match uri.strip_suffix("{?cursor,limit,drain}") {
+            Some(prefix) => (prefix, true),
+            None => (uri.split_once('?').map_or(uri, |(b, _)| b), false),
+        };
+        let rest = base.strip_prefix("events://session/")?;
+        if rest.is_empty() || rest.contains('/') {
+            return None;
+        }
+        let is_template = rest == "{instance_id}";
+        let is_owned = !is_query_template
+            && crate::resources::percent_decode(rest) == self.buffer.instance_id();
+        if (is_template || is_owned) && argument_name == "instance_id" {
             Some(vec![self.buffer.instance_id().to_string()])
         } else {
             None

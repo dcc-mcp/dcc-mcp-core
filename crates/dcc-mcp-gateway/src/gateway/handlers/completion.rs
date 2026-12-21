@@ -64,10 +64,37 @@ fn parse_complete_params(raw: Value) -> Result<CompleteParams, String> {
     serde_json::from_value(raw).map_err(|e| format!("invalid completion/complete params: {e}"))
 }
 
-fn matches_native_uri(uri: &str, base: &str) -> bool {
-    uri.strip_prefix(base).is_some_and(|rest| {
-        rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('{')
-    })
+enum NativeTemplateKind {
+    Root,
+    Query,
+    Path,
+}
+
+fn classify_native_uri(
+    uri: &str,
+    base: &str,
+    query_template_suffix: &str,
+    allowed_path_placeholders: &[&str],
+) -> Option<NativeTemplateKind> {
+    let rest = uri.strip_prefix(base)?;
+    if rest.is_empty() {
+        return Some(NativeTemplateKind::Root);
+    }
+    if rest.starts_with('?') || rest == query_template_suffix {
+        return Some(NativeTemplateKind::Query);
+    }
+    if let Some(seg) = rest.strip_prefix('/') {
+        if seg.is_empty() || seg.contains('/') {
+            return None;
+        }
+        if seg.contains('{') || seg.contains('}') {
+            return allowed_path_placeholders
+                .contains(&seg)
+                .then_some(NativeTemplateKind::Path);
+        }
+        return Some(NativeTemplateKind::Path);
+    }
+    None
 }
 
 fn matches_process_uri(uri: &str) -> bool {
@@ -75,9 +102,22 @@ fn matches_process_uri(uri: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('?') || rest == "{?dcc_type}")
 }
 
-fn matches_query_template(uri: &str, base: &str, template_suffix: &str) -> bool {
-    uri.strip_prefix(base)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('?') || rest == template_suffix)
+fn parse_native_dcc_uri(uri: &str) -> Option<(&str, &str)> {
+    let rest = uri.strip_prefix("dcc://")?;
+    let path = rest.split_once('?').map_or(rest, |(p, _)| p);
+    let (dcc_seg, inst_seg) = path.split_once('/')?;
+    if dcc_seg.is_empty() || inst_seg.is_empty() || inst_seg.contains('/') {
+        return None;
+    }
+    if (dcc_seg.contains('{') || dcc_seg.contains('}')) && dcc_seg != "{dcc_type}" {
+        return None;
+    }
+    if (inst_seg.contains('{') || inst_seg.contains('}'))
+        && !matches!(inst_seg, "{instance_prefix}" | "{instance_id}")
+    {
+        return None;
+    }
+    Some((dcc_seg, inst_seg))
 }
 
 async fn resolve_completion(
@@ -100,20 +140,21 @@ async fn complete_resource(
 
     // Gateway-native: gateway://instances/{instance_id} and
     // gateway://instances{?include_stale,include_dead}
-    if matches_native_uri(uri, native_resources::instances::ROOT_URI) {
-        if matches!(arg_name, "include_stale" | "include_dead")
-            && matches_query_template(
-                uri,
-                native_resources::instances::ROOT_URI,
-                "{?include_stale,include_dead}",
-            )
-        {
+    if let Some(kind) = classify_native_uri(
+        uri,
+        native_resources::instances::ROOT_URI,
+        "{?include_stale,include_dead}",
+        &["{instance_id}", "{instance_prefix}"],
+    ) {
+        let allows_query_arg = matches!(kind, NativeTemplateKind::Root | NativeTemplateKind::Query);
+        let allows_path_arg = matches!(kind, NativeTemplateKind::Root | NativeTemplateKind::Path);
+        if allows_query_arg && matches!(arg_name, "include_stale" | "include_dead") {
             return Ok(CompletionValues::from_candidates(
                 ["false", "true"],
                 arg_value,
             ));
         }
-        if !matches!(arg_name, "instance_id" | "instance_prefix") {
+        if !allows_path_arg || !matches!(arg_name, "instance_id" | "instance_prefix") {
             return Err((
                 INVALID_PARAMS,
                 format!("Unsupported argument '{arg_name}' for resource '{uri}'"),
@@ -152,10 +193,17 @@ async fn complete_resource(
     }
 
     // Gateway-native: gateway://catalog/{name} and gateway://catalog{?query}
-    if matches_native_uri(uri, native_resources::catalog::ROOT_URI) {
-        let is_query_arg = arg_name == "query"
-            && matches_query_template(uri, native_resources::catalog::ROOT_URI, "{?query}");
-        if arg_name != "name" && !is_query_arg {
+    if let Some(kind) = classify_native_uri(
+        uri,
+        native_resources::catalog::ROOT_URI,
+        "{?query}",
+        &["{name}"],
+    ) {
+        let valid_query = matches!(kind, NativeTemplateKind::Root | NativeTemplateKind::Query)
+            && arg_name == "query";
+        let valid_path = matches!(kind, NativeTemplateKind::Root | NativeTemplateKind::Path)
+            && arg_name == "name";
+        if !valid_query && !valid_path {
             return Err((
                 INVALID_PARAMS,
                 format!("Unsupported argument '{arg_name}' for resource '{uri}'"),
@@ -183,7 +231,7 @@ async fn complete_resource(
     }
 
     // Gateway-native: dcc://{dcc_type}/{instance_prefix}
-    if uri.starts_with("dcc://") {
+    if let Some((dcc_seg, inst_seg)) = parse_native_dcc_uri(uri) {
         let context_dcc = params
             .context
             .as_ref()
@@ -191,19 +239,18 @@ async fn complete_resource(
             .and_then(|args| args.get("dcc_type"))
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
-        let uri_dcc = uri
-            .strip_prefix("dcc://")
-            .and_then(|rest| rest.split('/').next())
-            .map(str::trim)
-            .filter(|seg| !seg.is_empty() && !seg.contains('{'));
+        let uri_dcc = (!dcc_seg.contains('{')).then_some(dcc_seg);
         let filter_dcc = context_dcc.or(uri_dcc);
         let entries = gs.live_instances_async().await;
         return match arg_name {
-            "dcc_type" => {
+            "dcc_type" if dcc_seg == "{dcc_type}" => {
                 let candidates: Vec<String> = entries.into_iter().map(|e| e.dcc_type).collect();
                 Ok(CompletionValues::from_candidates(candidates, arg_value))
             }
-            "instance_prefix" | "instance_id" => {
+            "instance_prefix" | "instance_id"
+                if matches!(inst_seg, "{instance_prefix}" | "{instance_id}")
+                    || !inst_seg.contains('{') =>
+            {
                 let candidates: Vec<String> = entries
                     .into_iter()
                     .filter(|e| filter_dcc.is_none_or(|d| e.dcc_type.eq_ignore_ascii_case(d)))
@@ -1063,12 +1110,26 @@ entries:
         .await;
         assert_eq!(stale["result"]["completion"]["values"], json!(["true"]));
 
-        // Unsupported args on query templates still return -32602.
+        // Bidirectional negative checks: query templates reject path args and
+        // path templates reject query args.
         for (uri, bad_arg) in [
             ("gateway://instances{?include_stale,include_dead}", "bogus"),
+            (
+                "gateway://instances{?include_stale,include_dead}",
+                "instance_id",
+            ),
+            (
+                "gateway://instances{?include_stale,include_dead}",
+                "instance_prefix",
+            ),
+            ("gateway://instances?include_stale=true", "instance_id"),
             ("gateway://instances/{instance_id}", "include_stale"),
+            ("gateway://instances/{instance_id}", "include_dead"),
             ("gateway://catalog{?query}", "bogus"),
+            ("gateway://catalog{?query}", "name"),
+            ("gateway://catalog?query=maya", "name"),
             ("gateway://catalog/{name}", "query"),
+            ("dcc://maya/{instance_prefix}", "dcc_type"),
         ] {
             let err = call_legacy(
                 &gs,
@@ -1082,6 +1143,41 @@ entries:
             assert_eq!(
                 err["error"]["code"], INVALID_PARAMS,
                 "uri={uri} arg={bad_arg} body={err}"
+            );
+        }
+
+        // Malformed native URIs must return -32602 instead of leaking candidates.
+        for (bad_uri, arg) in [
+            ("gateway://instances{}", "instance_id"),
+            ("gateway://instances{x}", "instance_id"),
+            ("gateway://instances/{x}", "instance_id"),
+            ("gateway://instances/", "instance_id"),
+            ("gateway://instances/a/b", "instance_id"),
+            ("gateway://catalog{}", "name"),
+            ("gateway://catalog{x}", "name"),
+            ("gateway://catalog/{x}", "name"),
+            ("gateway://catalog/", "name"),
+            ("gateway://catalog/a/b", "name"),
+            ("dcc://", "dcc_type"),
+            ("dcc://maya", "dcc_type"),
+            ("dcc://maya/", "instance_prefix"),
+            ("dcc://{x}/abc", "dcc_type"),
+            ("dcc://maya/{x}", "instance_prefix"),
+            ("dcc://maya/abc/extra", "instance_prefix"),
+            ("dcc://{}", "dcc_type"),
+        ] {
+            let err = call_legacy(
+                &gs,
+                "completion/complete",
+                json!({
+                    "ref": {"type": "ref/resource", "uri": bad_uri},
+                    "argument": {"name": arg, "value": ""}
+                }),
+            )
+            .await;
+            assert_eq!(
+                err["error"]["code"], INVALID_PARAMS,
+                "bad_uri={bad_uri} arg={arg} body={err}"
             );
         }
     }
