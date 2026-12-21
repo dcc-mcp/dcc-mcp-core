@@ -317,9 +317,7 @@ impl ResourceProducer for ArtefactProducer {
             if !matches!(argument_name, "sha256" | "digest") {
                 return None;
             }
-            if store.head(base).ok().flatten().is_none() {
-                return None;
-            }
+            store.head(base).ok().flatten()?;
         }
         let refs = store
             .list(dcc_mcp_artefact::ArtefactFilter::default())
