@@ -683,6 +683,48 @@ fn complete_argument_returns_output_events_and_artefact_candidates() {
         Err(ResourceError::NotFound(_))
     ));
 
+    // Every advertised template argument is accepted by complete_argument.
+    for tpl in reg.list_templates() {
+        let uri = tpl.uri_template.as_str();
+        let mut rest = uri;
+        let mut saw_var = false;
+        while let Some(open) = rest.find('{') {
+            let after = &rest[open + 1..];
+            let Some(close) = after.find('}') else {
+                break;
+            };
+            let expr = after[..close].trim_start_matches(['?', '&', '/', '+', '#', '.', ';']);
+            for part in expr.split(',') {
+                let var = part.trim_end_matches('*').split(':').next().unwrap_or("");
+                if !var.is_empty() {
+                    saw_var = true;
+                    assert!(
+                        reg.complete_argument(uri, var, "").is_ok(),
+                        "expected template {uri} arg {var} to be accepted"
+                    );
+                }
+            }
+            rest = &after[close + 1..];
+        }
+        assert!(saw_var, "expected vars in template {uri}");
+    }
+    assert!(
+        reg.complete_argument("audit://recent?limit=10", "limit", "")
+            .is_ok()
+    );
+    assert!(matches!(
+        reg.complete_argument("audit://recent{?limit}", "bogus", ""),
+        Err(ResourceError::NotFound(_))
+    ));
+    assert!(matches!(
+        reg.complete_argument(
+            "events://session/{instance_id}{?cursor,limit,drain}",
+            "bogus",
+            ""
+        ),
+        Err(ResourceError::NotFound(_))
+    ));
+
     // Artefact disabled -> NotEnabled.
     let disabled = ResourceRegistry::new(true, false);
     assert!(matches!(

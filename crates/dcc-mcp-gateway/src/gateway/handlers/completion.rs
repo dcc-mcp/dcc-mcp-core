@@ -75,6 +75,11 @@ fn matches_process_uri(uri: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('?') || rest == "{?dcc_type}")
 }
 
+fn matches_query_template(uri: &str, base: &str, template_suffix: &str) -> bool {
+    uri.strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('?') || rest == template_suffix)
+}
+
 async fn resolve_completion(
     gs: &GatewayState,
     params: CompleteParams,
@@ -93,8 +98,21 @@ async fn complete_resource(
     let arg_name = params.argument.name.as_str();
     let arg_value = params.argument.value.as_str();
 
-    // Gateway-native: gateway://instances/{instance_id}
+    // Gateway-native: gateway://instances/{instance_id} and
+    // gateway://instances{?include_stale,include_dead}
     if matches_native_uri(uri, native_resources::instances::ROOT_URI) {
+        if matches!(arg_name, "include_stale" | "include_dead")
+            && matches_query_template(
+                uri,
+                native_resources::instances::ROOT_URI,
+                "{?include_stale,include_dead}",
+            )
+        {
+            return Ok(CompletionValues::from_candidates(
+                ["false", "true"],
+                arg_value,
+            ));
+        }
         if !matches!(arg_name, "instance_id" | "instance_prefix") {
             return Err((
                 INVALID_PARAMS,
@@ -133,9 +151,11 @@ async fn complete_resource(
         return Ok(CompletionValues::from_candidates(candidates, arg_value));
     }
 
-    // Gateway-native: gateway://catalog/{name}
+    // Gateway-native: gateway://catalog/{name} and gateway://catalog{?query}
     if matches_native_uri(uri, native_resources::catalog::ROOT_URI) {
-        if arg_name != "name" {
+        let is_query_arg = arg_name == "query"
+            && matches_query_template(uri, native_resources::catalog::ROOT_URI, "{?query}");
+        if arg_name != "name" && !is_query_arg {
             return Err((
                 INVALID_PARAMS,
                 format!("Unsupported argument '{arg_name}' for resource '{uri}'"),
@@ -988,5 +1008,81 @@ entries:
         }
 
         let _ = tx.send(());
+    }
+
+    #[tokio::test]
+    async fn completion_accepts_all_advertised_gateway_native_templates() {
+        let gs = test_gateway_state("0.1.0");
+        let live = ServiceEntry::new("maya", "127.0.0.1", 19090);
+        gs.registry.register(live).unwrap();
+
+        for tpl in native_resources::templates_for_list() {
+            let uri = tpl["uriTemplate"].as_str().expect("uriTemplate string");
+            let mut vars = Vec::new();
+            let mut rest = uri;
+            while let Some(open) = rest.find('{') {
+                let after = &rest[open + 1..];
+                let Some(close) = after.find('}') else {
+                    break;
+                };
+                let expr = after[..close].trim_start_matches(['?', '&', '/', '+', '#', '.', ';']);
+                for part in expr.split(',') {
+                    let var = part.trim_end_matches('*').split(':').next().unwrap_or("");
+                    if !var.is_empty() {
+                        vars.push(var.to_string());
+                    }
+                }
+                rest = &after[close + 1..];
+            }
+            assert!(!vars.is_empty(), "expected vars in template {uri}");
+            for var in vars {
+                let resp = call_legacy(
+                    &gs,
+                    "completion/complete",
+                    json!({
+                        "ref": {"type": "ref/resource", "uri": uri},
+                        "argument": {"name": var, "value": ""}
+                    }),
+                )
+                .await;
+                assert!(
+                    resp.get("result").is_some(),
+                    "template {uri} arg {var} should succeed, got: {resp}"
+                );
+            }
+        }
+
+        let stale = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://instances{?include_stale,include_dead}"},
+                "argument": {"name": "include_stale", "value": "tr"}
+            }),
+        )
+        .await;
+        assert_eq!(stale["result"]["completion"]["values"], json!(["true"]));
+
+        // Unsupported args on query templates still return -32602.
+        for (uri, bad_arg) in [
+            ("gateway://instances{?include_stale,include_dead}", "bogus"),
+            ("gateway://instances/{instance_id}", "include_stale"),
+            ("gateway://catalog{?query}", "bogus"),
+            ("gateway://catalog/{name}", "query"),
+        ] {
+            let err = call_legacy(
+                &gs,
+                "completion/complete",
+                json!({
+                    "ref": {"type": "ref/resource", "uri": uri},
+                    "argument": {"name": bad_arg, "value": ""}
+                }),
+            )
+            .await;
+            assert_eq!(
+                err["error"]["code"], INVALID_PARAMS,
+                "uri={uri} arg={bad_arg} body={err}"
+            );
+        }
     }
 }
