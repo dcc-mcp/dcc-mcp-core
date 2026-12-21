@@ -139,7 +139,7 @@ impl CompletionValues {
         }
         let upstream_has_more = self.has_more.unwrap_or(false);
         let total = self.total.or_else(|| {
-            if upstream_has_more && !truncated {
+            if upstream_has_more {
                 None
             } else {
                 u32::try_from(raw_len).ok()
@@ -461,7 +461,7 @@ mod tests {
 
         let over: Vec<String> = (0..105).map(|i| format!("v-{i:03}")).collect();
         let truncated = CompletionValues {
-            values: over,
+            values: over.clone(),
             total: None,
             has_more: Some(false),
         }
@@ -469,6 +469,16 @@ mod tests {
         assert_eq!(truncated.values.len(), 100);
         assert_eq!(truncated.total, Some(105));
         assert_eq!(truncated.has_more, Some(true));
+
+        let truncated_unknown_total = CompletionValues {
+            values: over,
+            total: None,
+            has_more: Some(true),
+        }
+        .normalize_pagination();
+        assert_eq!(truncated_unknown_total.values.len(), 100);
+        assert_eq!(truncated_unknown_total.total, None);
+        assert_eq!(truncated_unknown_total.has_more, Some(true));
 
         let small = CompletionValues {
             values: vec!["a".into(), "b".into()],

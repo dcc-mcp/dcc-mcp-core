@@ -1317,3 +1317,85 @@ fn percent_encode_uri_encodes_colons_and_slashes() {
     assert!(!encoded.contains('/'), "slash must be encoded");
     assert!(encoded.contains('%'), "must have percent-encoded chars");
 }
+
+#[tokio::test]
+async fn complete_argument_is_isolated_from_shared_circuit_breaker() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let app = axum::Router::new().route(
+        "/mcp",
+        axum::routing::post(move |axum::Json(req): axum::Json<Value>| {
+            let hits_srv = hits_srv.clone();
+            async move {
+                let n = hits_srv.fetch_add(1, Ordering::Relaxed);
+                if n < 3 {
+                    return (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        axum::Json(json!({"error": "completion boom"})),
+                    );
+                }
+                (
+                    axum::http::StatusCode::OK,
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "error": {
+                            "code": dcc_mcp_jsonrpc::error_codes::METHOD_NOT_FOUND,
+                            "message": "Method not found"
+                        }
+                    })),
+                )
+            }
+        }),
+    );
+
+    let (mcp_url, stop) = spawn_fake_backend(app).await;
+    let circuit_key = rest_base_from_mcp_url(&mcp_url);
+    let resilience =
+        crate::gateway::resilience::GatewayResilienceState::new(0, 2, Duration::from_secs(30));
+    let client = reqwest::Client::new();
+    let params = json!({
+        "ref": {"type": "ref/prompt", "name": "review"},
+        "argument": {"name": "skill", "value": ""}
+    });
+
+    // Repeated 5xx completion errors must not trip the shared business breaker.
+    for _ in 0..3 {
+        let err = complete_argument(&client, &mcp_url, params.clone(), Duration::from_secs(2))
+            .await
+            .expect_err("expected HTTP 500 error");
+        assert!(matches!(err, BackendCallError::Http { .. }), "got {err:?}");
+        assert!(
+            !resilience.circuits().is_open(&circuit_key),
+            "completion failure must not open shared circuit breaker"
+        );
+    }
+
+    // Record one real business failure (threshold = 2), then receive an
+    // expected -32601 from completion/complete. The -32601 must not reset the
+    // failure counter, so one more real failure must open the breaker.
+    resilience.circuits().on_transport_failure(&circuit_key);
+    assert!(!resilience.circuits().is_open(&circuit_key));
+    let method_err = complete_argument(&client, &mcp_url, params, Duration::from_secs(2))
+        .await
+        .expect_err("expected -32601 error");
+    assert!(
+        matches!(
+            method_err,
+            BackendCallError::Backend { code, .. }
+                if code == dcc_mcp_jsonrpc::error_codes::METHOD_NOT_FOUND
+        ),
+        "got {method_err:?}"
+    );
+    assert!(!resilience.circuits().is_open(&circuit_key));
+    resilience.circuits().on_transport_failure(&circuit_key);
+    assert!(
+        resilience.circuits().is_open(&circuit_key),
+        "expected -32601 from completion/complete must not clear shared failure count"
+    );
+
+    let _ = stop.send(());
+}

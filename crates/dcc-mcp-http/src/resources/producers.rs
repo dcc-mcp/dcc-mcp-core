@@ -298,7 +298,11 @@ impl ResourceProducer for ArtefactProducer {
         argument_name: &str,
         _argument_value: &str,
     ) -> Option<Vec<String>> {
-        if !self.enabled || !uri.starts_with("artefact://") {
+        let base = uri.split_once('?').map_or(uri, |(b, _)| b);
+        let valid_template = base
+            .strip_prefix("artefact://sha256/")
+            .is_some_and(|rest| !rest.contains('/'));
+        if !self.enabled || !valid_template {
             return None;
         }
         if !matches!(argument_name, "sha256" | "digest") {

@@ -70,6 +70,11 @@ fn matches_native_uri(uri: &str, base: &str) -> bool {
     })
 }
 
+fn matches_native_uri_no_subpath(uri: &str, base: &str) -> bool {
+    uri.strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('?') || rest.starts_with('{'))
+}
+
 async fn resolve_completion(
     gs: &GatewayState,
     params: CompleteParams,
@@ -110,7 +115,7 @@ async fn complete_resource(
     }
 
     // Gateway-native: gateway://diagnostics/process{?dcc_type}
-    if matches_native_uri(uri, native_resources::diagnostics::PROCESS_URI) {
+    if matches_native_uri_no_subpath(uri, native_resources::diagnostics::PROCESS_URI) {
         if arg_name != "dcc_type" {
             return Err((
                 INVALID_PARAMS,
@@ -138,6 +143,23 @@ async fn complete_resource(
         }
         let candidates = native_resources::catalog::entry_names().await;
         return Ok(CompletionValues::from_candidates(candidates, arg_value));
+    }
+
+    // Prefixed backend resource URI: decode before the native `dcc://`
+    // fallback so backend-owned `dcc://<id8>/...` templates forward properly.
+    if let Some((id8, backend_uri)) = decode_resource_uri(uri) {
+        let Some(entry) = aggregator::find_instance_by_prefix(gs, &id8).await else {
+            return Err((
+                INVALID_PARAMS,
+                format!("No live instance matches prefix '{id8}' for resource '{uri}'"),
+            ));
+        };
+        if !safe_discovery_target(&entry) {
+            return Ok(CompletionValues::empty());
+        }
+        let mut forwarded = params.clone();
+        forwarded.r#ref = CompletionRef::resource(backend_uri);
+        return forward_completion(gs, &entry, &forwarded).await;
     }
 
     // Gateway-native: dcc://{dcc_type}/{instance_prefix}
@@ -181,22 +203,6 @@ async fn complete_resource(
                 format!("Unsupported argument '{arg_name}' for resource '{uri}'"),
             )),
         };
-    }
-
-    // Prefixed backend resource URI: forward to owning live backend.
-    if let Some((id8, backend_uri)) = decode_resource_uri(uri) {
-        let Some(entry) = aggregator::find_instance_by_prefix(gs, &id8).await else {
-            return Err((
-                INVALID_PARAMS,
-                format!("No live instance matches prefix '{id8}' for resource '{uri}'"),
-            ));
-        };
-        if !safe_discovery_target(&entry) {
-            return Ok(CompletionValues::empty());
-        }
-        let mut forwarded = params.clone();
-        forwarded.r#ref = CompletionRef::resource(backend_uri);
-        return forward_completion(gs, &entry, &forwarded).await;
     }
 
     Err((
@@ -282,7 +288,6 @@ async fn forward_completion(
     })?;
     match crate::gateway::backend_client::complete_argument(
         &gs.http_client,
-        &gs.resilience,
         &url,
         body,
         gs.backend_timeout,
@@ -873,5 +878,99 @@ entries:
                 "params={params}, body={body}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn gateway_decodes_prefixed_dcc_resource_and_rejects_diagnostics_subpath() {
+        let app = Router::new().route(
+            "/mcp",
+            post(|axum::Json(req): axum::Json<Value>| async move {
+                let uri = req["params"]["ref"]["uri"].as_str().unwrap_or("");
+                if uri == "dcc://scene/{node}" {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "completion": {
+                                "values": ["pSphere1", "pCube1"],
+                                "total": 2,
+                                "hasMore": false
+                            }
+                        }
+                    }))
+                } else {
+                    axum::Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "error": {
+                            "code": INVALID_PARAMS,
+                            "message": format!("unexpected uri: {uri}")
+                        }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let gs = test_gateway_state("0.1.0");
+        let live = ServiceEntry::new("maya", "127.0.0.1", port);
+        let live_id = live.instance_id;
+        gs.registry.register(live).unwrap();
+
+        let encoded_dcc =
+            dcc_mcp_gateway_core::resource_uri::encode_resource_uri(&live_id, "dcc://scene/{node}")
+                .unwrap();
+        let forwarded = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": encoded_dcc},
+                "argument": {"name": "node", "value": "p"}
+            }),
+        )
+        .await;
+        assert_eq!(
+            forwarded["result"]["completion"]["values"],
+            json!(["pSphere1", "pCube1"]),
+            "{forwarded}"
+        );
+
+        let diag_ok = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://diagnostics/process?dcc_type=maya"},
+                "argument": {"name": "dcc_type", "value": "ma"}
+            }),
+        )
+        .await;
+        assert_eq!(
+            diag_ok["result"]["completion"]["values"],
+            json!(["maya"]),
+            "{diag_ok}"
+        );
+
+        let diag_bad = call_legacy(
+            &gs,
+            "completion/complete",
+            json!({
+                "ref": {"type": "ref/resource", "uri": "gateway://diagnostics/process/missing"},
+                "argument": {"name": "dcc_type", "value": ""}
+            }),
+        )
+        .await;
+        assert_eq!(diag_bad["error"]["code"], INVALID_PARAMS, "{diag_bad}");
+
+        let _ = tx.send(());
     }
 }

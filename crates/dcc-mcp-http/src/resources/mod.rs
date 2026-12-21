@@ -423,16 +423,28 @@ impl ResourceRegistry {
         if matching.is_empty() {
             return Err(ResourceError::NotFound(uri.to_string()));
         }
+        let mut matched_any = false;
         let mut candidates = Vec::new();
-        for producer in matching {
+        for producer in &matching {
             if let Some(items) = producer.complete_argument(uri, argument_name, argument_value) {
+                matched_any = true;
                 candidates.extend(items);
             }
         }
-        Ok(CompletionValues::from_candidates(
-            candidates,
-            argument_value,
-        ))
+        if matched_any {
+            return Ok(CompletionValues::from_candidates(
+                candidates,
+                argument_value,
+            ));
+        }
+        let base_uri = uri.split_once('?').map_or(uri, |(base, _)| base);
+        let is_known_static = matching
+            .iter()
+            .any(|p| p.list().iter().any(|r| r.uri == uri || r.uri == base_uri));
+        if is_known_static {
+            return Ok(CompletionValues::empty());
+        }
+        Err(ResourceError::NotFound(uri.to_string()))
     }
 
     /// Record a subscription for `session_id -> uri`.

@@ -272,26 +272,38 @@ pub(super) async fn post_jsonrpc(
     .await
 }
 
-pub(super) async fn post_jsonrpc_with_trace_context(
+/// Send a JSON-RPC POST without consulting or mutating shared circuit-breaker
+/// state and without recording business backend error metrics. Intended for
+/// optional, fail-soft calls such as `completion/complete`.
+pub(super) async fn post_jsonrpc_isolated(
     client: &reqwest::Client,
-    resilience: &GatewayResilienceState,
     mcp_url: &str,
     req_body: Value,
     session_id: Option<&str>,
     timeout: Duration,
+) -> Result<Value, BackendCallError> {
+    let expected_id = req_body.get("id").cloned().unwrap_or(Value::Null);
+    send_jsonrpc_post(
+        client,
+        mcp_url,
+        &req_body,
+        &expected_id,
+        session_id,
+        timeout,
+        None,
+    )
+    .await
+}
+
+async fn send_jsonrpc_post(
+    client: &reqwest::Client,
+    mcp_url: &str,
+    req_body: &Value,
+    expected_id: &Value,
+    session_id: Option<&str>,
+    timeout: Duration,
     trace_context: Option<&TraceContext>,
 ) -> Result<Value, BackendCallError> {
-    let circuit_key = rest_base_from_mcp_url(mcp_url);
-    let expected_id = req_body.get("id").cloned().unwrap_or(Value::Null);
-    if let Err(reason) = resilience.circuits().check_open(&circuit_key) {
-        let err = BackendCallError::Transport {
-            mcp_url: mcp_url.to_string(),
-            reason,
-        };
-        record_gateway_backend_error_kind(err.prometheus_error_kind());
-        return Err(err);
-    }
-
     let mut request = client
         .post(mcp_url)
         .timeout(timeout)
@@ -316,50 +328,62 @@ pub(super) async fn post_jsonrpc_with_trace_context(
         }
     }
 
-    let resp = match request.send().await {
-        Ok(r) => r,
-        Err(e) => {
-            resilience.circuits().on_transport_failure(&circuit_key);
-            let err = BackendCallError::Transport {
-                mcp_url: mcp_url.to_string(),
-                reason: e.to_string(),
-            };
-            record_gateway_backend_error_kind(err.prometheus_error_kind());
-            return Err(err);
-        }
-    };
+    let resp = request
+        .send()
+        .await
+        .map_err(|e| BackendCallError::Transport {
+            mcp_url: mcp_url.to_string(),
+            reason: e.to_string(),
+        })?;
 
     if !resp.status().is_success() {
         let status = resp.status().to_string();
         let body = resp.text().await.unwrap_or_default();
-        let err = BackendCallError::Http {
+        return Err(BackendCallError::Http {
             mcp_url: mcp_url.to_string(),
             status,
             body,
+        });
+    }
+
+    let text = resp.text().await.map_err(|e| BackendCallError::ReadBody {
+        mcp_url: mcp_url.to_string(),
+        reason: e.to_string(),
+    })?;
+
+    parse_jsonrpc_result(mcp_url, &text, expected_id)
+}
+
+pub(super) async fn post_jsonrpc_with_trace_context(
+    client: &reqwest::Client,
+    resilience: &GatewayResilienceState,
+    mcp_url: &str,
+    req_body: Value,
+    session_id: Option<&str>,
+    timeout: Duration,
+    trace_context: Option<&TraceContext>,
+) -> Result<Value, BackendCallError> {
+    let circuit_key = rest_base_from_mcp_url(mcp_url);
+    let expected_id = req_body.get("id").cloned().unwrap_or(Value::Null);
+    if let Err(reason) = resilience.circuits().check_open(&circuit_key) {
+        let err = BackendCallError::Transport {
+            mcp_url: mcp_url.to_string(),
+            reason,
         };
-        if is_circuit_worthy_jsonrpc_error(&err) {
-            resilience.circuits().on_transport_failure(&circuit_key);
-        } else {
-            resilience.circuits().on_success(&circuit_key);
-        }
         record_gateway_backend_error_kind(err.prometheus_error_kind());
         return Err(err);
     }
 
-    let text = match resp.text().await {
-        Ok(t) => t,
-        Err(e) => {
-            resilience.circuits().on_transport_failure(&circuit_key);
-            let err = BackendCallError::ReadBody {
-                mcp_url: mcp_url.to_string(),
-                reason: e.to_string(),
-            };
-            record_gateway_backend_error_kind(err.prometheus_error_kind());
-            return Err(err);
-        }
-    };
-
-    let out = parse_jsonrpc_result(mcp_url, &text, &expected_id);
+    let out = send_jsonrpc_post(
+        client,
+        mcp_url,
+        &req_body,
+        &expected_id,
+        session_id,
+        timeout,
+        trace_context,
+    )
+    .await;
     match &out {
         Ok(_) => resilience.circuits().on_success(&circuit_key),
         Err(e) => {
