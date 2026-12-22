@@ -48,6 +48,8 @@ def test_verification_skill_declares_expected_tools():
         "capture_review_views",
         "image_stats",
         "validate_scene_vs_spec",
+        "validate_spec_strict",
+        "review_capture",
         "make_comparison_sheet",
     }
 
@@ -67,6 +69,8 @@ def test_verification_skill_discoverable_and_loadable():
     action_names = {action["name"] for action in registry.list_actions()}
     assert "verification__image_stats" in action_names
     assert "verification__validate_scene_vs_spec" in action_names
+    assert "verification__validate_spec_strict" in action_names
+    assert "verification__review_capture" in action_names
     assert "verification__capture_review_views" in action_names
     assert "verification__make_comparison_sheet" in action_names
 
@@ -77,7 +81,13 @@ def test_read_only_tools_are_limited_to_verification_reads():
     meta = parse_skill_md(str(_SKILL_DIR))
     assert meta is not None
     read_only = {tool.name for tool in meta.tools if tool.read_only}
-    assert read_only == {"capture_review_views", "image_stats", "validate_scene_vs_spec"}
+    assert read_only == {
+        "capture_review_views",
+        "image_stats",
+        "validate_scene_vs_spec",
+        "validate_spec_strict",
+        "review_capture",
+    }
 
 
 def test_comparison_sheet_declares_image_stats_readback():

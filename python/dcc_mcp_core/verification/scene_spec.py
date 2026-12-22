@@ -59,6 +59,8 @@ _SPEC_KEYS = {
     "min_uv_coverage",
     "allow_non_manifold",
     "euler_max_abs_degrees",
+    "proportions",
+    "materials",
 }
 
 
@@ -134,6 +136,10 @@ def validate_spec_document(spec: Dict[str, Any]) -> None:
         raise ValueError("spec.checks must not contain duplicates")
     for key in ("required_parts", "required_hierarchy", "required_materials"):
         _validate_string_list(spec, key)
+    if spec.get("proportions") is not None and not isinstance(spec["proportions"], dict):
+        raise ValueError("spec.proportions must be a mapping of named numeric measures")
+    if spec.get("materials") is not None and not isinstance(spec["materials"], dict):
+        raise ValueError("spec.materials must be a mapping of part names to material names")
     if "min_uv_coverage" in spec:
         value = spec["min_uv_coverage"]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
