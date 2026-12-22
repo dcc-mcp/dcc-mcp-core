@@ -20,17 +20,7 @@
     "required_materials": {"type": "array", "items": {"type": "string"}},
     "min_uv_coverage": {"type": "number", "minimum": 0, "maximum": 1},
     "allow_non_manifold": {"type": "boolean"},
-    "euler_max_abs_degrees": {"type": "number", "minimum": 0},
-    "proportions": {
-      "type": "object",
-      "description": "Named numeric measures required by the strict modeling spec quality gate.",
-      "additionalProperties": {"type": ["number", "null"]}
-    },
-    "materials": {
-      "type": "object",
-      "description": "Part name to material name bindings required by the strict modeling spec quality gate.",
-      "additionalProperties": {"type": "string"}
-    }
+    "euler_max_abs_degrees": {"type": "number", "minimum": 0}
   },
   "additionalProperties": false
 }
