@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
+import re
 from typing import Any
 from typing import Dict
 from typing import List
@@ -49,6 +50,7 @@ __all__ = [
 REVIEW_VIEWS: Tuple[str, ...] = ("front", "side", "top", "three_quarter")
 DEFAULT_SIMILARITY_THRESHOLD = 0.95
 _MIN_VIEW_QUESTION_LENGTH = 12
+_BEHAVIOUR_KEYWORDS: Tuple[str, ...] = ("rig", "constraint", "simulation", "animation", "animate", "simulate")
 
 _SOFT_QUESTION_TEMPLATES: Dict[str, str] = {
     "low_contrast": "Does this {view} view show distinguishable silhouette and surface detail instead of a flat frame?",
@@ -151,8 +153,9 @@ def build_review_questions(
 ) -> Tuple[ReviewQuestion, ...]:
     """Generate binary yes/no visual check questions from a modeling spec.
 
-    ``spec`` must be a mapping with a non-empty ``parts`` list; free-form
-    prompts are refused so a vague spec cannot produce unfalsifiable checks.
+    ``spec`` must be a mapping with a non-empty ``required_parts`` list; free-form
+    prompts (or a legacy ``parts`` list) are refused so a vague spec cannot
+    produce unfalsifiable checks.
     Behaviour keywords (rig, constraint, simulation, animation) are refused
     because screenshot review cannot verify behaviour.
 
@@ -161,12 +164,28 @@ def build_review_questions(
     have a template; hard-gate signals are rejected here.
     """
     if not isinstance(spec, Mapping):
-        raise TypeError("spec must be a mapping with a parts list")
-    parts = spec.get("parts")
+        raise TypeError("spec must be a mapping with a required_parts list")
+    if "parts" in spec:
+        raise ValueError("spec.parts is not supported; declare parts in spec.required_parts")
+    parts = spec.get("required_parts")
     if not isinstance(parts, Sequence) or isinstance(parts, (str, bytes)) or not parts:
-        raise ValueError("spec.parts must be a non-empty list of named parts")
+        raise ValueError("spec.required_parts must be a non-empty list of named parts")
     if any(not isinstance(part, str) or not part.strip() for part in parts):
-        raise ValueError("spec.parts must contain non-empty part names")
+        raise ValueError("spec.required_parts must contain non-empty part names")
+
+    def _flatten(value: Any) -> List[str]:
+        if isinstance(value, Mapping):
+            return [part for key in value for part in ([str(key)] if isinstance(key, str) else [])] + [
+                part for item in value.values() for part in _flatten(item)
+            ]
+        if isinstance(value, (list, tuple)):
+            return [part for item in value for part in _flatten(item)]
+        return [str(value)] if isinstance(value, str) else []
+
+    spec_text = " ".join(_flatten(spec)).lower()
+    for keyword in _BEHAVIOUR_KEYWORDS:
+        if re.search(r"\b" + re.escape(keyword) + r"\w*\b", spec_text):
+            raise ValueError(f"behaviour claims such as {keyword!r} cannot be verified by screenshot review")
 
     selected_views = _view_list(views)
     signal_list = tuple(signals)

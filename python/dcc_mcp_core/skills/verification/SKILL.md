@@ -47,7 +47,7 @@ The six tools map to the deterministic capture and gating contract:
   (white playblast, near-black render, missing display transform).
 - `validate_scene_vs_spec` — hierarchy names, material bindings, per-mesh UV
   coverage, part existence, non-manifold, and Euler checks, before export. It
-  accepts a strict `model-spec@1` document and returns `pass`, `fail`, or
+  accepts a strict `model-spec@2` document and returns `pass`, `fail`, or
   `unknown`.
 - `validate_spec_strict` — quality gate for a written spec before scene
   mutation: named parts, positive numeric proportions, and material bindings

@@ -8,6 +8,7 @@ from typing import Dict
 from _common import existing_file
 from _common import load_json_object
 from _common import read_params
+from _common import run_tool
 from _common import success
 
 from dcc_mcp_core.verification import validate_spec_strict as _validate
@@ -30,16 +31,7 @@ def validate_spec_strict(spec: Any = None, spec_path: Any = None) -> Dict[str, A
 
 def main(**params: Any) -> Dict[str, Any]:
     """Run the validate_spec_strict tool."""
-    try:
-        return validate_spec_strict(**params)
-    except (ValueError, TypeError) as exc:
-        return {
-            "success": False,
-            "message": str(exc),
-            "prompt": "Provide a structured model-spec@1 document with parts, proportions, and materials.",
-            "error": "invalid_input",
-            "context": {},
-        }
+    return run_tool(validate_spec_strict, params)
 
 
 if "__mcp_params__" in globals():

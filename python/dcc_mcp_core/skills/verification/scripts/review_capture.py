@@ -9,6 +9,7 @@ from _common import existing_file
 from _common import load_json_object
 from _common import read_image_rgb
 from _common import read_params
+from _common import run_tool
 from _common import success
 
 from dcc_mcp_core.verification import classify_image_stats
@@ -44,7 +45,11 @@ def review_capture(
     if flags is None:
         raise ValueError("input_path is required for deterministic image gating")
     if spec is None:
-        raise ValueError("spec (or spec_path) is required with a parts list")
+        raise ValueError("spec (or spec_path) is required with a required_parts list")
+    if "parts" in spec:
+        raise ValueError("spec.parts is not supported; declare parts in spec.required_parts")
+    if "required_parts" not in spec:
+        raise ValueError("spec.required_parts is required for deterministic scene and visual gating")
 
     spec_result = None
     if scene is not None:
@@ -69,16 +74,7 @@ def review_capture(
 
 def main(**params: Any) -> Dict[str, Any]:
     """Run the review_capture tool."""
-    try:
-        return review_capture(**params)
-    except (ValueError, TypeError) as exc:
-        return {
-            "success": False,
-            "message": str(exc),
-            "prompt": "Provide a capture file and a structured modeling spec.",
-            "error": "invalid_input",
-            "context": {},
-        }
+    return run_tool(review_capture, params)
 
 
 if "__mcp_params__" in globals():

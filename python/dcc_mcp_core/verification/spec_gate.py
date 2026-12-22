@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
+import math
 import re
 from typing import Any
 from typing import Dict
@@ -111,7 +112,7 @@ def _validate_proportions(proportions: Any) -> Tuple[List[Dict[str, Any]], List[
         if not isinstance(name, str) or not name.strip():
             errors.append("spec.proportions contains a blank measure name")
             continue
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
             errors.append(f"spec.proportions.{name} must be a finite number")
             continue
         if float(value) <= 0:
@@ -145,7 +146,7 @@ def _validate_materials(spec: Mapping[str, Any], parts: Sequence[str]) -> Tuple[
 
 
 def validate_spec_strict(spec: Any) -> SpecGateResult:
-    """Validate a strict ``model-spec@1`` quality floor before scene mutation.
+    """Validate a strict ``model-spec@2`` quality floor before scene mutation.
 
     The gate requires schema-valid input plus named parts (at least two),
     positive numeric proportions (at least two measures), and a material
@@ -164,7 +165,7 @@ def validate_spec_strict(spec: Any) -> SpecGateResult:
             checks=(_check("spec_schema", False, str(exc)),),
             failures=(str(exc),),
         )
-    checks.append(_check("spec_schema", True, "model-spec@1 document is valid"))
+    checks.append(_check("spec_schema", True, "model-spec@2 document is valid"))
     assert isinstance(spec, Mapping)
 
     parts = spec.get("required_parts")

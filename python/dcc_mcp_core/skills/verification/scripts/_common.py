@@ -262,3 +262,11 @@ def run_tool(func: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         return func(**params)
     except VerificationToolError as exc:
         return error(exc)
+    except (ValueError, TypeError) as exc:
+        return {
+            "success": False,
+            "message": str(exc),
+            "prompt": "Fix the inputs and run the verification tool again.",
+            "error": "invalid_input",
+            "context": {},
+        }

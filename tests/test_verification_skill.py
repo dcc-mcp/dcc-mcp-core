@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import importlib.util
+import json
 from pathlib import Path
 import sys
 
@@ -99,6 +100,17 @@ def test_comparison_sheet_declares_image_stats_readback():
     assert comparison.next_tools["on_success"] == ["verification__image_stats"]
 
 
+def _write_checkerboard(path: Path, size: int = 8) -> None:
+    """Write a non-blank, high-contrast PPM frame that passes hard image gates."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pixels = bytearray()
+    for y in range(size):
+        for x in range(size):
+            level = 240 if (x + y) % 2 == 0 else 15
+            pixels.extend((level, level, level))
+    path.write_bytes(b"P6\n%d %d\n255\n" % (size, size) + bytes(pixels))
+
+
 def _write_ppm(path: Path, color, size: int = 8) -> None:
     r, g, b = color
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -179,6 +191,97 @@ def test_validate_scene_vs_spec_script_rejects_missing_scene(tmp_path):
     result = module.main(spec={})
     assert result["success"] is False
     assert result["error"] == "invalid_input"
+
+
+def test_validate_spec_strict_script_accepts_spec_path_and_reports_tool_errors(tmp_path):
+    module = _load_script("validate_spec_strict.py")
+    spec = {
+        "checks": ["parts", "materials"],
+        "required_parts": ["body", "rotor_main"],
+        "proportions": {"length_m": 14.0, "width_m": 3.0},
+        "materials": {"body": "mat_camo", "rotor_main": "mat_metal"},
+    }
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(spec), encoding="utf-8")
+    result = module.main(spec_path=str(spec_file))
+    assert result["success"] is True
+    assert result["context"]["result"]["status"] == "pass"
+
+    invalid_file = tmp_path / "invalid.json"
+    invalid_file.write_text("{not json", encoding="utf-8")
+    bad_json = module.main(spec_path=str(invalid_file))
+    assert bad_json["success"] is False
+    assert bad_json["error"] == "invalid_json"
+
+    missing = module.main(spec_path=str(tmp_path / "missing.json"))
+    assert missing["success"] is False
+    assert missing["error"] == "missing_input"
+
+
+def test_review_capture_script_uses_spec_path_and_scene_gate(tmp_path):
+    module = _load_script("review_capture.py")
+    frame = tmp_path / "checker.ppm"
+    _write_checkerboard(frame)
+    spec = {
+        "checks": ["parts"],
+        "required_parts": ["body", "rotor_main", "tail_boom"],
+    }
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(spec), encoding="utf-8")
+
+    good_scene = {"parts": ["body", "rotor_main", "tail_boom"]}
+    ok = module.main(input_path=str(frame), spec_path=str(spec_file), scene=good_scene, similarity=0.6)
+    assert ok["success"] is True
+    assert ok["context"]["result"]["status"] == "needs_review"
+    assert ok["context"]["result"]["spec_passed"] is True
+    assert ok["context"]["result"]["questions"]
+
+    missing_part_scene = {"parts": ["body"]}
+    rejected = module.main(input_path=str(frame), spec_path=str(spec_file), scene=missing_part_scene, similarity=0.6)
+    assert rejected["success"] is True
+    assert rejected["context"]["result"]["status"] == "hard_reject"
+    assert rejected["context"]["result"]["spec_passed"] is False
+    assert rejected["context"]["result"]["questions"] == []
+
+
+def test_review_capture_script_reports_structured_tool_errors(tmp_path):
+    module = _load_script("review_capture.py")
+    frame = tmp_path / "checker.ppm"
+    _write_checkerboard(frame)
+    missing_input = module.main(input_path=str(tmp_path / "missing.ppm"), spec={"required_parts": ["body"]})
+    assert missing_input["success"] is False
+    assert missing_input["error"] == "missing_input"
+
+    invalid_spec = tmp_path / "invalid.json"
+    invalid_spec.write_text("[1, 2]", encoding="utf-8")
+    bad_spec = module.main(input_path=str(frame), spec_path=str(invalid_spec))
+    assert bad_spec["success"] is False
+    assert bad_spec["error"] == "invalid_input"
+
+    shallow = module.main(input_path=str(frame), spec={"parts": ["body"]})
+    assert shallow["success"] is False
+    assert shallow["error"] == "invalid_input"
+
+
+def test_review_capture_tools_yaml_allows_spec_path_only():
+    from dcc_mcp_core import parse_skill_md
+
+    meta = parse_skill_md(str(_SKILL_DIR))
+    assert meta is not None
+    review = next(tool for tool in meta.tools if tool.name == "review_capture")
+    schema = json.loads(review.input_schema)
+    assert schema["required"] == ["input_path"]
+    assert "spec_path" in schema["properties"]
+
+
+def test_model_spec_v2_schema_is_published_and_v1_is_immutable():
+    schemas = _SKILL_DIR.parent.parent / "schemas"
+    v1 = json.loads((schemas / "model-spec-v1.schema.json").read_text(encoding="utf-8"))
+    v2 = json.loads((schemas / "model-spec-v2.schema.json").read_text(encoding="utf-8"))
+    assert "proportions" not in v1["properties"]
+    assert "materials" not in v1["properties"]
+    assert v2["$id"] != v1["$id"]
+    assert set(v2["properties"]) == set(v1["properties"]) | {"proportions", "materials"}
 
 
 def test_make_comparison_sheet_builds_ffmpeg_command(tmp_path):

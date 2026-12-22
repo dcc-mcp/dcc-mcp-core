@@ -112,7 +112,7 @@ def _validate_string_list(spec: Dict[str, Any], key: str) -> None:
 
 
 def validate_spec_document(spec: Dict[str, Any]) -> None:
-    """Validate the strict ``dcc-mcp/model-spec@1`` input document.
+    """Validate the strict ``dcc-mcp/model-spec@2`` input document.
 
     The low-level evaluator keeps accepting the legacy mapping shape so direct
     callers can migrate independently. The agent-facing verification tool calls

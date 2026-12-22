@@ -15,7 +15,7 @@ from dcc_mcp_core import digest_evidence
 from dcc_mcp_core import evaluate_deterministic_gates
 from dcc_mcp_core import review_capture
 
-SPEC = {"parts": ["body", "rotor_main", "tail_boom"], "checks": ["parts"]}
+SPEC = {"required_parts": ["body", "rotor_main", "tail_boom"], "checks": ["parts"]}
 
 
 def _flags(**overrides):
@@ -107,12 +107,25 @@ def test_real_image_stats_flags_flow_through_gates() -> None:
 
 
 def test_question_generation_rejects_shallow_specs_and_behaviour_claims() -> None:
-    with pytest.raises(ValueError, match="parts"):
-        build_review_questions({"parts": []}, signals=("low_contrast",))
+    with pytest.raises(ValueError, match="required_parts"):
+        build_review_questions({"required_parts": []}, signals=("low_contrast",))
+    with pytest.raises(ValueError, match="required_parts"):
+        build_review_questions({"parts": ["body"]}, signals=("low_contrast",))
     with pytest.raises(ValueError, match="hard-gate"):
         build_review_questions(SPEC, signals=("is_blank",))
     with pytest.raises(ValueError, match="duplicate"):
         build_review_questions(SPEC, views=("front", "front"), signals=("low_contrast",))
+    for keyword in ("rig", "constraint", "simulation", "animation"):
+        with pytest.raises(ValueError, match="behaviour claims"):
+            build_review_questions(
+                {"required_parts": ["body", f"{keyword}_part"], "checks": ["parts"]},
+                signals=("low_contrast",),
+            )
+        with pytest.raises(ValueError, match="behaviour claims"):
+            build_review_questions(
+                dict(SPEC, notes=f"verify the {keyword} visually"),
+                signals=("low_contrast",),
+            )
     assert len(build_review_questions(SPEC, signals=("low_contrast",))) == len(REVIEW_VIEWS) * 2
 
 

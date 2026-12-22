@@ -96,7 +96,7 @@ tools:
           type: object
           additionalProperties: false
           required: [checks]
-          description: "Strict model-spec@1 document. checks must name at least one modeling check."
+          description: "Strict model-spec@2 document. checks must name at least one modeling check."
           properties:
             checks:
               type: array
@@ -150,8 +150,8 @@ tools:
   - name: validate_spec_strict
     description: >-
       Strict quality gate for a written modeling spec before scene mutation:
-      requires schema-valid model-spec@1 input, at least two named parts,
-      positive numeric proportions, and a material for every part. Returns a
+      requires schema-valid model-spec@2 input, at least two named parts,
+      positive finite numeric proportions, and a material for every part. Returns a
       typed pass/fail/unknown verdict with actionable failures; never mutates
       the scene and does not interpose itself in tool dispatch.
     input_schema:
@@ -160,7 +160,7 @@ tools:
       properties:
         spec:
           type: object
-          description: "Strict model-spec@1 document with proportions and materials."
+          description: "Strict model-spec@2 document with proportions and materials."
         spec_path:
           type: string
           description: "Alternative: JSON file path for the spec document."
@@ -182,14 +182,14 @@ tools:
       call is performed, and behaviour still requires state-export assertions.
     input_schema:
       type: object
-      required: [input_path, spec]
+      required: [input_path]
       properties:
         input_path:
           type: string
           description: "Existing capture file (PPM/PGM, PNG, JPEG, or EXR)."
         spec:
           type: object
-          description: "Modeling spec with a non-empty parts list."
+          description: "Strict model-spec@2 document with a non-empty required_parts list."
         spec_path:
           type: string
           description: "Alternative: JSON file path for the spec."

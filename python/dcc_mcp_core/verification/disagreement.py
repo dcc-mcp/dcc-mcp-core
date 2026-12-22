@@ -24,6 +24,7 @@ __all__ = [
     "REVIEWER_ADVISORY",
     "DisagreementLedger",
     "DisagreementRecord",
+    "digest_evidence",
 ]
 
 DISAGREEMENT_LEDGER_SCHEMA_VERSION = 1
