@@ -28,9 +28,9 @@ pub use engine::{
     search_page, search_page_with_fallback,
 };
 pub use fallback::{
-    CuaRuntimeProbe, CuaRuntimeState, FORBIDDEN_SUBSTITUTES, PREFLIGHT_ENSURE_CMD,
-    PREFLIGHT_MANIFEST_CMD, PREFLIGHT_PING_CMD, PREFLIGHT_STATUS_CMD, SearchFallback,
-    StaticCuaProbe, build_fallback, preflight_commands,
+    CuaRuntimeProbe, CuaRuntimeState, FORBIDDEN_SUBSTITUTES, PREFLIGHT_COMPAT_ENSURE_CMD,
+    PREFLIGHT_COMPAT_STATUS_CMD, PREFLIGHT_ENSURE_CMD, PREFLIGHT_MANIFEST_CMD, PREFLIGHT_PING_CMD,
+    PREFLIGHT_STATUS_CMD, SearchFallback, StaticCuaProbe, build_fallback, preflight_commands,
 };
 pub use policy::{
     FALLBACK_MIN_CONFIDENT_SCORE, FALLBACK_MIN_QUERY_LEN, FALLBACK_REASON_CUA_UNAVAILABLE,

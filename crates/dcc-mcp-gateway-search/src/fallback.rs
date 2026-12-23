@@ -47,24 +47,33 @@ pub const FORBIDDEN_SUBSTITUTES: &[&str] = &[
     "browser-plugin",
 ];
 
-/// `dcc-mcp-cli components status dcc-cua` — read-only, always safe to run.
-pub const PREFLIGHT_STATUS_CMD: &str = "dcc-mcp-cli components status dcc-cua";
-/// `dcc-mcp-cli components ensure dcc-cua --yes` — mutates the filesystem.
+/// `dccmcp components status dcc-cua` — read-only, always safe to run.
+pub const PREFLIGHT_STATUS_CMD: &str = "dccmcp components status dcc-cua";
+/// `dcc-mcp-cli components status dcc-cua` — alias for legacy-only installs.
+pub const PREFLIGHT_COMPAT_STATUS_CMD: &str = "dcc-mcp-cli components status dcc-cua";
+/// `dccmcp components ensure dcc-cua --yes` — mutates the filesystem.
 ///
 /// Run only when installation or repair is authorized; it is published here as
 /// advice for the caller, never executed by this crate.
-pub const PREFLIGHT_ENSURE_CMD: &str = "dcc-mcp-cli components ensure dcc-cua --yes";
+pub const PREFLIGHT_ENSURE_CMD: &str = "dccmcp components ensure dcc-cua --yes";
+/// `dcc-mcp-cli components ensure dcc-cua --yes` — alias for legacy-only installs.
+pub const PREFLIGHT_COMPAT_ENSURE_CMD: &str = "dcc-mcp-cli components ensure dcc-cua --yes";
 /// `dcc-cua manifest` — the runtime publishes its own capabilities.
 pub const PREFLIGHT_MANIFEST_CMD: &str = "dcc-cua manifest";
 /// `dcc-cua ping` — liveness check against the installed runtime.
 pub const PREFLIGHT_PING_CMD: &str = "dcc-cua ping";
 
 /// Official component-contract commands for inspecting and repairing the route.
+///
+/// Canonical `dccmcp` commands come first; the `dcc-mcp-cli` compatibility
+/// alias follows so legacy-only installations get runnable advice too.
 #[must_use]
 pub fn preflight_commands() -> Vec<String> {
     vec![
         PREFLIGHT_STATUS_CMD.to_string(),
+        PREFLIGHT_COMPAT_STATUS_CMD.to_string(),
         PREFLIGHT_ENSURE_CMD.to_string(),
+        PREFLIGHT_COMPAT_ENSURE_CMD.to_string(),
         PREFLIGHT_MANIFEST_CMD.to_string(),
         PREFLIGHT_PING_CMD.to_string(),
     ]
@@ -117,19 +126,19 @@ impl CuaRuntimeState {
         match self {
             Self::Ready => "dcc-cua is ready",
             Self::Unverified => {
-                "dcc-cua is present but liveness was not checked; run `dcc-mcp-cli components status dcc-cua` and `dcc-cua ping` before use"
+                "dcc-cua is present but liveness was not checked; run `dccmcp components status dcc-cua` (or `dcc-mcp-cli components status dcc-cua`) and `dcc-cua ping` before use"
             }
             Self::NotResponding => {
-                "dcc-cua is installed but not responding; run `dcc-mcp-cli components ensure dcc-cua --yes` when repair is authorized"
+                "dcc-cua is installed but not responding; run `dccmcp components ensure dcc-cua --yes` (or `dcc-mcp-cli components ensure dcc-cua --yes`) when repair is authorized"
             }
             Self::Missing => {
-                "dcc-cua is not installed; install it with `dcc-mcp-cli components ensure dcc-cua --yes` when authorized"
+                "dcc-cua is not installed; install it with `dccmcp components ensure dcc-cua --yes` (or `dcc-mcp-cli components ensure dcc-cua --yes`) when authorized"
             }
             Self::Incompatible => {
                 "the installed dcc-cua is incompatible with this target; reinstall it from the official manifest"
             }
             Self::Unknown => {
-                "the dcc-cua runtime could not be probed; run `dcc-mcp-cli components status dcc-cua` to inspect it"
+                "the dcc-cua runtime could not be probed; run `dccmcp components status dcc-cua` (or `dcc-mcp-cli components status dcc-cua`) to inspect it"
             }
         }
     }
@@ -346,9 +355,44 @@ mod tests {
     fn preflight_uses_the_official_component_contract() {
         let commands = preflight_commands();
         assert!(commands.contains(&PREFLIGHT_STATUS_CMD.to_string()));
+        assert!(commands.contains(&PREFLIGHT_COMPAT_STATUS_CMD.to_string()));
         assert!(commands.contains(&PREFLIGHT_ENSURE_CMD.to_string()));
+        assert!(commands.contains(&PREFLIGHT_COMPAT_ENSURE_CMD.to_string()));
         assert!(commands.contains(&PREFLIGHT_MANIFEST_CMD.to_string()));
         assert!(commands.contains(&PREFLIGHT_PING_CMD.to_string()));
+        // Canonical name precedes the compatibility alias.
+        assert!(
+            commands.iter().position(|c| c == PREFLIGHT_STATUS_CMD)
+                < commands
+                    .iter()
+                    .position(|c| c == PREFLIGHT_COMPAT_STATUS_CMD)
+        );
+        assert!(
+            commands.iter().position(|c| c == PREFLIGHT_ENSURE_CMD)
+                < commands
+                    .iter()
+                    .position(|c| c == PREFLIGHT_COMPAT_ENSURE_CMD)
+        );
+    }
+
+    #[test]
+    fn blocker_advice_offers_canonical_and_compatibility_cli() {
+        for state in [
+            CuaRuntimeState::Unverified,
+            CuaRuntimeState::NotResponding,
+            CuaRuntimeState::Missing,
+            CuaRuntimeState::Unknown,
+        ] {
+            let advice = build_fallback(FallbackTrigger::NoCandidate, state);
+            assert!(
+                advice.message.contains(crate::probe::CLI_BIN),
+                "{state:?} must prefer the canonical CLI"
+            );
+            assert!(
+                advice.message.contains("dcc-mcp-cli"),
+                "{state:?} must offer the compatibility alias"
+            );
+        }
     }
 
     #[test]
