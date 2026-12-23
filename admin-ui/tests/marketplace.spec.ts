@@ -899,9 +899,11 @@ test.describe('Marketplace Panel', () => {
     await page.route('**/admin/api/marketplace/install', async (route) => {
       const payload = route.request().postDataJSON() as { name: string; dcc: string };
       installRequests.push(payload);
+      // Mirror the backend resolver: multi-host entries install into `any`.
+      const storedDcc = 'any';
       state.installed.push({
         name: payload.name,
-        dcc: payload.dcc,
+        dcc: storedDcc,
         version: '0.1.0',
         install_type: 'git',
         path: `/fake/path/${payload.name}`,
@@ -915,7 +917,7 @@ test.describe('Marketplace Panel', () => {
         body: JSON.stringify({
           installed: true,
           name: payload.name,
-          dcc: payload.dcc,
+          dcc: storedDcc,
           version: '0.1.0',
           path: `/fake/path/${payload.name}`,
           skill_search_path: '/fake/path',
@@ -931,7 +933,7 @@ test.describe('Marketplace Panel', () => {
     await expect(card.locator('.marketplace-card-chip-action')).toHaveCount(2);
     await card.locator('.marketplace-card-chip-action').first().click();
     await expect(card.locator('.marketplace-card-state-installed')).toHaveText('Installed (shared)');
-    expect(installRequests).toEqual([{ name: 'dcc-asset-pexels-video', dcc: 'any', force: false }]);
+    expect(installRequests).toEqual([{ name: 'dcc-asset-pexels-video', dcc: 'after-effects', force: false }]);
     await expect(card.locator('.marketplace-card-chip-action')).toHaveCount(0);
     await expect(card.locator('.marketplace-card-chip-installed')).toHaveCount(2);
 

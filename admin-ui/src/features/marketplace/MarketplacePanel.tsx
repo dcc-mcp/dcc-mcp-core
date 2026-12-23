@@ -310,21 +310,21 @@ export function MarketplacePanel({
 
   const performInstall = useCallback(
     async (entry: MarketplaceEntry, dcc: string) => {
-      const shared = entry.dcc.some((host) => host.toLowerCase() === 'any') || entry.dcc.length > 1;
-      const requestDcc = shared ? 'any' : dcc;
-      const key = `${entry.name}:${requestDcc}`;
+      // Send the selected host: the backend validates the host constraint and
+      // resolves multi-host / host-neutral entries to the shared `any` scope.
+      const key = `${entry.name}:${dcc}`;
       setInstallingKey(key);
       setInstallNotice(null);
       try {
         const result: MarketplaceInstallResult = await installMut.mutateAsync({
           name: entry.name,
-          dcc: requestDcc,
+          dcc,
           force: forceInstall,
         });
         await installedQuery.refetch();
         setInstallNotice({
           name: result.name || entry.name,
-          dcc: result.dcc || requestDcc,
+          dcc: result.dcc || dcc,
           reload_required: result.reload_required,
           action: 'install',
         });

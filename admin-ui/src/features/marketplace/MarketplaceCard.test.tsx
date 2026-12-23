@@ -125,3 +125,73 @@ it('disables shared chip actions while uninstalling with the shared key', () => 
   expect(screen.getByTitle('Uninstall shared install (after-effects)').hasAttribute('disabled')).toBe(true);
   expect(screen.getByTitle('Uninstall shared install (premiere)').hasAttribute('disabled')).toBe(true);
 });
+
+it('prefers host-specific records when a shared any record also exists', () => {
+  const onUninstall = vi.fn();
+  const onUpdate = vi.fn();
+  const maya = installed('maya');
+  const shared = installed('any');
+
+  render(
+    <MarketplaceCard
+      entry={entry(['maya', 'blender'])}
+      installedDccs={new Map([['any', shared], ['maya', maya]])}
+      installingKey={null}
+      onInstall={vi.fn()}
+      onUninstall={onUninstall}
+      onUpdate={onUpdate}
+      onOpenDetail={vi.fn()}
+      isOutdated
+      t={t}
+    />,
+  );
+
+  expect(screen.getByText('Installed (shared)')).toBeTruthy();
+  expect(screen.getByTitle('marketplace.card.uninstall')).toBeTruthy();
+  expect(screen.getByTitle('Uninstall shared install (blender)')).toBeTruthy();
+
+  fireEvent.click(screen.getByTitle('marketplace.card.uninstall'));
+  expect(onUninstall).toHaveBeenCalledWith(maya);
+
+  fireEvent.click(screen.getAllByText('marketplace.card.update')[0]);
+  expect(onUpdate).toHaveBeenCalledWith('dcc-asset-pexels-video', 'maya');
+
+  fireEvent.click(screen.getAllByText('marketplace.card.update')[1]);
+  expect(onUpdate).toHaveBeenCalledWith('dcc-asset-pexels-video', 'any');
+
+  fireEvent.click(screen.getByTitle('Uninstall shared install (blender)'));
+  expect(onUninstall).toHaveBeenCalledWith(shared);
+});
+
+it('shows the shared badge for an entry with no declared hosts', () => {
+  render(
+    <MarketplaceCard
+      entry={entry([])}
+      installedDccs={new Map([['any', installed('any')]])}
+      installingKey={null}
+      onInstall={vi.fn()}
+      onUninstall={vi.fn()}
+      onOpenDetail={vi.fn()}
+      t={t}
+    />,
+  );
+
+  expect(screen.getByText('Installed (shared)')).toBeTruthy();
+});
+
+it('shows Installing... on host buttons while a shared install is pending', () => {
+  render(
+    <MarketplaceCard
+      entry={entry(['after-effects', 'premiere'])}
+      installedDccs={new Map()}
+      installingKey="dcc-asset-pexels-video:after-effects"
+      onInstall={vi.fn()}
+      onUninstall={vi.fn()}
+      onOpenDetail={vi.fn()}
+      t={t}
+    />,
+  );
+
+  expect(screen.getAllByText('marketplace.card.installing')).toHaveLength(2);
+  expect(screen.queryByText('marketplace.card.installDcc')).toBeNull();
+});
