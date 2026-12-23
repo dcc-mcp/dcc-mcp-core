@@ -47,13 +47,13 @@ pub const FORBIDDEN_SUBSTITUTES: &[&str] = &[
     "browser-plugin",
 ];
 
-/// `dcc-mcp-cli components status dcc-cua` — read-only, always safe to run.
-pub const PREFLIGHT_STATUS_CMD: &str = "dcc-mcp-cli components status dcc-cua";
-/// `dcc-mcp-cli components ensure dcc-cua --yes` — mutates the filesystem.
+/// `dccmcp components status dcc-cua` — read-only, always safe to run.
+pub const PREFLIGHT_STATUS_CMD: &str = "dccmcp components status dcc-cua";
+/// `dccmcp components ensure dcc-cua --yes` — mutates the filesystem.
 ///
 /// Run only when installation or repair is authorized; it is published here as
 /// advice for the caller, never executed by this crate.
-pub const PREFLIGHT_ENSURE_CMD: &str = "dcc-mcp-cli components ensure dcc-cua --yes";
+pub const PREFLIGHT_ENSURE_CMD: &str = "dccmcp components ensure dcc-cua --yes";
 /// `dcc-cua manifest` — the runtime publishes its own capabilities.
 pub const PREFLIGHT_MANIFEST_CMD: &str = "dcc-cua manifest";
 /// `dcc-cua ping` — liveness check against the installed runtime.
@@ -117,19 +117,19 @@ impl CuaRuntimeState {
         match self {
             Self::Ready => "dcc-cua is ready",
             Self::Unverified => {
-                "dcc-cua is present but liveness was not checked; run `dcc-mcp-cli components status dcc-cua` and `dcc-cua ping` before use"
+                "dcc-cua is present but liveness was not checked; run `dccmcp components status dcc-cua` and `dcc-cua ping` before use"
             }
             Self::NotResponding => {
-                "dcc-cua is installed but not responding; run `dcc-mcp-cli components ensure dcc-cua --yes` when repair is authorized"
+                "dcc-cua is installed but not responding; run `dccmcp components ensure dcc-cua --yes` when repair is authorized"
             }
             Self::Missing => {
-                "dcc-cua is not installed; install it with `dcc-mcp-cli components ensure dcc-cua --yes` when authorized"
+                "dcc-cua is not installed; install it with `dccmcp components ensure dcc-cua --yes` when authorized"
             }
             Self::Incompatible => {
                 "the installed dcc-cua is incompatible with this target; reinstall it from the official manifest"
             }
             Self::Unknown => {
-                "the dcc-cua runtime could not be probed; run `dcc-mcp-cli components status dcc-cua` to inspect it"
+                "the dcc-cua runtime could not be probed; run `dccmcp components status dcc-cua` to inspect it"
             }
         }
     }

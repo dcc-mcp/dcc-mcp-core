@@ -15,7 +15,7 @@ workspace = true
 
 [dependencies]
 serde = { workspace = true }
-# Used only by `probe`, to read `dcc-mcp-cli components status --json`-shaped
+# Used only by `probe`, to read `dccmcp components status --json`-shaped
 # output. Every other module stays dependency-light on purpose.
 serde_json = { workspace = true }
 uuid = { workspace = true }
