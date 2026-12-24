@@ -202,7 +202,14 @@ def read_image_rgb(path: Path, timeout_secs: int = 30) -> Tuple[int, int, bytes]
     PPM/PGM decode through the standard library; PNG/JPEG/EXR decode through
     ffmpeg (which yields 3-channel RGB24 for any supported input).
     """
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise VerificationToolError(
+            f"Could not read {path}.",
+            "file_read_failed",
+            context={"path": str(path), "detail": str(exc)},
+        ) from exc
     if data[:2] in (b"P6", b"P3", b"P5", b"P2"):
         from dcc_mcp_core.verification import decode_ppm
 
@@ -240,7 +247,15 @@ def read_image_rgb(path: Path, timeout_secs: int = 30) -> Tuple[int, int, bytes]
 def load_json_object(path: Path) -> Dict[str, Any]:
     """Load a JSON object from a file (used by validate_scene_vs_spec)."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise VerificationToolError(
+            f"Could not read {path}.",
+            "file_read_failed",
+            context={"path": str(path), "detail": str(exc)},
+        ) from exc
+    try:
+        data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise VerificationToolError(
             f"Invalid JSON in {path}.",

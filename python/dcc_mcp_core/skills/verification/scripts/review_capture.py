@@ -15,6 +15,7 @@ from _common import success
 from dcc_mcp_core.verification import classify_image_stats
 from dcc_mcp_core.verification import compute_image_stats
 from dcc_mcp_core.verification import review_capture as _review
+from dcc_mcp_core.verification import validate_review_spec
 from dcc_mcp_core.verification import validate_scene_vs_spec as _validate_scene
 
 
@@ -46,19 +47,16 @@ def review_capture(
         raise ValueError("input_path is required for deterministic image gating")
     if spec is None:
         raise ValueError("spec (or spec_path) is required with a required_parts list")
-    if "parts" in spec:
-        raise ValueError("spec.parts is not supported; declare parts in spec.required_parts")
-    if "required_parts" not in spec:
-        raise ValueError("spec.required_parts is required for deterministic scene and visual gating")
+    validate_review_spec(spec)
 
     spec_result = None
     if scene is not None:
         spec_result = _validate_scene(scene, spec).to_dict()
     kwargs: Dict[str, Any] = {"flags": flags, "spec": spec, "spec_result": spec_result}
     if similarity is not None:
-        kwargs["similarity"] = float(similarity)
+        kwargs["similarity"] = similarity
     if similarity_threshold is not None:
-        kwargs["similarity_threshold"] = float(similarity_threshold)
+        kwargs["similarity_threshold"] = similarity_threshold
     if views is not None:
         kwargs["views"] = views
     result = _review(**kwargs)

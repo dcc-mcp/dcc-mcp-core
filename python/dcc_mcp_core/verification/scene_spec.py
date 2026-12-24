@@ -35,6 +35,7 @@ import math
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 
 from dcc_mcp_core.verification.schemas import SCHEMA_MODEL_STATE
 from dcc_mcp_core.verification.schemas import validate_state_export
@@ -103,6 +104,17 @@ class SceneSpecResult:
         }
 
 
+def _as_finite_float(value: Any) -> Optional[float]:
+    """Convert a numeric spec field to float, or return None if not finite."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _validate_string_list(spec: Dict[str, Any], key: str) -> None:
     value = spec.get(key)
     if value is None:
@@ -155,18 +167,18 @@ def validate_spec_document(spec: Dict[str, Any]) -> None:
             if not isinstance(value, str):
                 raise ValueError(f"spec.materials.{key} must name a material")
     if "min_uv_coverage" in spec:
-        value = spec["min_uv_coverage"]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        value = _as_finite_float(spec["min_uv_coverage"])
+        if value is None:
             raise ValueError("spec.min_uv_coverage must be a finite number")
-        if not 0.0 <= float(value) <= 1.0:
+        if not 0.0 <= value <= 1.0:
             raise ValueError("spec.min_uv_coverage must be between 0 and 1")
     if "allow_non_manifold" in spec and not isinstance(spec["allow_non_manifold"], bool):
         raise ValueError("spec.allow_non_manifold must be a boolean")
     if "euler_max_abs_degrees" in spec:
-        value = spec["euler_max_abs_degrees"]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        value = _as_finite_float(spec["euler_max_abs_degrees"])
+        if value is None:
             raise ValueError("spec.euler_max_abs_degrees must be a finite number")
-        if float(value) < 0.0:
+        if value < 0.0:
             raise ValueError("spec.euler_max_abs_degrees must be non-negative")
 
 

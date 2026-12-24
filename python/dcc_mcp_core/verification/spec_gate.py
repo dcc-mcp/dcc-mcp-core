@@ -20,7 +20,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
-import math
 import re
 from typing import Any
 from typing import Dict
@@ -30,6 +29,7 @@ from typing import Optional
 from typing import Sequence
 from typing import Tuple
 
+from dcc_mcp_core.verification.scene_spec import _as_finite_float
 from dcc_mcp_core.verification.scene_spec import validate_spec_document
 
 __all__ = [
@@ -112,13 +112,14 @@ def _validate_proportions(proportions: Any) -> Tuple[List[Dict[str, Any]], List[
         if not isinstance(name, str) or not name.strip():
             errors.append("spec.proportions contains a blank measure name")
             continue
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        number = _as_finite_float(value)
+        if number is None:
             errors.append(f"spec.proportions.{name} must be a finite number")
             continue
-        if float(value) <= 0:
+        if number <= 0:
             errors.append(f"spec.proportions.{name} must be positive")
             continue
-        entries.append({"name": name, "value": float(value)})
+        entries.append({"name": name, "value": number})
     if len(entries) < _MIN_PROPORTION_FIELDS:
         errors.append(f"spec.proportions must declare at least {_MIN_PROPORTION_FIELDS} positive measures")
     return entries, errors
@@ -205,6 +206,17 @@ def validate_spec_strict(spec: Any) -> SpecGateResult:
     return SpecGateResult(status=status, checks=tuple(checks), failures=tuple(failures), warnings=tuple(warnings))
 
 
+def _trim_alnum(token: str) -> str:
+    """Trim leading/trailing non-alphanumeric characters in linear time."""
+    start = 0
+    end = len(token)
+    while start < end and not token[start].isalnum():
+        start += 1
+    while end > start and not token[end - 1].isalnum():
+        end -= 1
+    return token[start:end]
+
+
 def _extract_parts(prompt: str) -> List[str]:
     """Extract plausible part names from an explicit ``with <a>, <b>`` clause."""
     match = re.search(r"\b(?:with|having|composed of|consisting of)\s+([^.;]+)", prompt, re.IGNORECASE)
@@ -214,7 +226,7 @@ def _extract_parts(prompt: str) -> List[str]:
     tokens = re.split(r",|\band\b|&", clause, flags=re.IGNORECASE)
     parts: List[str] = []
     for token in tokens:
-        cleaned = re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "", token.strip().lower())
+        cleaned = _trim_alnum(token.strip().lower())
         cleaned = re.sub(r"\s+", "_", cleaned)
         words = [word for word in cleaned.split("_") if word not in _PART_STOP_WORDS]
         cleaned = "_".join(words)

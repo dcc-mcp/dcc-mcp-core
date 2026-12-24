@@ -41,6 +41,7 @@ def test_strict_gate_accepts_a_complete_spec() -> None:
         (_replace(proportions={"length_m": float("nan"), "width_m": 3.0}), "must be a finite number"),
         (_replace(proportions={"length_m": float("inf"), "width_m": 3.0}), "must be a finite number"),
         (_replace(proportions={"length_m": float("-inf"), "width_m": 3.0}), "must be a finite number"),
+        (_replace(proportions={"length_m": 10**400, "width_m": 3.0}), "must be a finite number"),
         (_replace(materials=None), "spec.materials is required"),
         (_replace(materials={"body": "mat_camo", "rotor_main": "mat_metal"}), "spec.materials.tail_boom"),
         (_replace(required_parts=["body"]), "at least 2 named parts"),
@@ -87,3 +88,8 @@ def test_freeform_prompt_without_parts_marks_parts_unresolved() -> None:
     assert candidate["parts"] == []
     with pytest.raises(ValueError, match="non-empty"):
         convert_freeform_prompt("")
+
+
+def test_part_name_trimming_is_linear_on_long_punctuation_runs() -> None:
+    candidate = convert_freeform_prompt("Model a vehicle with - " + "-" * 20000 + "tail" + " -")
+    assert candidate["parts"] == ["tail"]

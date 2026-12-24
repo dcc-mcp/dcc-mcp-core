@@ -204,3 +204,9 @@ def test_spec_document_validates_new_mapping_values(spec, expected) -> None:
     else:
         with pytest.raises(ValueError, match=expected):
             validate_spec_document(spec)
+
+
+@pytest.mark.parametrize("key", ["min_uv_coverage", "euler_max_abs_degrees"])
+def test_spec_document_rejects_huge_ints_without_overflow(key) -> None:
+    with pytest.raises(ValueError, match="must be a finite number"):
+        validate_spec_document({"checks": ["parts"], key: 10**400})

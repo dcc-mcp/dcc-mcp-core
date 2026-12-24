@@ -262,6 +262,62 @@ def test_review_capture_script_reports_structured_tool_errors(tmp_path):
     assert shallow["success"] is False
     assert shallow["error"] == "invalid_input"
 
+    empty_parts = module.main(
+        input_path=str(frame), spec={"checks": ["parts"], "required_parts": []}, scene={}, similarity=0.6
+    )
+    assert empty_parts["success"] is False
+    assert empty_parts["error"] == "invalid_input"
+
+    right_wing = module.main(
+        input_path=str(frame),
+        spec={"checks": ["parts"], "required_parts": ["body", "right_wing"]},
+        scene={"parts": ["body", "right_wing"]},
+        similarity=0.6,
+    )
+    assert right_wing["success"] is True
+    assert right_wing["context"]["result"]["status"] == "needs_review"
+    assert right_wing["context"]["result"]["questions"]
+
+    for param in ("similarity", "similarity_threshold"):
+        boolean_value = module.main(
+            input_path=str(frame),
+            spec={"checks": ["parts"], "required_parts": ["body"]},
+            **{param: False},
+        )
+        assert boolean_value["success"] is False
+        assert boolean_value["error"] == "invalid_input"
+
+
+def test_verification_scripts_return_structured_error_for_unreadable_files(tmp_path, monkeypatch):
+    strict = _load_script("validate_spec_strict.py")
+    capture = _load_script("review_capture.py")
+    frame = tmp_path / "checker.ppm"
+    _write_checkerboard(frame)
+    unreadable = tmp_path / "unreadable.json"
+    unreadable.write_text("{}", encoding="utf-8")
+
+    original_read_bytes = Path.read_bytes
+    original_read_text = Path.read_text
+
+    def deny_read(self, *args, **kwargs):
+        if self == unreadable:
+            raise PermissionError("Permission denied")
+        if kwargs:
+            return original_read_text(self, *args, **kwargs)
+        return original_read_bytes(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", deny_read)
+    monkeypatch.setattr(Path, "read_text", deny_read)
+
+    for module, params in (
+        (strict, {"spec_path": str(unreadable)}),
+        (capture, {"input_path": str(frame), "spec_path": str(unreadable)}),
+        (capture, {"input_path": str(unreadable), "spec": {"required_parts": ["body"]}}),
+    ):
+        result = module.main(**params)
+        assert result["success"] is False
+        assert result["error"] == "file_read_failed"
+
 
 def test_review_capture_tools_yaml_allows_spec_path_only():
     from dcc_mcp_core import parse_skill_md

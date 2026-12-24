@@ -131,6 +131,21 @@ def test_question_generation_rejects_shallow_specs_and_behaviour_claims() -> Non
     assert len(build_review_questions(SPEC, signals=("low_contrast",))) == len(REVIEW_VIEWS) * 2
 
 
+def test_right_side_part_names_are_not_behaviour_claims() -> None:
+    spec = {"required_parts": ["body", "right_wing", "left_wing"], "checks": ["parts"]}
+    assert len(build_review_questions(spec, signals=("low_contrast",))) == len(REVIEW_VIEWS) * 2
+    with pytest.raises(ValueError, match="behaviour claims"):
+        build_review_questions(dict(spec, required_parts=["body", "rig_part"]), signals=("low_contrast",))
+    with pytest.raises(ValueError, match="behaviour claims"):
+        build_review_questions(dict(spec, notes="verify the rigging"), signals=("low_contrast",))
+
+
+def test_review_capture_validates_spec_even_on_clean_pass() -> None:
+    checker = classify_image_stats(compute_image_stats(8, 8, _checkerboard()))
+    with pytest.raises(ValueError, match="required_parts"):
+        review_capture(flags=checker, spec={"checks": ["parts"], "required_parts": []}, spec_result={"status": "pass"})
+
+
 def test_gate_validation_rejects_invalid_thresholds() -> None:
     with pytest.raises(ValueError, match="similarity"):
         evaluate_deterministic_gates(_flags(), similarity=1.5)

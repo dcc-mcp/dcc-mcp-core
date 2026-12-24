@@ -122,6 +122,7 @@ from dcc_mcp_core.verification.review import ReviewVerdict
 from dcc_mcp_core.verification.review import build_review_questions
 from dcc_mcp_core.verification.review import evaluate_deterministic_gates
 from dcc_mcp_core.verification.review import review_capture
+from dcc_mcp_core.verification.review import validate_review_spec
 from dcc_mcp_core.verification.scene_spec import SceneSpecFailure
 from dcc_mcp_core.verification.scene_spec import SceneSpecResult
 from dcc_mcp_core.verification.scene_spec import validate_scene_vs_spec
@@ -251,6 +252,7 @@ __all__ = [
     "unity_project_version",
     "unreal_project",
     "validate_acceptance_schema",
+    "validate_review_spec",
     "validate_scene_vs_spec",
     "validate_spec_document",
     "validate_spec_strict",

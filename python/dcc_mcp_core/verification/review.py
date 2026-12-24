@@ -45,6 +45,7 @@ __all__ = [
     "build_review_questions",
     "evaluate_deterministic_gates",
     "review_capture",
+    "validate_review_spec",
 ]
 
 REVIEW_VIEWS: Tuple[str, ...] = ("front", "side", "top", "three_quarter")
@@ -145,23 +146,14 @@ def _validate_binary_question(question: str) -> str:
     return question.strip()
 
 
-def build_review_questions(
-    spec: Any,
-    *,
-    views: Optional[Sequence[str]] = None,
-    signals: Sequence[str] = (),
-) -> Tuple[ReviewQuestion, ...]:
-    """Generate binary yes/no visual check questions from a modeling spec.
+def validate_review_spec(spec: Any) -> Tuple[str, ...]:
+    """Validate the structural contract shared by every review entry point.
 
-    ``spec`` must be a mapping with a non-empty ``required_parts`` list; free-form
-    prompts (or a legacy ``parts`` list) are refused so a vague spec cannot
-    produce unfalsifiable checks.
-    Behaviour keywords (rig, constraint, simulation, animation) are refused
-    because screenshot review cannot verify behaviour.
-
-    ``signals`` names the soft deterministic triggers that admitted the review
-    (for example ``low_contrast`` or ``low_similarity``).  Each signal must
-    have a template; hard-gate signals are rejected here.
+    ``spec`` must be a mapping with a non-empty ``required_parts`` list of named
+    parts; free-form prompts (or a legacy ``parts`` list) are refused so a vague
+    spec cannot produce unfalsifiable checks.  Behaviour keywords (rig,
+    constraint, simulation, animation) are refused because screenshot review
+    cannot verify behaviour.
     """
     if not isinstance(spec, Mapping):
         raise TypeError("spec must be a mapping with a required_parts list")
@@ -184,9 +176,28 @@ def build_review_questions(
 
     spec_text = " ".join(_flatten(spec)).lower()
     for keyword in _BEHAVIOUR_KEYWORDS:
-        if re.search(r"\b" + re.escape(keyword) + r"\w*\b", spec_text):
+        # Allow ordinary directional names such as "right_wing"; reject the
+        # behaviour term as a standalone word or with an underscore/inflection.
+        pattern = r"(?<![a-z0-9])" + re.escape(keyword) + r"(?:[_-]\w*|(?:s|ed|ing|ging|ger)?\b)"
+        if re.search(pattern, spec_text):
             raise ValueError(f"behaviour claims such as {keyword!r} cannot be verified by screenshot review")
+    return tuple(parts)
 
+
+def build_review_questions(
+    spec: Any,
+    *,
+    views: Optional[Sequence[str]] = None,
+    signals: Sequence[str] = (),
+) -> Tuple[ReviewQuestion, ...]:
+    """Generate binary yes/no visual check questions from a modeling spec.
+
+    ``spec`` is validated by :func:`validate_review_spec` before questions are
+    generated.  ``signals`` names the soft deterministic triggers that admitted
+    the review (for example ``low_contrast`` or ``low_similarity``).  Each
+    signal must have a template; hard-gate signals are rejected here.
+    """
+    parts = validate_review_spec(spec)
     selected_views = _view_list(views)
     signal_list = tuple(signals)
     if not signal_list:
@@ -295,6 +306,7 @@ def review_capture(
     near-threshold failures produce binary yes/no questions anchored to the
     spec and to fixed camera views; their verdict remains advisory.
     """
+    validate_review_spec(spec)
     verdict = evaluate_deterministic_gates(
         flags,
         spec_result=spec_result,
