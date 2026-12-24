@@ -12,9 +12,12 @@ import { resolveDccIcon } from '../../platform';
 
 type Translator = (key: MessageKey, values?: InterpolationValues) => string;
 
+/// Shared, host-neutral install scope. One record covers every declared host.
+const SHARED_DCC = 'any';
+
 export type MarketplaceCardProps = {
   entry: MarketplaceEntry;
-  /** Which DCCs of this entry are currently installed. Map from dcc → InstalledMarketplacePackage. */
+  /** Installed records for this entry, keyed by stored DCC (`any` for shared installs). */
   installedDccs: Map<string, InstalledMarketplacePackage>;
   /** "name:dcc" key of the package currently being installed/uninstalled, or null. */
   installingKey: string | null;
@@ -31,6 +34,21 @@ function installingKeyName(k: string | null): string | null {
   if (!k) return null;
   const idx = k.lastIndexOf(':');
   return idx === -1 ? k : k.slice(0, idx);
+}
+
+/// Look up an installed record by stored DCC, tolerating legacy records that
+/// preserved the original host casing. Exact matches take precedence.
+function findInstalled(
+  installedDccs: Map<string, InstalledMarketplacePackage>,
+  dcc: string,
+): InstalledMarketplacePackage | undefined {
+  const exact = installedDccs.get(dcc);
+  if (exact) return exact;
+  const folded = dcc.toLowerCase();
+  for (const [key, pkg] of installedDccs) {
+    if (key.toLowerCase() === folded) return pkg;
+  }
+  return undefined;
 }
 
 /// Marketplace catalog card — one per entry in the browse or installed grid.
@@ -56,6 +74,20 @@ export function MarketplaceCard({
   const showcase = entry.showcase && !showcaseFailed ? entry.showcase : null;
   const packageSkills = marketplacePackageSkills(entry);
   const packageFormat = marketplacePackageFormat(entry);
+  const sharedPkg = findInstalled(installedDccs, SHARED_DCC);
+  const installedCount = sharedPkg
+    ? (entry.dcc.length === 0 || entry.dcc.some((dcc) => dcc.toLowerCase() === SHARED_DCC) ? 1 : entry.dcc.length)
+    : installedDccs.size;
+  // One Update button per installed record, even when multiple hosts share it.
+  const updateRecords = new Map<string, InstalledMarketplacePackage>();
+  if (isOutdated && onUpdate) {
+    for (const dcc of entry.dcc) {
+      const pkg = findInstalled(installedDccs, dcc) ?? sharedPkg;
+      if (!pkg) continue;
+      const key = `${entry.name}:${pkg.dcc}`;
+      if (!updateRecords.has(key)) updateRecords.set(key, pkg);
+    }
+  }
 
   return (
     <article
@@ -122,9 +154,11 @@ export function MarketplaceCard({
               )}
             </span>
           ) : null}
-          {installedDccs.size > 0 ? (
+          {installedCount > 0 ? (
             <span className="marketplace-card-state marketplace-card-state-installed">
-              {t('marketplace.tab.installed')} {installedDccs.size}/{entry.dcc.length}
+              {sharedPkg
+                ? t('marketplace.card.installedShared')
+                : `${t('marketplace.tab.installed')} ${installedCount}/${entry.dcc.length}`}
             </span>
           ) : null}
           {isOutdated ? (
@@ -169,8 +203,10 @@ export function MarketplaceCard({
             <span className="marketplace-card-tags-label">{t('marketplace.card.dccLabel')}:</span>
             <div className="marketplace-card-chips">
               {entry.dcc.map((dcc) => {
-                const pkg = installedDccs.get(dcc);
-                const key = `${entry.name}:${dcc}`;
+                // Prefer a host-specific record over the shared `any` record so
+                // individual installs keep their own status and actions.
+                const pkg = findInstalled(installedDccs, dcc) ?? sharedPkg;
+                const key = pkg ? `${entry.name}:${pkg.dcc}` : `${entry.name}:${dcc}`;
                 if (pkg) {
                   return (
                     <button
@@ -178,7 +214,11 @@ export function MarketplaceCard({
                       type="button"
                       className="marketplace-card-chip marketplace-card-chip-installed"
                       disabled={installingKey === key}
-                      title={t('marketplace.card.uninstall')}
+                      title={
+                        pkg.dcc.toLowerCase() === SHARED_DCC
+                          ? t('marketplace.card.uninstallShared', { dcc })
+                          : t('marketplace.card.uninstall')
+                      }
                       onClick={(e) => { e.stopPropagation(); onUninstall(pkg); }}
                     >
                       <span className="marketplace-card-chip-check">✓</span>
@@ -195,7 +235,7 @@ export function MarketplaceCard({
                     title={t('marketplace.card.installFor', { dcc })}
                     onClick={(e) => { e.stopPropagation(); onInstall(entry, dcc); }}
                   >
-                    {installingKey === key
+                    {isInstalling
                       ? t('marketplace.card.installing')
                       : t('marketplace.card.installDcc', { dcc })}
                   </button>
@@ -206,26 +246,21 @@ export function MarketplaceCard({
         ) : null}
 
         {/* Outdated update button — shown on installed tab for outdated packages */}
-        {isOutdated && onUpdate && entry.dcc.length > 0 ? (
+        {updateRecords.size > 0 ? (
           <div className="marketplace-card-update-row">
-            {entry.dcc.map((dcc) => {
-              const pkg = installedDccs.get(dcc);
-              if (!pkg) return null;
-              const key = `${entry.name}:${dcc}`;
-              return (
-                <button
-                  key={dcc}
-                  type="button"
-                  className="marketplace-card-chip marketplace-card-chip-update"
-                  disabled={installingKey === key}
-                  onClick={(e) => { e.stopPropagation(); onUpdate(entry.name, dcc); }}
-                >
-                  {installingKey === key
-                    ? t('marketplace.card.updating')
-                    : t('marketplace.card.update')}
-                </button>
-              );
-            })}
+            {Array.from(updateRecords, ([key, pkg]) => (
+              <button
+                key={key}
+                type="button"
+                className="marketplace-card-chip marketplace-card-chip-update"
+                disabled={installingKey === key}
+                onClick={(e) => { e.stopPropagation(); onUpdate?.(entry.name, pkg.dcc); }}
+              >
+                {installingKey === key
+                  ? t('marketplace.card.updating')
+                  : t('marketplace.card.update')}
+              </button>
+            ))}
           </div>
         ) : null}
 

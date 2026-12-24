@@ -155,7 +155,10 @@ describe('MarketplacePanel install notice', () => {
     expect(onNavigateToSkills).toHaveBeenCalledWith('dcc-asset-pexels-video');
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/marketplace/install'),
-      expect.objectContaining({ method: 'POST' }),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ name: 'dcc-asset-pexels-video', dcc: 'after-effects', force: false }),
+      }),
     );
   });
 

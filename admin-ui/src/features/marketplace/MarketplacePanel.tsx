@@ -310,6 +310,8 @@ export function MarketplacePanel({
 
   const performInstall = useCallback(
     async (entry: MarketplaceEntry, dcc: string) => {
+      // Send the selected host: the backend validates the host constraint and
+      // resolves multi-host / host-neutral entries to the shared `any` scope.
       const key = `${entry.name}:${dcc}`;
       setInstallingKey(key);
       setInstallNotice(null);
