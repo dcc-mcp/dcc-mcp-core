@@ -172,3 +172,35 @@ def test_non_mapping_inputs_are_rejected() -> None:
         validate_scene_vs_spec([], _spec())
     with pytest.raises(TypeError, match="mapping"):
         validate_scene_vs_spec(_scene(), [])
+
+
+def test_strict_material_assignments_are_enforced_against_scene_bindings() -> None:
+    spec = {
+        "checks": ["parts", "materials"],
+        "required_parts": ["body", "rotor"],
+        "materials": {"body": "mat_metal", "rotor": "mat_camo"},
+    }
+    scene = _scene()
+    scene["meshes"] = [
+        {"name": "body", "material": "mat_wood", "uv_sets": 1, "is_non_manifold": False},
+        {"name": "rotor", "material": "mat_camo", "uv_sets": 1, "is_non_manifold": False},
+    ]
+    result = validate_scene_vs_spec(scene, spec)
+    assert result.status == "fail"
+    assert any("spec.materials assignment" in failure.message for failure in result.failures)
+
+
+@pytest.mark.parametrize(
+    "spec,expected",
+    [
+        ({"checks": ["parts"], "materials": {"unused": 17}}, "must name a material"),
+        ({"checks": ["parts"], "proportions": {"length_m": "14"}}, "must be a number or null"),
+        ({"checks": ["parts"], "proportions": {"length_m": None}}, None),
+    ],
+)
+def test_spec_document_validates_new_mapping_values(spec, expected) -> None:
+    if expected is None:
+        validate_spec_document(spec)
+    else:
+        with pytest.raises(ValueError, match=expected):
+            validate_spec_document(spec)

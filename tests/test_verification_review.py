@@ -8,12 +8,14 @@ from dcc_mcp_core import DISAGREEMENT_LEDGER_SCHEMA_VERSION
 from dcc_mcp_core import REVIEW_VIEWS
 from dcc_mcp_core import REVIEWER_ADVISORY
 from dcc_mcp_core import DisagreementLedger
+from dcc_mcp_core import DisagreementRecord
 from dcc_mcp_core import build_review_questions
 from dcc_mcp_core import classify_image_stats
 from dcc_mcp_core import compute_image_stats
 from dcc_mcp_core import digest_evidence
 from dcc_mcp_core import evaluate_deterministic_gates
 from dcc_mcp_core import review_capture
+from dcc_mcp_core.verification.review import reference_similarity
 
 SPEC = {"required_parts": ["body", "rotor_main", "tail_boom"], "checks": ["parts"]}
 
@@ -179,3 +181,15 @@ def test_disagreement_ledger_is_falsifiable_and_advisory_only() -> None:
             evidence=evidence,
             hard_reject=True,
         )
+
+    with pytest.raises(ValueError, match="hex digest"):
+        DisagreementRecord("case", "fail", "pass", "reviewer", "z" * 64)
+
+
+def test_reference_similarity_stays_within_unit_range() -> None:
+    first = [0.0] * 32 + [255.0] * 32
+    second = [255.0] * 32 + [0.0] * 32
+    similarity = reference_similarity(first, second, 8, 8)
+    assert 0.0 <= similarity <= 1.0
+    verdict = evaluate_deterministic_gates(flags=_flags(), similarity=similarity)
+    assert verdict.status == "needs_review"

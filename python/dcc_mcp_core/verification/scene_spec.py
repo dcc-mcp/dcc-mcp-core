@@ -136,10 +136,24 @@ def validate_spec_document(spec: Dict[str, Any]) -> None:
         raise ValueError("spec.checks must not contain duplicates")
     for key in ("required_parts", "required_hierarchy", "required_materials"):
         _validate_string_list(spec, key)
-    if spec.get("proportions") is not None and not isinstance(spec["proportions"], dict):
-        raise ValueError("spec.proportions must be a mapping of named numeric measures")
-    if spec.get("materials") is not None and not isinstance(spec["materials"], dict):
-        raise ValueError("spec.materials must be a mapping of part names to material names")
+    if spec.get("proportions") is not None:
+        proportions = spec["proportions"]
+        if not isinstance(proportions, dict):
+            raise ValueError("spec.proportions must be a mapping of named numeric measures")
+        for key, value in proportions.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("spec.proportions must use non-empty measure names")
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+                raise ValueError(f"spec.proportions.{key} must be a number or null")
+    if spec.get("materials") is not None:
+        materials = spec["materials"]
+        if not isinstance(materials, dict):
+            raise ValueError("spec.materials must be a mapping of part names to material names")
+        for key, value in materials.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("spec.materials must use non-empty part names")
+            if not isinstance(value, str):
+                raise ValueError(f"spec.materials.{key} must name a material")
     if "min_uv_coverage" in spec:
         value = spec["min_uv_coverage"]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
@@ -191,6 +205,7 @@ def _check_hierarchy(scene: Dict[str, Any], spec: Dict[str, Any]) -> List[SceneS
 def _check_materials(scene: Dict[str, Any], spec: Dict[str, Any]) -> List[SceneSpecFailure]:
     failures: List[SceneSpecFailure] = []
     required = {str(material) for material in _as_list(spec.get("required_materials"))}
+    assignments = spec.get("materials")
     meshes = [mesh for mesh in _as_list(scene.get("meshes")) if isinstance(mesh, dict)]
     for mesh in meshes:
         name = str(mesh.get("name", "<unnamed>"))
@@ -203,6 +218,14 @@ def _check_materials(scene: Dict[str, Any], spec: Dict[str, Any]) -> List[SceneS
                     "materials",
                     "mesh material is not in required_materials",
                     {"mesh": name, "material": str(material)},
+                )
+            )
+        elif isinstance(assignments, dict) and name in assignments and str(material) != str(assignments[name]):
+            failures.append(
+                SceneSpecFailure(
+                    "materials",
+                    "mesh material does not match spec.materials assignment",
+                    {"mesh": name, "material": str(material), "expected": str(assignments[name])},
                 )
             )
     return failures

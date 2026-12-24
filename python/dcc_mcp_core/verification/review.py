@@ -321,7 +321,7 @@ def review_capture(
 
 def reference_similarity(first: Sequence[float], second: Sequence[float], width: int, height: int) -> float:
     """Compute deterministic SSIM in ``[0, 1]`` for the soft similarity gate."""
-    return float(ssim(first, second, width, height))
+    return max(0.0, min(1.0, float(ssim(first, second, width, height))))
 
 
 def classify_flags(stats: Any, *, thresholds: Any = None) -> ImageStatsFlags:

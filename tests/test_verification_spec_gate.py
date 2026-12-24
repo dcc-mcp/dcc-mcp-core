@@ -45,6 +45,7 @@ def test_strict_gate_accepts_a_complete_spec() -> None:
         (_replace(materials={"body": "mat_camo", "rotor_main": "mat_metal"}), "spec.materials.tail_boom"),
         (_replace(required_parts=["body"]), "at least 2 named parts"),
         (_replace(required_parts=["x", "y"]), "descriptive part names"),
+        (_replace(required_parts=["body", "body", "tail_boom"]), "duplicate names"),
     ],
 )
 def test_shallow_specs_fail_closed(bad_spec, expected_failure: str) -> None:
@@ -54,7 +55,9 @@ def test_shallow_specs_fail_closed(bad_spec, expected_failure: str) -> None:
     assert any(expected_failure in failure for failure in result.failures), result.failures
     checks = {check["name"]: check["passed"] for check in result.checks}
     assert checks["spec_schema"] is True
-    assert checks["parts_detail"] == (expected_failure not in ("at least 2 named parts", "descriptive part names"))
+    assert checks["parts_detail"] == (
+        expected_failure not in ("at least 2 named parts", "descriptive part names", "duplicate names")
+    )
 
 
 def test_malformed_spec_is_unknown_not_pass() -> None:

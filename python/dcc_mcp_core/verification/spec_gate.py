@@ -173,6 +173,8 @@ def validate_spec_strict(spec: Any) -> SpecGateResult:
         failures.append(f"spec.required_parts must declare at least {_MIN_PART_COUNT} named parts")
     elif any(not isinstance(part, str) or len(part.strip()) < _MIN_NAME_LENGTH for part in parts):
         failures.append("spec.required_parts must use descriptive part names")
+    elif len(set(parts)) != len(parts):
+        failures.append("spec.required_parts must not contain duplicate names")
     parts_errors = [failure for failure in failures if "required_parts" in failure]
     checks.append(
         _check(

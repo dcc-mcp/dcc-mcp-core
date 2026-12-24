@@ -64,7 +64,9 @@ class DisagreementRecord:
             raise ValueError("a disagreement requires distinct verdicts")
         if not self.reviewer.strip():
             raise ValueError("reviewer must not be blank")
-        if len(self.evidence_digest) != 64:
+        if len(self.evidence_digest) != 64 or not all(
+            char in "0123456789abcdefABCDEF" for char in self.evidence_digest
+        ):
             raise ValueError("evidence_digest must be a 64-character sha256 hex digest")
 
     def to_dict(self) -> Dict[str, Any]:
