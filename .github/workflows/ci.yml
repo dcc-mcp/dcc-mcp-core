@@ -9,6 +9,7 @@ on:
   # pull request and main push; workflow-level path filters create blind spots.
   pull_request:
     branches: [main]
+    types: [opened, reopened, synchronize, labeled]
   push:
     branches: [main]
 
@@ -17,7 +18,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Adding an unrelated PR label must not cancel a running CI for the same PR.
+  cancel-in-progress: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos' }}
 
 jobs:
   python37-contract:
