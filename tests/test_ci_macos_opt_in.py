@@ -52,10 +52,7 @@ OPT_IN_MATRICES = {
 
 _EXPRESSION = re.compile(r"^\$\{\{\s*(.+?)\s*\}\}$")
 _JSON_LITERAL = re.compile(r"'(\[.*?\])'")
-_GUARD = (
-    "(github.event_name != 'pull_request' || "
-    "contains(github.event.pull_request.labels.*.name, 'ci:macos'))"
-)
+_GUARD = "(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos'))"
 
 
 def _load_workflow() -> dict:
@@ -104,7 +101,5 @@ def test_macos_matrix_lanes_are_gated_by_label_and_event(
     workflow = _load_workflow()
     jobs = workflow["jobs"]
     for job_name, key in GATED_MATRIX_PATHS:
-        actual = _eval_matrix_expression(
-            jobs[job_name]["strategy"]["matrix"][key], event_name, has_ci_macos
-        )
+        actual = _eval_matrix_expression(jobs[job_name]["strategy"]["matrix"][key], event_name, has_ci_macos)
         assert actual == expected[job_name], job_name
