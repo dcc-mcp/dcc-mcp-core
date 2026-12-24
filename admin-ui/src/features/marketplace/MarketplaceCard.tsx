@@ -180,7 +180,9 @@ export function MarketplaceCard({
               {entry.dcc.map((dcc) => {
                 // Prefer a host-specific record over the shared `any` record so
                 // individual installs keep their own status and actions.
-                const pkg = installedDccs.get(dcc) ?? sharedPkg;
+                // Catalog preserves declared host casing while installed records
+                // are stored lowercased, so match case-insensitively.
+                const pkg = installedDccs.get(dcc.toLowerCase()) ?? sharedPkg;
                 const key = pkg ? `${entry.name}:${pkg.dcc}` : `${entry.name}:${dcc}`;
                 if (pkg) {
                   return (
@@ -224,7 +226,7 @@ export function MarketplaceCard({
         {isOutdated && onUpdate && entry.dcc.length > 0 ? (
           <div className="marketplace-card-update-row">
             {entry.dcc.map((dcc) => {
-              const pkg = installedDccs.get(dcc) ?? sharedPkg;
+              const pkg = installedDccs.get(dcc.toLowerCase()) ?? sharedPkg;
               if (!pkg) return null;
               const key = `${entry.name}:${pkg.dcc}`;
               return (

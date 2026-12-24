@@ -163,6 +163,39 @@ it('prefers host-specific records when a shared any record also exists', () => {
   expect(onUninstall).toHaveBeenCalledWith(shared);
 });
 
+it('matches lowercased host records when the catalog declares mixed-case hosts', () => {
+  const onUninstall = vi.fn();
+  const onUpdate = vi.fn();
+  const maya = installed('maya');
+  const shared = installed('any');
+
+  render(
+    <MarketplaceCard
+      entry={entry(['Maya', 'Blender'])}
+      installedDccs={new Map([['any', shared], ['maya', maya]])}
+      installingKey={null}
+      onInstall={vi.fn()}
+      onUninstall={onUninstall}
+      onUpdate={onUpdate}
+      onOpenDetail={vi.fn()}
+      isOutdated
+      t={t}
+    />,
+  );
+
+  expect(screen.getByTitle('marketplace.card.uninstall')).toBeTruthy();
+  expect(screen.getByTitle('Uninstall shared install (Blender)')).toBeTruthy();
+
+  fireEvent.click(screen.getByTitle('marketplace.card.uninstall'));
+  expect(onUninstall).toHaveBeenCalledWith(maya);
+
+  fireEvent.click(screen.getAllByText('marketplace.card.update')[0]);
+  expect(onUpdate).toHaveBeenCalledWith('dcc-asset-pexels-video', 'maya');
+
+  fireEvent.click(screen.getAllByText('marketplace.card.update')[1]);
+  expect(onUpdate).toHaveBeenCalledWith('dcc-asset-pexels-video', 'any');
+});
+
 it('shows the shared badge for an entry with no declared hosts', () => {
   render(
     <MarketplaceCard
