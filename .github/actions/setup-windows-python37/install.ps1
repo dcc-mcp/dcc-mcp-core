@@ -123,6 +123,10 @@ $requiredPathsStar = ($requiredPaths | ForEach-Object { '"' + $_.Replace('\', '/
 $providerStagingDir = Join-Path $resolvedVxHome "provider-staging"
 New-Item -ItemType Directory -Force -Path $providerStagingDir | Out-Null
 $providerStarPath = Join-Path $providerStagingDir "provider.star"
+$providerVxTomlPath = Join-Path $providerStagingDir "vx.toml"
+# Anchor an empty vx.toml inside provider-staging so `vx install` never walks
+# up to or mutates a caller repository's tracked vx.lock.
+[System.IO.File]::WriteAllText($providerVxTomlPath, "[tools]`n", [System.Text.UTF8Encoding]::new($false))
 
 $providerStar = @"
 load("@vx//stdlib:provider.star", "runtime_def", "github_permissions")
@@ -174,22 +178,29 @@ def environment(ctx, _version):
 
 [System.IO.File]::WriteAllText($providerStarPath, ($providerStar -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
+$resolvedVxExe = if (Test-Path -LiteralPath $VxExe -PathType Leaf) {
+    [System.IO.Path]::GetFullPath($VxExe)
+} else {
+    $VxExe
+}
 $previousVxHome = $env:VX_HOME
 $previousNotifier = $env:VX_NO_UPDATE_NOTIFIER
+Push-Location -LiteralPath $providerStagingDir
 try {
     $env:VX_HOME = $resolvedVxHome
     $env:VX_NO_UPDATE_NOTIFIER = "1"
 
-    & $VxExe provider add $providerStarPath --force
+    & $resolvedVxExe provider add $providerStarPath --force
     if ($LASTEXITCODE -ne 0) {
         throw "vx provider registration failed with exit code $LASTEXITCODE"
     }
 
-    & $VxExe install "$runtimeName@$resolvedVersion"
+    & $resolvedVxExe install "$runtimeName@$resolvedVersion"
     if ($LASTEXITCODE -ne 0) {
         throw "vx install $runtimeName@$resolvedVersion failed closed with exit code $LASTEXITCODE"
     }
 } finally {
+    Pop-Location
     $env:VX_HOME = $previousVxHome
     $env:VX_NO_UPDATE_NOTIFIER = $previousNotifier
 }

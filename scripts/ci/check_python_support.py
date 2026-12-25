@@ -458,6 +458,7 @@ def collect_wheel_action_errors(root: Path) -> list[str]:
         "windows-x86_64",
         'runner.os }}" == "Windows"',
         'maturin_args=""',
+        "python3.7.exe",
     ):
         if fragment not in text:
             errors.append(f"{relative}: wheel validation missing {fragment!r}")
@@ -616,7 +617,15 @@ def collect_windows_python37_archive_errors(root: Path) -> list[str]:
     except OSError as exc:
         errors.append(f"{script_rel}: cannot read installer script: {exc}")
     else:
-        for required in ("provider add", "install", ".vx-artifact.json", "sha256", "python3.7.exe"):
+        for required in (
+            "provider add",
+            "install",
+            ".vx-artifact.json",
+            "sha256",
+            "python3.7.exe",
+            "Push-Location",
+            "Pop-Location",
+        ):
             if required not in script_text:
                 errors.append(f"{script_rel}: missing required verification step {required!r}")
         for forbidden in ("actions/setup-python", "python.org/ftp"):

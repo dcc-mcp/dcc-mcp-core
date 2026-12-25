@@ -135,6 +135,16 @@ runs:
           # A concrete Windows interpreter overrides the abi3-py38 feature and
           # can silently downgrade the output to a version-specific wheel.
           maturin_args=""
+        elif [[ "${{ runner.os }}" == "Windows" && "${{ inputs.python-version }}" == "3.7" ]]; then
+          # maturin v1.15.0 spawns the interpreter via Win32 CreateProcessW without
+          # appending .exe to dotted names such as python3.7, and portable
+          # vx-org/python archives do not register py -3.7 in the Windows Registry.
+          padded=" ${maturin_args} "
+          padded="${padded// -i python3.7 / -i python3.7.exe }"
+          padded="${padded// --interpreter python3.7 / --interpreter python3.7.exe }"
+          padded="${padded// --interpreter=python3.7 / --interpreter=python3.7.exe }"
+          maturin_args="${padded# }"
+          maturin_args="${maturin_args% }"
         fi
         args="--release --out dist --features ${features} ${maturin_args}"
         echo "Resolved maturin args: ${args}"
