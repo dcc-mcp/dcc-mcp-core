@@ -81,6 +81,11 @@ from dcc_mcp_core.verification.benchmark import PipelineStage
 from dcc_mcp_core.verification.benchmark import StageObservation
 from dcc_mcp_core.verification.benchmark import StageResult
 from dcc_mcp_core.verification.benchmark import run_pipeline_benchmark
+from dcc_mcp_core.verification.disagreement import DISAGREEMENT_LEDGER_SCHEMA_VERSION
+from dcc_mcp_core.verification.disagreement import REVIEWER_ADVISORY
+from dcc_mcp_core.verification.disagreement import DisagreementLedger
+from dcc_mcp_core.verification.disagreement import DisagreementRecord
+from dcc_mcp_core.verification.disagreement import digest_evidence
 from dcc_mcp_core.verification.evalset import EVAL_SET_SCHEMA_VERSION
 from dcc_mcp_core.verification.evalset import VERDICT_FAIL
 from dcc_mcp_core.verification.evalset import VERDICT_INCONCLUSIVE
@@ -110,6 +115,14 @@ from dcc_mcp_core.verification.pixel_metrics import phash_64
 from dcc_mcp_core.verification.pixel_metrics import silhouette_iou
 from dcc_mcp_core.verification.pixel_metrics import sobel_edges
 from dcc_mcp_core.verification.pixel_metrics import ssim
+from dcc_mcp_core.verification.review import DEFAULT_SIMILARITY_THRESHOLD
+from dcc_mcp_core.verification.review import REVIEW_VIEWS
+from dcc_mcp_core.verification.review import ReviewQuestion
+from dcc_mcp_core.verification.review import ReviewVerdict
+from dcc_mcp_core.verification.review import build_review_questions
+from dcc_mcp_core.verification.review import evaluate_deterministic_gates
+from dcc_mcp_core.verification.review import review_capture
+from dcc_mcp_core.verification.review import validate_review_spec
 from dcc_mcp_core.verification.scene_spec import SceneSpecFailure
 from dcc_mcp_core.verification.scene_spec import SceneSpecResult
 from dcc_mcp_core.verification.scene_spec import validate_scene_vs_spec
@@ -126,9 +139,15 @@ from dcc_mcp_core.verification.schemas import schema_document
 from dcc_mcp_core.verification.schemas import schema_names
 from dcc_mcp_core.verification.schemas import validate_state_export
 from dcc_mcp_core.verification.schemas import value_at
+from dcc_mcp_core.verification.spec_gate import SPEC_GATE_SCHEMA_VERSION
+from dcc_mcp_core.verification.spec_gate import SpecGateResult
+from dcc_mcp_core.verification.spec_gate import convert_freeform_prompt
+from dcc_mcp_core.verification.spec_gate import validate_spec_strict
 
 __all__ = [
     "DEFAULT_PIPELINE_STAGES",
+    "DEFAULT_SIMILARITY_THRESHOLD",
+    "DISAGREEMENT_LEDGER_SCHEMA_VERSION",
     "EVAL_SET_SCHEMA_VERSION",
     "EVIDENCE_SOURCES",
     "LEVELS",
@@ -140,12 +159,15 @@ __all__ = [
     "PIPELINE_BASELINE_ID",
     "PIPELINE_BENCHMARK_SCHEMA_VERSION",
     "PRODUCTION_ACCEPTANCE_V1_SCHEMA_VERSION",
+    "REVIEWER_ADVISORY",
+    "REVIEW_VIEWS",
     "SCHEMA_ANIM_CURVES",
     "SCHEMA_GRAPH_STATE",
     "SCHEMA_MODEL_STATE",
     "SCHEMA_RIG_STATE",
     "SCHEMA_SIM_STATUS",
     "SCHEMA_VERSIONS",
+    "SPEC_GATE_SCHEMA_VERSION",
     "STAGE_DEGRADED",
     "STAGE_FAILED",
     "STAGE_PASS",
@@ -165,6 +187,8 @@ __all__ = [
     "BehaviorVerifier",
     "Check",
     "DeclarationFinding",
+    "DisagreementLedger",
+    "DisagreementRecord",
     "EvalCase",
     "EvalReport",
     "EvalRun",
@@ -173,9 +197,12 @@ __all__ = [
     "ImageStatsThresholds",
     "PipelineBenchmarkReport",
     "PipelineStage",
+    "ReviewQuestion",
+    "ReviewVerdict",
     "SceneSpecFailure",
     "SceneSpecResult",
     "SchemaValidationError",
+    "SpecGateResult",
     "StageObservation",
     "StageResult",
     "ahash_64",
@@ -186,16 +213,20 @@ __all__ = [
     "assert_state_schema",
     "assert_within",
     "build_report",
+    "build_review_questions",
     "classify_image_stats",
     "compute_image_stats",
+    "convert_freeform_prompt",
     "decode_ppm",
     "delta_e_2000",
     "dhash_64",
+    "digest_evidence",
     "dumps_report",
     "edge_density",
     "eval_report_json_schema",
     "eval_set_json_schema",
     "evaluate_acceptance",
+    "evaluate_deterministic_gates",
     "evaluate_many",
     "find_unpaired_write_verbs",
     "godot_project",
@@ -208,6 +239,7 @@ __all__ = [
     "production_acceptance_v1_json_schema",
     "recompute_sha256",
     "record_from_catalog_entry",
+    "review_capture",
     "run_eval_set",
     "run_pipeline_benchmark",
     "sample_curve",
@@ -220,8 +252,10 @@ __all__ = [
     "unity_project_version",
     "unreal_project",
     "validate_acceptance_schema",
+    "validate_review_spec",
     "validate_scene_vs_spec",
     "validate_spec_document",
+    "validate_spec_strict",
     "validate_state_export",
     "value_at",
     "verify_release_sha256",

@@ -35,6 +35,7 @@ import math
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 
 from dcc_mcp_core.verification.schemas import SCHEMA_MODEL_STATE
 from dcc_mcp_core.verification.schemas import validate_state_export
@@ -59,6 +60,8 @@ _SPEC_KEYS = {
     "min_uv_coverage",
     "allow_non_manifold",
     "euler_max_abs_degrees",
+    "proportions",
+    "materials",
 }
 
 
@@ -101,6 +104,17 @@ class SceneSpecResult:
         }
 
 
+def _as_finite_float(value: Any) -> Optional[float]:
+    """Convert a numeric spec field to float, or return None if not finite."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def _validate_string_list(spec: Dict[str, Any], key: str) -> None:
     value = spec.get(key)
     if value is None:
@@ -110,7 +124,7 @@ def _validate_string_list(spec: Dict[str, Any], key: str) -> None:
 
 
 def validate_spec_document(spec: Dict[str, Any]) -> None:
-    """Validate the strict ``dcc-mcp/model-spec@1`` input document.
+    """Validate the strict ``dcc-mcp/model-spec@2`` input document.
 
     The low-level evaluator keeps accepting the legacy mapping shape so direct
     callers can migrate independently. The agent-facing verification tool calls
@@ -134,19 +148,37 @@ def validate_spec_document(spec: Dict[str, Any]) -> None:
         raise ValueError("spec.checks must not contain duplicates")
     for key in ("required_parts", "required_hierarchy", "required_materials"):
         _validate_string_list(spec, key)
+    if spec.get("proportions") is not None:
+        proportions = spec["proportions"]
+        if not isinstance(proportions, dict):
+            raise ValueError("spec.proportions must be a mapping of named numeric measures")
+        for key, value in proportions.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("spec.proportions must use non-empty measure names")
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+                raise ValueError(f"spec.proportions.{key} must be a number or null")
+    if spec.get("materials") is not None:
+        materials = spec["materials"]
+        if not isinstance(materials, dict):
+            raise ValueError("spec.materials must be a mapping of part names to material names")
+        for key, value in materials.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("spec.materials must use non-empty part names")
+            if not isinstance(value, str):
+                raise ValueError(f"spec.materials.{key} must name a material")
     if "min_uv_coverage" in spec:
-        value = spec["min_uv_coverage"]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        value = _as_finite_float(spec["min_uv_coverage"])
+        if value is None:
             raise ValueError("spec.min_uv_coverage must be a finite number")
-        if not 0.0 <= float(value) <= 1.0:
+        if not 0.0 <= value <= 1.0:
             raise ValueError("spec.min_uv_coverage must be between 0 and 1")
     if "allow_non_manifold" in spec and not isinstance(spec["allow_non_manifold"], bool):
         raise ValueError("spec.allow_non_manifold must be a boolean")
     if "euler_max_abs_degrees" in spec:
-        value = spec["euler_max_abs_degrees"]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        value = _as_finite_float(spec["euler_max_abs_degrees"])
+        if value is None:
             raise ValueError("spec.euler_max_abs_degrees must be a finite number")
-        if float(value) < 0.0:
+        if value < 0.0:
             raise ValueError("spec.euler_max_abs_degrees must be non-negative")
 
 
@@ -185,6 +217,7 @@ def _check_hierarchy(scene: Dict[str, Any], spec: Dict[str, Any]) -> List[SceneS
 def _check_materials(scene: Dict[str, Any], spec: Dict[str, Any]) -> List[SceneSpecFailure]:
     failures: List[SceneSpecFailure] = []
     required = {str(material) for material in _as_list(spec.get("required_materials"))}
+    assignments = spec.get("materials")
     meshes = [mesh for mesh in _as_list(scene.get("meshes")) if isinstance(mesh, dict)]
     for mesh in meshes:
         name = str(mesh.get("name", "<unnamed>"))
@@ -197,6 +230,14 @@ def _check_materials(scene: Dict[str, Any], spec: Dict[str, Any]) -> List[SceneS
                     "materials",
                     "mesh material is not in required_materials",
                     {"mesh": name, "material": str(material)},
+                )
+            )
+        elif isinstance(assignments, dict) and name in assignments and str(material) != str(assignments[name]):
+            failures.append(
+                SceneSpecFailure(
+                    "materials",
+                    "mesh material does not match spec.materials assignment",
+                    {"mesh": name, "material": str(material), "expected": str(assignments[name])},
                 )
             )
     return failures
