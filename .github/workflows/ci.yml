@@ -586,22 +586,26 @@ jobs:
           prebuild-admin-ui: "false"
 
   # ── Build py37-lite pure-Python wheel (py3-none-any) ──
-  # Runs on ubuntu-22.04 (Python 3.7 available) to produce a platform-
-  # independent wheel with zero compiled Rust extensions. The wheel is
+  # Runs inside the self-maintained Python 3.7 builder container to produce a
+  # platform-independent wheel with zero compiled Rust extensions. The wheel is
   # reused by the test-py37 job below.
   build-py37-wheel:
     name: Build wheel (py37-lite)
     needs: plan
     if: fromJSON(needs.plan.outputs.checks).py37
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vx-org/python-3.7-builder:3.7.9
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.7"
+      - name: Verify Python 3.7 builder toolchain
+        shell: bash
+        run: |
+          ln -sf /opt/vx-python37/bin/python3.7 /opt/vx-python37/bin/python
+          python -c "import sys; assert sys.version_info[:2] == (3, 7), sys.version"
       - name: Build py37-lite wheel
         run: |
-          python -m pip install --upgrade pip wheel
+          python -m pip install --upgrade "pip<24.1" wheel
           python scripts/build_py37_pure_wheel.py
         shell: bash
       - name: Check py37-lite wheel contract
@@ -669,6 +673,38 @@ jobs:
           test-env/bin/python -c "import sys; assert sys.version_info[:2] == (3, 7), sys.version; assert sys.prefix != sys.base_prefix"
           test-env/bin/python -m pip check
           test-env/bin/python -I scripts/ci/smoke_python37_runtime.py --profile native_py37
+      - name: Start Linux Python 3.7 builder container
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.vx"
+          docker rm -f py37-native-builder 2>/dev/null || true
+          docker run -d \
+            --name py37-native-builder \
+            -e VX_HOME=/root/.vx \
+            -e MCP_LOG_LEVEL=warn \
+            -e GIT_CONFIG_COUNT=1 \
+            -e GIT_CONFIG_KEY_0=safe.directory \
+            -e GIT_CONFIG_VALUE_0=/workspace \
+            -v "$PWD:/workspace" \
+            -v "$HOME/.vx:/root/.vx" \
+            -w /workspace \
+            ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+            sleep infinity
+          docker exec py37-native-builder bash -euo pipefail -c '
+            ln -sf /opt/vx-python37/bin/python3.7 /opt/vx-python37/bin/python
+            python3.7 -c "import sys; assert sys.version_info[:2] == (3, 7), sys.version"
+            curl -fsSL "https://github.com/vx-org/vx/releases/download/v0.9.40/vx-0.9.40-x86_64-unknown-linux-musl.tar.gz" -o /tmp/vx-musl.tar.gz
+            echo "964b6cb852ea3be30e5c23f492d3010b107def92df298026f63ef88e6b6b81d1  /tmp/vx-musl.tar.gz" | sha256sum -c -
+            mkdir -p /tmp/vx-musl
+            tar -xzf /tmp/vx-musl.tar.gz -C /tmp/vx-musl
+            vx_bin="$(find /tmp/vx-musl -type f -name vx | head -n1)"
+            test -n "$vx_bin"
+            install -m 0755 "$vx_bin" /usr/local/bin/vx
+            rm -rf /tmp/vx-musl /tmp/vx-musl.tar.gz
+            vx --version
+          '
       # Use the absolute interpreter exported by the Windows/macOS Python 3.7
       # setup actions: on Windows Git Bash resolves bare `python3.7` to the
       # runner's 3.12 ahead of GITHUB_PATH entries, and on macOS the runner
@@ -676,18 +712,25 @@ jobs:
       - name: Install native wheel
         shell: bash
         run: |
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            docker exec py37-native-builder bash -euo pipefail -c '
+              python3.7 -m pip install --force-reinstall dist/*.whl
+              python3.7 -m pip check
+            '
+          elif [[ "${{ runner.os }}" == "Windows" ]]; then
             : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
-            py37="$PYTHON37_EXE"
+            "$PYTHON37_EXE" -m pip install --force-reinstall dist/*.whl
+            "$PYTHON37_EXE" -m pip check
           else
-            py37=python3.7
+            python3.7 -m pip install --force-reinstall dist/*.whl
+            python3.7 -m pip check
           fi
-          "$py37" -m pip install --force-reinstall dist/*.whl
-          "$py37" -m pip check
       - name: Run native Python 3.7 runtime smoke
         shell: bash
         run: |
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            docker exec py37-native-builder python3.7 scripts/ci/smoke_python37_runtime.py --profile native_py37
+          elif [[ "${{ runner.os }}" == "Windows" ]]; then
             : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
             "$PYTHON37_EXE" -I -c 'import dcc_mcp_core._core; print("native import OK:", dcc_mcp_core._core.__file__)'
             "$PYTHON37_EXE" scripts/ci/smoke_python37_runtime.py --profile native_py37
@@ -695,9 +738,12 @@ jobs:
             python3.7 scripts/ci/smoke_python37_runtime.py --profile native_py37
           fi
       - name: Install Python 3.7 test toolchain
+        if: matrix.full_suite || runner.os == 'Windows'
         shell: bash
         run: |
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            docker exec py37-native-builder python3.7 scripts/ci/install_python37_test_toolchain.py
+          elif [[ "${{ runner.os }}" == "Windows" ]]; then
             : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
             "$PYTHON37_EXE" scripts/ci/install_python37_test_toolchain.py
           else
@@ -727,7 +773,9 @@ jobs:
           # attempt below fail while the step still reports success. Probe for
           # one and otherwise fall back to the step-level `timeout-minutes`
           # bound, which the runner always enforces.
-          if command -v timeout >/dev/null 2>&1; then
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            probe_ffmpeg() { docker exec py37-native-builder timeout 90 vx ffmpeg -version; }
+          elif command -v timeout >/dev/null 2>&1; then
             probe_ffmpeg() { timeout 90 vx ffmpeg -version; }
           elif command -v gtimeout >/dev/null 2>&1; then
             probe_ffmpeg() { gtimeout 90 vx ffmpeg -version; }
@@ -744,7 +792,19 @@ jobs:
           exit 1
       - name: Run full Python 3.7 test suite
         if: matrix.full_suite
-        run: python -m pytest tests/ -q --tb=short --show-capture=no -n 4 --dist loadfile
+        shell: bash
+        run: |
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            docker exec py37-native-builder python3.7 -m pytest tests/ -q --tb=short --show-capture=no -n 4 --dist loadfile
+          else
+            python -m pytest tests/ -q --tb=short --show-capture=no -n 4 --dist loadfile
+          fi
+      - name: Stop Linux Python 3.7 builder container
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          docker exec py37-native-builder chown -R "$(id -u):$(id -g)" /workspace /root/.vx 2>/dev/null || true
+          docker rm -f py37-native-builder 2>/dev/null || true
 
   # ── Python tests: trimmed OS × Python matrix (8 cells, was 18) ──
   # Covers representative supported Python versions on ubuntu (cheapest) +
@@ -902,12 +962,16 @@ jobs:
     name: Test (py37-lite)
     needs: [plan, build-py37-wheel]
     if: fromJSON(needs.plan.outputs.checks).py37
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vx-org/python-3.7-builder:3.7.9
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.7"
+      - name: Verify Python 3.7 builder toolchain
+        shell: bash
+        run: |
+          ln -sf /opt/vx-python37/bin/python3.7 /opt/vx-python37/bin/python
+          python -c "import sys; assert sys.version_info[:2] == (3, 7), sys.version"
       - name: Download py37-lite wheel
         uses: actions/download-artifact@v8
         with:
@@ -1222,14 +1286,13 @@ jobs:
     name: py37 syntax check
     needs: plan
     if: fromJSON(needs.plan.outputs.checks).python
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vx-org/python-3.7-builder:3.7.9
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.7"
       - name: Run py37 syntax check
-        run: python scripts/check_py37_syntax.py
+        run: python3.7 scripts/check_py37_syntax.py
 
   # Stable aggregate status for repository rulesets. Configure this exact job
   # name as required so a skipped or failed constituent cannot merge silently.

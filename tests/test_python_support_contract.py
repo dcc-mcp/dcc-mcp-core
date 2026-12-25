@@ -12,6 +12,7 @@ from scripts.ci.check_python_support import collect_distribution_projection_erro
 from scripts.ci.check_python_support import collect_document_projection_errors
 from scripts.ci.check_python_support import collect_expected_fragment_errors
 from scripts.ci.check_python_support import collect_full_matrix_errors
+from scripts.ci.check_python_support import collect_linux_py37_builder_errors
 from scripts.ci.check_python_support import collect_projection_errors
 from scripts.ci.check_python_support import collect_semantic_release_errors
 from scripts.ci.check_python_support import collect_wheel_action_errors
@@ -418,3 +419,101 @@ def test_semantic_release_must_validate_every_wheel_before_upload(tmp_path: Path
     )
     workflow.write_text(comment_only, encoding="utf-8")
     assert any("github.workflow_sha" in error for error in collect_semantic_release_errors(tmp_path))
+
+
+def test_contract_pins_linux_python37_builder_image_and_maturin() -> None:
+    contract = load_contract(_REPO_ROOT)
+    assert contract["build"]["native_py37"]["linux_builder_image"] == "ghcr.io/vx-org/python-3.7-builder:3.7.9"
+    assert contract["build"]["native_py37"]["maturin_version"] == "1.15.0"
+
+    digest_pinned = load_contract(_REPO_ROOT)
+    digest_pinned["build"]["native_py37"]["linux_builder_image"] = (
+        "ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:" + "a" * 64
+    )
+    validate_contract(digest_pinned)
+
+    unpinned = load_contract(_REPO_ROOT)
+    unpinned["build"]["native_py37"]["linux_builder_image"] = "ghcr.io/vx-org/python-3.7-builder:latest"
+    with pytest.raises(ContractError, match="linux_builder_image"):
+        validate_contract(unpinned)
+
+    drifted_maturin = load_contract(_REPO_ROOT)
+    drifted_maturin["build"]["native_py37"]["maturin_version"] = "1.17.0"
+    with pytest.raises(ContractError, match="maturin_version"):
+        validate_contract(drifted_maturin)
+
+
+def test_linux_py37_lanes_require_self_hosted_builder_and_forbid_setup_python(tmp_path: Path) -> None:
+    contract = load_contract(_REPO_ROOT)
+    files = (
+        ".github/workflows/ci.yml",
+        ".github/workflows/build-wheels.yml",
+        ".github/actions/build-wheel/action.yml",
+        "scripts/release/build_manylinux_semantic_wheel.sh",
+    )
+    for relative in files:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((_REPO_ROOT / relative).read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert collect_linux_py37_builder_errors(tmp_path, contract) == []
+
+    ci_path = tmp_path / ".github/workflows/ci.yml"
+    ci_original = ci_path.read_text(encoding="utf-8")
+    ci_drifted = ci_original.replace(
+        "  py37-syntax-check:\n"
+        "    name: py37 syntax check\n"
+        "    needs: plan\n"
+        "    if: fromJSON(needs.plan.outputs.checks).python\n"
+        "    runs-on: ubuntu-latest\n"
+        "    container:\n"
+        "      image: ghcr.io/vx-org/python-3.7-builder:3.7.9\n",
+        "  py37-syntax-check:\n"
+        "    name: py37 syntax check\n"
+        "    needs: plan\n"
+        "    if: fromJSON(needs.plan.outputs.checks).python\n"
+        "    runs-on: ubuntu-22.04\n",
+        1,
+    ).replace(
+        "      - name: Run py37 syntax check",
+        "      - uses: actions/setup-python@v6\n      - name: Run py37 syntax check",
+        1,
+    )
+    ci_path.write_text(ci_drifted, encoding="utf-8")
+    errors = collect_linux_py37_builder_errors(tmp_path, contract)
+    assert any("py37-syntax-check must use runs-on: ubuntu-latest" in error for error in errors)
+    assert any("py37-syntax-check must run inside" in error for error in errors)
+    assert any("py37-syntax-check must not depend on actions/setup-python" in error for error in errors)
+    ci_path.write_text(ci_original, encoding="utf-8")
+
+    action_path = tmp_path / ".github/actions/build-wheel/action.yml"
+    action_original = action_path.read_text(encoding="utf-8")
+    action_path.write_text(
+        action_original.replace("v1.15.0", "v1.17.0").replace(
+            "(runner.os == 'Linux' && inputs.python-version == '3.7') && '3.12' || ", ""
+        ),
+        encoding="utf-8",
+    )
+    action_errors = collect_linux_py37_builder_errors(tmp_path, contract)
+    assert any("Linux Python 3.7 must not pass 3.7 to actions/setup-python" in error for error in action_errors)
+    assert any("must pin maturin-version to v1.15.0" in error for error in action_errors)
+
+    # Keeping the predicate while selecting inputs.python-version must still fail.
+    action_path.write_text(
+        action_original.replace(
+            "&& '3.12' || inputs.python-version",
+            "&& inputs.python-version || inputs.python-version",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    predicate_errors = collect_linux_py37_builder_errors(tmp_path, contract)
+    assert any("Linux Python 3.7 must not pass 3.7 to actions/setup-python" in error for error in predicate_errors)
+    action_path.write_text(action_original, encoding="utf-8")
+
+    # Dropping -i from the linux-py37 heredoc docker run silently skips the smoke.
+    bw_path = tmp_path / ".github/workflows/build-wheels.yml"
+    bw_original = bw_path.read_text(encoding="utf-8")
+    bw_path.write_text(bw_original.replace("docker run --rm -i \\", "docker run --rm \\", 1), encoding="utf-8")
+    bw_errors = collect_linux_py37_builder_errors(tmp_path, contract)
+    assert any("must pass -i to docker run" in error for error in bw_errors)

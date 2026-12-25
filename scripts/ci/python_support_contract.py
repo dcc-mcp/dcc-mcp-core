@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 CONTRACT_RELATIVE_PATH = Path("compatibility") / "python.json"
@@ -84,6 +85,17 @@ def validate_contract(contract: dict[str, Any]) -> None:
         raise ContractError("native_py37 and lite_py37 must target minimum_python")
     if native.get("wheel_profile") != "native_py37":
         raise ContractError("native_py37 must reference its wheel profile")
+    builder_image = native.get("linux_builder_image")
+    if not isinstance(builder_image, str) or not re.fullmatch(
+        r"ghcr\.io/vx-org/python-3\.7-builder:3\.7\.9(?:@sha256:[0-9a-f]{64})?",
+        builder_image,
+    ):
+        raise ContractError(
+            "native_py37.linux_builder_image must pin ghcr.io/vx-org/python-3.7-builder:3.7.9 "
+            "(with optional sha256 digest)"
+        )
+    if native.get("maturin_version") != "1.15.0":
+        raise ContractError("native_py37.maturin_version must stay pinned to 1.15.0 for pyo3 0.28 cp37 builds")
     if lite.get("wheel_profile") != "lite_py37":
         raise ContractError("lite_py37 must reference its wheel profile")
     if abi3.get("wheel_profile") != "abi3":
@@ -149,7 +161,7 @@ def validate_contract(contract: dict[str, Any]) -> None:
     if not isinstance(pr_matrix, list) or not all(isinstance(row, dict) for row in pr_matrix):
         raise ContractError("native_py37.pr_matrix must be a list of objects")
     expected_platforms = {
-        "linux-x86_64": {"runner": "ubuntu-22.04", "target": "x86_64"},
+        "linux-x86_64": {"runner": "ubuntu-latest", "target": "x86_64"},
         "windows-x86_64": {"runner": "windows-2022", "target": "x86_64-pc-windows-msvc"},
         # macOS has no ARM64 CPython 3.7, so the ARM64 runner cross-compiles
         # the x86_64-apple-darwin target that Maya 2022 on macOS consumes.

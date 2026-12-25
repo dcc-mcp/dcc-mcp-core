@@ -54,8 +54,14 @@ def test_shared_build_wheel_action_stages_all_package_notices() -> None:
 
 
 def test_py37_lite_build_generates_and_stages_package_notices() -> None:
-    steps = _jobs()["py37-lite"]["steps"]
-    setup_index = next(index for index, step in enumerate(steps) if step.get("uses") == "actions/setup-python@v6")
+    job = _jobs()["py37-lite"]
+    assert job["runs-on"] == "ubuntu-latest"
+    assert job["container"] == {"image": "ghcr.io/vx-org/python-3.7-builder:3.7.9"}
+    steps = job["steps"]
+    assert all(not str(step.get("uses", "")).startswith("actions/setup-python") for step in steps)
+    setup_index = next(
+        index for index, step in enumerate(steps) if step.get("name") == "Verify Python 3.7 builder toolchain"
+    )
     generate_index = next(
         index for index, step in enumerate(steps) if step.get("name") == "Generate third-party license texts"
     )

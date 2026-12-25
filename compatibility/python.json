@@ -26,10 +26,12 @@
     "native_py37": {
       "python": "3.7",
       "wheel_profile": "native_py37",
+      "linux_builder_image": "ghcr.io/vx-org/python-3.7-builder:3.7.9",
+      "maturin_version": "1.15.0",
       "pr_matrix": [
         {
           "platform": "linux-x86_64",
-          "runner": "ubuntu-22.04",
+          "runner": "ubuntu-latest",
           "target": "x86_64",
           "full_suite": true
         },
