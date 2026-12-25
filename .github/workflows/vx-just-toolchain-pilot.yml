@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) && '["ubuntu-latest","macos-26","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     env:
       VX_EXPECT_VERSION: "0.9.40"
       VX_NO_UPDATE_NOTIFIER: "1"
@@ -84,3 +84,4 @@ jobs:
         shell: bash
         working-directory: templates/vx-just-project
         run: vx just ci
+
