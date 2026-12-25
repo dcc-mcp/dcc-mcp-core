@@ -546,6 +546,10 @@ def collect_windows_python37_archive_errors(root: Path) -> list[str]:
     except (OSError, ValueError) as exc:
         errors.append(f"{manifest_rel}: cannot load Windows Python 3.7 archive manifest: {exc}")
         manifest = None
+    else:
+        if not isinstance(manifest, dict):
+            errors.append(f"{manifest_rel}: root value must be an object")
+            manifest = None
 
     if isinstance(manifest, dict):
         if manifest.get("schema_version") != 1:
@@ -601,8 +605,6 @@ def collect_windows_python37_archive_errors(root: Path) -> list[str]:
                 elif not mandatory_paths.issubset(set(required_paths)):
                     missing = sorted(mandatory_paths - set(required_paths))
                     errors.append(f"{manifest_rel}: archive {key!r} required_paths missing {missing!r}")
-    elif manifest is not None:
-        errors.append(f"{manifest_rel}: root value must be an object")
 
     try:
         action_text = _active_config_text((root / action_rel).read_text(encoding="utf-8"))

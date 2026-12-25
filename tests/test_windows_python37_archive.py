@@ -90,6 +90,15 @@ def test_manifest_rejects_non_vx_org_repository_and_missing_headers(tmp_path: Pa
     assert any("libs/python37.lib" in error for error in errors)
 
 
+@pytest.mark.parametrize("payload", ["null", "[]", '"invalid"', "42"])
+def test_manifest_rejects_non_object_root(tmp_path: Path, payload: str) -> None:
+    dest = _copy_windows_action_tree(tmp_path)
+    (dest / "archives.json").write_text(payload, encoding="utf-8")
+
+    errors = collect_windows_python37_archive_errors(tmp_path)
+    assert any("root value must be an object" in error for error in errors)
+
+
 def test_action_rejects_setup_python_or_python_org_ftp_regression(tmp_path: Path) -> None:
     dest = _copy_windows_action_tree(tmp_path)
     action_yml = dest / "action.yml"

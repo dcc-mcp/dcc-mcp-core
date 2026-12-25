@@ -706,7 +706,10 @@ def test_native_python37_windows_executes_pinned_validator_contract() -> None:
     checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["fetch-depth"] == 0
     install = next(step for step in steps if step.get("name") == "Install Python 3.7 test toolchain")
-    assert install["if"] == "matrix.full_suite || runner.os == 'Windows'"
+    # Runs unconditionally so Windows can install the toolchain using the
+    # PYTHON37_EXE absolute interpreter exported by setup-windows-python37.
+    assert "if" not in install
+    assert '"$PYTHON37_EXE" scripts/ci/install_python37_test_toolchain.py' in install["run"]
     contract = next(step for step in steps if step.get("name") == "Run trusted validator Python 3.7 contract")
     assert contract["if"] == "runner.os == 'Windows'"
     assert "tests/test_uv_lock_consistency.py" in contract["run"]
