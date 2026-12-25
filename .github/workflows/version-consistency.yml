@@ -19,21 +19,30 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+      - name: Select affected checks
+        id: route
+        run: python3 scripts/ci/plan_checks.py
+      - name: Check the PR head for new version projections
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: git checkout --detach "$PR_HEAD"
 
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       - uses: vx-org/vx@v0.9.40
+        if: fromJSON(steps.route.outputs.checks).full
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.40"
+          cache: "false"
 
       - name: Check version consistency
         run: python -I scripts/ci/core_version_contract.py check
 
       - name: Check uv lock consistency
+        if: fromJSON(steps.route.outputs.checks).full
         run: |
           python scripts/ci/check_uv_lock.py
           vx uv lock --check

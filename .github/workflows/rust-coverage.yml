@@ -6,6 +6,22 @@ name: Rust Coverage
 on:
   push:
     branches: [main]
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "!crates/**/README.md"
+      - "python/dcc_mcp_core/schemas/**"
+      - "python/dcc_mcp_core/host/qt_dispatcher.py"
+      - "tests/**/*.rs"
+      - "Cargo.*"
+      - "build.rs"
+      - ".cargo/**"
+      - "rust-toolchain.toml"
+      - "justfile"
+      - "vx.toml"
+      - "vx.lock"
+      - "scripts/release/prebuild_admin_ui.sh"
+      - ".github/workflows/rust-coverage.yml"
   workflow_dispatch:
   schedule:
     - cron: "41 3 * * 1"
@@ -28,11 +44,12 @@ jobs:
       - uses: vx-org/vx@v0.9.40
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.40"
+          cache: "false"
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
           key: llvm-cov
+          cache-targets: false
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
         with:

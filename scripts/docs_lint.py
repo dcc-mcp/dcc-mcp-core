@@ -92,6 +92,7 @@ RE_ATX = re.compile(r"^(#{1,6})(\s+)(.*?)\s*$")
 # -- is what makes mixed and nested markers behave: a ``` run inside a ~~~~
 # block is content, and a ~~ run cannot close a ``` block.
 RE_FENCE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<rest>.*)$")
+RE_LIST_FENCE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)]) +(?P<marker>`{3,}|~{3,})(?P<rest>.*)$")
 RE_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 RE_ANCHOR = re.compile(r"\[[^\]]*\]\(#([^)\s]+)\)")
 RE_BACKTICK = re.compile(r"`([^`\n]+)`")
@@ -110,6 +111,8 @@ def fence_step(line, open_marker):
     one too -- a closing delimiter is no more body text than the opener is.
     """
     match = RE_FENCE.match(line)
+    if match is None and open_marker is None:
+        match = RE_LIST_FENCE.match(line)
     if match is None:
         return open_marker, False
     marker = match.group("marker")
@@ -583,11 +586,58 @@ def _check_anchors(lines, headings):
     return findings
 
 
+def _mask_code_spans(line):
+    """Replace inline code spans with spaces while respecting escaped backticks."""
+    out = []
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\":
+            # Keep backslash escapes intact; an escaped backtick cannot open a code span.
+            out.append(line[i : i + 2])
+            i += 2
+            continue
+        if ch != "`":
+            out.append(ch)
+            i += 1
+            continue
+        run_end = i
+        while run_end < n and line[run_end] == "`":
+            run_end += 1
+        ticks = run_end - i
+        # Inside a code span, backslashes are literal and the closer must match length.
+        j = run_end
+        close_end = None
+        while j < n:
+            if line[j] == "`":
+                k = j
+                while k < n and line[k] == "`":
+                    k += 1
+                if k - j == ticks:
+                    close_end = k
+                    break
+                j = k
+            else:
+                j += 1
+        if close_end is not None:
+            out.append(" " * (close_end - i))
+            i = close_end
+        else:
+            out.append(line[i:run_end])
+            i = run_end
+    return "".join(out)
+
+
 def check_links(text, base_dir, index):
     """Return findings for relative link targets that do not resolve."""
     findings = []
+    open_marker = None
     for i, line in enumerate(text.split("\n"), start=1):
-        for target in RE_LINK.findall(line):
+        open_marker, is_fence_line = fence_step(line, open_marker)
+        if open_marker is not None or is_fence_line:
+            continue
+        for target in RE_LINK.findall(_mask_code_spans(line)):
             if not index.resolve_link(target, base_dir):
                 findings.append(
                     {

@@ -3,14 +3,20 @@ name: VX + just toolchain
 on:
   push:
     branches: [main]
+    paths: &toolchain
+      - "vx.toml"
+      - "vx.lock"
+      - "justfile"
+      - ".github/workflows/vx-just-toolchain.yml"
   pull_request:
+    paths: *toolchain
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: vx-just-\${{ github.workflow }}-\${{ github.ref }}
+  group: vx-just-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

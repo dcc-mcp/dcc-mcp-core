@@ -39,9 +39,9 @@ def test_rust_terminal_diagnostics_preserve_names_without_enabling_success_outpu
     assert "NEXTEST_SUCCESS_OUTPUT" not in step
     assert "NEXTEST_RETRIES" not in step
     artifact = re.search(r"(?ms)^      - name: Upload Rust test diagnostics\n(.*?)(?=^      - |\Z)", workflow).group(1)
-    assert "if: always() && matrix.rust-validation == 'full'" in artifact
+    assert "if: failure() && matrix.rust-validation == 'full'" in artifact
     assert "path: rust-test-results.log" in artifact
-    assert "retention-days: 14" in artifact
+    assert "retention-days: 3" in artifact
 
 
 def test_parameter_sdk_script_has_bounded_deadline_and_pinned_public_client():

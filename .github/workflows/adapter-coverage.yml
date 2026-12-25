@@ -198,7 +198,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+      - name: Select affected checks
+        id: route
+        run: python3 scripts/ci/plan_checks.py
 
       - uses: actions/setup-python@v6
         with:
@@ -218,6 +221,7 @@ jobs:
 
       - name: Scan every adapter README against the catalog
         id: scan
+        if: steps.route.outputs.docs-only != 'true'
         # Blocking everywhere except a pull request.
         #
         # On a PR the fleet-level drift is not the PR's fault and clearing it

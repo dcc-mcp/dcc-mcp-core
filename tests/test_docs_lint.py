@@ -70,6 +70,10 @@ def test_fence_step_tracks_the_opener_marker():
     assert fence_step("`````", "```") == (None, True)  # longer is a valid close
     assert fence_step("``` js", "```") == ("```", False)  # closer must be bare
     assert fence_step("    ```", None) == (None, False)  # indented block, not a fence
+    assert fence_step("- ```python", None) == ("```", True)
+    assert fence_step("1. ~~~json", None) == ("~~~", True)
+    assert fence_step("- ```inline```", None) == (None, False)
+    assert fence_step("- ```", "```") == ("```", False)  # list-like line inside open fence
     assert fence_step("# Heading", None) == (None, False)
 
 
@@ -109,6 +113,37 @@ def test_tab_indentation_warns():
 # --------------------------------------------------------------------------- #
 # Links
 # --------------------------------------------------------------------------- #
+
+
+def test_link_examples_are_not_live_links(tmp_path: Path):
+    text = "`[example](example.md)` [real](missing.md)\n~~~md\n[another](sample.md)\n~~~\n![logo](logo.svg)"
+    findings = check_links(text, tmp_path, _index(tmp_path))
+    assert [finding["line"] for finding in findings] == [1, 5]
+    assert "missing.md" in findings[0]["message"]
+
+
+def test_list_item_fence_closes_before_later_link(tmp_path: Path):
+    text = "- ```python\n  code\n  ```\n\n[real](missing.md)\n\n```python\ncode\n```\n"
+    findings = check_links(text, tmp_path, _index(tmp_path))
+    assert [(f["line"], f["message"]) for f in findings] == [(5, "link target does not exist: missing.md")]
+    assert check_structure(text) == []
+
+
+def test_escaped_backticks_and_code_span_boundaries(tmp_path: Path):
+    text = (
+        r"\`[live](missing.md)\`"
+        "\n"
+        r"\\`[example](ignored.md)`"
+        "\n"
+        "[x]`example`(not-a-link.md)\n"
+        "`` `[nested](ignored.md)` ``\n"
+        "`code\\` [after](also-missing.md)\n"
+    )
+    findings = check_links(text, tmp_path, _index(tmp_path))
+    assert [(f["line"], f["message"]) for f in findings] == [
+        (1, "link target does not exist: missing.md"),
+        (5, "link target does not exist: also-missing.md"),
+    ]
 
 
 def test_relative_link_resolution(tmp_path: Path):

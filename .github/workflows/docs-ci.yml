@@ -3,20 +3,20 @@ name: Docs
 on:
   pull_request:
     branches: [main]
-    paths:
+    paths: &docs
+      - "scripts/docs_lint.py"
+      - ".markdownlint.json"
       - ".github/actions/npm-ci-with-retry/**"
       - ".github/workflows/deploy-docs.yml"
       - ".github/workflows/docs-ci.yml"
       - "docs/**"
       - "README*.md"
+      - "llms.txt"
+      - "llms-full.txt"
+      - "admin-ui/src/styles/studio.css"
   push:
     branches: [main]
-    paths:
-      - ".github/actions/npm-ci-with-retry/**"
-      - ".github/workflows/deploy-docs.yml"
-      - ".github/workflows/docs-ci.yml"
-      - "docs/**"
-      - "README*.md"
+    paths: *docs
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,9 @@ concurrency:
 jobs:
   build:
     name: Build docs
+    needs: lint
+    # Pages builds the site once on main. Exercise docs and site changes before merge.
+    if: github.event_name != 'push' && fromJSON(needs.lint.outputs.checks).docs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -38,8 +41,7 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
+          package-manager-cache: false
 
       - name: Install dependencies
         uses: ./.github/actions/npm-ci-with-retry
@@ -52,18 +54,21 @@ jobs:
 
   lint:
     name: Lint markdown
+    outputs:
+      checks: ${{ steps.route.outputs.checks }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v6
-
-      - name: Setup Node
-        uses: actions/setup-node@v6
         with:
-          node-version: 24
+          fetch-depth: 2
 
-      - name: Install markdownlint-cli2
-        run: npm install -g markdownlint-cli2
+      - name: Select affected checks
+        id: route
+        run: python3 scripts/ci/plan_checks.py
+
+      - name: Check documentation structure and local links
+        run: python3 scripts/docs_lint.py docs README*.md
 
       - name: Lint markdown
-        run: markdownlint-cli2 "docs/**/*.md" "README*.md" "!docs/node_modules"
+        run: npx --yes markdownlint-cli2@0.18.1 "docs/**/*.md" "README*.md" "!docs/node_modules"
