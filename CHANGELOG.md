@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.7](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.6...v0.22.7) (2026-12-24)
+
+
+### Features
+
+* **core:** add tool-level capability tier declaration contract ([#3121](https://github.com/dcc-mcp/dcc-mcp-core/issues/3121)) ([a1c278c](https://github.com/dcc-mcp/dcc-mcp-core/commit/a1c278cef7286473a214afce5873e43c25b28eb0))
+* **observability:** standardize request_id correlation fields and error envelope propagation ([#3118](https://github.com/dcc-mcp/dcc-mcp-core/issues/3118)) ([965b116](https://github.com/dcc-mcp/dcc-mcp-core/commit/965b1161300355255c73805c1ccc21d36a208ee7))
+* **protocols:** define batch/macro dispatch envelope contract ([#3117](https://github.com/dcc-mcp/dcc-mcp-core/issues/3117)) ([776414c](https://github.com/dcc-mcp/dcc-mcp-core/commit/776414ced28af9200838e42a6ac538dee4ed457d))
+* **protocol:** support MCP completion/complete for prompts and resources ([b0a8cc5](https://github.com/dcc-mcp/dcc-mcp-core/commit/b0a8cc5310706ca18bad6b9ffaf546b412d6d427))
+* **resources:** implement MCP resources/templates/list across per-DCC server and gateway ([#3115](https://github.com/dcc-mcp/dcc-mcp-core/issues/3115)) ([5fe836d](https://github.com/dcc-mcp/dcc-mcp-core/commit/5fe836d6c0c45d7f5c2da4374becd5033b79ff94))
+
+
+### Bug Fixes
+
+* **admin-ui:** show install notice for shared marketplace installs ([#3124](https://github.com/dcc-mcp/dcc-mcp-core/issues/3124)) ([14d826b](https://github.com/dcc-mcp/dcc-mcp-core/commit/14d826b817a4068651e2e923228ff3cc4bb9eaa2))
+* close SQLite memory connections and skip expired operations ([b20d7de](https://github.com/dcc-mcp/dcc-mcp-core/commit/b20d7de425db661ba94e5358ff877fa2371d4e6c))
+* close SQLite memory connections and skip expired operations ([#3106](https://github.com/dcc-mcp/dcc-mcp-core/issues/3106)) ([b20d7de](https://github.com/dcc-mcp/dcc-mcp-core/commit/b20d7de425db661ba94e5358ff877fa2371d4e6c))
+* **gateway-search:** use canonical dccmcp CLI name in preflight hints ([#3128](https://github.com/dcc-mcp/dcc-mcp-core/issues/3128)) ([94505f8](https://github.com/dcc-mcp/dcc-mcp-core/commit/94505f80f2a6d4590d628f70ae4a1f6310701529))
+* **gateway:** decode SSE completion responses on isolated forwarding path ([f809328](https://github.com/dcc-mcp/dcc-mcp-core/commit/f809328146c6df5c4dc7971cec1e894cc7715015))
+* **gateway:** keep failed-readiness adapters out of the dispatchable set ([#3120](https://github.com/dcc-mcp/dcc-mcp-core/issues/3120)) ([9cd658f](https://github.com/dcc-mcp/dcc-mcp-core/commit/9cd658f87fd7c198de72cdcdff096a5d4520cf0b))
+* preserve explicit tool names in lifecycle feedback ([d952a09](https://github.com/dcc-mcp/dcc-mcp-core/commit/d952a0944a7af9d01fb3e71f65383c4c08b1fd22))
+* **protocol:** address completion/complete review findings ([42350f2](https://github.com/dcc-mcp/dcc-mcp-core/commit/42350f2adae85d9e198ea6978cb7fa3b1e3f481d))
+* **protocol:** align completion concrete identity checks with read path ([0d02869](https://github.com/dcc-mcp/dcc-mcp-core/commit/0d02869b468abedd6d697bcdeaad6f09d3b775aa))
+* **protocol:** align completion/complete with advertised resource templates ([487d1f0](https://github.com/dcc-mcp/dcc-mcp-core/commit/487d1f0d7842c865914c46a5bfe3d59179378823)), refs [#3114](https://github.com/dcc-mcp/dcc-mcp-core/issues/3114)
+* **protocol:** enforce strict completion URI forms and argument scoping ([1e8884d](https://github.com/dcc-mcp/dcc-mcp-core/commit/1e8884dc7859de8f7b159751136476a7d987330a)), refs [#3114](https://github.com/dcc-mcp/dcc-mcp-core/issues/3114)
+* **protocol:** handle skill resource schemes, open breakers, and diagnostics template ([7abc334](https://github.com/dcc-mcp/dcc-mcp-core/commit/7abc33495764caaea562822dd7f34f7fb9307965)), refs [#3114](https://github.com/dcc-mcp/dcc-mcp-core/issues/3114)
+* **protocol:** isolate completion forwarding and tighten validation ([b4d89c5](https://github.com/dcc-mcp/dcc-mcp-core/commit/b4d89c535dcd6fecc2e10e396e713cca839408fa)), refs [#3114](https://github.com/dcc-mcp/dcc-mcp-core/issues/3114)
+* **protocol:** strip query before classifying native URI path identity ([a9c1d70](https://github.com/dcc-mcp/dcc-mcp-core/commit/a9c1d70f62eaed0071b386f43d801e8f7f14b8f2))
+* **protocol:** tighten completion argument binding and artefact store errors ([5b2c571](https://github.com/dcc-mcp/dcc-mcp-core/commit/5b2c57159295aeb57762a30f4a00aceb59b13c27))
+* **release:** make Windows Authenticode signing optional when unconfigured ([#3111](https://github.com/dcc-mcp/dcc-mcp-core/issues/3111)) ([52dbf35](https://github.com/dcc-mcp/dcc-mcp-core/commit/52dbf35f2000801ed2761989a8ed9b9ad53b16aa))
+* respect the host dispatcher job limit on every tick ([#3109](https://github.com/dcc-mcp/dcc-mcp-core/issues/3109)) ([9b6c06f](https://github.com/dcc-mcp/dcc-mcp-core/commit/9b6c06fdb7df17d9c5d0f8fa40c35277131bac96))
+
+
+### Documentation
+
+* **gateway-search:** drop internal tracker keys from comments and docs ([#3112](https://github.com/dcc-mcp/dcc-mcp-core/issues/3112)) ([2398401](https://github.com/dcc-mcp/dcc-mcp-core/commit/23984011e90f8bbf88dec7d8cb1b45f8fdc9ad2f))
+
 ## [0.22.6](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.5...v0.22.6) (2026-12-14)
 
 
