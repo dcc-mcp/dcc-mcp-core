@@ -44,7 +44,7 @@
         "maya"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-maya",
-      "version": "0.9.51",
+      "version": "0.9.53",
       "pip_package": "dcc-mcp-maya",
       "pointer": true,
       "registry": "pending",
@@ -143,7 +143,7 @@
         "zbrush"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-zbrush",
-      "version": "0.2.37",
+      "version": "0.2.38",
       "pip_package": "dcc-mcp-zbrush",
       "pointer": true,
       "registry": "pending",
