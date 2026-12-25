@@ -36,7 +36,7 @@ dccmcp search --query "list objects" --dcc-type maya
 python -m pip install --upgrade "dcc-mcp-core>=0.22.2"
 ~~~
 
-Python 3.7~3.14을 지원합니다. Python 3.7 내장 DCC 호스트는 전용 휠과 sidecar 대체 방식으로 지원되며, 호환성은 2027-12-31까지 유지됩니다.
+Python 3.7~3.14을 지원합니다. Python 3.7 내장 DCC 호스트는 전용 휠과 sidecar 대체 방식으로 지원되며, 호환성은 2028-12-31까지 유지됩니다.
 
 아래 코드를 Python 스크립트로 실행하면 [Photoshop 레이어 예제](examples/rez-skills/commercial_2d_layers/skills/commercial-2d-layers)를 제공하는 서버가 로컬의 빈 포트에서 시작됩니다. 터미널에 출력된 URL로 MCP 클라이언트를 연결하세요. 스크립트를 실행한 터미널에서 Ctrl+C를 누르면 서버가 종료됩니다.
 

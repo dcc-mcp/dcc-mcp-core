@@ -36,7 +36,7 @@ Sunucuyu denemek için bir tasarım uygulaması açmanız gerekmez. Depoyu klonl
 python -m pip install --upgrade "dcc-mcp-core>=0.22.2"
 ~~~
 
-Python 3.7–3.14 desteklenir; Python 3.7 kullanan gömülü DCC ana bilgisayarları özel tekerlekler ve bir sidecar yedeğiyle kapsanır ve uyumluluk 2027-12-31'e kadar sürdürülür.
+Python 3.7–3.14 desteklenir; Python 3.7 kullanan gömülü DCC ana bilgisayarları özel tekerlekler ve bir sidecar yedeğiyle kapsanır ve uyumluluk 2028-12-31'e kadar sürdürülür.
 
 Aşağıdaki kodu bir Python betiği olarak çalıştırın. Betik, [Photoshop katman örneğini](examples/rez-skills/commercial_2d_layers/skills/commercial-2d-layers) bilgisayarınızdaki boş bir bağlantı noktasından sunar. MCP istemcinizi terminale yazdırılan URL’ye bağlayın. Sunucuyu durdurmak için betiği çalıştırdığınız terminalde Ctrl+C tuşlarına basın.
 

@@ -17,7 +17,7 @@ The gate is deliberately narrow. A refresh may only:
 * move the version of the two published packages named in
   :data:`ALLOWED_REFRESH_PACKAGES`;
 * keep every ``cp37`` wheel it had before (Python 3.7 support is a red line
-  until 2027-12-31);
+  until 2028-12-31);
 * leave ``requires-python`` untouched, so resolution cannot silently narrow the
   supported interpreter range.
 
@@ -413,7 +413,7 @@ def verify_refresh(
         if had_cp37 and not keeps_cp37:
             errors.append(
                 f"uv.lock refresh dropped the {CP37_WHEEL_MARKER} wheels of {name!r}; "
-                "Python 3.7 wheels must stay resolved until 2027-12-31"
+                "Python 3.7 wheels must stay resolved until 2028-12-31"
             )
 
     for name in sorted(allowed_names):
