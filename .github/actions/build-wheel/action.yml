@@ -35,6 +35,12 @@ inputs:
     description: 'Build the admin UI bundle before invoking maturin'
     required: false
     default: 'true'
+  upload-wheel:
+    description: 'Publish a wheel only when another job consumes it'
+    default: 'true'
+  retention-days:
+    description: 'Retention for uploaded wheels'
+    default: '30'
   artifact-name:
     description: 'Artifact name'
     required: false
@@ -116,6 +122,7 @@ runs:
     - name: Cache Cargo
       uses: Swatinem/rust-cache@v2
       with:
+        save-if: ${{ github.event_name != 'pull_request' }}
         key: rust-${{ runner.os }}
         shared-key: rust-${{ runner.os }}
 
@@ -429,8 +436,9 @@ runs:
         fi
 
     - name: Upload wheel
+      if: inputs.upload-wheel == 'true'
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.artifact-name }}
         path: dist/
-        retention-days: 30
+        retention-days: ${{ inputs.retention-days }}

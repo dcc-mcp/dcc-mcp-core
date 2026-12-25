@@ -61,13 +61,18 @@ def _load_workflow() -> dict:
     return data
 
 
-def _eval_matrix_expression(expression: str, event_name: str, has_ci_macos: bool) -> object:
+def _eval_matrix_expression(expression: str, event_name: str, has_ci_macos: bool, suite: bool = True) -> object:
     """Evaluate the workflow's fromJSON(cond && 'json' || 'json') expression."""
     match = _EXPRESSION.match(expression)
     assert match is not None, f"matrix must be a GitHub Actions expression: {expression!r}"
     body = match.group(1)
     assert body.startswith("fromJSON(") and body.endswith(")"), body
     inner = body[len("fromJSON(") : -1]
+    prefix = "!fromJSON(needs.plan.outputs.checks).suite && "
+    if inner.startswith(prefix):
+        reduced, _, inner = inner[len(prefix) :].partition(" || ")
+        if not suite:
+            return json.loads(reduced.strip("'"))
     assert inner.startswith(_GUARD + " && "), f"unexpected macOS opt-in guard: {inner!r}"
     rest = inner[len(_GUARD) + len(" && ") :]
     true_literal, separator, false_literal = rest.partition(" || ")
@@ -103,3 +108,14 @@ def test_macos_matrix_lanes_are_gated_by_label_and_event(
     for job_name, key in GATED_MATRIX_PATHS:
         actual = _eval_matrix_expression(jobs[job_name]["strategy"]["matrix"][key], event_name, has_ci_macos)
         assert actual == expected[job_name], job_name
+
+
+def test_changed_test_modules_use_only_the_matching_linux_wheel():
+    jobs = _load_workflow()["jobs"]
+    expected = {
+        "build-wheel": ["ubuntu-latest"],
+        "python-test": [{"os": "ubuntu-latest", "python-version": "3.14", "wheel_os": "ubuntu-latest"}],
+    }
+    for job, key in GATED_MATRIX_PATHS[1:]:
+        expression = jobs[job]["strategy"]["matrix"][key]
+        assert _eval_matrix_expression(expression, "push", False, suite=False) == expected[job]

@@ -10,12 +10,14 @@ name: Skills Benchmark
 
 on:
   pull_request:
-    paths:
+    paths: &benchmark-inputs
       # Anything that can move ranking quality or discovery cost.
       - "crates/dcc-mcp-gateway-search/**"
-      - "crates/dcc-mcp-skills/src/catalog/**"
+      - "crates/dcc-mcp-skills/**"
+      - "crates/dcc-mcp-actions/**"
       - "crates/dcc-mcp-skills-bench/**"
       - "benchmarks/skills/**"
+      - "!benchmarks/skills/*.md"
       - "scripts/ci/core_version_contract.py"
       - "tests/test_core_version_contract.py"
       - "skills/**"
@@ -32,6 +34,7 @@ on:
   push:
     branches:
       - main
+    paths: *benchmark-inputs
   schedule:
     # Weekly trend series for the efficiency dimension.
     - cron: "41 4 * * 1"
@@ -77,7 +80,8 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: skills-bench
+          shared-key: skills-bench
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # The 300-skill corpus, `dcc`-filtered, against the thresholds in
       # crates/dcc-mcp-skills-bench/src/thresholds.rs. Also asserts the two
@@ -230,7 +234,8 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: skills-bench
+          shared-key: skills-bench
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # Compile-and-smoke the bench so this path is actually exercised. The
       # latency numbers stay ungated, but a bench that never runs is a bench

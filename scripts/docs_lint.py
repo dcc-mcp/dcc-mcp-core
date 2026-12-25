@@ -586,8 +586,12 @@ def _check_anchors(lines, headings):
 def check_links(text, base_dir, index):
     """Return findings for relative link targets that do not resolve."""
     findings = []
+    open_marker = None
     for i, line in enumerate(text.split("\n"), start=1):
-        for target in RE_LINK.findall(line):
+        open_marker, is_fence_line = fence_step(line, open_marker)
+        if open_marker is not None or is_fence_line:
+            continue
+        for target in RE_LINK.findall(RE_CODE_SPAN.sub("", line)):
             if not index.resolve_link(target, base_dir):
                 findings.append(
                     {

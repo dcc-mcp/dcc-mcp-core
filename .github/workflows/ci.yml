@@ -1,7 +1,6 @@
 name: CI
 
-# Core CI: Rust checks, wheel build, Python tests, lint.
-# DCC integration tests live in dcc-integration.yml.
+# Always emit the protected job names. Only selected jobs allocate runners.
 
 on:
   workflow_dispatch: {}
@@ -20,8 +19,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Select affected checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      checks: ${{ steps.route.outputs.checks }}
+      packages: ${{ steps.route.outputs.packages }}
+      features: ${{ steps.route.outputs.features }}
+      tests: ${{ steps.route.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - id: route
+        run: python3 scripts/ci/plan_checks.py
+
   python37-contract:
     name: Python 3.7 contract
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).py37
     runs-on: ubuntu-latest
     outputs:
       native-matrix: ${{ steps.filter-macos.outputs.native-matrix }}
@@ -33,7 +52,7 @@ jobs:
       - uses: vx-org/vx@v0.9.40
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.40"
+          cache: "false"
       - name: Validate long-term support projections
         id: validate
         run: python scripts/ci/check_python_support.py --github-output "$GITHUB_OUTPUT"
@@ -66,6 +85,8 @@ jobs:
 
   release-metadata:
     name: Release metadata
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -113,6 +134,8 @@ jobs:
   # any matrix job starts, and never to add matrix time.
   workflow-expression-sync:
     name: Workflow expression sync
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -121,14 +144,18 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install PyYAML
-        run: python -m pip install pyyaml
+      - name: Install test dependencies
+        run: python -m pip install pyyaml pytest
+      - name: Test CI routing without a native wheel
+        run: python -m pytest --noconftest -q tests/test_ci_routing.py tests/test_ci_macos_opt_in.py
 
       - name: Check workflow expressions against their golden tests
         run: python scripts/ci/check_workflow_expression_sync.py --format github
 
   admin-ui-bundle:
     name: Admin UI bundle
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).bundle || fromJSON(needs.plan.outputs.checks).admin
     # Playwright's Chromium dependency installer does not support the
     # ubuntu-26.04 image behind ubuntu-latest; keep the browser gate on a
     # Playwright-supported release.
@@ -138,29 +165,34 @@ jobs:
       - uses: vx-org/vx@v0.9.40
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.40"
+          cache: "false"
       - name: Build admin UI bundle
         shell: bash
         run: scripts/release/prebuild_admin_ui.sh
       - name: Upload admin UI bundle
+        if: fromJSON(needs.plan.outputs.checks).bundle
         uses: actions/upload-artifact@v4
         with:
           name: admin-ui-bundle
+          retention-days: 1
           path: crates/dcc-mcp-gateway-admin/src/generated/index.html
       - name: Test Admin UI units
+        if: fromJSON(needs.plan.outputs.checks).admin
         working-directory: admin-ui
         run: vx npm run test:unit -- --maxWorkers=2
       - name: Install Admin UI test browser
+        if: fromJSON(needs.plan.outputs.checks).admin
         working-directory: admin-ui
         run: vx npm exec -- playwright install --with-deps chromium
       # Real Chromium against deterministic API fixtures: UI acceptance, not
       # live gateway/backend integration coverage.
       - name: Test Admin UI in Chromium
+        if: fromJSON(needs.plan.outputs.checks).admin
         working-directory: admin-ui
         timeout-minutes: 20
         run: vx npm test -- --project=chromium --reporter=line,html
       - name: Upload Admin UI browser evidence
-        if: ${{ !cancelled() }}
+        if: failure() && fromJSON(needs.plan.outputs.checks).admin
         uses: actions/upload-artifact@v4
         with:
           name: admin-ui-dashboard-browser
@@ -168,18 +200,24 @@ jobs:
             admin-ui/playwright-report/
             admin-ui/test-results/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 3
 
   # ── Rust checks ────────────────────────────────────────────────────────────
   # Keep the PR critical path focused:
-  # - Linux runs the full Rust gate: stub generation, fmt, clippy, nextest, docs.
-  # - Windows/macOS run all-target compile smoke checks here; wheel + Python jobs
-  #   still compile, package, install, and exercise those OSes on every PR.
+  # - Linux runs Clippy, nextest and doctests on affected packages.
+  # - Windows/macOS compile the same selection. Wheel jobs cover native bindings.
   # - Full three-OS clippy + nextest runs in rust-matrix-full.yml on schedule or
   #   manual dispatch for drift detection outside the PR fast path.
   rust-check:
     name: Rust (${{ matrix.os }})
-    needs: admin-ui-bundle
+    needs: [plan, admin-ui-bundle]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      fromJSON(needs.plan.outputs.checks).rust &&
+      (!fromJSON(needs.plan.outputs.checks).bundle || needs.admin-ui-bundle.result == 'success')
+    env:
+      CARGO_SCOPE: ${{ needs.plan.outputs.packages == '[]' && '--workspace' || format('-p {0}', join(fromJSON(needs.plan.outputs.packages), ' -p ')) }}
+      DCC_MCP_ADMIN_UI_PREBUILT: ${{ fromJSON(needs.plan.outputs.checks).bundle && '1' || '0' }}
     strategy:
       matrix:
         include: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) && '[{"os":"ubuntu-latest","rust-validation":"full"},{"os":"windows-latest","rust-validation":"smoke"},{"os":"macos-latest","rust-validation":"smoke"}]' || '[{"os":"ubuntu-latest","rust-validation":"full"},{"os":"windows-latest","rust-validation":"smoke"}]') }}
@@ -214,40 +252,7 @@ jobs:
       - uses: vx-org/vx@v0.9.40
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.40"
-      - name: Prepare admin UI dependencies
-        shell: bash
-        run: |
-          vx node --version
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            # macOS runners hit npm bug #4828: optional dependency
-            # @rolldown/binding-darwin-arm64 is silently skipped even when
-            # npm ci itself exits 0. Skip the npm ci attempt entirely and
-            # always use the prebuilt artifact.
-            echo "::warning::Skipping npm ci on macOS; using prebuilt admin UI artifact"
-            echo "DCC_MCP_ADMIN_UI_PREBUILT=1" >> "$GITHUB_ENV"
-          else
-            if vx npm --prefix admin-ui ci --ignore-scripts --include=optional; then
-              # npm ci may skip transitive optional deps (npm 10.x quirk).
-              # Explicitly install the platform-specific lightningcss binary.
-              LIGHTNING_PKG=$(node -p "
-                ({
-                  'linux-x64': 'lightningcss-linux-x64-gnu',
-                  'darwin-arm64': 'lightningcss-darwin-arm64',
-                  'darwin-x64': 'lightningcss-darwin-x64',
-                  'win32-x64': 'lightningcss-win32-x64-msvc',
-                  'win32-arm64': 'lightningcss-win32-arm64-msvc',
-                })[process.platform+'-'+process.arch] || ''
-              ")
-              if [ -n "$LIGHTNING_PKG" ] && ! vx npm --prefix admin-ui install "$LIGHTNING_PKG" --no-save --ignore-scripts; then
-                echo "::warning::Failed to install lightningcss native module; falling back to prebuilt admin UI artifact"
-                echo "DCC_MCP_ADMIN_UI_PREBUILT=1" >> "$GITHUB_ENV"
-              fi
-            else
-              echo "::warning::npm ci failed; falling back to prebuilt admin UI artifact"
-              echo "DCC_MCP_ADMIN_UI_PREBUILT=1" >> "$GITHUB_ENV"
-            fi
-          fi
+          cache: "false"
       - name: Download prebuilt admin UI bundle
         if: env.DCC_MCP_ADMIN_UI_PREBUILT == '1'
         uses: actions/download-artifact@v4
@@ -257,6 +262,7 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' && fromJSON(needs.plan.outputs.checks).full }}
           key: rust-${{ runner.os }}
           shared-key: rust-${{ runner.os }}
       # Pin cargo-hakari to the release that generated the committed
@@ -265,29 +271,23 @@ jobs:
       # Rust lane red on main). A bare version in `tool` is an exact `=0.9.38`
       # requirement, not a caret range.
       - uses: taiki-e/install-action@v2
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).full
         with:
           tool: cargo-hakari@0.9.38
           # Unsupported prebuilt targets use the same locked version without
           # depending on a runner's pre-existing cargo-binstall installation.
           fallback: cargo-install
       - name: Install cargo-nextest
+        if: matrix.rust-validation == 'full'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       - name: Verify workspace-hack is up to date
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).full
         shell: bash
         run: |
           # Invoke cargo-hakari as a standalone binary instead of `cargo hakari`.
-          # On macOS runners Homebrew installs a `cargo` that is actually a
-          # rustup-init shim, which does NOT dispatch to `cargo-<subcmd>` in
-          # ~/.cargo/bin and instead errors with `unexpected argument 'hakari'`.
-          # Calling cargo-hakari directly bypasses that PATH ordering issue.
-          # Also pin CARGO env so hakari's internal `cargo metadata` uses the
-          # real binary, not the Homebrew shim.
           export PATH="$HOME/.cargo/bin:$PATH"
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            export CARGO="$(rustup which cargo 2>/dev/null || which cargo)"
-          fi
           cargo-hakari hakari verify && exit 0
 
           # If we get here, verify failed. Run generate and show the diff.
@@ -300,9 +300,9 @@ jobs:
           echo "::error::Run 'cargo hakari generate' and commit the changes to fix this CI step."
           exit 1
       # The full Linux path compiles through clippy + nextest. Smoke OSes still
-      # compile every workspace target, but skip duplicate Rust test execution.
+      # compile the affected targets, but skip duplicate Rust test execution.
       - name: Stub generation check
-        if: matrix.rust-validation == 'full'
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).stubs
         run: vx just stubgen-check
       # Format is enforced locally via pre-commit (`cargo-fmt` hook) and here via
       # `fmt-check`. Do not auto-commit fmt fixes in CI — `[skip ci]` on those
@@ -313,7 +313,10 @@ jobs:
         run: vx just fmt-check
       - name: Clippy
         if: matrix.rust-validation == 'full'
-        run: vx just clippy
+        shell: bash
+        run: |
+          read -ra scope <<< "$CARGO_SCOPE"
+          vx cargo clippy "${scope[@]}" -- -D warnings
       - name: Rust tests
         if: matrix.rust-validation == 'full'
         shell: bash
@@ -323,17 +326,22 @@ jobs:
           NEXTEST_FINAL_STATUS_LEVEL: all
         run: |
           set -o pipefail
-          vx just test-rust 2>&1 | tee rust-test-results.log
+          if [[ "$CARGO_SCOPE" == --workspace ]]; then
+            vx just test-rust 2>&1 | tee rust-test-results.log
+          else
+            read -ra scope <<< "$CARGO_SCOPE"
+            sh scripts/test-rust.sh "${scope[@]}" 2>&1 | tee rust-test-results.log
+          fi
       - name: Upload Rust test diagnostics
-        if: always() && matrix.rust-validation == 'full'
+        if: failure() && matrix.rust-validation == 'full'
         uses: actions/upload-artifact@v4
         with:
           name: rust-test-results-${{ matrix.os }}
           path: rust-test-results.log
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 3
       - name: MCP 2026 official SDK interoperability
-        if: matrix.rust-validation == 'full'
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).http
         timeout-minutes: 15
         shell: bash
         env:
@@ -347,10 +355,10 @@ jobs:
             --test stateless_param_headers --test protocol_lifecycle \
             --test stateless_providers --test stateless_capabilities --test stateless_tasks -- --nocapture
       - name: Shared fixture feature tests
-        if: matrix.rust-validation == 'full'
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).fixtures
         run: vx cargo test -p dcc-mcp-test-utils --features skill-rest
       - name: Node-API addon clippy and E2E tests
-        if: matrix.rust-validation == 'full'
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).node
         shell: bash
         run: |
           set -euxo pipefail
@@ -358,20 +366,24 @@ jobs:
           vx npm --prefix packages/dcc-mcp-node run build:debug
           vx npm --prefix packages/dcc-mcp-node test
       - name: Sidecar gateway-auto metadata tests
-        if: matrix.rust-validation == 'full'
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).sidecar
         run: >-
           vx cargo test -p dcc-mcp-sidecar --no-default-features --features gateway-auto
           --lib sidecar_service_entry_reports_gateway_guardian_metadata
       - name: Rust compile smoke
         if: matrix.rust-validation == 'smoke'
-        run: vx cargo check --workspace --all-targets
+        shell: bash
+        run: |
+          read -ra scope <<< "$CARGO_SCOPE"
+          vx cargo check "${scope[@]}" --all-targets
       - name: Tracy feature compile smoke
+        if: fromJSON(needs.plan.outputs.checks).server
         run: vx cargo check -p dcc-mcp-server --no-default-features --features gateway-daemon,tracy
       # Verify the composition binary still builds in its slim variants
       # (issue #1359). Defaults are already exercised by the workspace
       # check / clippy / test steps above.
       - name: dcc-mcp-server slim feature matrix
-        if: matrix.rust-validation == 'full'
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).server
         shell: bash
         run: |
           set -euxo pipefail
@@ -383,11 +395,11 @@ jobs:
       # touches fastembed 5's `&mut self` ONNX session API. It is gated off
       # in the default workspace check so PRs do not pay the ORT runtime
       # download cost. Run the native backend's unit tests so feature-gated
-      # code has an executable correctness path on every PR rather than
+      # code has an executable correctness path when affected rather than
       # waiting for a release wheel build. The Python extension feature is
       # intentionally excluded because it disables libpython linking on Unix.
       - name: Semantic crate backend tests
-        if: matrix.rust-validation == 'full'
+        if: matrix.rust-validation == 'full' && fromJSON(needs.plan.outputs.checks).semantic
         shell: bash
         # Keep this outside the shared Rust cache. Older check-only runs can
         # cache ort-sys with its deferred link_error path, which is valid for
@@ -402,7 +414,7 @@ jobs:
   # features never execute their tests in CI. The admin dashboard and its
   # SQLite persistence lane are exactly that case: they only compile and run
   # under `admin` / `persist-sqlite`. This matrix runs those combinations on
-  # every PR, fanning out so the four suites build in parallel instead of
+  # affected changes, fanning out so the suites build in parallel instead of
   # extending the `rust-check` critical path.
   #
   # `admin` (without `persist-sqlite`) is covered on purpose: it is the
@@ -411,23 +423,12 @@ jobs:
   # green in the other.
   rust-feature-tests:
     name: Rust features (${{ matrix.label }})
-    needs: admin-ui-bundle
+    needs: [plan, admin-ui-bundle]
+    if: fromJSON(needs.plan.outputs.checks).features
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: gateway admin-persist-sqlite
-            package: dcc-mcp-gateway
-            features: admin-persist-sqlite
-          - label: gateway admin
-            package: dcc-mcp-gateway
-            features: admin
-          - label: gateway-admin persist-sqlite
-            package: dcc-mcp-gateway-admin
-            features: persist-sqlite
-          - label: db gateway-admin-sqlite
-            package: dcc-mcp-db
-            features: gateway-admin-sqlite
+        include: ${{ fromJSON(needs.plan.outputs.features) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -435,7 +436,7 @@ jobs:
       - uses: vx-org/vx@v0.9.40
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.40"
+          cache: "false"
       # `dcc-mcp-gateway-admin/src/generated/index.html` is git-ignored and
       # `include_str!`-ed when the `embed` feature is on. Reuse the bundle the
       # `admin-ui-bundle` job already built instead of paying for a second
@@ -448,6 +449,7 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
         with:
+          save-if: false
           key: rust-feature-${{ matrix.package }}-${{ matrix.features }}
           shared-key: rust-feature-${{ runner.os }}
       - name: Install cargo-nextest
@@ -481,6 +483,8 @@ jobs:
   # drift, unknown registries).
   cargo-deny:
     name: cargo-deny
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -496,6 +500,8 @@ jobs:
 
   server-binary-dependency-policy:
     name: Server binary dependency policy
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -506,6 +512,8 @@ jobs:
 
   license-metadata:
     name: License metadata gate
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -514,6 +522,8 @@ jobs:
 
   spdx-inventory:
     name: SPDX dependency inventory
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -536,10 +546,11 @@ jobs:
   # concurrently instead of serially.
   build-wheel:
     name: Build wheel (${{ matrix.os }})
-    needs: [admin-ui-bundle]
+    needs: [plan, admin-ui-bundle]
+    if: fromJSON(needs.plan.outputs.checks).wheel
     strategy:
       matrix:
-        os: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) && '["ubuntu-latest","windows-2022","macos-latest"]' || '["ubuntu-latest","windows-2022"]') }}
+        os: ${{ fromJSON(!fromJSON(needs.plan.outputs.checks).suite && '["ubuntu-latest"]' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) && '["ubuntu-latest","windows-2022","macos-latest"]' || '["ubuntu-latest","windows-2022"]') }}
       fail-fast: false
     runs-on: ${{ matrix.os }}
     steps:
@@ -564,6 +575,7 @@ jobs:
           # available to pytest) surfaced on release day instead of in
           # review.
           test-wheel: ${{ matrix.os == 'ubuntu-latest' && 'true' || 'false' }}
+          retention-days: "1"
           artifact-name: wheel-${{ matrix.os }}
           # The Linux Rust gate runs `stubgen-check`, so PR wheel builds can
           # reuse committed stubs and avoid repeating PyO3 stub generation on
@@ -579,6 +591,8 @@ jobs:
   # reused by the test-py37 job below.
   build-py37-wheel:
     name: Build wheel (py37-lite)
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).py37
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -598,13 +612,14 @@ jobs:
         with:
           name: wheel-py37-lite
           path: dist/
-          retention-days: 30
+          retention-days: 1
 
   # Native cp37 wheels are the authoritative compatibility proof. The lite
   # wheel remains a sidecar fallback and must never replace this gate.
   python37-native:
     name: Python 3.7 native (${{ matrix.platform }})
-    needs: [admin-ui-bundle, python37-contract]
+    needs: [plan, admin-ui-bundle, python37-contract]
+    if: fromJSON(needs.plan.outputs.checks).py37
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.python37-contract.outputs.native-matrix) }}
@@ -631,6 +646,7 @@ jobs:
           target: ${{ matrix.target }}
           python-version: "3.7"
           maturin-extra-args: "-i python3.7"
+          upload-wheel: "false"
           artifact-name: wheel-py37-native-${{ matrix.platform }}
           # Exercise the real Windows and macOS venv/ensurepip paths before a release;
           # installing the wheel directly below cannot detect that regression.
@@ -738,11 +754,12 @@ jobs:
   # drift detection.
   python-test:
     name: Test (${{ matrix.os }}, py${{ matrix.python-version }})
-    needs: [build-wheel]
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).python
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) && '[{"os":"ubuntu-24.04","python-version":"3.8","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.10","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.13","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.14","wheel_os":"ubuntu-latest"},{"os":"windows-2022","python-version":"3.8","wheel_os":"windows-2022"},{"os":"windows-2022","python-version":"3.14","wheel_os":"windows-2022"},{"os":"macos-latest","python-version":"3.8","wheel_os":"macos-latest"},{"os":"macos-latest","python-version":"3.14","wheel_os":"macos-latest"}]' || '[{"os":"ubuntu-24.04","python-version":"3.8","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.10","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.13","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.14","wheel_os":"ubuntu-latest"},{"os":"windows-2022","python-version":"3.8","wheel_os":"windows-2022"},{"os":"windows-2022","python-version":"3.14","wheel_os":"windows-2022"}]') }}
+        include: ${{ fromJSON(!fromJSON(needs.plan.outputs.checks).suite && '[{"os":"ubuntu-latest","python-version":"3.14","wheel_os":"ubuntu-latest"}]' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) && '[{"os":"ubuntu-24.04","python-version":"3.8","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.10","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.13","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.14","wheel_os":"ubuntu-latest"},{"os":"windows-2022","python-version":"3.8","wheel_os":"windows-2022"},{"os":"windows-2022","python-version":"3.14","wheel_os":"windows-2022"},{"os":"macos-latest","python-version":"3.8","wheel_os":"macos-latest"},{"os":"macos-latest","python-version":"3.14","wheel_os":"macos-latest"}]' || '[{"os":"ubuntu-24.04","python-version":"3.8","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.10","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.13","wheel_os":"ubuntu-latest"},{"os":"ubuntu-latest","python-version":"3.14","wheel_os":"ubuntu-latest"},{"os":"windows-2022","python-version":"3.8","wheel_os":"windows-2022"},{"os":"windows-2022","python-version":"3.14","wheel_os":"windows-2022"}]') }}
     runs-on: ${{ matrix.os }}
     # A ceiling on a lane, not a budget for slow tests: the slowest healthy
     # lane (ubuntu/py3.14 with coverage) finishes in ~4 min, so 30 min is ~7x
@@ -766,15 +783,16 @@ jobs:
         with:
           # The released-schema gate discovers releases independently of its pins.
           # Fetch once here; tests fail closed on missing history and never fetch.
-          fetch-depth: 0
+          fetch-depth: ${{ fromJSON(needs.plan.outputs.checks).suite && '0' || '1' }}
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
       - uses: vx-org/vx@v0.9.40
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.40"
+          cache: "false"
       - name: Prepare FFmpeg for media smoke test
+        if: fromJSON(needs.plan.outputs.checks).suite || fromJSON(needs.plan.outputs.checks).media
         shell: bash
         timeout-minutes: 6
         run: |
@@ -850,14 +868,22 @@ jobs:
             pip install pytest pytest-xdist jsonschema pyyaml
           fi
         shell: bash
+      - name: Run changed test modules
+        if: needs.plan.outputs.tests != '[]'
+        shell: bash
+        env:
+          TEST_MODULES: ${{ join(fromJSON(needs.plan.outputs.tests), ' ') }}
+        run: |
+          read -ra modules <<< "$TEST_MODULES"
+          python -m pytest -q "${modules[@]}"
       - name: Test with coverage
-        if: matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
+        if: fromJSON(needs.plan.outputs.checks).suite && matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
         run: vx just test-cov
       - name: Test (file-level process isolation)
         if: matrix.python-version != '3.14' || matrix.os != 'ubuntu-latest'
         run: vx just test-suite
       - name: Upload Python coverage to Codecov
-        if: matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
+        if: fromJSON(needs.plan.outputs.checks).suite && matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
         uses: codecov/codecov-action@v6
         with:
           files: coverage.xml
@@ -874,7 +900,8 @@ jobs:
   # `from dcc_mcp_core import _core` must raise ImportError.
   test-py37:
     name: Test (py37-lite)
-    needs: [build-py37-wheel]
+    needs: [plan, build-py37-wheel]
+    if: fromJSON(needs.plan.outputs.checks).py37
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -912,27 +939,38 @@ jobs:
   # ── Lint Python source ──
   lint:
     name: Lint
+    needs: plan
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
+      # Keep a protected check red if planning itself failed.
+      - name: Require a valid CI plan
+        if: needs.plan.result != 'success' || !needs.plan.outputs.checks
+        run: exit 1
       - uses: actions/checkout@v6
 
       - uses: actions/setup-python@v6
+        if: fromJSON(needs.plan.outputs.checks).python
         id: py314
         with:
           python-version: "3.14"
 
       - uses: vx-org/vx@v0.9.40
+        if: fromJSON(needs.plan.outputs.checks).python
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.40"
+          cache: "false"
 
       - name: Install dev deps
+        if: fromJSON(needs.plan.outputs.checks).python
         run: vx just install-dev-deps
 
       - name: Lint (ruff)
+        if: fromJSON(needs.plan.outputs.checks).python
         run: vx just lint-py
 
       - name: VRS replayer (dry-run trace validation)
+        if: fromJSON(needs.plan.outputs.checks).python
         shell: bash
         run: |
           set -euo pipefail
@@ -945,14 +983,16 @@ jobs:
       # would skip everything after it when it fails. Keeping this at the end
       # means a red coverage gate cannot silently switch off VRS validation.
       - name: Docs playbook coverage (agent-facing entry points)
-        run: vx just docs-lint-playbook
+        run: python3 scripts/docs_lint.py . --playbook-only --playbook-manifest scripts/docs_lint_playbook_coverage.txt
 
   # -- Offline evaluation report-only lane -------------------------------
-  # Runs the deterministic core case set on every PR without granting it
+  # Runs the deterministic core case set for affected changes without granting it
   # merge authority. The report is retained for release comparisons while
   # adapters remain free to contribute their own case modules.
   offline-eval:
     name: Offline evaluation report
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).eval
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -987,21 +1027,19 @@ jobs:
 
   line-endings:
     name: Line endings
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).python || fromJSON(needs.plan.outputs.checks).docs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
 
       # Reads committed blobs instead of the working tree, so a contributor's
       # core.autocrlf cannot hide a CRLF commit. .gitattributes pins *.py to LF;
       # this job is the backstop for tooling that bypasses it, such as the
       # Path.read_text()/Path.write_text() round trip that rewrote two files as
       # CRLF in PR #2567.
-      - name: Reject CR bytes in tracked Python blobs
-        run: python scripts/ci/check_line_endings.py --root .
+      - name: Reject CR bytes in tracked text files
+        run: python3 scripts/ci/check_line_endings.py --root .
 
   # ── Release workflow integrity ──────────────────────────────────────────
   # The release workflow holds PyPI Trusted Publishing credentials, so an
@@ -1020,6 +1058,8 @@ jobs:
   # single-maintainer approval deadlock it replaced.
   release-workflow-integrity:
     name: Release workflow integrity
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -1059,6 +1099,8 @@ jobs:
   # instead, which no amount of pin-following can satisfy.
   released-schema-immutability:
     name: Released schema immutability
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -1109,6 +1151,8 @@ jobs:
   # claim 3.7 support while still resolving to a wheel that has none.
   vfx-baseline:
     name: VFX Platform baseline
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -1163,6 +1207,8 @@ jobs:
   # introduced by Python 3.8 and later.
   py37-syntax-check:
     name: py37 syntax check
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).python
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -1176,8 +1222,9 @@ jobs:
   # name as required so a skipped or failed constituent cannot merge silently.
   python37-gate:
     name: Python 3.7 compatibility
-    if: always()
+    if: always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.checks).py37
     needs:
+      - plan
       - python37-contract
       - python37-native
       - build-py37-wheel
@@ -1207,7 +1254,8 @@ jobs:
   # the secret is absent so forks / local clones do not fail the workflow.
   sentry-e2e:
     name: Sentry E2E
-    needs: [rust-check]
+    needs: [plan, rust-check]
+    if: fromJSON(needs.plan.outputs.checks).server
     runs-on: ubuntu-latest
     # Real-ingest is an external service probe. Bound the whole job so a
     # stalled transport cannot hold every PR's required CI indefinitely.
@@ -1251,7 +1299,8 @@ jobs:
   # -- DCCMCP CLI e2e: product client against the shared MCP client contract --
   dccmcp-cli-e2e:
     name: DCCMCP CLI e2e
-    needs: [build-wheel]
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).cli
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -1323,7 +1372,8 @@ jobs:
   # rebuilding the same wheel in a separate workflow.
   mcp-interop-e2e:
     name: MCP interoperability e2e
-    needs: [build-wheel]
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).interop
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -1365,7 +1415,8 @@ jobs:
   # wheel just to run the same headless DCC tests.
   dcc-blender:
     name: DCC Blender ${{ matrix.blender-version }}
-    needs: [build-wheel]
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).blender
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1402,7 +1453,8 @@ jobs:
 
   dcc-openscad:
     name: DCC OpenSCAD
-    needs: [build-wheel]
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).openscad
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -1430,7 +1482,8 @@ jobs:
 
   dcc-godot:
     name: DCC Godot
-    needs: [build-wheel]
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).godot
     runs-on: ubuntu-latest
     env:
       GODOT_VERSION: "4.4.1"
@@ -1445,7 +1498,7 @@ jobs:
             "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" \
             -O /tmp/godot.zip
           unzip -q /tmp/godot.zip -d /tmp/godot
-          sudo mv /tmp/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64 /usr/local/bin/godot
+          sudo mv "/tmp/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" /usr/local/bin/godot
           sudo chmod +x /usr/local/bin/godot
         shell: bash
       - uses: actions/download-artifact@v8
@@ -1464,7 +1517,8 @@ jobs:
 
   dcc-cross:
     name: DCC Cross-DCC Pipeline
-    needs: [build-wheel]
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).cross
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -1485,7 +1539,8 @@ jobs:
 
   media-audio-native:
     name: Media audio native (pinned vx, actual async MCP)
-    needs: [build-wheel]
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).media
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

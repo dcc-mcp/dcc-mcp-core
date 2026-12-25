@@ -20,16 +20,19 @@ name: Check File Size
 
 on:
   pull_request:
-    paths:
+    paths: &sources
       - "**.rs"
       - "**.py"
       - "admin-ui/src/**"
       - "admin-ui/tests/**"
       - "admin-ui/*.ts"
       - ".github/workflows/check-file-size.yml"
+      - ".github/file-size-exemptions.txt"
+      - "scripts/ci/check_rust_test_file_lines.py"
   push:
     branches:
       - main
+    paths: *sources
 
 jobs:
   check-file-size:

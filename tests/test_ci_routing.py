@@ -1,0 +1,190 @@
+"""Check the CI plan without importing Core or downloading a toolchain."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+
+import pytest
+from scripts.ci import plan_checks as routing
+import yaml
+
+
+def workflow(name):
+    return yaml.safe_load((routing.ROOT / ".github/workflows" / (name + ".yml")).read_text(encoding="utf-8"))
+
+
+def test_docs_and_localized_assets_need_no_native_jobs():
+    paths = [
+        "README.md",
+        "README_zh.md",
+        "README_pt-BR.md",
+        "docs/guide/what-is-dcc-mcp-core.md",
+        "docs/zh/guide/what-is-dcc-mcp-core.md",
+        "docs/assets/brand/dcc-mcp-logo.png",
+        "docs/public/logo.svg",
+        "llms.txt",
+        "AGENTS.md",
+    ]
+    assert routing.plan(paths) == {"checks": {"docs": True}, "features": [], "packages": [], "tests": []}
+    assert routing.plan(["docs/package-lock.json"])["checks"] == {"docs": True, "site": True}
+
+
+def test_rust_changes_follow_locked_consumers_and_union_with_docs():
+    pytest.importorskip("tomllib")
+    paths = ["crates/dcc-mcp-tunnel-protocol/src/lib.rs"]
+    expected = ["dcc-mcp-tunnel-agent", "dcc-mcp-tunnel-protocol", "dcc-mcp-tunnel-relay"]
+    assert routing.plan(paths)["packages"] == expected
+    combined = routing.plan([*paths, "README_zh.md"])
+    assert combined["checks"] == {"rust": True, "docs": True}
+    assert combined["packages"] == expected
+
+
+def test_shared_rust_change_reaches_native_consumers_and_feature_tests():
+    pytest.importorskip("tomllib")
+    result = routing.plan(["crates/dcc-mcp-transport/src/lib.rs"])
+    assert {"dcc-mcp-core", "dcc-mcp-server", "dcc-mcp-node"} <= set(result["packages"])
+    assert {"wheel", "py37", "bundle", "suite", "server", "node", "features"} <= result["checks"].keys()
+    assert {item["package"] for item in result["features"]} == {"dcc-mcp-gateway-admin", "dcc-mcp-gateway"}
+    assert "semantic" not in result["checks"]
+
+
+def test_local_python_and_binary_changes_keep_only_their_producers():
+    checks = routing.plan(["python/dcc_mcp_core/docs_resources.py"])["checks"]
+    assert {"python", "suite", "py37", "wheel", "bundle"} <= checks.keys()
+    assert not routing.INTEGRATIONS.intersection(checks)
+    pytest.importorskip("tomllib")
+    server = routing.plan(["crates/dcc-mcp-server/src/main.rs"])
+    assert set(server["checks"]) == {"rust", "server", "bundle"}
+
+
+def test_test_only_runs_the_changed_module_and_its_dcc():
+    module = "tests/test_integration_dcc_godot.py"
+    result = routing.plan([module, "README.md"])
+    assert result["tests"] == [module]
+    assert set(result["checks"]) == {"docs", "python", "wheel", "bundle", "godot"}
+    combined = routing.plan([module, "python/dcc_mcp_core/server_base.py"])
+    assert combined["checks"]["suite"]
+    assert combined["checks"]["py37"]
+    assert "rust" not in combined["checks"]
+    assert combined["tests"] == []
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        [],
+        ["Cargo.lock"],
+        ["uv.lock"],
+        ["vx.lock"],
+        ["crates/dcc-mcp-http/Cargo.toml"],
+        [".github/workflows/ci.yml"],
+        ["scripts/ci/plan_checks.py"],
+        ["tests/conftest.py"],
+        ["tests/test_deleted.py"],
+        ["build.rs", "README.md"],
+        ["contracts/released.json"],
+        ["crates/dcc-mcp-gateway/src/gateway/native_resources/agent_workflows.md"],
+        ["skills/demo/SKILL.md"],
+    ],
+)
+def test_unknown_build_and_shared_inputs_force_full_checks(paths):
+    result = routing.plan(paths)
+    assert set(result["checks"]) == routing.FULL
+    assert result["packages"] == []
+    assert len(result["features"]) == 4
+
+
+def test_merge_diff_uses_first_parent_and_includes_the_old_path(monkeypatch):
+    event = {"pull_request": {"base": {"sha": "base"}, "head": {"sha": "head", "ref": "topic"}}}
+    calls = []
+
+    def git(*args):
+        calls.append(args)
+        return {
+            ("rev-parse", "HEAD"): b"merge",
+            ("rev-parse", "merge^1"): b"base",
+            ("rev-parse", "merge^2"): b"head",
+            ("diff", "--no-renames", "--name-only", "-z", "base", "merge", "--"): b"docs/moved file.md\0src/lib.rs\0",
+        }[args]
+
+    monkeypatch.setattr(routing, "git", git)
+    assert routing.changed_paths("pull_request", event, "merge") == ["docs/moved file.md", "src/lib.rs"]
+    event["pull_request"]["head"]["ref"] = "release-please--branches--main"
+    assert not routing.changed_paths("pull_request", event, "merge")
+    assert not routing.changed_paths("workflow_dispatch", {}, "merge")
+    assert len([args for args in calls if args[0] == "diff"]) == 1
+
+
+def test_push_spans_multiple_commits_and_missing_diff_falls_back(monkeypatch, tmp_path):
+    before = "a" * 40
+    event = {"before": before, "after": "tip"}
+    event_path = tmp_path / "event.json"
+    event_path.write_text(json.dumps(event), encoding="utf-8")
+    output = tmp_path / "outputs"
+    for key, value in {"EVENT_PATH": event_path, "EVENT_NAME": "push", "SHA": "tip", "OUTPUT": output}.items():
+        monkeypatch.setenv("GITHUB_" + key, str(value))
+
+    def git(*args):
+        if args[0] == "rev-parse":
+            return b"tip"
+        if args[0] == "diff":
+            assert args[-3:] == (before, "tip", "--")
+            raise subprocess.CalledProcessError(128, args)
+        return b""
+
+    monkeypatch.setattr(routing, "git", git)
+    routing.main()
+    values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert json.loads(values["checks"])["full"]
+    assert values["docs-only"] == "false"
+
+    monkeypatch.setattr(routing, "changed_paths", lambda *_: ["docs/zh/guide/what-is-dcc-mcp-core.md"])
+    routing.main()
+    values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert values["docs-only"] == "true"
+
+
+def test_protected_checks_are_emitted_and_planning_failures_block_lint():
+    ci = workflow("ci")
+    for event in ("pull_request", "push"):
+        assert ci[True][event] == {"branches": ["main"]}
+    jobs = ci["jobs"]
+    required = {
+        "Line endings",
+        "Lint",
+        "py37 syntax check",
+        "cargo-deny",
+        "Server binary dependency policy",
+        "Released schema immutability",
+    }
+    assert required <= {job["name"] for job in jobs.values()}
+    assert jobs["lint"]["if"].startswith("always()")
+    assert jobs["lint"]["steps"][0]["run"] == "exit 1"
+    for name, job in jobs.items():
+        if name not in ("plan", "lint"):
+            assert "plan" in job["needs"]
+            assert "needs.plan.outputs.checks" in job["if"]
+    assert "always()" in jobs["python37-gate"]["if"]
+    assert "needs.python37-native.result" in jobs["python37-gate"]["steps"][0]["run"]
+
+
+def test_companion_workflows_do_not_rebuild_on_every_push():
+    for name in ("check-file-size", "skills-bench", "vx-just-toolchain"):
+        events = workflow(name)[True]
+        assert events["push"]["paths"] == events["pull_request"]["paths"]
+    assert "crates/**" in workflow("rust-coverage")[True]["push"]["paths"]
+    assert "docs/**" in workflow("deploy-docs")[True]["push"]["paths"]
+    assert "site" in workflow("docs-ci")["jobs"]["build"]["if"]
+    steps = workflow("version-consistency")["jobs"]["version-consistency"]["steps"]
+    assert "checks).full" in next(step["if"] for step in steps if step.get("uses", "").startswith("vx-org/vx"))
+
+
+def test_ci_wheel_retention_does_not_change_release_defaults():
+    action = yaml.safe_load((routing.ROOT / ".github/actions/build-wheel/action.yml").read_text(encoding="utf-8"))
+    assert action["inputs"]["upload-wheel"]["default"] == "true"
+    assert action["inputs"]["retention-days"]["default"] == "30"
+    jobs = workflow("ci")["jobs"]
+    for job, key, value in (("build-wheel", "retention-days", "1"), ("python37-native", "upload-wheel", "false")):
+        build = next(s for s in jobs[job]["steps"] if s.get("uses") == "./.github/actions/build-wheel")
+        assert build["with"][key] == value

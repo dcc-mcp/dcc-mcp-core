@@ -111,6 +111,13 @@ def test_tab_indentation_warns():
 # --------------------------------------------------------------------------- #
 
 
+def test_link_examples_are_not_live_links(tmp_path: Path):
+    text = "`[example](example.md)` [real](missing.md)\n~~~md\n[another](sample.md)\n~~~\n![logo](logo.svg)"
+    findings = check_links(text, tmp_path, _index(tmp_path))
+    assert [finding["line"] for finding in findings] == [1, 5]
+    assert "missing.md" in findings[0]["message"]
+
+
 def test_relative_link_resolution(tmp_path: Path):
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "present.md").write_text("# hi\n", encoding="utf-8")

@@ -73,9 +73,22 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: main
+          fetch-depth: 2
           persist-credentials: false
 
+      - name: Select affected checks
+        id: route
+        run: python3 scripts/ci/plan_checks.py
+      - name: Check documentation projections before resolving locks
+        id: projections
+        if: steps.route.outputs.docs-only == 'true'
+        run: |
+          if python3 -I scripts/ci/core_version_contract.py check; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Regenerate and open a repair pull request
+        if: steps.projections.outputs.current != 'true'
         uses: ./.github/actions/generated-lock-repair
         with:
           token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
