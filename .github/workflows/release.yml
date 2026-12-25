@@ -235,7 +235,7 @@ jobs:
             platform: windows-x86_64
             artifact_name: dcc-mcp-server-windows-x86_64.exe
             binary: dcc-mcp-server.exe
-          - os: macos-latest
+          - os: macos-15
             platform: macos-universal2
             artifact_name: dcc-mcp-server-macos-universal2
             binary: dcc-mcp-server
@@ -319,12 +319,12 @@ jobs:
         run: bash scripts/ci/check_server_binary_tls_graph.sh
 
       - name: Build raw binary (macOS universal2)
-        if: matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-15'
         run: |
           vx just build-server-universal
 
       - name: Build raw binary (Linux / Windows)
-        if: matrix.os != 'macos-latest'
+        if: matrix.os != 'macos-15'
         run: |
           vx just build-server
         shell: bash
@@ -352,7 +352,7 @@ jobs:
             --sign-if-configured
 
       - name: Stage raw binary (Linux / Windows)
-        if: matrix.os != 'macos-latest'
+        if: matrix.os != 'macos-15'
         env:
           MATRIX_BINARY: ${{ matrix.binary }}
           MATRIX_ARTIFACT_NAME: ${{ matrix.artifact_name }}
@@ -416,7 +416,7 @@ jobs:
       # changes rustc args and busts the target/ cache from the previous
       # raw-binary step (verified locally: ~25s rebuild vs <1s cache hit).
       - name: Build PyPI wheel (macOS universal2)
-        if: matrix.os == 'macos-latest'
+        if: matrix.os == 'macos-15'
         shell: bash
         working-directory: pkg/dcc-mcp-server-bin
         run: |
@@ -539,7 +539,7 @@ jobs:
           - os: windows-latest
             artifact_name: semantic-wheel-windows-abi3
             target: windows-abi3
-          - os: macos-latest
+          - os: macos-15
             artifact_name: semantic-wheel-macos-abi3
             target: macos-abi3
           - os: ubuntu-latest
