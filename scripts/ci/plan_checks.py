@@ -20,6 +20,20 @@ LOCAL_PYTHON = {
     "vector_embedder.py",
     "vector_skill_index.py",
 }
+# Root agent instruction entry points and obsolete Markdown copies checked by
+# tests/test_agent_instruction_files.py. Non-Markdown dot-rules (.cursorrules,
+# .clinerules, .windsurfrules) already fall back to FULL via plan().
+AGENT_INSTRUCTION_FILES = {
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "COPILOT.md",
+    "CODEBUDDY.md",
+    "CURSOR.md",
+    "ANTHROPIC.md",
+    "OPENAI.md",
+    "AI_AGENT_GUIDE.md",
+}
 FULL = (
     PYTHON
     | INTEGRATIONS
@@ -30,6 +44,7 @@ FULL = (
         "bundle",
         "admin",
         "docs",
+        "agent_docs",
         "server",
         "node",
         "semantic",
@@ -148,10 +163,16 @@ def plan(paths):
                 lanes.add("site")
             if path == "docs/guide/adapter-compatibility-matrix.md":
                 crates.add("dcc-mcp-catalog")
+            if path == "AGENTS.md":
+                crates.add("dcc-mcp-gateway")
+            if path in AGENT_INSTRUCTION_FILES:
+                lanes.add("agent_docs")
         elif path.startswith("admin-ui/"):
             lanes.add("admin")
             if not path.startswith("admin-ui/tests/"):
                 crates.add("dcc-mcp-gateway-admin")
+            if path == "admin-ui/src/styles/studio.css":
+                lanes.add("docs")
         elif path.startswith("packages/dcc-mcp-node/"):
             crates.add("dcc-mcp-node")
         elif path.startswith("src/") and path.endswith(".rs"):
@@ -163,6 +184,8 @@ def plan(paths):
             module = path[len("python/dcc_mcp_core/") :]
             if module == "_core.pyi":
                 crates.add("dcc-mcp-core")
+            elif module == "host/qt_dispatcher.py":
+                crates.add("dcc-mcp-host-rpc")
             if module not in LOCAL_PYTHON and not module.startswith("skill_index/"):
                 lanes.update(INTEGRATIONS)
         elif re.fullmatch(r"tests/test_[a-zA-Z0-9_]+\.py", path) and (ROOT / path).is_file():

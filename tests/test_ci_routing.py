@@ -24,10 +24,44 @@ def test_docs_and_localized_assets_need_no_native_jobs():
         "docs/assets/brand/dcc-mcp-logo.png",
         "docs/public/logo.svg",
         "llms.txt",
-        "AGENTS.md",
+        "llms-full.txt",
     ]
     assert routing.plan(paths) == {"checks": {"docs": True}, "features": [], "packages": [], "tests": []}
     assert routing.plan(["docs/package-lock.json"])["checks"] == {"docs": True, "site": True}
+
+
+def test_agent_instruction_files_run_contracts_and_agents_md_checks_gateway():
+    pytest.importorskip("tomllib")
+    agents = routing.plan(["AGENTS.md"])
+    assert {"docs", "agent_docs", "rust"} <= agents["checks"].keys()
+    assert {"dcc-mcp-gateway", "dcc-mcp-core"} <= set(agents["packages"])
+
+    for path in (
+        "CLAUDE.md",
+        "GEMINI.md",
+        "COPILOT.md",
+        "CODEBUDDY.md",
+        "CURSOR.md",
+        "ANTHROPIC.md",
+        "OPENAI.md",
+        "AI_AGENT_GUIDE.md",
+    ):
+        result = routing.plan([path])
+        assert result == {"checks": {"docs": True, "agent_docs": True}, "features": [], "packages": [], "tests": []}
+
+    for path in (".cursorrules", ".clinerules", ".windsurfrules"):
+        assert set(routing.plan([path])["checks"]) == routing.FULL
+
+
+def test_embedded_qt_dispatcher_and_shared_studio_css_route_to_consumers():
+    pytest.importorskip("tomllib")
+    dispatcher = routing.plan(["python/dcc_mcp_core/host/qt_dispatcher.py"])
+    assert {"rust", "server", "sidecar", "python", "wheel", "py37"} <= dispatcher["checks"].keys()
+    assert {"dcc-mcp-host-rpc", "dcc-mcp-server", "dcc-mcp-sidecar"} <= set(dispatcher["packages"])
+
+    studio_css = routing.plan(["admin-ui/src/styles/studio.css"])
+    assert {"admin", "docs", "rust"} <= studio_css["checks"].keys()
+    assert "dcc-mcp-gateway-admin" in studio_css["packages"]
 
 
 def test_rust_changes_follow_locked_consumers_and_union_with_docs():
@@ -176,6 +210,12 @@ def test_protected_checks_are_emitted_and_planning_failures_block_lint():
         if name not in ("plan", "lint"):
             assert "plan" in job["needs"]
             assert "needs.plan.outputs.checks" in job["if"]
+    lint_steps = {step.get("name"): step for step in jobs["lint"]["steps"]}
+    assert "checks).agent_docs" in lint_steps["Agent instruction file contracts"]["if"]
+    assert "tests/test_agent_instruction_files.py" in lint_steps["Agent instruction file contracts"]["run"]
+    assert "checks).docs" in lint_steps["Python support doc projections"]["if"]
+    assert "!fromJSON(needs.plan.outputs.checks).py37" in lint_steps["Python support doc projections"]["if"]
+    assert "scripts/ci/check_python_support.py" in lint_steps["Python support doc projections"]["run"]
     assert "always()" in jobs["python37-gate"]["if"]
     assert "needs.python37-native.result" in jobs["python37-gate"]["steps"][0]["run"]
 
@@ -184,10 +224,16 @@ def test_companion_workflows_do_not_rebuild_on_every_push():
     for name in ("check-file-size", "skills-bench", "vx-just-toolchain"):
         events = workflow(name)[True]
         assert events["push"]["paths"] == events["pull_request"]["paths"]
-    assert "crates/**" in workflow("rust-coverage")[True]["push"]["paths"]
-    assert "docs/**" in workflow("deploy-docs")[True]["push"]["paths"]
+    rust_cov_paths = workflow("rust-coverage")[True]["push"]["paths"]
+    assert "crates/**" in rust_cov_paths
+    assert "python/dcc_mcp_core/schemas/**" in rust_cov_paths
+    assert "python/dcc_mcp_core/host/qt_dispatcher.py" in rust_cov_paths
+    site_inputs = {"docs/**", "llms.txt", "llms-full.txt", "admin-ui/src/styles/studio.css"}
+    assert site_inputs <= set(workflow("deploy-docs")[True]["push"]["paths"])
+    docs_ci_events = workflow("docs-ci")[True]
+    assert site_inputs <= set(docs_ci_events["pull_request"]["paths"])
+    assert site_inputs <= set(docs_ci_events["push"]["paths"])
     assert "docs" in workflow("docs-ci")["jobs"]["build"]["if"]
-    assert "python/dcc_mcp_core/schemas/**" in workflow("rust-coverage")[True]["push"]["paths"]
     bench_paths = workflow("skills-bench")[True]["push"]["paths"]
     assert "crates/dcc-mcp-naming/**" in bench_paths
     assert "crates/dcc-mcp-paths/**" in bench_paths

@@ -11,6 +11,9 @@ on:
       - ".github/workflows/docs-ci.yml"
       - "docs/**"
       - "README*.md"
+      - "llms.txt"
+      - "llms-full.txt"
+      - "admin-ui/src/styles/studio.css"
   push:
     branches: [main]
     paths: *docs

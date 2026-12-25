@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "llms.txt"
+      - "llms-full.txt"
+      - "admin-ui/src/styles/studio.css"
       - ".github/actions/npm-ci-with-retry/**"
       - ".github/workflows/deploy-docs.yml"
   workflow_dispatch:

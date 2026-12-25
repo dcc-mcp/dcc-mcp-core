@@ -950,7 +950,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-python@v6
-        if: fromJSON(needs.plan.outputs.checks).python
+        if: fromJSON(needs.plan.outputs.checks).python || fromJSON(needs.plan.outputs.checks).agent_docs
         id: py314
         with:
           python-version: "3.14"
@@ -978,6 +978,19 @@ jobs:
             "${{ steps.py314.outputs.python-path }}" scripts/vrs_replay.py \
               --base-url http://127.0.0.1:1 --dry-run --trace "$f"
           done
+
+      - name: Agent instruction file contracts
+        if: fromJSON(needs.plan.outputs.checks).agent_docs
+        shell: bash
+        run: |
+          if ! "${{ steps.py314.outputs.python-path }}" -m pytest --version >/dev/null 2>&1; then
+            "${{ steps.py314.outputs.python-path }}" -m pip install --quiet pytest
+          fi
+          "${{ steps.py314.outputs.python-path }}" -m pytest --noconftest -q tests/test_agent_instruction_files.py
+
+      - name: Python support doc projections
+        if: fromJSON(needs.plan.outputs.checks).docs && !fromJSON(needs.plan.outputs.checks).py37
+        run: python3 scripts/ci/check_python_support.py
 
       # Last on purpose: GitHub runs steps serially, so a check placed earlier
       # would skip everything after it when it fails. Keeping this at the end

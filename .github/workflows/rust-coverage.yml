@@ -11,6 +11,7 @@ on:
       - "crates/**"
       - "!crates/**/README.md"
       - "python/dcc_mcp_core/schemas/**"
+      - "python/dcc_mcp_core/host/qt_dispatcher.py"
       - "tests/**/*.rs"
       - "Cargo.*"
       - "build.rs"
