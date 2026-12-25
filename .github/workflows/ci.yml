@@ -24,7 +24,7 @@ jobs:
     name: Python 3.7 contract
     runs-on: ubuntu-latest
     outputs:
-      native-matrix: ${{ steps.validate.outputs.native-matrix }}
+      native-matrix: ${{ steps.filter-macos.outputs.native-matrix }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -37,6 +37,21 @@ jobs:
       - name: Validate long-term support projections
         id: validate
         run: python scripts/ci/check_python_support.py --github-output "$GITHUB_OUTPUT"
+      - name: Gate macOS native Python 3.7 lane on PRs
+        id: filter-macos
+        env:
+          RAW_MATRIX: ${{ steps.validate.outputs.native-matrix }}
+          RUN_MACOS: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos')) && 'true' || 'false' }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          matrix = json.loads(os.environ["RAW_MATRIX"])
+          if os.environ["RUN_MACOS"] != "true":
+              matrix["include"] = [row for row in matrix["include"] if row.get("platform") != "macos-x86_64"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("native-matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n")
+          PY
       - name: Resolve semantic extra for Python 3.7
         shell: bash
         run: |
@@ -1491,3 +1506,4 @@ jobs:
             ${{ runner.temp }}/media-audio-evidence/native/*.json
             ${{ runner.temp }}/media-audio-evidence/native/*.out
             ${{ runner.temp }}/media-audio-evidence/native/*.err
+
