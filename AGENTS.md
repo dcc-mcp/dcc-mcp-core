@@ -730,7 +730,7 @@ Org policy: [`dcc-mcp/.github/docs/ci-resource-policy.md`](https://github.com/dc
 
 - **PR macOS gating**: ordinary PRs skip hosted macOS jobs unless labeled `ci:macos`; full macOS runs happen on `push: main`, `workflow_dispatch`, and releases.
 - **Runner pools**: pin native releases to `macos-15`, opt-in pure-Python CI to `macos-26`, and `x86_64-apple-darwin` only to `macos-15-intel` (never `macos-13`/`macos-14`).
-- **Python 3.7 LTS through `2028-12-31`**: dedicated native `cp37` Rust builds stay pinned to **Rust `1.95` + `pyo3 0.28` + `maturin 1.15`** (Linux via `ghcr.io/vx-org/python-3.7-builder:3.7.9`; Windows via portable `vx-org/python` archives).
+- **Python 3.7 LTS (ongoing, no calendar expiry)**: dedicated native `cp37` Rust builds stay pinned to **Rust `1.95` + `pyo3 0.28` + `maturin 1.15`** (Linux via `ghcr.io/vx-org/python-3.7-builder:3.7.9`; Windows via portable `vx-org/python` archives).
 - **Python 3.8–3.14**: strictly build a single **`abi3-py38`** wheel per platform—never add per-minor-version native Rust wheels for 3.8+.
 
 ---
