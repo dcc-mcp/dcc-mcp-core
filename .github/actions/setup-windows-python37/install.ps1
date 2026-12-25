@@ -263,4 +263,14 @@ if ($pathOut) {
     Add-Content -LiteralPath $pathOut -Value (Join-Path $installDir "Scripts") -Encoding utf8
 }
 
+# Git Bash resolves `python` ahead of GITHUB_PATH entries on Windows hosted
+# runners (to the runner's Python 3.12), which would install a cp37 wheel into
+# the wrong interpreter. Export the verified absolute interpreter so subsequent
+# steps pin venv creation, pip and runtime smokes without PATH ambiguity.
+if ($env:GITHUB_ENV) {
+    # PowerShell 5.1's -Encoding utf8 writes a UTF-8 BOM, which GitHub Actions
+    # would prepend to the variable name on the first GITHUB_ENV line.
+    [System.IO.File]::AppendAllText($env:GITHUB_ENV, "PYTHON37_EXE=$pythonExe`n", [System.Text.UTF8Encoding]::new($false))
+}
+
 Write-Output $versionOutput

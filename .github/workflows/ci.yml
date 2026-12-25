@@ -641,6 +641,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
+          "$PYTHON37_EXE" -c 'import struct, sys; print("sys.executable:", sys.executable); print("sys.version:", sys.version.strip()); print("pointer_bits:", struct.calcsize("P") * 8); assert sys.version_info[:2] == (3, 7), sys.version; assert struct.calcsize("P") * 8 == 64'
           test-env/Scripts/python.exe -c "import sys; assert sys.version_info[:2] == (3, 7), sys.version; assert sys.prefix != sys.base_prefix"
           test-env/Scripts/python.exe -m pip check
           test-env/Scripts/python.exe -I scripts/ci/smoke_python37_runtime.py --profile native_py37
@@ -651,19 +653,40 @@ jobs:
           test-env/bin/python -c "import sys; assert sys.version_info[:2] == (3, 7), sys.version; assert sys.prefix != sys.base_prefix"
           test-env/bin/python -m pip check
           test-env/bin/python -I scripts/ci/smoke_python37_runtime.py --profile native_py37
-      # `python3.7`, not `python`: on the macOS lane the runner image keeps its
-      # own CPython ahead of the action-installed 3.7 on PATH, and these steps
-      # must run against the interpreter the wheel was built for.
+      # Use the absolute interpreter exported by the Windows/macOS Python 3.7
+      # setup actions: on Windows Git Bash resolves bare `python3.7` to the
+      # runner's 3.12 ahead of GITHUB_PATH entries, and on macOS the runner
+      # keeps its own CPython ahead of the action-installed 3.7.
       - name: Install native wheel
         shell: bash
         run: |
-          python3.7 -m pip install --force-reinstall dist/*.whl
-          python3.7 -m pip check
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
+            py37="$PYTHON37_EXE"
+          else
+            py37=python3.7
+          fi
+          "$py37" -m pip install --force-reinstall dist/*.whl
+          "$py37" -m pip check
       - name: Run native Python 3.7 runtime smoke
-        run: python3.7 scripts/ci/smoke_python37_runtime.py --profile native_py37
+        shell: bash
+        run: |
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
+            "$PYTHON37_EXE" -I -c 'import dcc_mcp_core._core; print("native import OK:", dcc_mcp_core._core.__file__)'
+            "$PYTHON37_EXE" scripts/ci/smoke_python37_runtime.py --profile native_py37
+          else
+            python3.7 scripts/ci/smoke_python37_runtime.py --profile native_py37
+          fi
       - name: Install Python 3.7 test toolchain
-        if: matrix.full_suite || runner.os == 'Windows'
-        run: python3.7 scripts/ci/install_python37_test_toolchain.py
+        shell: bash
+        run: |
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
+            "$PYTHON37_EXE" scripts/ci/install_python37_test_toolchain.py
+          else
+            python3.7 scripts/ci/install_python37_test_toolchain.py
+          fi
       - name: Run trusted validator Python 3.7 contract
         if: runner.os == 'Windows'
         run: >-

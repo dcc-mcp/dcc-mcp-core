@@ -168,6 +168,35 @@ def test_wheel_action_normalizes_windows_py37_interpreter_for_maturin_1_15() -> 
     ]
 
 
+def test_wheel_action_pins_windows_py37_venv_to_exported_interpreter(tmp_path: Path) -> None:
+    action = tmp_path / ".github" / "actions" / "build-wheel" / "action.yml"
+    action.parent.mkdir(parents=True)
+    current = (_REPO_ROOT / ".github" / "actions" / "build-wheel" / "action.yml").read_text(encoding="utf-8")
+    action.write_text(current, encoding="utf-8")
+    assert collect_wheel_action_errors(tmp_path) == []
+
+    bare_python_venv = current.replace('"$PYTHON37_EXE" -m venv test-env', "python -m venv test-env")
+    action.write_text(bare_python_venv, encoding="utf-8")
+    assert any('$PYTHON37_EXE" -m venv test-env' in error for error in collect_wheel_action_errors(tmp_path))
+
+    bare_python_pip = current.replace(
+        '"$venv_python" -m pip install --force-reinstall dist/*.whl',
+        "pip install --force-reinstall dist/*.whl",
+    )
+    action.write_text(bare_python_pip, encoding="utf-8")
+    assert any('$venv_python" -m pip' in error for error in collect_wheel_action_errors(tmp_path))
+
+
+def test_setup_windows_python37_contract_requires_exported_interpreter(tmp_path: Path) -> None:
+    dest = _copy_windows_action_tree(tmp_path)
+    assert collect_windows_python37_archive_errors(tmp_path) == []
+
+    script = dest / "install.ps1"
+    script.write_text(script.read_text(encoding="utf-8").replace("PYTHON37_EXE=$pythonExe", ""), encoding="utf-8")
+    errors = collect_windows_python37_archive_errors(tmp_path)
+    assert any("PYTHON37_EXE=" in error for error in errors)
+
+
 def test_windows_py37_backfill_overlays_setup_windows_python37(tmp_path: Path) -> None:
     workflow = tmp_path / ".github" / "workflows" / "build-wheels.yml"
     workflow.parent.mkdir(parents=True)
@@ -413,6 +442,34 @@ def test_installer_verifies_sha256_and_fails_closed_on_checksum_mismatch(tmp_pat
 
     path_entries = [line.strip() for line in ok_github_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert path_entries == [str(install_dir), str(install_dir / "Scripts")]
+    github_env = tmp_path / "github-env-ok.txt"
+    with _serve_bytes(route, archive_bytes) as base_url:
+        exported = subprocess.run(
+            [
+                "pwsh",
+                "-NoLogo",
+                "-NoProfile",
+                "-File",
+                str(_INSTALL_PS1),
+                "-ManifestPath",
+                str(manifest_ok),
+                "-VxHome",
+                str(ok_vx_home),
+                "-BaseUrl",
+                base_url,
+                "-GithubPathFile",
+                str(ok_github_path),
+                "-CleanStore",
+                "-SkipPipUpgrade",
+                "-AllowTestOrigin",
+            ],
+            cwd=str(caller_repo),
+            env={**os.environ, "GITHUB_ENV": str(github_env)},
+            capture_output=True,
+            text=True,
+        )
+    assert exported.returncode == 0, exported.stdout + "\n" + exported.stderr
+    assert f"PYTHON37_EXE={install_dir / 'python.exe'}" in github_env.read_text(encoding="utf-8")
 
     # 4. Unverified or tampered warm store receipt is invalidated and fails closed when reacquisition mismatches.
     (install_dir / ".vx-artifact.json").write_text(

@@ -459,6 +459,10 @@ def collect_wheel_action_errors(root: Path) -> list[str]:
         'runner.os }}" == "Windows"',
         'maturin_args=""',
         "python3.7.exe",
+        '"$PYTHON37_EXE" -m venv test-env',
+        'win_py37="true"',
+        '"$venv_python" -m pip install --force-reinstall dist/*.whl',
+        '"$venv_python" scripts/ci/smoke_python37_runtime.py --profile native_py37',
     ):
         if fragment not in text:
             errors.append(f"{relative}: wheel validation missing {fragment!r}")
@@ -625,6 +629,8 @@ def collect_windows_python37_archive_errors(root: Path) -> list[str]:
             "python3.7.exe",
             "Push-Location",
             "Pop-Location",
+            "PYTHON37_EXE=",
+            "$env:GITHUB_ENV",
         ):
             if required not in script_text:
                 errors.append(f"{script_rel}: missing required verification step {required!r}")
