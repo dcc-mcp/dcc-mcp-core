@@ -91,16 +91,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-maya"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-maya/issues"
     tags: ["adapter", "maya", "official", "pip", "core"]
-    version: "0.9.51"
+    version: "0.9.53"
     min_core_version: "0.22.2"
     core_requirement: ">=0.22.2,<0.23.0"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-maya"
-      url: "https://files.pythonhosted.org/packages/ca/2f/65239424c4af89e8d94af390cdd7ef8d83f9842dcc9160fe4479a08421d4/dcc_mcp_maya-0.9.51-py3-none-any.whl"
-      sha256: "4f64a9a695874c212c06145d5a89e9583c875e00689f343cd311b968e0817944"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/8be28d2c2643f986f0f6c14a0a3958dc0bcea155/install.md"
+      url: "https://files.pythonhosted.org/packages/c2/42/0f8928ab7a1b04fc25b15d99049e34ea38756948b7a4115b0630f5cecdda/dcc_mcp_maya-0.9.53-py3-none-any.whl"
+      sha256: "5d6cec8dba4c8bc0ffe7210a52caacceef21fd835acbd1810282c67a7109e42b"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/50f45be0284d15991490dc007578c8528e14ee02/install.md"
       sop_version: 1
       sop_schema_digest: "2b3a8a101384a5163c7569c4a2b0de6586c672c5ee291735f94334a33b7d37a0"
 
@@ -233,15 +233,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-zbrush"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-zbrush/issues"
     tags: ["adapter", "zbrush", "official", "pip", "sculpting"]
-    version: "0.2.37"
+    version: "0.2.38"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-zbrush"
-      url: "https://files.pythonhosted.org/packages/ec/b9/3871a861b15a9c6ac95e2c1fe9dbed1daa76f0a71c7211ec1f47163d4d92/dcc_mcp_zbrush-0.2.37-py3-none-any.whl"
-      sha256: "a76de5c27d0bf6bb37aaf2283bc44de37d8599d2b91c060797ff3547c350f234"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-zbrush/5a23acfb2f76a40de28401cdff3342ae35f2acf9/install.md"
+      url: "https://files.pythonhosted.org/packages/83/c5/987032dfeda278890b477297e64e77d5227c810b27f7d2186bf7668fa86c/dcc_mcp_zbrush-0.2.38-py3-none-any.whl"
+      sha256: "193320f84137c50b0fee275c4014dd43b91f890027e077e7b31dbb61258a8e7e"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-zbrush/5f61a2e453bff2aab24de2f25f400ef6e961c8ee/install.md"
 
   - name: "dcc-mcp-premiere"
     description: "Adobe Premiere Pro adapter for DCC-MCP"
