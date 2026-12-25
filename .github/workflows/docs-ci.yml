@@ -27,8 +27,8 @@ jobs:
   build:
     name: Build docs
     needs: lint
-    # Pages builds the site once on main. Exercise site tooling changes before merge.
-    if: github.event_name != 'push' && fromJSON(needs.lint.outputs.checks).site
+    # Pages builds the site once on main. Exercise docs and site changes before merge.
+    if: github.event_name != 'push' && fromJSON(needs.lint.outputs.checks).docs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

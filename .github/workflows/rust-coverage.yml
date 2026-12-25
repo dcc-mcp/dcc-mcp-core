@@ -10,6 +10,7 @@ on:
       - "src/**"
       - "crates/**"
       - "!crates/**/README.md"
+      - "python/dcc_mcp_core/schemas/**"
       - "tests/**/*.rs"
       - "Cargo.*"
       - "build.rs"

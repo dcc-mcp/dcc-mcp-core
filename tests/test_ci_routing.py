@@ -58,6 +58,17 @@ def test_local_python_and_binary_changes_keep_only_their_producers():
     assert set(server["checks"]) == {"rust", "server", "bundle"}
 
 
+def test_contract_doc_and_stub_route_to_owning_checks():
+    pytest.importorskip("tomllib")
+    matrix = routing.plan(["docs/guide/adapter-compatibility-matrix.md"])
+    assert {"docs", "rust"} <= matrix["checks"].keys()
+    assert {"dcc-mcp-catalog", "dcc-mcp-core"} <= set(matrix["packages"])
+
+    stub = routing.plan(["python/dcc_mcp_core/_core.pyi"])
+    assert {"python", "wheel", "suite", "py37", "eval", "rust", "stubs"} <= stub["checks"].keys()
+    assert stub["packages"] == ["dcc-mcp-core"]
+
+
 def test_test_only_runs_the_changed_module_and_its_dcc():
     module = "tests/test_integration_dcc_godot.py"
     result = routing.plan([module, "README.md"])
@@ -175,7 +186,11 @@ def test_companion_workflows_do_not_rebuild_on_every_push():
         assert events["push"]["paths"] == events["pull_request"]["paths"]
     assert "crates/**" in workflow("rust-coverage")[True]["push"]["paths"]
     assert "docs/**" in workflow("deploy-docs")[True]["push"]["paths"]
-    assert "site" in workflow("docs-ci")["jobs"]["build"]["if"]
+    assert "docs" in workflow("docs-ci")["jobs"]["build"]["if"]
+    assert "python/dcc_mcp_core/schemas/**" in workflow("rust-coverage")[True]["push"]["paths"]
+    bench_paths = workflow("skills-bench")[True]["push"]["paths"]
+    assert "crates/dcc-mcp-naming/**" in bench_paths
+    assert "crates/dcc-mcp-paths/**" in bench_paths
     steps = workflow("version-consistency")["jobs"]["version-consistency"]["steps"]
     assert "checks).full" in next(step["if"] for step in steps if step.get("uses", "").startswith("vx-org/vx"))
 

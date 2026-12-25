@@ -146,6 +146,8 @@ def plan(paths):
             lanes.add("docs")
             if path.startswith(("docs/.vitepress/", "docs/package")):
                 lanes.add("site")
+            if path == "docs/guide/adapter-compatibility-matrix.md":
+                crates.add("dcc-mcp-catalog")
         elif path.startswith("admin-ui/"):
             lanes.add("admin")
             if not path.startswith("admin-ui/tests/"):
@@ -159,6 +161,8 @@ def plan(paths):
         elif path.startswith("python/dcc_mcp_core/") and path.endswith((".py", ".pyi")):
             lanes.update(PYTHON)
             module = path[len("python/dcc_mcp_core/") :]
+            if module == "_core.pyi":
+                crates.add("dcc-mcp-core")
             if module not in LOCAL_PYTHON and not module.startswith("skill_index/"):
                 lanes.update(INTEGRATIONS)
         elif re.fullmatch(r"tests/test_[a-zA-Z0-9_]+\.py", path) and (ROOT / path).is_file():
