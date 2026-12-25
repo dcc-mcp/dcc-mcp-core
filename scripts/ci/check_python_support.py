@@ -436,6 +436,22 @@ def collect_wheel_action_errors(root: Path) -> list[str]:
     sccache = re.search(r"(?m)^\s*sccache:\s*(.+?)\s*$", text)
     if sccache is None or "runner.os != 'Linux'" not in sccache.group(1):
         errors.append(f"{relative}: sccache must be disabled in manylinux container builds")
+    rust_default = re.search(
+        r"(?ms)^\s*rust-version:\s*\n(?:(?!^\s{2}[A-Za-z0-9_-]+:).)*?^\s*default:\s*['\"]?(1[.]95(?:[.][0-9]+)?)['\"]?\s*$",
+        text,
+    )
+    if rust_default is None:
+        errors.append(f"{relative}: rust-version default must stay pinned to the Rust 1.95 series")
+    maturin_default = re.search(
+        r"(?ms)^\s*maturin-version:\s*\n(?:(?!^\s{2}[A-Za-z0-9_-]+:).)*?^\s*default:\s*['\"]?(v1[.]15[.][0-9]+)['\"]?\s*$",
+        text,
+    )
+    if maturin_default is None:
+        errors.append(f"{relative}: maturin-version default must stay pinned to the maturin v1.15.x series")
+    if "maturin-version: ${{ inputs.maturin-version }}" not in text:
+        errors.append(f"{relative}: PyO3/maturin-action must consume inputs.maturin-version")
+    if "uses: ./.github/actions/setup-windows-python37" not in text:
+        errors.append(f"{relative}: Windows Python 3.7 builds must use ./.github/actions/setup-windows-python37")
     for fragment in (
         "--platform",
         "linux-x86_64",
@@ -494,6 +510,119 @@ def collect_backfill_tooling_errors(root: Path) -> list[str]:
             or '--checkout-ref "$CHECKOUT_REF"' not in block
         ):
             errors.append(f"{relative}: {job_name} must use the version/ref-bound historical wheel smoke")
+    windows_py37 = _workflow_job_block(text, "windows-py37")
+    if windows_py37:
+        windows_tooling = _workflow_tooling_checkout(windows_py37)
+        if ".github/actions/setup-windows-python37" not in windows_tooling:
+            errors.append(
+                f"{relative}: windows-py37 must sparse-checkout .github/actions/setup-windows-python37 "
+                "from github.workflow_sha"
+            )
+        if (
+            "cp -R .workflow-tools/.github/actions/setup-windows-python37 "
+            ".github/actions/setup-windows-python37" not in windows_py37
+        ):
+            errors.append(
+                f"{relative}: windows-py37 must overlay .github/actions/setup-windows-python37 for historical backfills"
+            )
+    return errors
+
+
+def collect_windows_python37_archive_errors(root: Path) -> list[str]:
+    """Require Windows Python 3.7 CI to install SHA-256 verified vx-org/python archives via vx."""
+    action_dir = Path(".github/actions/setup-windows-python37")
+    manifest_rel = (action_dir / "archives.json").as_posix()
+    action_rel = (action_dir / "action.yml").as_posix()
+    script_rel = (action_dir / "install.ps1").as_posix()
+    errors: list[str] = []
+
+    try:
+        manifest = json.loads((root / manifest_rel).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        errors.append(f"{manifest_rel}: cannot load Windows Python 3.7 archive manifest: {exc}")
+        manifest = None
+
+    if isinstance(manifest, dict):
+        if manifest.get("schema_version") != 1:
+            errors.append(f"{manifest_rel}: schema_version must be 1")
+        if manifest.get("repository") != "vx-org/python":
+            errors.append(f"{manifest_rel}: repository must be 'vx-org/python'")
+        runtime_name = manifest.get("runtime_name", "")
+        if not isinstance(runtime_name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", runtime_name):
+            errors.append(f"{manifest_rel}: runtime_name must be a lowercase identifier")
+        archives = manifest.get("archives")
+        default_version = manifest.get("default_version")
+        if not isinstance(archives, dict) or not archives:
+            errors.append(f"{manifest_rel}: archives must declare at least one reviewed Windows Python 3.7 entry")
+        else:
+            if not isinstance(default_version, str) or default_version not in archives:
+                errors.append(f"{manifest_rel}: default_version must name an entry in archives")
+            mandatory_paths = {"python.exe", "Lib/venv/__init__.py", "include/Python.h", "libs/python37.lib"}
+            for key, entry in archives.items():
+                if not isinstance(entry, dict):
+                    errors.append(f"{manifest_rel}: archive {key!r} must be an object")
+                    continue
+                python_version = entry.get("python_version", "")
+                if not isinstance(python_version, str) or not re.fullmatch(r"3[.]7[.][0-9]+", python_version):
+                    errors.append(f"{manifest_rel}: archive {key!r} python_version must match 3.7.x")
+                if entry.get("triple") != "x86_64-pc-windows-msvc":
+                    errors.append(f"{manifest_rel}: archive {key!r} triple must be 'x86_64-pc-windows-msvc'")
+                release_tag = entry.get("release_tag", "")
+                if not isinstance(release_tag, str) or not re.fullmatch(r"[A-Za-z0-9._+-]+", release_tag):
+                    errors.append(f"{manifest_rel}: archive {key!r} release_tag is invalid")
+                asset = entry.get("asset", "")
+                if (
+                    not isinstance(asset, str)
+                    or "x86_64-pc-windows-msvc" not in asset
+                    or not re.fullmatch(r"[A-Za-z0-9._+-]+[.](?:tar[.]zst|zip)", asset)
+                ):
+                    errors.append(
+                        f"{manifest_rel}: archive {key!r} asset must target x86_64-pc-windows-msvc (.tar.zst or .zip)"
+                    )
+                digest = entry.get("sha256", "")
+                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or digest == "0" * 64:
+                    errors.append(f"{manifest_rel}: archive {key!r} sha256 must be a non-zero lowercase 64-hex digest")
+                strip_prefix = entry.get("strip_prefix", "")
+                if (
+                    not isinstance(strip_prefix, str)
+                    or not strip_prefix
+                    or strip_prefix.startswith("/")
+                    or ".." in strip_prefix
+                ):
+                    errors.append(f"{manifest_rel}: archive {key!r} strip_prefix must be a safe relative path")
+                required_paths = entry.get("required_paths")
+                if not isinstance(required_paths, list) or not all(isinstance(item, str) for item in required_paths):
+                    errors.append(f"{manifest_rel}: archive {key!r} required_paths must be a list of strings")
+                elif not mandatory_paths.issubset(set(required_paths)):
+                    missing = sorted(mandatory_paths - set(required_paths))
+                    errors.append(f"{manifest_rel}: archive {key!r} required_paths missing {missing!r}")
+    elif manifest is not None:
+        errors.append(f"{manifest_rel}: root value must be an object")
+
+    try:
+        action_text = _active_config_text((root / action_rel).read_text(encoding="utf-8"))
+    except OSError as exc:
+        errors.append(f"{action_rel}: cannot read action: {exc}")
+    else:
+        for required in ("uses: vx-org/vx@", "install.ps1", "archives.json"):
+            if required not in action_text:
+                errors.append(f"{action_rel}: missing required fragment {required!r}")
+        for forbidden in ("actions/setup-python", "python.org/ftp"):
+            if forbidden in action_text:
+                errors.append(f"{action_rel}: forbidden legacy Python 3.7 source {forbidden!r}")
+
+    try:
+        script_text = _active_config_text((root / script_rel).read_text(encoding="utf-8"))
+    except OSError as exc:
+        errors.append(f"{script_rel}: cannot read installer script: {exc}")
+    else:
+        for required in ("provider add", "install", ".vx-artifact.json", "sha256", "python3.7.exe"):
+            if required not in script_text:
+                errors.append(f"{script_rel}: missing required verification step {required!r}")
+        for forbidden in ("actions/setup-python", "python.org/ftp"):
+            if forbidden in script_text:
+                errors.append(f"{script_rel}: forbidden legacy Python 3.7 source {forbidden!r}")
+
     return errors
 
 
@@ -603,6 +732,7 @@ def collect_projection_errors(root: Path, contract: Mapping[str, Any]) -> list[s
     errors.extend(collect_full_matrix_errors(root, contract))
     errors.extend(collect_wheel_action_errors(root))
     errors.extend(collect_backfill_tooling_errors(root))
+    errors.extend(collect_windows_python37_archive_errors(root))
     errors.extend(collect_semantic_release_errors(root))
     errors.extend(collect_wheel_feature_projection_errors(root))
 

@@ -427,16 +427,19 @@ jobs:
             scripts/ci
             scripts/release
             .github/actions/build-wheel
+            .github/actions/setup-windows-python37
           persist-credentials: false
       - name: Restore current build action for backfills
-        # Old tags carry a composite action with no signing step. Overlay the
-        # executing workflow's action so rebuilt py37 wheels are signed too.
+        # Old tags carry a composite action with no signing step or verified
+        # vx-org/python archive setup. Overlay the executing workflow's actions
+        # so rebuilt py37 wheels are verified and signed too.
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf .github/actions/build-wheel
+          rm -rf .github/actions/build-wheel .github/actions/setup-windows-python37
           mkdir -p .github/actions
           cp -R .workflow-tools/.github/actions/build-wheel .github/actions/build-wheel
+          cp -R .workflow-tools/.github/actions/setup-windows-python37 .github/actions/setup-windows-python37
       - uses: ./.github/actions/build-wheel
         with:
           # Python 3.7 native wheels use the same MSVC target as current

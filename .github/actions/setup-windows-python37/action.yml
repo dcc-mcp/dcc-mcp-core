@@ -1,41 +1,36 @@
 name: Setup Windows Python 3.7
-description: Install Python 3.7 on Windows runners after setup-python dropped it.
+description: >-
+  Install SHA-256 verified Windows Python 3.7 portable archives from
+  vx-org/python via vx.
+
+inputs:
+  version:
+    description: Reviewed vx-org/python Windows Python 3.7 archive version or revision.
+    required: false
+    default: '3.7.9'
 
 runs:
   using: composite
   steps:
-    - name: Install Python 3.7.9
+    - name: Install vx
+      uses: vx-org/vx@v0.9.40
+      with:
+        version: '0.9.40'
+        cache-key-prefix: 'vx-tools-v0.9.40'
+        cache: 'false'
+
+    - name: Cache verified vx-org/python archive
+      uses: actions/cache@v5
+      with:
+        path: ${{ runner.temp }}/vx-windows-python37/cache/downloads
+        key: vx-windows-python37-${{ runner.arch }}-${{ inputs.version }}-${{ hashFiles('.github/actions/setup-windows-python37/archives.json') }}
+
+    - name: Install verified Windows Python 3.7 archive via vx
       shell: pwsh
+      env:
+        PYTHON37_ARCHIVE_VERSION: ${{ inputs.version }}
       run: |
-        $ErrorActionPreference = "Stop"
-
-        $version = "3.7.9"
-        $target = Join-Path $env:RUNNER_TEMP "python-$version-x64"
-        $installer = Join-Path $env:RUNNER_TEMP "python-$version-amd64.exe"
-        $url = "https://www.python.org/ftp/python/$version/python-$version-amd64.exe"
-
-        Invoke-WebRequest -Uri $url -OutFile $installer
-
-        $arguments = @(
-          "/quiet",
-          "InstallAllUsers=0",
-          "PrependPath=0",
-          "Include_launcher=0",
-          "Include_test=0",
-          "TargetDir=$target"
-        )
-        $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
-        if ($process.ExitCode -ne 0) {
-          throw "Python $version installer failed with exit code $($process.ExitCode)"
-        }
-
-        $python = Join-Path $target "python.exe"
-        Copy-Item -Path $python -Destination (Join-Path $target "python3.7.exe") -Force
-
-        & $python -m pip install --upgrade "pip<24.1" "setuptools<69" "wheel<0.43"
-
-        Add-Content -Path $env:GITHUB_PATH -Value $target
-        Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $target "Scripts")
-
-        & $python --version
-        & $python -m pip --version
+        & "$env:GITHUB_ACTION_PATH/install.ps1" `
+          -Version $env:PYTHON37_ARCHIVE_VERSION `
+          -VxHome (Join-Path $env:RUNNER_TEMP "vx-windows-python37") `
+          -CleanStore
