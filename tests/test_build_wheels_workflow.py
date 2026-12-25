@@ -271,23 +271,30 @@ def test_py37_contract_check_keeps_macos_target_gate_off_linux_and_windows() -> 
 
 
 def test_py37_wheel_test_selects_the_native_interpreter() -> None:
-    """The macOS lane must not create a cp37 venv with the runner's default Python.
+    """Each Python 3.7 lane creates its venv from its own native interpreter.
 
-    Windows needs the original python.exe name instead: its python3.7 alias
-    is a renamed copy, which breaks CPython 3.7's venv executable lookup.
+    Windows uses the absolute PYTHON37_EXE exported by setup-windows-python37
+    (and its original python.exe name, since python3.7.exe breaks CPython 3.7's
+    venv sys._base_executable lookup on Windows). macOS uses the x86_64 slice
+    under Rosetta 2; other lanes keep python3.7.
     """
     action = yaml_loads((REPO_ROOT / ".github" / "actions" / "build-wheel" / "action.yml").read_text(encoding="utf-8"))
     test_wheel = next(step for step in action["runs"]["steps"] if step.get("name") == "Test wheel")
     run = test_wheel["run"]
+    windows_guard = 'if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "Windows" ]]; then'
     macos_guard = 'if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "macOS" ]]; then'
-    guard = 'if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" != "Windows" ]]; then'
+    native_guard = 'elif [[ "${{ inputs.python-version }}" == "3.7" ]]; then'
+    assert windows_guard in run
     assert macos_guard in run
-    macos_branch, _ = run.split(macos_guard, 1)[1].split("fi", 1)[0].split("elif", 1)
+    assert native_guard in run
+    windows_branch = run.split(windows_guard, 1)[1].split("elif", 1)[0]
+    assert '"$PYTHON37_EXE" -m venv test-env' in windows_branch
+    macos_branch = run.split(macos_guard, 1)[1].split("elif", 1)[0]
     assert macos_branch.strip() == "arch -x86_64 python3.7 -m venv test-env"
-    native_branch, default_branch = run.split(guard, 1)[1].split("fi", 1)[0].split("else", 1)
+    native_branch, default_branch = run.split(native_guard, 1)[1].split("fi", 1)[0].split("else", 1)
     assert native_branch.strip() == "python3.7 -m venv test-env"
     assert default_branch.strip() == "python -m venv test-env"
-    assert run.index(macos_guard) < run.index(guard) < run.index("source test-env/")
+    assert run.index(windows_guard) < run.index(macos_guard) < run.index(native_guard) < run.index("source test-env/")
 
 
 def test_macos_py37_wheel_test_runs_the_venv_under_rosetta() -> None:
@@ -373,7 +380,8 @@ def test_native_py37_backfill_uses_workflow_owned_clean_venv() -> None:
         smoke = steps[smoke_index]
         assert "if" not in smoke
         run = smoke["run"]
-        assert "python -m venv test-env" in run
+        venv_creator = '"$PYTHON37_EXE" -m venv test-env' if job_id == "windows-py37" else "python -m venv test-env"
+        assert venv_creator in run
         assert "--system-site-packages" not in run
         assert "python3.7 -m venv" not in run
         assert "source " not in run
@@ -382,7 +390,7 @@ def test_native_py37_backfill_uses_workflow_owned_clean_venv() -> None:
         assert interpreter + " -m pip --version" in run
         assert interpreter + " .workflow-tools/scripts/ci/python37_wheel_smoke.py" in run
         assert interpreter + " -m pip check" in run
-        assert run.index("python -m venv") < run.index("python37_wheel_smoke.py") < run.index(" -m pip check")
+        assert run.index(venv_creator) < run.index("python37_wheel_smoke.py") < run.index(" -m pip check")
 
 
 def test_native_py37_ci_exercises_the_real_action_venv() -> None:

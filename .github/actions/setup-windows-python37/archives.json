@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "default_version": "3.7.9",
+  "repository": "vx-org/python",
+  "runtime_name": "vx-org-python37",
+  "archives": {
+    "3.7.9": {
+      "python_version": "3.7.9",
+      "release_tag": "python-3.7.9",
+      "triple": "x86_64-pc-windows-msvc",
+      "asset": "python-3.7.9-x86_64-pc-windows-msvc.rez.tar.zst",
+      "sha256": "079e98ea5a1bb5809924285d529d0f331097bf9062b063051d34cb1657f659fc",
+      "strip_prefix": "python/3.7.9/platform-windows/arch-x86_64/payload/install",
+      "required_paths": [
+        "python.exe",
+        "python37.dll",
+        "Lib/site.py",
+        "Lib/venv/__init__.py",
+        "include/Python.h",
+        "libs/python37.lib"
+      ]
+    }
+  }
+}

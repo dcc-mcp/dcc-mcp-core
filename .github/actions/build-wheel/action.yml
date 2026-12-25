@@ -14,6 +14,10 @@ inputs:
     description: 'Rust toolchain version'
     required: false
     default: '1.95.0'
+  maturin-version:
+    description: 'Maturin version pinned for wheel builds (1.15 matches pyo3 0.28 + cp37)'
+    required: false
+    default: 'v1.15.0'
   maturin-extra-args:
     description: 'Extra maturin args (e.g. --sdist, -i python3.7). Features
       and --release/--out are set by this action from the justfile.'
@@ -52,10 +56,10 @@ runs:
   using: 'composite'
   steps:
     - name: Setup Python
-      # Linux py37 still comes from setup-python. Windows and macOS py37 are
-      # handled by their own setup actions below: setup-python no longer
-      # carries 3.7 for Windows, and CPython 3.7 predates Apple Silicon so no
-      # arm64 build exists upstream at all.
+      # Windows py37 is provisioned from SHA-256 verified vx-org/python
+      # portable archives via setup-windows-python37, and macOS py37 uses
+      # setup-macos-python37 because CPython 3.7 predates Apple Silicon and
+      # has no upstream arm64 build.
       if: >-
         !(runner.os == 'Windows' && inputs.python-version == '3.7') &&
         !(runner.os == 'macOS' && inputs.python-version == '3.7')
@@ -131,6 +135,16 @@ runs:
           # A concrete Windows interpreter overrides the abi3-py38 feature and
           # can silently downgrade the output to a version-specific wheel.
           maturin_args=""
+        elif [[ "${{ runner.os }}" == "Windows" && "${{ inputs.python-version }}" == "3.7" ]]; then
+          # maturin v1.15.0 spawns the interpreter via Win32 CreateProcessW without
+          # appending .exe to dotted names such as python3.7, and portable
+          # vx-org/python archives do not register py -3.7 in the Windows Registry.
+          padded=" ${maturin_args} "
+          padded="${padded// -i python3.7 / -i python3.7.exe }"
+          padded="${padded// --interpreter python3.7 / --interpreter python3.7.exe }"
+          padded="${padded// --interpreter=python3.7 / --interpreter=python3.7.exe }"
+          maturin_args="${padded# }"
+          maturin_args="${maturin_args% }"
         fi
         args="--release --out dist --features ${features} ${maturin_args}"
         echo "Resolved maturin args: ${args}"
@@ -223,6 +237,7 @@ runs:
         target: ${{ inputs.target }}
         args: ${{ steps.resolve-features.outputs.value }}
         rust-toolchain: ${{ inputs.rust-version }}
+        maturin-version: ${{ inputs.maturin-version }}
         # sccache's background server can time out while starting inside the
         # short-lived manylinux container. Keep host builds cached, but make
         # Linux container builds deterministic instead of relying on a daemon.
@@ -294,17 +309,30 @@ runs:
               ;;
           esac
         fi
-        ${{ inputs.python-version == '3.7' && 'python3.7' || 'python' }} scripts/ci/check_python_wheel.py \
-          --profile "$profile" \
-          --platform "$platform" \
-          dist/*.whl
+        if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "Windows" ]]; then
+          : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
+          "$PYTHON37_EXE" scripts/ci/check_python_wheel.py \
+            --profile "$profile" \
+            --platform "$platform" \
+            dist/*.whl
+        else
+          ${{ inputs.python-version == '3.7' && 'python3.7' || 'python' }} scripts/ci/check_python_wheel.py \
+            --profile "$profile" \
+            --platform "$platform" \
+            dist/*.whl
+        fi
 
     - name: Test zero-backport Python 3.7 wheel
       if: inputs.python-version == '3.7'
       shell: bash
       run: |
         if [[ -f tests/test_issue_2388_zero_typing_extensions.py ]]; then
-          ${{ inputs.python-version == '3.7' && 'python3.7' || 'python' }} scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
+            "$PYTHON37_EXE" scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
+          else
+            python3.7 scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
+          fi
         fi
 
     - name: Test wheel
@@ -324,9 +352,16 @@ runs:
         # platform": pip derives the platform tag from the RUNNING interpreter's
         # architecture. Rosetta 2 does not help on its own -- it only translates
         # processes that explicitly request translation.
-        if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "macOS" ]]; then
+        if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "Windows" ]]; then
+          # Git Bash still resolves bare `python` to the runner's Python 3.12
+          # ahead of the portable 3.7.9 directory in GITHUB_PATH. Use the
+          # absolute interpreter exported by setup-windows-python37 (and its
+          # original python.exe name so venv's sys._base_executable works).
+          : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
+          "$PYTHON37_EXE" -m venv test-env
+        elif [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "macOS" ]]; then
           arch -x86_64 python3.7 -m venv test-env
-        elif [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" != "Windows" ]]; then
+        elif [[ "${{ inputs.python-version }}" == "3.7" ]]; then
           python3.7 -m venv test-env
         else
           python -m venv test-env
@@ -345,6 +380,15 @@ runs:
         if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "macOS" ]]; then
           rosetta="true"
         fi
+        # Pin the venv interpreter explicitly on Windows py37: `source activate`
+        # only rewrites PATH and bare `python` can still resolve to the runner's
+        # 3.12 under Git Bash.
+        win_py37="false"
+        if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "Windows" ]]; then
+          win_py37="true"
+          venv_python="test-env/Scripts/python.exe"
+          "$venv_python" -c 'import struct, sys; print("sys.executable:", sys.executable); print("sys.version:", sys.version.strip()); print("pointer_bits:", struct.calcsize("P") * 8); assert sys.version_info[:2] == (3, 7), sys.version; assert struct.calcsize("P") * 8 == 64'
+        fi
 
         # A brand-new py37 venv does not inherit the setup action's upgraded
         # pip: CPython 3.7.9 seeds pip 20.1.1 through ensurepip. Upgrade before
@@ -359,6 +403,11 @@ runs:
           arch -x86_64 python -m pip --version
           arch -x86_64 pip install --force-reinstall dist/*.whl
           arch -x86_64 pip check
+        elif [[ "$win_py37" == "true" ]]; then
+          "$venv_python" -m pip install --upgrade "pip<24.1" wheel
+          "$venv_python" -m pip --version
+          "$venv_python" -m pip install --force-reinstall dist/*.whl
+          "$venv_python" -m pip check
         else
           python -m pip install --upgrade "pip<24.1" wheel
           python -m pip --version
@@ -369,6 +418,9 @@ runs:
         if [[ "${{ inputs.python-version }}" == "3.7" ]]; then
           if [[ "$rosetta" == "true" ]]; then
             arch -x86_64 python scripts/ci/smoke_python37_runtime.py --profile native_py37
+          elif [[ "$win_py37" == "true" ]]; then
+            "$venv_python" -I -c 'import dcc_mcp_core._core; print("native import OK:", dcc_mcp_core._core.__file__)'
+            "$venv_python" scripts/ci/smoke_python37_runtime.py --profile native_py37
           else
             python scripts/ci/smoke_python37_runtime.py --profile native_py37
           fi
