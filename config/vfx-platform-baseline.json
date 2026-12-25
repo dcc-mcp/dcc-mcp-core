@@ -181,7 +181,7 @@
   },
   "python37_floor": {
     "floor": ">=3.7",
-    "expires": "2026-12-31",
+    "expires": "2027-12-31",
     "policy": "The Python 3.7 floor is locked until the expiry date. Raising requires-python, narrowing the CI matrix, or deleting py37 wheels/jobs is forbidden before then.",
     "constrained_hosts": ["core", "maya", "houdini", "unreal", "3dsmax"],
     "exempt_hosts": ["blender", "photoshop", "openusd", "zbrush"]

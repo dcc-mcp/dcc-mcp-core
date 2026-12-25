@@ -36,7 +36,7 @@ Puedes probar el servidor sin abrir una aplicación de creación. Clona el repos
 python -m pip install --upgrade "dcc-mcp-core>=0.22.2"
 ~~~
 
-Se admiten Python 3.7 a 3.14; los hosts DCC integrados con Python 3.7 cuentan con ruedas dedicadas y una alternativa sidecar, con soporte de compatibilidad hasta el 2026-12-31.
+Se admiten Python 3.7 a 3.14; los hosts DCC integrados con Python 3.7 cuentan con ruedas dedicadas y una alternativa sidecar, con soporte de compatibilidad hasta el 2027-12-31.
 
 Ejecuta el siguiente código como un script de Python. El servidor ofrece el [ejemplo de capas de Photoshop](examples/rez-skills/commercial_2d_layers/skills/commercial-2d-layers) en un puerto local disponible. Conecta tu cliente MCP a la URL que aparece en la terminal. Cuando termines, pulsa Ctrl+C en esa terminal para cerrar el servidor.
 

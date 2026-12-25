@@ -36,7 +36,7 @@ Den Server kannst du ausprobieren, ohne eine DCC-Anwendung zu öffnen. Klone das
 python -m pip install --upgrade "dcc-mcp-core>=0.22.2"
 ~~~
 
-Python 3.7 bis 3.14 werden unterstützt; eingebettete DCC-Hosts mit Python 3.7 werden durch eigene Wheels und einen sidecar-Fallback abgedeckt, wobei die Kompatibilität bis 2026-12-31 erhalten bleibt.
+Python 3.7 bis 3.14 werden unterstützt; eingebettete DCC-Hosts mit Python 3.7 werden durch eigene Wheels und einen sidecar-Fallback abgedeckt, wobei die Kompatibilität bis 2027-12-31 erhalten bleibt.
 
 Führe den folgenden Code als Python-Skript aus. Er stellt das [Beispiel für Photoshop-Ebenen](examples/rez-skills/commercial_2d_layers/skills/commercial-2d-layers) an einem freien lokalen Port bereit. Verbinde deinen MCP-Client mit der angezeigten URL. Der Server läuft weiter, bis du ihn im Terminal mit Strg+C beendest.
 
