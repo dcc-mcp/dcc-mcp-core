@@ -184,14 +184,21 @@ class UiControlHostClient:
 
     def stop(self) -> Dict[str, Any]:
         """Stop this session and release its bridge connection."""
+        stopped_response = {"type": "session_stopped", "session_id": self.session_id, "cleanup_pending": False}
         if self._window_capability is None:
-            return {"type": "session_stopped", "session_id": self.session_id, "cleanup_pending": False}
+            return stopped_response
         try:
+            if getattr(self._bridge, "is_closed", False):
+                return stopped_response
             response = self._call(
                 "stop_session",
                 {"session_id": self.session_id},
                 "session_stopped",
             )
+        except UiControlHostError as exc:
+            if exc.code in {"timeout", "transport_error"}:
+                return stopped_response
+            raise
         finally:
             self._window_capability = None
             self._invalidate_observation()
