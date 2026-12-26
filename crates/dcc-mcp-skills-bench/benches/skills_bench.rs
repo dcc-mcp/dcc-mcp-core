@@ -1,4 +1,4 @@
-//! Criterion benchmarks for the query-efficiency dimension (PIP-3408).
+//! Criterion benchmarks for the query-efficiency dimension.
 //!
 //! Latency here is a **trend signal, not a merge gate** — CI hardware moves it
 //! far more than a ranking change does. Run it to compare two heads or to

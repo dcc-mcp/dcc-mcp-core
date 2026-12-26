@@ -1,4 +1,4 @@
-//! Rolling-baseline trend tracking and latency regression alerts (PIP-3703).
+//! Rolling-baseline trend tracking and latency regression alerts.
 //!
 //! # Why latency is still not gated, and what replaces the gate
 //!
@@ -27,7 +27,7 @@
 //! corpus. Every point therefore carries a [`CorpusFingerprint`], and points
 //! whose fingerprint differs are excluded from the window.
 //!
-//! That is the mechanism that lets this land in parallel with S1 (PIP-3701).
+//! That is the mechanism that lets this land in parallel with S1.
 //! S1 expands the real-seed set from 26 to 80+, which changes the fingerprint,
 //! which opens a new epoch with an empty window: alerts stay disarmed until
 //! [`BASELINE_WINDOW`] runs have accumulated under the new corpus. No number
@@ -259,7 +259,7 @@ fn digest_query_inputs(corpus: &Corpus) -> u64 {
 
 /// Identity of the corpus a trend point was measured against.
 ///
-/// Two points are only comparable when their fingerprints match. S1 (PIP-3701)
+/// Two points are only comparable when their fingerprints match. S1
 /// grows the real-seed set, which moves both `seed_count` and `digest`, which
 /// opens a new epoch and leaves the previous window behind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -871,7 +871,7 @@ pub fn render_trend_markdown(
         } else {
             "None — the latency baseline is still warming up, so no comparison is \
              being acted on. This is expected for the first runs after the corpus \
-             changes (S1, PIP-3701) and is not a defect.\n"
+             changes (S1) and is not a defect.\n"
         });
     } else {
         out.push_str(
@@ -1132,7 +1132,7 @@ mod tests {
 
     #[test]
     fn a_corpus_change_starts_a_new_epoch() {
-        // S1 (PIP-3701) grows the seed set. Pre-S1 runs must never become the
+        // S1 grows the seed set. Pre-S1 runs must never become the
         // baseline for a post-S1 measurement.
         let current = point("2026-02-02", fingerprint(80), 300);
         let history = history(vec![
@@ -1388,7 +1388,7 @@ mod tests {
 
     /// Hit rates that clear the gate, derived from the thresholds themselves.
     ///
-    /// The gate moves when the corpus does — S1 (PIP-3701) raised top-1 from
+    /// The gate moves when the corpus does — S1 raised top-1 from
     /// 74% to 87.8% — so a literal here would fail the next time it moves for
     /// a reason that has nothing to do with what this test is about.
     fn passing_hit_rate() -> HitRateSample {

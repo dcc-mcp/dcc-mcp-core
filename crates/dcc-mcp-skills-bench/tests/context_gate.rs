@@ -1,4 +1,4 @@
-//! Multi-DCC context growth gate (PIP-3408).
+//! Multi-DCC context growth gate.
 //!
 //! Discovery cost is the one search metric a user feels directly: it is paid
 //! out of their context window on every turn. Unlike latency it does not

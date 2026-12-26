@@ -1,4 +1,4 @@
-//! Query generation and ground truth (PIP-3408).
+//! Query generation and ground truth.
 //!
 //! Every query is generated *from* a target skill, so the expected answer is
 //! known without human labelling. Three classes, matching the three ways an

@@ -1,4 +1,4 @@
-//! Hit-rate regression gate (PIP-3408).
+//! Hit-rate regression gate.
 //!
 //! This is the gate the issue asks CI to run: the 300-skill corpus,
 //! `dcc`-filtered, against [`thresholds`]. It is deterministic — the corpus is
