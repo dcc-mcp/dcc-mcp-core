@@ -67,6 +67,7 @@ def expected_fragments(contract: Mapping[str, Any]) -> dict[str, list[str]]:
             "for platform in windows x86_64-manylinux_2_28",
             "pip install pytest pytest-xdist jsonschema",
             f'python-version: "{native["python"]}"',
+            native["linux_builder_image"],
         ],
         ".github/workflows/build-wheels.yml": [
             "linux-py37:",
@@ -74,6 +75,7 @@ def expected_fragments(contract: Mapping[str, Any]) -> dict[str, list[str]]:
             "macos-py37:",
             "--profile lite_py37",
             "--platform any",
+            native["linux_builder_image"],
         ],
         ".github/workflows/release.yml": [
             "uses: ./.github/workflows/build-wheels.yml",
@@ -90,6 +92,12 @@ def expected_fragments(contract: Mapping[str, Any]) -> dict[str, list[str]]:
             "check_python_wheel.py",
             "smoke_python37_runtime.py --profile native_py37",
             "smoke_zero_typing_extensions.py",
+            native["linux_builder_image"],
+            f"v{native['maturin_version']}",
+        ],
+        "scripts/release/build_manylinux_semantic_wheel.sh": [
+            native["linux_builder_image"],
+            "--features python-bindings,ext-module,abi3-py38",
         ],
     }
     for distribution in contract["distributions"].values():
@@ -448,8 +456,13 @@ def collect_wheel_action_errors(root: Path) -> list[str]:
     )
     if maturin_default is None:
         errors.append(f"{relative}: maturin-version default must stay pinned to the maturin v1.15.x series")
-    if "maturin-version: ${{ inputs.maturin-version }}" not in text:
-        errors.append(f"{relative}: PyO3/maturin-action must consume inputs.maturin-version")
+    expected_maturin_expr = (
+        "maturin-version: ${{ inputs.python-version == '3.7' && 'v1.15.0' || inputs.maturin-version }}"
+    )
+    if expected_maturin_expr not in text:
+        errors.append(
+            f"{relative}: PyO3/maturin-action must pin Python 3.7 to v1.15.0 and consume inputs.maturin-version"
+        )
     if "uses: ./.github/actions/setup-windows-python37" not in text:
         errors.append(f"{relative}: Windows Python 3.7 builds must use ./.github/actions/setup-windows-python37")
     for fragment in (
@@ -499,11 +512,12 @@ def collect_backfill_tooling_errors(root: Path) -> list[str]:
         validation_at = block.find(".workflow-tools/scripts/ci/check_python_wheel.py")
         if min(build_at, tooling_at, validation_at) < 0 or max(build_at, tooling_at) >= validation_at:
             errors.append(f"{relative}: {job_name} must build source and fetch workflow tooling before validation")
-        elif "authenticode-script:" in block:
-            # Windows signing jobs hand the workflow-owned script to the build
-            # action, which signs in place before its upload step. The tooling
-            # checkout therefore has to precede the build, while the tag still
-            # supplies the package sources and validation still follows both.
+        elif "authenticode-script:" in block or "Restore current build action for backfills" in block:
+            # Backfill jobs that overlay the executing workflow's build action
+            # (or pass the workflow-owned Authenticode script into it) must
+            # check out `.workflow-tools` before invoking the build action,
+            # while the tag still supplies package sources and validation
+            # follows both.
             if tooling_at >= build_at:
                 errors.append(f"{relative}: {job_name} must checkout workflow tooling before the signing build action")
         elif build_at >= tooling_at:
@@ -691,7 +705,7 @@ def collect_expected_fragment_errors(root: Path, contract: Mapping[str, Any]) ->
         except OSError as exc:
             errors.append(f"{relative}: cannot read file: {exc}")
             continue
-        if path.suffix.lower() in {".toml", ".yml", ".yaml", ".lock"} or path.name == "justfile":
+        if path.suffix.lower() in {".toml", ".yml", ".yaml", ".lock", ".sh"} or path.name == "justfile":
             text = _active_config_text(text)
         for fragment in fragments:
             if fragment not in text:
@@ -739,6 +753,114 @@ def collect_wheel_feature_projection_errors(root: Path) -> list[str]:
     ]
 
 
+def collect_linux_py37_builder_errors(root: Path, contract: Mapping[str, Any]) -> list[str]:
+    """Ensure Linux Python 3.7 CI and wheel lanes use the self-maintained builder image."""
+    native = contract["build"]["native_py37"]
+    builder_image = native["linux_builder_image"]
+    maturin_tag = f"v{native['maturin_version']}"
+    errors: list[str] = []
+
+    ci_rel = ".github/workflows/ci.yml"
+    try:
+        ci_text = _active_config_text((root / ci_rel).read_text(encoding="utf-8"))
+    except OSError as exc:
+        errors.append(f"{ci_rel}: cannot read workflow: {exc}")
+        ci_text = ""
+
+    if ci_text:
+        for job_name in ("build-py37-wheel", "test-py37", "py37-syntax-check"):
+            block = _workflow_job_block(ci_text, job_name)
+            if not block:
+                errors.append(f"{ci_rel}: missing {job_name} job")
+                continue
+            if "runs-on: ubuntu-latest" not in block:
+                errors.append(f"{ci_rel}: {job_name} must use runs-on: ubuntu-latest")
+            if f"image: {builder_image}" not in block:
+                errors.append(f"{ci_rel}: {job_name} must run inside {builder_image}")
+            if "actions/setup-python" in block:
+                errors.append(f"{ci_rel}: {job_name} must not depend on actions/setup-python for Python 3.7")
+        native_job = _workflow_job_block(ci_text, "python37-native")
+        if not native_job:
+            errors.append(f"{ci_rel}: missing python37-native job")
+        else:
+            for fragment in (
+                builder_image,
+                "docker exec py37-native-builder",
+                "smoke_python37_runtime.py --profile native_py37",
+                "python3.7 -m pytest tests/",
+            ):
+                if fragment not in native_job:
+                    errors.append(f"{ci_rel}: python37-native missing Linux builder projection {fragment!r}")
+
+    bw_rel = ".github/workflows/build-wheels.yml"
+    try:
+        bw_text = _active_config_text((root / bw_rel).read_text(encoding="utf-8"))
+    except OSError as exc:
+        errors.append(f"{bw_rel}: cannot read workflow: {exc}")
+        bw_text = ""
+
+    if bw_text:
+        lite_block = _workflow_job_block(bw_text, "py37-lite")
+        if not lite_block:
+            errors.append(f"{bw_rel}: missing py37-lite job")
+        else:
+            if "runs-on: ubuntu-latest" not in lite_block:
+                errors.append(f"{bw_rel}: py37-lite must use runs-on: ubuntu-latest")
+            if f"image: {builder_image}" not in lite_block:
+                errors.append(f"{bw_rel}: py37-lite must run inside {builder_image}")
+            if "actions/setup-python" in lite_block:
+                errors.append(f"{bw_rel}: py37-lite must not depend on actions/setup-python for Python 3.7")
+        linux_block = _workflow_job_block(bw_text, "linux-py37")
+        if not linux_block:
+            errors.append(f"{bw_rel}: missing linux-py37 job")
+        else:
+            if "Restore current build action for backfills" not in linux_block:
+                errors.append(f"{bw_rel}: linux-py37 must restore current build action for backfills")
+            if linux_block.count(builder_image) < 2:
+                errors.append(f"{bw_rel}: linux-py37 must run wheel validation and clean-venv smoke in {builder_image}")
+            if "docker run --rm -i" not in linux_block:
+                errors.append(f"{bw_rel}: linux-py37 must pass -i to docker run so the smoke heredoc reaches bash -s")
+
+    action_rel = ".github/actions/build-wheel/action.yml"
+    try:
+        action_text = _active_config_text((root / action_rel).read_text(encoding="utf-8"))
+    except OSError as exc:
+        errors.append(f"{action_rel}: cannot read action: {exc}")
+        action_text = ""
+
+    if action_text:
+        expected_setup_python_version = (
+            "python-version: ${{ (runner.os == 'Linux' && inputs.python-version == '3.7') "
+            "&& '3.12' || inputs.python-version }}"
+        )
+        if expected_setup_python_version not in action_text:
+            errors.append(f"{action_rel}: Linux Python 3.7 must not pass 3.7 to actions/setup-python")
+        expected_maturin = (
+            f"maturin-version: ${{{{ inputs.python-version == '3.7' && '{maturin_tag}' || inputs.maturin-version }}}}"
+        )
+        if expected_maturin not in action_text:
+            errors.append(f"{action_rel}: Python 3.7 wheel builds must pin maturin-version to {maturin_tag}")
+        if action_text.count(builder_image) < 3:
+            errors.append(
+                f"{action_rel}: Linux Python 3.7 contract, zero-backport, and venv smokes must use {builder_image}"
+            )
+
+    semantic_rel = "scripts/release/build_manylinux_semantic_wheel.sh"
+    try:
+        semantic_text = _active_config_text((root / semantic_rel).read_text(encoding="utf-8"))
+    except OSError as exc:
+        errors.append(f"{semantic_rel}: cannot read script: {exc}")
+        semantic_text = ""
+
+    if semantic_text:
+        if f'builder_image="{builder_image}"' not in semantic_text:
+            errors.append(f"{semantic_rel}: py37 mode must use {builder_image}")
+        if "--features python-bindings,ext-module,abi3-py38" not in semantic_text:
+            errors.append(f"{semantic_rel}: abi3 mode must retain abi3-py38")
+
+    return errors
+
+
 def collect_projection_errors(root: Path, contract: Mapping[str, Any]) -> list[str]:
     """Collect all contract drift errors without failing at the first one."""
     errors = collect_expected_fragment_errors(root, contract)
@@ -751,6 +873,7 @@ def collect_projection_errors(root: Path, contract: Mapping[str, Any]) -> list[s
     errors.extend(collect_backfill_tooling_errors(root))
     errors.extend(collect_windows_python37_archive_errors(root))
     errors.extend(collect_semantic_release_errors(root))
+    errors.extend(collect_linux_py37_builder_errors(root, contract))
     errors.extend(collect_wheel_feature_projection_errors(root))
 
     release_jobs = {
