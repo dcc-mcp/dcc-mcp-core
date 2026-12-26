@@ -162,6 +162,57 @@ def test_experimental_photocraft_remains_discoverable_without_install_authority(
     assert payload["entries"] == [entry]
 
 
+@pytest.mark.parametrize(
+    "name,dcc,version,min_core_version,core_requirement",
+    [
+        ("dcc-mcp-lightcraft", "lightcraft", "0.3.0", "0.22.2", None),
+        ("dcc-mcp-pdfcraft", "pdfcraft", "0.3.2", "0.22.2", ">=0.22.2,<0.23.0"),
+    ],
+)
+def test_experimental_artcraft_adapters_remain_discoverable_without_install_authority(
+    name: str,
+    dcc: str,
+    version: str,
+    min_core_version: str,
+    core_requirement: str | None,
+) -> None:
+    from scripts.ci.prepare_install_catalog import prepare_catalog
+
+    entries = {entry["name"]: entry for entry in _entries()}
+    entry = entries[name]
+    assert entry["dcc"] == [dcc]
+    assert entry["url"] == f"https://github.com/dcc-mcp/{name}"
+    assert entry["issues_url"] == f"https://github.com/dcc-mcp/{name}/issues"
+    assert entry["version"] == version
+    assert entry["min_core_version"] == min_core_version
+    assert {"adapter", dcc, "experimental", "storytold", "native-cli"} <= set(entry["tags"])
+    assert entry["policy"]["installation"] == "not_available"
+    assert entry["policy"]["reason"]
+    assert "install" not in entry
+    if core_requirement is None:
+        assert "core_requirement" not in entry
+    else:
+        assert entry["core_requirement"] == core_requirement
+
+    matrix = (REPO_ROOT / "docs/guide/adapter-compatibility-matrix.md").read_text(encoding="utf-8")
+    row = next(line for line in matrix.splitlines() if f"[{name}](" in line)
+    columns = [column.strip() for column in row.split("|")]
+    assert columns[3] == version
+    assert columns[6] == "Unavailable"
+
+    class NoNetwork:
+        def fetch(self, *args, **kwargs):
+            pytest.fail("discovery-only publication must not fetch or install an artifact")
+
+    payload = prepare_catalog({"version": "1", "entries": [entry]}, "a" * 40, 1, NoNetwork())
+    assert payload["entries"] == [entry]
+
+
+def test_unpublished_artcraft_dev_adapters_stay_out_of_released_catalog() -> None:
+    entry_names = {entry["name"] for entry in _entries()}
+    assert "dcc-mcp-vectorcraft" not in entry_names
+
+
 def test_liquigen_is_installable_from_pinned_pypi_wheel() -> None:
     entries = {entry["name"]: entry for entry in _entries()}
     liquigen = entries["dcc-mcp-liquigen"]

@@ -1,6 +1,6 @@
 {
   "source": "dcc-mcp-catalog.yml",
-  "adapter_count": 49,
+  "adapter_count": 51,
   "entries": [
     {
       "name": "dcc-mcp-photocraft",
@@ -9,6 +9,30 @@
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-photocraft",
       "version": "0.2.0",
+      "pip_package": null,
+      "pointer": true,
+      "registry": "deferred",
+      "blocker": "catalog has no `install:` block; registration waits on catalog install metadata"
+    },
+    {
+      "name": "dcc-mcp-lightcraft",
+      "dcc": [
+        "lightcraft"
+      ],
+      "url": "https://github.com/dcc-mcp/dcc-mcp-lightcraft",
+      "version": "0.3.0",
+      "pip_package": null,
+      "pointer": true,
+      "registry": "deferred",
+      "blocker": "catalog has no `install:` block; registration waits on catalog install metadata"
+    },
+    {
+      "name": "dcc-mcp-pdfcraft",
+      "dcc": [
+        "pdfcraft"
+      ],
+      "url": "https://github.com/dcc-mcp/dcc-mcp-pdfcraft",
+      "version": "0.3.2",
       "pip_package": null,
       "pointer": true,
       "registry": "deferred",

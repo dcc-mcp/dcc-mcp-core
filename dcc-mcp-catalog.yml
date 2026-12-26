@@ -35,6 +35,33 @@ entries:
       installation: "not_available"
       reason: "Discovery only: automatic installation awaits a bounded Core requirement, pinned artifact and Install SOP qualification."
 
+  - name: "dcc-mcp-lightcraft"
+    description: "Experimental LightCraft adapter with native CLI discovery, bounded headless photo workflows, and optional loopback desktop control; desktop and Web acceptance remain unqualified"
+    dcc: ["lightcraft"]
+    url: "https://github.com/dcc-mcp/dcc-mcp-lightcraft"
+    issues_url: "https://github.com/dcc-mcp/dcc-mcp-lightcraft/issues"
+    tags: ["adapter", "lightcraft", "experimental", "storytold", "photo-editing", "native-cli"]
+    version: "0.3.0"
+    min_core_version: "0.22.2"
+    maintainer: "dcc-mcp"
+    policy:
+      installation: "not_available"
+      reason: "Discovery only: automatic installation awaits a bounded Core requirement, pinned PyPI artifact and Install SOP qualification."
+
+  - name: "dcc-mcp-pdfcraft"
+    description: "Experimental PdfCraft adapter with native CLI discovery and bounded headless PDF batch workflows; Linux output publication is qualified while Windows publication, desktop control, and browser UI remain unqualified"
+    dcc: ["pdfcraft"]
+    url: "https://github.com/dcc-mcp/dcc-mcp-pdfcraft"
+    issues_url: "https://github.com/dcc-mcp/dcc-mcp-pdfcraft/issues"
+    tags: ["adapter", "pdfcraft", "experimental", "storytold", "pdf", "native-cli"]
+    version: "0.3.2"
+    min_core_version: "0.22.2"
+    core_requirement: ">=0.22.2,<0.23.0"
+    maintainer: "dcc-mcp"
+    policy:
+      installation: "not_available"
+      reason: "Discovery only: automatic installation awaits Install SOP qualification, cross-platform output publication, and desktop/browser acceptance."
+
   - name: "dcc-mcp-kdenlive"
     description: "Kdenlive adapter with 27 typed project, media, timeline, effect, catalog, export, interchange, native and setup tools, plus shared DCC-CUA editor control"
     dcc: ["kdenlive"]

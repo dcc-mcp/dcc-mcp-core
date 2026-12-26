@@ -94,7 +94,7 @@ Die Zahl der Einträge in deinem Checkout kannst du im Stammverzeichnis des Repo
 rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 ~~~
 
-Der [Katalog](dcc-mcp-catalog.yml) dieser Version umfasst **49 Adaptereinträge**. Wie du eine studioeigene Anwendung anschließt, beschreibt die [Anleitung zur Adapterentwicklung](docs/guide/new-adapter-onboarding.md).
+Der [Katalog](dcc-mcp-catalog.yml) dieser Version umfasst **51 Adaptereinträge**. Wie du eine studioeigene Anwendung anschließt, beschreibt die [Anleitung zur Adapterentwicklung](docs/guide/new-adapter-onboarding.md).
 
 ## Mitwirken
 

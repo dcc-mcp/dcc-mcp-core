@@ -94,7 +94,7 @@ Maya, Blender, Houdini, Photoshop, Unreal, Unity, Godot, RenderDoc 등이 카탈
 rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 ~~~
 
-이 버전의 [카탈로그](dcc-mcp-catalog.yml)에는 **어댑터 49개**가 등록되어 있습니다. 스튜디오에서 자체 개발한 앱을 연결하려면 [어댑터 개발 가이드](docs/guide/new-adapter-onboarding.md)를 참고하세요.
+이 버전의 [카탈로그](dcc-mcp-catalog.yml)에는 **어댑터 51개**가 등록되어 있습니다. 스튜디오에서 자체 개발한 앱을 연결하려면 [어댑터 개발 가이드](docs/guide/new-adapter-onboarding.md)를 참고하세요.
 
 ## 개발에 참여하기
 

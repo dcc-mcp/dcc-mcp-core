@@ -94,7 +94,7 @@ Elinizdeki sürümün kaç kayıt içerdiğini denetlemek için deponun kök diz
 rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 ~~~
 
-Bu sürümün [kataloğunda](dcc-mcp-catalog.yml) **49 bağdaştırıcı kaydı** bulunur. Stüdyonuzda geliştirilen bir uygulamayı bağlamak için [bağdaştırıcı geliştirme kılavuzunu](docs/guide/new-adapter-onboarding.md) izleyin.
+Bu sürümün [kataloğunda](dcc-mcp-catalog.yml) **51 bağdaştırıcı kaydı** bulunur. Stüdyonuzda geliştirilen bir uygulamayı bağlamak için [bağdaştırıcı geliştirme kılavuzunu](docs/guide/new-adapter-onboarding.md) izleyin.
 
 ## Katkıda bulunma
 
