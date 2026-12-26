@@ -106,8 +106,7 @@ impl SkillCatalog {
             .hits
     }
 
-    /// [`Self::search_skills`] plus the explicit `dcc-cua` routing contract
-    /// (PIP-3702).
+    /// [`Self::search_skills`] plus the explicit `dcc-cua` routing contract.
     ///
     /// Identical ranking to [`Self::search_skills`]; the only difference is
     /// that the response carries `fallback` advice when the catalog cannot
@@ -142,7 +141,7 @@ impl SkillCatalog {
         limit: Option<usize>,
         probe: Option<&dyn CuaRuntimeProbe>,
     ) -> SkillSearchResult {
-        // ── 0. dcc shard fast-path (PIP-2470) ──
+        // ── 0. dcc shard fast-path ──
         //
         // Snapshot matching names from `dcc_shards`, drop the shard guard, and
         // then fetch only those keys from `self.entries` (O(|shard|)) so no two
@@ -266,7 +265,7 @@ impl SkillCatalog {
                 ..RankingQuery::default()
             },
         );
-        // ── 3b. Explicit dcc-cua fallback (PIP-3702) ──
+        // ── 3b. Explicit dcc-cua fallback ──
         //
         // Judged on the *ranked* hits, before the limit, so a page-size
         // narrowing can never manufacture a fallback. The criteria themselves

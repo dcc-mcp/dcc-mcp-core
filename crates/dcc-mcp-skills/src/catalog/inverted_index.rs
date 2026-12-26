@@ -31,7 +31,7 @@ type DocumentTokens = (usize, HashMap<String, usize>);
 /// A single posting: skill name + term frequency in that document.
 ///
 /// Uses skill name as the stable document identity so the posting list is
-/// independent of the per-query prefiltered slice ordering (PIP-2469 P0).
+/// independent of the per-query prefiltered slice ordering.
 #[derive(Debug, Clone)]
 pub struct Posting {
     pub name: String,

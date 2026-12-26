@@ -597,7 +597,7 @@ fn apply_dcc_mcp_metadata_overrides(
                 // Structured discovery context (`app_type`, `domain`,
                 // `workflow_stage`, `task_category`) — issues #1335 / #1336.
                 //
-                // Before PIP-3701 this key was authored in SKILL.md but fell
+                // Previously this key was authored in SKILL.md but fell
                 // through to the `unknown key` arm below, so shipped skills
                 // measured 0% RecallContext coverage even where the
                 // frontmatter declared all four fields. Parsing it here is

@@ -156,7 +156,7 @@ fn bench_inverted_index(c: &mut Criterion) {
         let group_label = format!("search_index_{n}_skills");
         black_box(doc_lens);
 
-        // ── PIP-2469: inverted index vs linear scan ──
+        // ── Inverted index vs linear scan ──
         let names_and_fields: Vec<(&str, &FieldTokens)> = names
             .iter()
             .zip(fields.iter())
