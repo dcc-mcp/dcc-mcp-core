@@ -371,7 +371,7 @@ Standalone `dcc-mcp-server` without `--app` registers as `dcc_type` from DCC_MCP
 /// and silently drop skills. So the fan-out asks every host for its complete
 /// (filtered) catalogue in every projected field — via bounded pages, see
 /// [`walk_backend_skill_pages`] — and [`flatten_walked_skill_results`] applies
-/// the caller's `limit`/`offset`/`fields` to the union (PIP-3407).
+/// the caller's `limit`/`offset`/`fields` to the union.
 fn backend_list_args(args: &Value) -> Value {
     let mut forwarded = args.as_object().cloned().unwrap_or_default();
     forwarded.remove("limit");
@@ -397,7 +397,7 @@ struct WalkedSkillList {
 ///
 /// `backend_timeout` bounds a single round trip, not the number of rounds, so
 /// without a page budget a host that keeps answering `truncated: true` with a
-/// strictly increasing `next_offset` would page forever (PIP-3435). The normal
+/// strictly increasing `next_offset` would page forever. The normal
 /// budget is derived from the backend's own reported `total`; this constant
 /// only caps hosts that claim a `total` large enough to be implausible.
 const MAX_BACKEND_SKILL_PAGES: usize = 64;
@@ -456,7 +456,7 @@ async fn walk_backend_skill_pages(
             Ok(value) => {
                 // A backend that flags the call as failed must not be merged
                 // as a partial catalogue: honour the MCP `isError` flag
-                // instead of parsing whatever text came back (PIP-3432).
+                // instead of parsing whatever text came back.
                 let is_error = value
                     .get("isError")
                     .and_then(Value::as_bool)
@@ -506,8 +506,7 @@ async fn walk_backend_skill_pages(
         // A backend that *claims* truncation but hands back no usable cursor
         // is a failure, not an early finish. Returning `Ok` here would merge
         // the partial page into the union and report the host as healthy, so
-        // the caller would see a short catalogue that claims to be complete
-        // (PIP-3432).
+        // the caller would see a short catalogue that claims to be complete.
         let next = match (
             parsed.get("truncated").and_then(Value::as_bool),
             parsed.get("next_offset").and_then(Value::as_u64),
@@ -531,7 +530,7 @@ async fn walk_backend_skill_pages(
                 // deliver what it claims to hold; the +1 absorbs a `total`
                 // that rounds down to zero. Asking for more means the host is
                 // making up pages, so stop and report it instead of merging a
-                // catalogue that never ends (PIP-3435).
+                // catalogue that never ends.
                 let budget = (total / MAX_LIST_SKILLS_LIMIT + 1).min(MAX_BACKEND_SKILL_PAGES);
                 if pages >= budget {
                     return WalkedSkillList {
@@ -576,7 +575,7 @@ fn flatten_walked_skill_results(
             // deliberately dropped, so `skill_count` must report what the
             // host *contributed* (0), not how many rows the walk had already
             // collected. Otherwise `sum(instances[].skill_count)` no longer
-            // equals `total` (PIP-3435).
+            // equals `total`.
             instances.push(json!({
                 "instance_id": iid.to_string(),
                 "instance_short": instance_short(&iid),
@@ -635,7 +634,7 @@ fn flatten_skill_list_results(
 
                 // A backend that flags the call as failed contributed nothing.
                 // Report it as an instance error instead of counting it as a
-                // healthy host and merging whatever text came back (PIP-3432).
+                // healthy host and merging whatever text came back.
                 if value
                     .get("isError")
                     .and_then(Value::as_bool)
@@ -654,7 +653,7 @@ fn flatten_skill_list_results(
                 // Only a host whose payload parsed counts as healthy. The
                 // increment used to sit before the parse, so a fan-out where
                 // every host answered with non-JSON text still returned
-                // `is_error = false` over an empty union (PIP-3435).
+                // `is_error = false` over an empty union.
                 match serde_json::from_str::<Value>(&text) {
                     Ok(parsed) => {
                         ok_count += 1;

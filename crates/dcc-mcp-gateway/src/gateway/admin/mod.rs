@@ -30,7 +30,7 @@
 //! Vite/npm build boundary, and embedded asset; this module owns the
 //! gateway-specific data-source/HTTP adapters and API handlers.
 //!
-//! # Module layout (PIP-687 split)
+//! # Module layout
 //!
 //! ```text
 //! admin/
@@ -57,7 +57,7 @@
 //!
 //! See `docs/guide/gateway-admin.md` for screenshots and configuration knobs.
 
-// ── New PIP-687 split submodules ──────────────────────────────────────────
+// ── Split submodules ─────────────────────────────────────────────────────
 
 /// Domain layer: pure types, no I/O.
 pub mod domain;

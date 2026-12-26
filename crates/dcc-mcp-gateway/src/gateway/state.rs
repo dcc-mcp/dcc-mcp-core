@@ -261,7 +261,7 @@ pub struct GatewayState {
     /// milliseconds it takes to swap a single instance's slice.
     pub capability_index: Arc<super::capability::CapabilityIndex>,
 
-    /// LRU cache for hot search queries (PIP-2471).
+    /// LRU cache for hot search queries.
     ///
     /// Shared via `Arc` so handlers and refresh paths can invalidate
     /// it when the capability index changes.
@@ -1152,7 +1152,7 @@ pub fn entry_to_json(
     //
     // Sidecar-dispatch instances (e.g. 3ds Max per_dcc_sidecar) only need
     // dispatcher + dcc; host_execution_bridge and main_thread_executor are
-    // not required for sidecar dispatch (PIP-2420).
+    // not required for sidecar dispatch.
     let uses_sidecar = super::http_registration::entry_uses_sidecar_dispatch(e);
     let host_exec = super::instance_diagnostics::HostExecutionStatus::from_diagnostics(
         diagnostics,

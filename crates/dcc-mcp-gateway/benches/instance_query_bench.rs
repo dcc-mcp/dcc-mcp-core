@@ -1,4 +1,4 @@
-//! Criterion benchmarks for the instance query pipeline (PIP-2725).
+//! Criterion benchmarks for the instance query pipeline.
 //!
 //! Pin latency of the parse → filter → project path:
 //!
