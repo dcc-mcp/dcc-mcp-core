@@ -167,7 +167,6 @@ def test_resolve_server_bin_honors_env_path_and_independent_package(
     assert server_bin._resolve_server_bin() == explicit
 
     monkeypatch.delenv("DCC_MCP_SERVER_BIN", raising=False)
-    monkeypatch.setattr(server_bin.shutil, "which", lambda _name: None)
 
     package_binary = tmp_path / "dcc-mcp-server"
     package_binary.write_bytes(b"")
@@ -176,6 +175,12 @@ def test_resolve_server_bin_honors_env_path_and_independent_package(
     fake_server_pkg.binary_path = lambda: package_binary
     monkeypatch.setitem(sys.modules, "dcc_mcp_server", fake_server_pkg)
 
+    path_binary = str(tmp_path / "path-dcc-mcp-server")
+    monkeypatch.setattr(server_bin.shutil, "which", lambda _name: path_binary)
+    monkeypatch.setattr(server_bin, "_server_binary_version", lambda _cmd: "0.18.17")
+    assert server_bin._resolve_server_bin() == path_binary
+
+    monkeypatch.setattr(server_bin.shutil, "which", lambda _name: None)
     assert server_bin._resolve_server_bin() == str(package_binary)
 
 
@@ -204,6 +209,9 @@ def test_installer_urls_and_update_manifest_contract(tmp_path: Path) -> None:
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     entry = data["dcc-mcp-server"]
     assert entry["version"] == "0.99.0"
-    assert entry["url"] == "https://github.com/dcc-mcp/dcc-mcp-server/releases/download/v0.99.0/dcc-mcp-server-linux-x86_64"
+    assert (
+        entry["url"]
+        == "https://github.com/dcc-mcp/dcc-mcp-server/releases/download/v0.99.0/dcc-mcp-server-linux-x86_64"
+    )
     assert entry["sha256"] == expected_sha
     assert b"\r\n" not in manifest_path.read_bytes()

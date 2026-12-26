@@ -179,10 +179,21 @@ through `2028-12-31`. Neither extraction may raise `requires-python`, drop
    - `scripts/ci/core_version_contract.py` — `TOML_FIELDS` and
      `GENERIC_FILES` currently require `pkg/dcc-mcp-server-bin/pyproject.toml`,
      `pkg/dcc-mcp-server-bin/python/dcc_mcp_server/__init__.py`, and
-     `pkg/dcc-mcp-core-semantic/pyproject.toml` to mirror Core's version.
+     `pkg/dcc-mcp-core-semantic/pyproject.toml` to mirror Core's version, and
+     `JSON_FIELDS["server.json"]` locks both `$.version` and
+     `$.packages[0].version` (`identifier: "dcc-mcp-server"`) to Core.
+   - `server.json` — MCP Registry metadata currently declares a single PyPI
+     package (`identifier: "dcc-mcp-server"`) whose version is synced in
+     lockstep with Core by `scripts/ci/core_version_contract.py` and
+     `release-please-config.json`. Decouple `packages[0].version` from Core's
+     release bump at cutover (pin an independently released `dcc-mcp-server`
+     version or move the server package descriptor to the standalone
+     `dcc-mcp-server` repo) so registry metadata does not point to a
+     nonexistent Core-matched version.
    - `release-please-config.json` — `extra-files` currently bumps those three
-     files in lockstep with Core. Remove them only during cutover after the
-     standalone repositories are the sole publishers.
+     `pkg/` files and `server.json` in lockstep with Core. Remove the `pkg/`
+     entries (and decouple `server.json` package versioning) only during
+     cutover after the standalone repositories are the sole publishers.
    - `scripts/ci/uv_lock_refresh.py` — continues refreshing
      `("dcc-mcp-core-semantic", "dcc-mcp-server")` from PyPI while preserving
      all `cp37` wheels and `requires-python = ">=3.7"`.
@@ -289,8 +300,9 @@ Required benchmark evidence before cutover (Stage 2):
 3. Live clean Windows host and downstream DCC smoke tests (Maya, Substance
    Painter, Blender, and desktop control-plane boundaries).
 4. Relax the lockstep checks listed in Section 3 (version-mismatch warning,
-   `check_lock_versions.py`, `core_version_contract.py`,
-   `release-please-config.json`) in a dedicated Core PR after review.
+   `check_lock_versions.py`, `core_version_contract.py`, `server.json`
+   `packages[0].version`, and `release-please-config.json`) in a dedicated
+   Core PR after review.
 5. Explicit maintainer approval for single-publisher PyPI Trusted Publisher
    cutover for `dcc-mcp-server` and `dcc-mcp-core-semantic` (never dual active
    publishers).
