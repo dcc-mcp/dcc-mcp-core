@@ -371,3 +371,26 @@ def test_release_workflow_publishes_server_manifests_without_cli_assets() -> Non
     upload = next(step for step in build["steps"] if step.get("uses") == "softprops/action-gh-release@v3")
     assert "${{ steps.update-manifest.outputs.manifest_path }}" in upload["with"]["files"]
     assert "dcc-mcp-cli" not in upload["with"]["files"]
+
+
+def test_release_workflow_isolates_macos_universal2_binary_build_on_intel_runner() -> None:
+    """Keep the universal2 server binary build off the contended arm64 pool."""
+    build = _release_jobs()["build-binaries"]
+    includes = build["strategy"]["matrix"]["include"]
+    mac_entry = next(entry for entry in includes if entry["platform"] == "macos-universal2")
+    assert mac_entry["os"] == "macos-15-intel"
+
+    steps_by_name = {step.get("name"): step for step in build["steps"]}
+    assert steps_by_name["Build raw binary (macOS universal2)"]["if"] == "matrix.platform == 'macos-universal2'"
+    assert steps_by_name["Build raw binary (Linux / Windows)"]["if"] == "matrix.platform != 'macos-universal2'"
+    assert steps_by_name["Stage raw binary (Linux / Windows)"]["if"] == "matrix.platform != 'macos-universal2'"
+    assert steps_by_name["Build PyPI wheel (macOS universal2)"]["if"] == "matrix.platform == 'macos-universal2'"
+
+    admin_download = next(
+        step
+        for step in build["steps"]
+        if step.get("uses") == "actions/download-artifact@v8" and step["with"]["name"] == "admin-ui-bundle"
+    )
+    assert "runner.os == 'macOS'" in admin_download["if"]
+    admin_env = next(step for step in build["steps"] if "DCC_MCP_ADMIN_UI_PREBUILT=1" in step.get("run", ""))
+    assert "runner.os == 'macOS'" in admin_env["if"]
