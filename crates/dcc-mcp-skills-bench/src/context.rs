@@ -1,4 +1,4 @@
-//! Multi-DCC context growth (PIP-3408, dimension 3).
+//! Multi-DCC context growth (dimension 3).
 //!
 //! Discovery cost is the one search metric a user feels directly: it is paid
 //! out of their context window on every turn. Unlike latency it does not

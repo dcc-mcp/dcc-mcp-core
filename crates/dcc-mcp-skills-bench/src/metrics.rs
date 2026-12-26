@@ -1,4 +1,4 @@
-//! Ranking and latency metrics (PIP-3408).
+//! Ranking and latency metrics.
 
 use std::time::Duration;
 
