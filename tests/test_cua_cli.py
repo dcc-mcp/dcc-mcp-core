@@ -337,6 +337,7 @@ def test_close_process_escalates_terminate_to_kill_and_closes_pipes() -> None:
     bridge._close_reason = None
     bridge._timed_out_method = None
     bridge._process = StubbornProcess()
+    bridge._reader = None
     bridge._output_directory = None
 
     bridge._close_process(reason="timeout", timed_out_method="snapshot")
@@ -358,3 +359,156 @@ def test_unexpected_bridge_exit_reports_exit_code_as_transport_error(tmp_path: P
         assert bridge._process.stdout.closed is True
     finally:
         bridge.close()
+
+
+def test_timeout_shutdown_bounds_live_reader_and_avoids_cross_thread_stdout_close() -> None:
+    import queue
+    import threading
+
+    release_stdout = threading.Event()
+    stdout_closed_by: List[str] = []
+
+    class BlockingStdout:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def __iter__(self) -> BlockingStdout:
+            return self
+
+        def __next__(self) -> str:
+            release_stdout.wait(timeout=5.0)
+            raise StopIteration
+
+        def close(self) -> None:
+            self.closed = True
+            stdout_closed_by.append(threading.current_thread().name)
+
+    class FakeStdin:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def write(self, _data: str) -> int:
+            return len(_data)
+
+        def flush(self) -> None:
+            return None
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdin = FakeStdin()
+            self.stdout = BlockingStdout()
+            self.exited = False
+
+        def poll(self) -> int | None:
+            return -9 if self.exited else None
+
+        def terminate(self) -> None:
+            self.exited = True
+
+        def kill(self) -> None:
+            self.exited = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.exited = True
+            return -9
+
+    bridge = object.__new__(CuaCliBridge)
+    bridge._lock = threading.RLock()
+    bridge._responses = queue.Queue()
+    bridge._request_index = 0
+    bridge._closed = False
+    bridge._close_reason = None
+    bridge._timed_out_method = None
+    bridge._output_directory = None
+    bridge._process = FakeProcess()
+    bridge._reader = threading.Thread(
+        target=bridge._read_responses,
+        name="dcc-cua-jsonl-reader-test",
+        daemon=True,
+    )
+    bridge._reader.start()
+
+    try:
+        started = time.monotonic()
+        with pytest.raises(CuaCliError, match="did not answer 'snapshot' in time") as first:
+            bridge.call("snapshot", timeout=0.05)
+        elapsed = time.monotonic() - started
+        assert first.value.code == "timeout"
+        assert elapsed < 2.5
+        assert bridge._process.stdin.closed is True
+        assert stdout_closed_by == []
+        assert bridge._reader.is_alive() is True
+
+        # Ensure _lock was released to other threads and follow-up calls still report timeout.
+        lock_acquired = []
+
+        def probe_lock() -> None:
+            got = bridge._lock.acquire(blocking=False)
+            lock_acquired.append(got)
+            if got:
+                bridge._lock.release()
+
+        probe = threading.Thread(target=probe_lock)
+        probe.start()
+        probe.join(timeout=1.0)
+        assert lock_acquired == [True]
+
+        with pytest.raises(CuaCliError, match="closed after 'snapshot' timed out") as follow_up:
+            bridge.call("ping", timeout=0.05)
+        assert follow_up.value.code == "timeout"
+        bridge.close()
+    finally:
+        release_stdout.set()
+        bridge._reader.join(timeout=2.0)
+
+    assert not bridge._reader.is_alive()
+    assert bridge._process.stdout.closed is True
+    assert stdout_closed_by == ["dcc-cua-jsonl-reader-test"]
+
+
+def test_output_directory_cleanup_oserror_does_not_mask_timeout_or_close(tmp_path: Path) -> None:
+    cleanup_calls = 0
+
+    class FailingTempDir:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def cleanup(self) -> None:
+            nonlocal cleanup_calls
+            cleanup_calls += 1
+            raise PermissionError("handle still open")
+
+    # Path 1: timeout call preserves CuaCliError("timeout") despite OSError.
+    timeout_bridge = CuaCliBridge(_fake_command(tmp_path), snapshot_transport="binary_frame")
+    real_dir = timeout_bridge._output_directory
+    assert real_dir is not None
+    timeout_bridge._output_directory = FailingTempDir(real_dir.name)
+    try:
+        with pytest.raises(CuaCliError, match="did not answer 'hang' in time") as failure:
+            timeout_bridge.call("hang", timeout=0.2)
+        assert failure.value.code == "timeout"
+        assert timeout_bridge._output_directory is None
+        assert timeout_bridge.is_closed is True
+        assert cleanup_calls == 1
+        timeout_bridge.close()
+        assert cleanup_calls == 1
+    finally:
+        real_dir.cleanup()
+
+    # Path 2: close() swallows OSError so UiControlHostClient.stop() stays idempotent.
+    close_bridge = CuaCliBridge(_fake_command(tmp_path), snapshot_transport="binary_frame")
+    real_dir2 = close_bridge._output_directory
+    assert real_dir2 is not None
+    close_bridge._output_directory = FailingTempDir(real_dir2.name)
+    try:
+        close_bridge.close()
+        assert close_bridge._output_directory is None
+        assert close_bridge.is_closed is True
+        assert cleanup_calls == 2
+        close_bridge.close()
+        assert cleanup_calls == 2
+    finally:
+        real_dir2.cleanup()

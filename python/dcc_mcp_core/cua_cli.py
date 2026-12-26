@@ -241,6 +241,7 @@ class CuaCliBridge:
         if self.snapshot_transport not in self.contract.snapshot_transports:
             raise CuaCliError("protocol_mismatch", "dcc-cua does not support the required snapshot transport.")
         self._output_directory = None
+        self._reader: Optional[threading.Thread] = None
         self.host_status: Optional[Dict[str, Any]] = None
 
         bridge_command = [
@@ -415,6 +416,10 @@ class CuaCliBridge:
         except (OSError, ValueError):
             pass
         finally:
+            # Only the reader thread may close stdout; closing it from another
+            # thread can block forever on a live read lock.
+            with suppress(AttributeError, OSError, ValueError):
+                self._process.stdout.close()
             self._responses.put(_EOF)
 
     def _next_request_id(self) -> str:
@@ -464,8 +469,12 @@ class CuaCliBridge:
                     pass
             else:
                 self._terminate_and_kill_process()
-        with suppress(AttributeError, OSError, ValueError):
-            self._process.stdout.close()
+        if self._reader is None or self._reader.ident is None:
+            # No reader owns this stream when thread startup failed.
+            with suppress(AttributeError, OSError, ValueError):
+                self._process.stdout.close()
+        else:
+            self._reader.join(timeout=1.0)
         self._cleanup_output_directory()
 
     def _terminate_and_kill_process(self) -> None:
@@ -502,9 +511,11 @@ class CuaCliBridge:
                 output_path.unlink()
 
     def _cleanup_output_directory(self) -> None:
-        if self._output_directory is not None:
-            self._output_directory.cleanup()
-            self._output_directory = None
+        output_directory = self._output_directory
+        self._output_directory = None
+        if output_directory is not None:
+            with suppress(OSError):
+                output_directory.cleanup()
 
 
 def _string_command(value: Any, field: str) -> Tuple[str, ...]:
