@@ -80,7 +80,7 @@
         "blender"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-blender",
-      "version": "0.2.34",
+      "version": "0.2.35",
       "pip_package": "dcc-mcp-blender",
       "pointer": true,
       "registry": "pending",
