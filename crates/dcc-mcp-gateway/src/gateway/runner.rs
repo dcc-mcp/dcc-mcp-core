@@ -699,7 +699,7 @@ impl GatewayRunner {
                 // Case A covers that attach/coexist path: probe application
                 // readiness before
                 // assuming (C). Without the probe, adapters entered challenger
-                // mode, published a competing sentinel, and shut down (PIP-2509).
+                // mode, published a competing sentinel, and shut down.
                 //
                 // (C) remains the post-crash recovery case: the previous
                 // gateway died, ``prune_dead_entries`` cleared the stale

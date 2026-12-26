@@ -1,4 +1,4 @@
-//! Marketplace admin API handlers — PIP-521 / PIP-626 / PIP-699.
+//! Marketplace admin API handlers.
 //!
 //! Thin HTTP adapter that delegates to
 //! [`dcc_mcp_marketplace::MarketplaceService`]. The response types below are
@@ -249,7 +249,7 @@ pub async fn handle_marketplace_uninstall(
     }
 }
 
-// ── New endpoints — PIP-699 M1 ────────────────────────────────────────────────
+// ── New endpoints ───────────────────────────────────────────────────────────
 
 /// `GET /admin/api/marketplace/sources`
 pub async fn handle_marketplace_sources(State(_s): State<AdminState>) -> impl IntoResponse {

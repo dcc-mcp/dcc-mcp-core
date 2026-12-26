@@ -1,4 +1,4 @@
-//! Session API handlers (PIP-2751).
+//! Session API handlers.
 //!
 //! Provides `GET /admin/api/sessions` and `GET /admin/api/sessions/{session_id}`
 //! backed by the SQLite sessions / tool_calls / session_events tables.

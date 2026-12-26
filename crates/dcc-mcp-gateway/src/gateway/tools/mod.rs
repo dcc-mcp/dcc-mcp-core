@@ -102,7 +102,7 @@ pub async fn tool_search(
             let compact_tools = crate::gateway::response_codec::compact_tools_hits(&tools_value);
             let compact_skills = crate::gateway::response_codec::compact_skills_list(&skills_value);
             // Compact JSON (not pretty-printed) so the kind=all payload stays
-            // under the MCP token ceiling.  See PIP-2454 size verification.
+            // under the MCP token ceiling.
             Ok(serde_json::to_string(&json!({
                 "search_id": search_id,
                 "ranker_version": ranker_version,
