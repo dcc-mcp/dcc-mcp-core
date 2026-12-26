@@ -234,6 +234,8 @@ class CuaCliBridge:
         self._responses = queue.Queue()  # type: queue.Queue[Any]
         self._request_index = 0
         self._closed = False
+        self._close_reason: Optional[str] = None
+        self._timed_out_method: Optional[str] = None
         preferred_transport = "shared_memory" if os.name in {"nt", "posix"} else "binary_frame"
         self.snapshot_transport = snapshot_transport or preferred_transport
         if self.snapshot_transport not in self.contract.snapshot_transports:
@@ -265,6 +267,12 @@ class CuaCliBridge:
             daemon=True,
         )
         self._reader.start()
+
+    @property
+    def is_closed(self) -> bool:
+        """Return whether the bridge has closed or its subprocess has exited."""
+        with self._lock:
+            return self._closed or self._process.poll() is not None
 
     def read_image(self, response: Dict[str, Any]) -> bytes:
         """Read and validate one image returned by the negotiated transport."""
@@ -314,21 +322,30 @@ class CuaCliBridge:
                 self._process.stdin.write(json.dumps(request, separators=(",", ":")) + "\n")
                 self._process.stdin.flush()
             except (AttributeError, OSError, ValueError):
-                self._close_process()
+                self._close_process(reason="transport_error")
                 raise CuaCliError("transport_error", "Cannot write to the dcc-cua bridge.") from None
             try:
                 response = self._responses.get(timeout=timeout)
             except queue.Empty:
-                self._close_process()
+                self._close_process(reason="timeout", timed_out_method=method)
                 raise CuaCliError("timeout", f"dcc-cua did not answer {method!r} in time.") from None
             if response is _EOF:
-                self._close_process()
+                returncode = self._process.poll()
+                if returncode is None:
+                    with suppress(OSError, subprocess.TimeoutExpired, ValueError):
+                        returncode = self._process.wait(timeout=0.5)
+                self._close_process(reason="eof")
+                if returncode is not None:
+                    raise CuaCliError(
+                        "transport_error",
+                        f"dcc-cua closed the JSONL bridge unexpectedly (exit code {returncode}).",
+                    )
                 raise CuaCliError("transport_error", "dcc-cua closed the JSONL bridge.")
             if isinstance(response, CuaCliError):
-                self._close_process()
+                self._close_process(reason=response.code)
                 raise response
             if response.get("request_id") != correlation:
-                self._close_process()
+                self._close_process(reason="protocol_mismatch")
                 raise CuaCliError("protocol_mismatch", "dcc-cua returned a mismatched request_id.")
             if response.get("type") == "error":
                 raise CuaCliError(
@@ -343,20 +360,8 @@ class CuaCliBridge:
             if self._closed:
                 return
             self._closed = True
-            with suppress(OSError, ValueError):
-                self._process.stdin.close()
-            try:
-                self._process.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                self._process.terminate()
-                try:
-                    self._process.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    self._process.kill()
-                    self._process.wait(timeout=2.0)
-            with suppress(OSError, ValueError):
-                self._process.stdout.close()
-            self._cleanup_output_directory()
+            self._close_reason = "closed"
+            self._shutdown_process(graceful=True)
 
     def __enter__(self) -> CuaCliBridge:
         return self
@@ -417,18 +422,64 @@ class CuaCliBridge:
         return f"dcc-core-cua-{self._request_index}"
 
     def _require_running(self) -> None:
-        if self._closed or self._process.poll() is not None:
+        if self._closed:
+            if self._close_reason == "timeout":
+                detail = (
+                    f"after {self._timed_out_method!r} timed out"
+                    if self._timed_out_method
+                    else "after a request timed out"
+                )
+                raise CuaCliError("timeout", f"The dcc-cua JSONL bridge was closed {detail}.")
             raise CuaCliError("transport_error", "The dcc-cua JSONL bridge is not running.")
+        returncode = self._process.poll()
+        if returncode is not None:
+            raise CuaCliError(
+                "transport_error",
+                f"The dcc-cua JSONL bridge exited unexpectedly (exit code {returncode}).",
+            )
 
-    def _close_process(self) -> None:
+    def _close_process(
+        self,
+        *,
+        reason: Optional[str] = None,
+        timed_out_method: Optional[str] = None,
+    ) -> None:
         if self._closed:
             return
         self._closed = True
+        self._close_reason = reason
+        self._timed_out_method = timed_out_method
+        self._shutdown_process(graceful=False)
+
+    def _shutdown_process(self, *, graceful: bool) -> None:
+        with suppress(AttributeError, OSError, ValueError):
+            self._process.stdin.close()
+        if self._process.poll() is None:
+            if graceful:
+                try:
+                    self._process.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    self._terminate_and_kill_process()
+                except (OSError, ValueError):
+                    pass
+            else:
+                self._terminate_and_kill_process()
+        with suppress(AttributeError, OSError, ValueError):
+            self._process.stdout.close()
+        self._cleanup_output_directory()
+
+    def _terminate_and_kill_process(self) -> None:
         with suppress(OSError, ValueError):
             self._process.terminate()
-        with suppress(OSError, subprocess.TimeoutExpired, ValueError):
+        try:
             self._process.wait(timeout=2.0)
-        self._cleanup_output_directory()
+        except subprocess.TimeoutExpired:
+            with suppress(OSError, ValueError):
+                self._process.kill()
+            with suppress(OSError, subprocess.TimeoutExpired, ValueError):
+                self._process.wait(timeout=2.0)
+        except (OSError, ValueError):
+            pass
 
     def _read_binary_output(self, response: Dict[str, Any]) -> bytes:
         if self._output_directory is None:

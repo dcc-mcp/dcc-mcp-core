@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from typing import List
@@ -71,6 +72,13 @@ elif command == "host-jsonl":
                     "image": {"encoding": "binary_frame", "length": len(data)},
                     "_dcc_cua_binary_output": str(output),
                 }
+            elif request["method"] == "hang":
+                import time
+
+                time.sleep(5.0)
+                continue
+            elif request["method"] == "crash":
+                raise SystemExit(7)
             else:
                 response = {
                     "type": "pong",
@@ -272,3 +280,81 @@ def test_real_standalone_cua_process_boundary() -> None:
         response = bridge.call("ping", timeout=10.0)
     assert response["type"] == "pong"
     assert response["protocol_version"] == 1
+
+
+def test_call_timeout_closes_pipes_and_preserves_timeout_reason(tmp_path: Path) -> None:
+    bridge = CuaCliBridge(_fake_command(tmp_path))
+    try:
+        with pytest.raises(CuaCliError, match="did not answer 'hang' in time") as first:
+            bridge.call("hang", timeout=0.2)
+        assert first.value.code == "timeout"
+        assert bridge.is_closed is True
+        assert bridge._process.stdin.closed is True
+        assert bridge._process.stdout.closed is True
+        assert bridge._process.poll() is not None
+
+        with pytest.raises(CuaCliError, match="closed after 'hang' timed out") as follow_up:
+            bridge.call("ping", timeout=0.2)
+        assert follow_up.value.code == "timeout"
+    finally:
+        bridge.close()
+
+
+def test_close_process_escalates_terminate_to_kill_and_closes_pipes() -> None:
+    events = []
+
+    class FakePipe:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def close(self) -> None:
+            events.append(f"close:{self.name}")
+
+    class StubbornProcess:
+        def __init__(self) -> None:
+            self.stdin = FakePipe("stdin")
+            self.stdout = FakePipe("stdout")
+            self.wait_calls = 0
+
+        def terminate(self) -> None:
+            events.append("terminate")
+
+        def kill(self) -> None:
+            events.append("kill")
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.wait_calls += 1
+            events.append(f"wait:{self.wait_calls}")
+            if self.wait_calls == 1:
+                raise subprocess.TimeoutExpired(cmd="fake-dcc-cua", timeout=timeout or 0.0)
+            return -9
+
+        def poll(self) -> int | None:
+            return None
+
+    bridge = object.__new__(CuaCliBridge)
+    bridge._closed = False
+    bridge._close_reason = None
+    bridge._timed_out_method = None
+    bridge._process = StubbornProcess()
+    bridge._output_directory = None
+
+    bridge._close_process(reason="timeout", timed_out_method="snapshot")
+
+    assert bridge._closed is True
+    assert bridge._close_reason == "timeout"
+    assert bridge._timed_out_method == "snapshot"
+    assert events == ["close:stdin", "terminate", "wait:1", "kill", "wait:2", "close:stdout"]
+
+
+def test_unexpected_bridge_exit_reports_exit_code_as_transport_error(tmp_path: Path) -> None:
+    bridge = CuaCliBridge(_fake_command(tmp_path))
+    try:
+        with pytest.raises(CuaCliError, match="exit code 7") as failure:
+            bridge.call("crash", timeout=2.0)
+        assert failure.value.code == "transport_error"
+        assert bridge.is_closed is True
+        assert bridge._process.stdin.closed is True
+        assert bridge._process.stdout.closed is True
+    finally:
+        bridge.close()
