@@ -1,4 +1,4 @@
-//! Reproducible skills benchmark for `dcc-mcp-core` (PIP-3408).
+//! Reproducible skills benchmark for `dcc-mcp-core`.
 //!
 //! Three dimensions, each with its own contract:
 //!

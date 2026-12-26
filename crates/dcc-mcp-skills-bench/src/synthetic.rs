@@ -1,4 +1,4 @@
-//! Synthetic skill corpus generation (PIP-3408, reworked by PIP-3701).
+//! Synthetic skill corpus generation.
 //!
 //! This is the corpus generator the skills benchmark shares with
 //! `crates/dcc-mcp-skills/benches/scoring_bench.rs`. Both call sites feed the
@@ -13,7 +13,7 @@
 //! the corpus and drift every published number while [`CORPUS_SCHEMA_VERSION`]
 //! stayed put. A named generator is the reproducibility contract.
 //!
-//! # What PIP-3701 changed and why
+//! # What v2 changed and why
 //!
 //! The v1 filler drew both names and descriptions from one 30-word pool, so
 //! `maya-skill-00001` and `blender-skill-00002` were lexically
@@ -51,7 +51,7 @@ pub const SEED: u64 = 42;
 /// matched against the generator that produced it.
 ///
 /// `v1` — 30-word pool for names and descriptions.
-/// `v2` — per-skill fingerprint compounds (PIP-3701); filler skills are
+/// `v2` — per-skill fingerprint compounds; filler skills are
 /// lexically distinguishable, so descriptive query classes cover them.
 pub const CORPUS_SCHEMA_VERSION: &str = "skills-corpus-v2";
 
@@ -311,7 +311,7 @@ mod tests {
     }
 
     /// Every filler skill owns a fingerprint no neighbour has, which is the
-    /// whole point of PIP-3701: without it the descriptive query classes
+    /// whole point of v2: without it the descriptive query classes
     /// cannot be emitted for filler and the measured hit rate describes the
     /// corpus rather than the ranker.
     #[test]

@@ -1,12 +1,12 @@
-//! [`RecallContext`] coverage measurement (PIP-3701).
+//! [`RecallContext`] coverage measurement.
 //!
 //! `RecallContext` — `app_type` / `domain` / `workflow_stage` /
 //! `task_category` — is the only structured discovery signal `SkillMetadata`
 //! carries, and all four fields are optional: a missing field is an
 //! `unknown`, and the ranker falls back to text similarity.
 //!
-//! PIP-3215 built the benchmark and PIP-3408 landed the three dimensions, but
-//! neither measured how many shipped skills actually populate this struct.
+//! The original benchmark and its three dimensions did not measure how many
+//! shipped skills actually populate this struct.
 //! Nothing did, because the loader never parsed it: `recall-context` was
 //! authored in SKILL.md frontmatter and fell through
 //! `apply_dcc_mcp_metadata_overrides` into the "unknown key" arm, so coverage
@@ -75,7 +75,7 @@ impl RecallCoverage {
 
     /// Share of the `4 × skills` field slots that are populated.
     ///
-    /// This is the number PIP-3701 gates: a skill missing one of four fields
+    /// This is the gated metric: a skill missing one of four fields
     /// still contributes three quarters, so "coverage" cannot mean the share
     /// of skills that are fully populated without hiding partial metadata.
     #[must_use]
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(coverage.context_coverage(), 0.0);
     }
 
-    /// The gate PIP-3701 sets: the skills **this repository ships** carry all
+    /// The repository gate: the skills **this repository ships** carry all
     /// four fields. Adapter repositories are measured and reported, but their
     /// frontmatter lives in another repository and is out of this PR's reach.
     #[test]
@@ -165,7 +165,7 @@ mod tests {
 
     /// The loader must actually parse the block, not silently drop it.
     ///
-    /// Before PIP-3701 this failed with 0/N: `recall-context` was authored in
+    /// Earlier this failed with 0/N: `recall-context` was authored in
     /// `skills/asset-source/SKILL.md` and no code path read it, which is why
     /// the coverage question had no answer.
     #[test]

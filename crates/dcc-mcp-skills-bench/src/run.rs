@@ -1,4 +1,4 @@
-//! Evaluate the corpus: run every query and grade the result (PIP-3408).
+//! Evaluate the corpus: run every query and grade the result.
 
 use std::time::{Duration, Instant};
 

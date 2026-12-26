@@ -1,4 +1,4 @@
-//! Corpus assembly: real seeds, synthetic fill, and hard negatives (PIP-3408).
+//! Corpus assembly: real seeds, synthetic fill, and hard negatives.
 //!
 //! A catalogue of randomly named skills measures almost nothing: every
 //! `maya-skill-*` differs from every `blender-skill-*` in its very first
@@ -28,9 +28,9 @@ use rand::SeedableRng;
 
 use crate::synthetic::{self, DCCS};
 
-/// Small corpus scale — the one the CI regression gate runs (PIP-3408).
+/// Small corpus scale — the one the CI regression gate runs.
 pub const SCALE_300: usize = 300;
-/// Large corpus scale — reported as a trend, not gated (PIP-3408).
+/// Large corpus scale — reported as a trend, not gated.
 pub const SCALE_1000: usize = 1000;
 
 /// Share of corpus members that get a hard-negative twin, in percent.
@@ -188,7 +188,7 @@ impl Corpus {
     }
 
     /// Whether the truncated-tail literal variant of `name` has no single
-    /// right answer (PIP-3701).
+    /// right answer.
     ///
     /// `literal_queries` drops the last `-` segment of the target's name, so
     /// `blender-camera` yields `"blender"`. That is a fine query in a
@@ -237,7 +237,7 @@ fn dedup_by_name(skills: &mut Vec<SkillMetadata>) {
 /// Pick the `chosen` query targets: an even spread across the real seeds
 /// first, then an even spread across the synthetic remainder.
 ///
-/// The seed spread is the part PIP-3701 added. Seeds used to be taken with
+/// The seed spread replaces an earlier prefix take. Seeds used to be taken with
 /// `.take(chosen)`, which was fine while there were 26 of them and `chosen`
 /// was 45 — every seed was a target. With the cross-adapter harvest the seed
 /// pool is several times `chosen`, and the pool is sorted by name, so taking
@@ -370,7 +370,7 @@ const SAME_DCC_TWIN_INDEX: usize = 900_000;
 
 /// Drop the last `-` segment, so the twin is always *shorter* than its target.
 ///
-/// PIP-3701 removed the `segments.len() == 2` arm that appended `-lite`
+/// Earlier revisions had a `segments.len() == 2` arm that appended `-lite`
 /// instead of trimming. A longer twin is a trap the corpus sets and then
 /// grades: for a target `cancellable-loop` the plain `"cancellable loop"`
 /// query matches the target and the twin `cancellable-loop-lite` equally, and
@@ -520,8 +520,8 @@ mod tests {
     #[test]
     fn near_name_always_trims_to_a_proper_prefix() {
         // The twin is shorter than its target, so a query built from the
-        // target's full name has one right answer. The `-lite` arm PIP-3701
-        // deleted produced a *longer* twin that outranked its own target on
+        // target's full name has one right answer. The deleted `-lite` arm
+        // produced a *longer* twin that outranked its own target on
         // the plain name query — a pair with no decidable answer.
         assert_eq!(near_name("maya-mesh-ops").as_deref(), Some("maya-mesh"));
         assert_eq!(near_name("maya-rig").as_deref(), Some("maya"));

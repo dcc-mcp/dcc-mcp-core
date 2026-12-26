@@ -1,4 +1,4 @@
-//! Regression thresholds (PIP-3408).
+//! Regression thresholds.
 //!
 //! Two of the three dimensions gate a merge; the third deliberately does not.
 //!
@@ -21,7 +21,7 @@
 //! | top-5  | 96.8% ([`BASELINE_TOP5_300`]) | 94.3% |
 //! | MRR@10 | 93.2% ([`BASELINE_MRR10_300`]) | 90.7% |
 //!
-//! # The baseline moved because the corpus moved (PIP-3701)
+//! # The baseline moved because the corpus moved
 //!
 //! The 76.5 / 82.8 / 79.5 baseline below this section's predecessor was a
 //! property of a corpus that was 26 real skills and 274 rows of filler drawn
@@ -60,7 +60,7 @@
 //!
 //! # Why the gate is not 85 / 90 / 87
 //!
-//! PIP-3701 asked for `top-1 >= 85%`, `top-5 >= 90%`, `MRR@10 >= 87%`. The
+//! The initial target was `top-1 >= 85%`, `top-5 >= 90%`, `MRR@10 >= 87%`. The
 //! measured baseline clears all three, so those numbers are reachable — but
 //! they are not what is committed, because a gate is defined by its margin
 //! and this file's convention is two and a half points. Sitting the gate on
