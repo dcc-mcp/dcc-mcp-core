@@ -94,7 +94,7 @@ Para conferir o número de entradas na sua cópia do repositório, execute este 
 rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 ~~~
 
-O [catálogo](dcc-mcp-catalog.yml) desta versão tem **49 entradas de adaptadores**. Se quiser conectar um aplicativo desenvolvido pelo próprio estúdio, siga o [guia de criação de adaptadores](docs/guide/new-adapter-onboarding.md).
+O [catálogo](dcc-mcp-catalog.yml) desta versão tem **51 entradas de adaptadores**. Se quiser conectar um aplicativo desenvolvido pelo próprio estúdio, siga o [guia de criação de adaptadores](docs/guide/new-adapter-onboarding.md).
 
 ## Como contribuir
 

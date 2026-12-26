@@ -96,7 +96,7 @@ To check the count in this checkout, run the following from the repository root.
 rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 ~~~
 
-That reports **49 adapter entries** in [`dcc-mcp-catalog.yml`](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/dcc-mcp-catalog.yml). To connect an in-house application, follow the [adapter onboarding guide](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/docs/guide/new-adapter-onboarding.md), or embed in-process without child processes via the [Rust, C/C++ ABI, and Node.js native SDKs](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/docs/guide/native-sdks.md).
+That reports **51 adapter entries** in [`dcc-mcp-catalog.yml`](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/dcc-mcp-catalog.yml). To connect an in-house application, follow the [adapter onboarding guide](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/docs/guide/new-adapter-onboarding.md), or embed in-process without child processes via the [Rust, C/C++ ABI, and Node.js native SDKs](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/docs/guide/native-sdks.md).
 
 ## Contributing
 

@@ -111,6 +111,8 @@ completed Install SOP lifecycle.
 | DCC | Repository | Adapter Version | Declared Core Requirement | Qualified Host Scope | Automatic Installation |
 |-----|------------|-----------------|---------------------------|----------------------|------------------------|
 | PhotoCraft | [dcc-mcp-photocraft](https://github.com/dcc-mcp/dcc-mcp-photocraft) | 0.2.0 | >=0.20.44,<1.0.0 (declared) | Adapter-recorded Linux x86_64 PhotoCraft v0.8.2 headless image workflow; desktop and Web unqualified | Unavailable |
+| LightCraft | [dcc-mcp-lightcraft](https://github.com/dcc-mcp/dcc-mcp-lightcraft) | 0.3.0 | >=0.22.2,<1.0.0 (declared) | Bounded headless `lightcraft-cli` discovery and one-shot run workflows; desktop and Web unqualified | Unavailable |
+| PdfCraft | [dcc-mcp-pdfcraft](https://github.com/dcc-mcp/dcc-mcp-pdfcraft) | 0.3.2 | >=0.22.2,<0.23.0 (declared) | Adapter-recorded Linux native CLI/Core MCP batch workflow (PdfCraft 0.13.0 fixture); Windows output publication, desktop control, and browser UI unqualified | Unavailable |
 
 PhotoCraft's [release-pinned package metadata](https://github.com/dcc-mcp/dcc-mcp-photocraft/blob/e39955dabf025ac7a290cd1da0f3ef4c2481097e/pyproject.toml)
 declares Python 3.9+ and the legacy broad Core upper bound recorded here. The
@@ -121,6 +123,21 @@ validation, and the installation lifecycle gates. The adapter's
 is evidence for that specific Linux headless workflow, not every upstream
 version or platform. Its secure image batch publication is unavailable on
 Windows. PhotoCraft's official desktop/CLI capabilities remain upstream-owned.
+
+LightCraft's [release-pinned package metadata](https://github.com/dcc-mcp/dcc-mcp-lightcraft/blob/c64ff569743b97ef7cf1035ed0f91a9b52030a63/pyproject.toml)
+declares Python 3.9+ and a broad Core upper bound (`>=0.22.2,<1.0.0`). The
+catalog records only its `0.22.2` Core floor rather than inventing a bounded
+requirement. `v0.3.0` is published as a GitHub release without a PyPI package;
+its optional desktop control port is loopback-only and unauthenticated upstream.
+
+PdfCraft's [release-pinned package metadata](https://github.com/dcc-mcp/dcc-mcp-pdfcraft/blob/63e2cbd35c5b25a3b79b3fdedfcbd84c0c64fe5d/pyproject.toml)
+declares Python 3.9+ and a bounded Core range (`>=0.22.2,<0.23.0`). Its
+[native storyboard qualification record](https://github.com/dcc-mcp/dcc-mcp-pdfcraft/blob/63e2cbd35c5b25a3b79b3fdedfcbd84c0c64fe5d/docs/native-storyboard.md)
+covers a specific Linux native CLI/Core MCP batch workflow; native batch output
+publication requires POSIX descriptor-relative no-follow support and remains
+unavailable on Windows. Desktop control and browser UI acceptance remain
+unqualified. Promotion to automatic installation awaits Install SOP
+qualification and cross-platform acceptance.
 
 ## Column Reference
 

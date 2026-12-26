@@ -94,7 +94,7 @@ dccmcp lint examples/rez-skills/commercial_2d_layers/skills
 rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 ~~~
 
-В [каталоге](dcc-mcp-catalog.yml) этой версии **49 записей об адаптерах**. Чтобы подключить приложение, разработанное внутри студии, воспользуйтесь [руководством по созданию адаптера](docs/guide/new-adapter-onboarding.md).
+В [каталоге](dcc-mcp-catalog.yml) этой версии **51 запись об адаптерах**. Чтобы подключить приложение, разработанное внутри студии, воспользуйтесь [руководством по созданию адаптера](docs/guide/new-adapter-onboarding.md).
 
 ## Участие в разработке
 

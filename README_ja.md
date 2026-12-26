@@ -94,7 +94,7 @@ Maya、Blender、Houdini、Photoshop、Unreal、Unity、Godot、RenderDoc など
 rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 ~~~
 
-この版の[カタログ](dcc-mcp-catalog.yml)には **49 件のアダプター**が登録されています。スタジオ独自のアプリを接続する手順は、[アダプター開発ガイド](docs/guide/new-adapter-onboarding.md)にまとめています。
+この版の[カタログ](dcc-mcp-catalog.yml)には **51 件のアダプター**が登録されています。スタジオ独自のアプリを接続する手順は、[アダプター開発ガイド](docs/guide/new-adapter-onboarding.md)にまとめています。
 
 ## 開発に参加する
 
