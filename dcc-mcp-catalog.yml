@@ -138,15 +138,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-blender"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-blender/issues"
     tags: ["adapter", "blender", "official", "pip", "addon", "core"]
-    version: "0.2.34"
+    version: "0.2.35"
     min_core_version: "0.22.6"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-blender"
-      url: "https://files.pythonhosted.org/packages/6e/24/0fa026cf4b87e7cc4d2c9be94e6c33bd04a076c3ad2066573089daecbd65/dcc_mcp_blender-0.2.34-py3-none-any.whl"
-      sha256: "c9682adf427284d36f5703bec4e1f19d813e946e6b751b95b5c6521cb6c41e50"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-blender/5d723622c43546a26073f2f06aed5e5f8edb9768/install.md"
+      url: "https://files.pythonhosted.org/packages/70/4f/40a416d5b1fb377de9753844dab63dd3976015575d2a358929d317f79107/dcc_mcp_blender-0.2.35-py3-none-any.whl"
+      sha256: "685712bcf3850daa93c7b562254121d02558fcc724a14f51c5c07b0a4ff455db"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-blender/f4321fd9d0174adcbc05eaf6822b606e6a70d5af/install.md"
 
   - name: "dcc-mcp-houdini"
     description: "Core Houdini adapter for DCC-MCP — Houdini tools exposed through MCP"
