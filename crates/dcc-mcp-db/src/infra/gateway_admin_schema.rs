@@ -4,7 +4,7 @@
 /// Schema version 5 — adds the feedback_findings dedup table (#2253-E2).
 /// Version 4 added feedback_reports (#2253-E1); version 3 added
 /// script_promotion_counters (#2297-A3); version 2 added sessions,
-/// tool_calls, and session_events (PIP-2751).
+/// tool_calls, and session_events.
 pub const GATEWAY_ADMIN_SQLITE_DDL: &str = r#"
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS agent_memory (
   created_unix_secs REAL NOT NULL,
   payload_json TEXT NOT NULL
 );
--- PIP-2751: Structured tool-call events for traceability and aggregation.
+-- Structured tool-call events for traceability and aggregation.
 CREATE TABLE IF NOT EXISTS tool_calls (
   request_id TEXT PRIMARY KEY NOT NULL,
   session_id TEXT NOT NULL,
@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS metrics_rollup_daily (
   llm_total_tokens INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (bucket_date, dcc_type)
 );
--- PIP-2751: Session lifecycle tracking with parent-child support.
+-- Session lifecycle tracking with parent-child support.
 CREATE TABLE IF NOT EXISTS sessions (
   session_id TEXT PRIMARY KEY NOT NULL,
   parent_session_id TEXT,
@@ -146,7 +146,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   adapter_version TEXT,
   build_sha TEXT
 );
--- PIP-2751: Session lifecycle events for time-series replay.
+-- Session lifecycle events for time-series replay.
 CREATE TABLE IF NOT EXISTS session_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id TEXT NOT NULL,

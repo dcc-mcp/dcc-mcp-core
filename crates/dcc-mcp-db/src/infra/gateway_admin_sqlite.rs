@@ -221,7 +221,7 @@ impl GatewayAdminSqliteReader {
         rows.filter_map(|r| r.ok()).collect()
     }
 
-    /// PIP-2751: List sessions, newest first, with optional filters.
+    /// List sessions, newest first, with optional filters.
     pub fn list_sessions_json(
         &self,
         limit: usize,
@@ -234,13 +234,13 @@ impl GatewayAdminSqliteReader {
         session::list_sessions_json(&conn, limit, dcc_type, status)
     }
 
-    /// PIP-2751: Get a single session by id.
+    /// Get a single session by id.
     pub fn get_session_json(&self, session_id: &str) -> Option<String> {
         let conn = self.open_ro()?;
         session::get_session_json(&conn, session_id)
     }
 
-    /// PIP-2751: List session events for a given session, newest first.
+    /// List session events for a given session, newest first.
     pub fn list_session_events_json(&self, session_id: &str, limit: usize) -> Vec<String> {
         let Some(conn) = self.open_ro() else {
             return Vec::new();
@@ -285,7 +285,7 @@ impl GatewayAdminSqliteReader {
         session::list_experiment_events_json(&conn, experiment_id, limit)
     }
 
-    /// PIP-2751: List tool calls for a given session, newest first.
+    /// List tool calls for a given session, newest first.
     pub fn list_tool_calls_json(&self, session_id: &str, limit: usize) -> Vec<String> {
         let Some(conn) = self.open_ro() else {
             return Vec::new();
@@ -293,7 +293,7 @@ impl GatewayAdminSqliteReader {
         session::list_tool_calls_json(&conn, session_id, limit)
     }
 
-    /// PIP-2751: List all tool calls, newest first, with optional session filter.
+    /// List all tool calls, newest first, with optional session filter.
     pub fn list_all_tool_calls_json(&self, limit: usize, session_id: Option<&str>) -> Vec<String> {
         let Some(conn) = self.open_ro() else {
             return Vec::new();
@@ -562,17 +562,17 @@ impl GatewayAdminSqliteLane {
         })
     }
 
-    /// PIP-2751: Persist a structured tool-call event.
+    /// Persist a structured tool-call event.
     pub fn try_persist_tool_call_event_json(&self, json: &str) {
         self.send_nonblocking(PersistMsg::ToolCallEventJson(json.to_owned()));
     }
 
-    /// PIP-2751: Upsert a session record.
+    /// Upsert a session record.
     pub fn try_upsert_session_json(&self, json: &str) {
         self.send_nonblocking(PersistMsg::SessionUpsertJson(json.to_owned()));
     }
 
-    /// PIP-2751: Persist a session lifecycle event.
+    /// Persist a session lifecycle event.
     pub fn try_persist_session_event_json(&self, json: &str) {
         self.send_nonblocking(PersistMsg::SessionEventJson(json.to_owned()));
     }
