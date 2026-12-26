@@ -235,7 +235,12 @@ jobs:
             platform: windows-x86_64
             artifact_name: dcc-mcp-server-windows-x86_64.exe
             binary: dcc-mcp-server.exe
-          - os: macos-15
+          # Hosted macOS arm64 pools (macos-latest / macos-15) frequently hit
+          # capacity constraints and cancel queued release jobs before a runner
+          # is acquired. The universal2 server build has no arm64-only build
+          # dependency (unlike semantic/ORT), so run it on the separate
+          # macos-15-intel pool and cross-compile the aarch64 slice for lipo.
+          - os: macos-15-intel
             platform: macos-universal2
             artifact_name: dcc-mcp-server-macos-universal2
             binary: dcc-mcp-server
@@ -301,15 +306,15 @@ jobs:
         run: python scripts/release/stage_package_notices.py
 
       # ── Raw binary build ──────────────────────────────────────────
-      - name: Download admin UI bundle for Linux builds
-        if: runner.os == 'Linux'
+      - name: Download admin UI bundle for Linux / macOS builds
+        if: runner.os == 'Linux' || runner.os == 'macOS'
         uses: actions/download-artifact@v8
         with:
           name: admin-ui-bundle
           path: crates/dcc-mcp-gateway-admin/src/generated
 
-      - name: Use pre-built admin UI for Linux builds
-        if: runner.os == 'Linux'
+      - name: Use pre-built admin UI for Linux / macOS builds
+        if: runner.os == 'Linux' || runner.os == 'macOS'
         shell: bash
         run: echo "DCC_MCP_ADMIN_UI_PREBUILT=1" >> "$GITHUB_ENV"
 
@@ -319,12 +324,12 @@ jobs:
         run: bash scripts/ci/check_server_binary_tls_graph.sh
 
       - name: Build raw binary (macOS universal2)
-        if: matrix.os == 'macos-15'
+        if: matrix.platform == 'macos-universal2'
         run: |
           vx just build-server-universal
 
       - name: Build raw binary (Linux / Windows)
-        if: matrix.os != 'macos-15'
+        if: matrix.platform != 'macos-universal2'
         run: |
           vx just build-server
         shell: bash
@@ -352,7 +357,7 @@ jobs:
             --sign-if-configured
 
       - name: Stage raw binary (Linux / Windows)
-        if: matrix.os != 'macos-15'
+        if: matrix.platform != 'macos-universal2'
         env:
           MATRIX_BINARY: ${{ matrix.binary }}
           MATRIX_ARTIFACT_NAME: ${{ matrix.artifact_name }}
@@ -416,7 +421,7 @@ jobs:
       # changes rustc args and busts the target/ cache from the previous
       # raw-binary step (verified locally: ~25s rebuild vs <1s cache hit).
       - name: Build PyPI wheel (macOS universal2)
-        if: matrix.os == 'macos-15'
+        if: matrix.platform == 'macos-universal2'
         shell: bash
         working-directory: pkg/dcc-mcp-server-bin
         run: |
