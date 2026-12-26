@@ -41,11 +41,11 @@ pub(super) enum PersistMsg {
         session_id: Option<String>,
         key_prefix: Option<String>,
     },
-    /// PIP-2751: Structured tool-call event (JSON-serialized ToolCallEvent).
+    /// Structured tool-call event (JSON-serialized ToolCallEvent).
     ToolCallEventJson(String),
-    /// PIP-2751: Session upsert (JSON-serialized Session).
+    /// Session upsert (JSON-serialized Session).
     SessionUpsertJson(String),
-    /// PIP-2751: Session lifecycle event (JSON-serialized).
+    /// Session lifecycle event (JSON-serialized).
     SessionEventJson(String),
     /// #2253-E1: Agent feedback report (JSON-serialized).
     FeedbackReportJson(String),

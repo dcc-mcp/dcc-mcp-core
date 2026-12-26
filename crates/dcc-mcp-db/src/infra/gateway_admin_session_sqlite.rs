@@ -8,7 +8,7 @@
 use rusqlite::{Connection, ToSql, params, params_from_iter};
 use serde_json::json;
 
-/// PIP-2751: List sessions, newest first, with optional filters.
+/// List sessions, newest first, with optional filters.
 pub(super) fn list_sessions_json(
     conn: &Connection,
     limit: usize,
@@ -62,7 +62,7 @@ pub(super) fn list_sessions_json(
     rows.filter_map(|row| row.ok()).collect()
 }
 
-/// PIP-2751: Get a single session by id.
+/// Get a single session by id.
 pub(super) fn get_session_json(conn: &Connection, session_id: &str) -> Option<String> {
     conn.query_row(
         "SELECT session_id, parent_session_id, dcc_type, instance_id, status, \
@@ -93,7 +93,7 @@ pub(super) fn get_session_json(conn: &Connection, session_id: &str) -> Option<St
     .ok()
 }
 
-/// PIP-2751: List session events for a given session, newest first.
+/// List session events for a given session, newest first.
 pub(super) fn list_session_events_json(
     conn: &Connection,
     session_id: &str,
@@ -216,7 +216,7 @@ pub(super) fn list_experiment_events_json(
     events
 }
 
-/// PIP-2751: List tool calls for a given session, newest first.
+/// List tool calls for a given session, newest first.
 pub(super) fn list_tool_calls_json(
     conn: &Connection,
     session_id: &str,
@@ -262,7 +262,7 @@ pub(super) fn list_tool_calls_json(
     rows.filter_map(|r| r.ok()).collect()
 }
 
-/// PIP-2751: List all tool calls, newest first, with optional session filter.
+/// List all tool calls, newest first, with optional session filter.
 pub(super) fn list_all_tool_calls_json(
     conn: &Connection,
     limit: usize,
