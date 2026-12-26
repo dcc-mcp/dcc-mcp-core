@@ -20,7 +20,7 @@ pub(crate) mod python;
 pub use catalog::{SkillCatalog, SkillDetail, SkillState, SkillSummary};
 pub use feedback::{SkillFeedback, get_skill_feedback, record_skill_feedback};
 // Re-exported so MCP/REST surfaces can build a `dcc-cua` availability probe
-// without taking a direct dependency on the search crate (PIP-3702).
+// without taking a direct dependency on the search crate.
 pub use dcc_mcp_gateway_search::{
     CuaRuntimeProbe, CuaRuntimeState, PathCuaProbe, SearchFallback as SkillFallback,
 };

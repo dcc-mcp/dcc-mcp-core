@@ -1,4 +1,4 @@
-//! Reproducible `list_skills` context-budget measurement (issue PIP-3407).
+//! Reproducible `list_skills` context-budget measurement.
 //!
 //! Prints the `hosts -> rows -> tokens` table for the seven-DCC studio
 //! scenario, then walks every page to show that pagination still reaches the
@@ -15,7 +15,7 @@ use dcc_mcp_skills::catalog::list_context::{
 use dcc_mcp_skills::catalog::list_projection::{DEFAULT_LIST_SKILLS_LIMIT, MAX_LIST_SKILLS_LIMIT};
 use serde_json::json;
 
-/// The compact field set `list_skills` returned before PIP-3407. Kept here so
+/// The legacy compact field set `list_skills` previously returned. Kept here so
 /// the trimming decision stays measurable instead of folklore.
 const LEGACY_COMPACT_FIELDS: &[&str] = &[
     "name",
@@ -61,7 +61,7 @@ fn main() {
         ("name only", vec!["name"]),
         ("name + dcc + summary", vec!["name", "dcc", "summary"]),
         ("slim default (omitted `fields`)", vec![]),
-        ("pre-PIP-3407 compact set", LEGACY_COMPACT_FIELDS.to_vec()),
+        ("legacy compact set", LEGACY_COMPACT_FIELDS.to_vec()),
         (
             "description instead of summary",
             vec!["name", "dcc", "description"],

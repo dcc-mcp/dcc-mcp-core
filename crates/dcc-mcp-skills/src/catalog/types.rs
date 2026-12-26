@@ -163,8 +163,7 @@ pub struct SkillSummary {
     pub runtime: Option<SkillRuntimeSummary>,
 }
 
-/// Skill discovery result with the explicit `dcc-cua` routing advice attached
-/// (PIP-3702).
+/// Skill discovery result with the explicit `dcc-cua` routing advice attached.
 ///
 /// Returned by `SkillCatalog::search_skills_with_fallback`. `hits` is exactly
 /// what [`SkillCatalog::search_skills`] would return, so a caller that ignores

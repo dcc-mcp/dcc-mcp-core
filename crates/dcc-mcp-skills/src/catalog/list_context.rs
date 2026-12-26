@@ -1,4 +1,4 @@
-//! Context-budget measurement harness for `list_skills` (issue PIP-3407).
+//! Context-budget measurement harness for `list_skills`.
 //!
 //! `list_skills` is the one discovery surface whose payload grows with the
 //! number of live DCC hosts: the gateway fans the call out to every instance
@@ -332,7 +332,7 @@ pub fn seven_dcc_scenario(hosts: usize) -> Vec<(&'static str, usize)> {
 ///
 /// | page                                          | tokens |
 /// |---|---|
-/// | unbounded default page, 7 hosts (pre-PIP-3407) | 21,204 |
+/// | unbounded default page, 7 hosts (legacy)       | 21,204 |
 /// | 25-row default page, 7 hosts (this fixture)    |  2,541 |
 /// | 25-row page, legacy 13-field projection        |  3,234 |
 /// | 50-row page (hard cap)                         |  5,031 |

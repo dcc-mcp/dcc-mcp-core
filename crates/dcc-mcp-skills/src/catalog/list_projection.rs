@@ -7,7 +7,7 @@ use super::SkillSummary;
 /// Default page size when the caller passes no `limit`.
 ///
 /// Aligned with the search path's `dcc_mcp_gateway_search::query::DEFAULT_LIMIT`
-/// so browsing and searching hand back comparable page sizes (PIP-3407).
+/// so browsing and searching hand back comparable page sizes.
 pub const DEFAULT_LIST_SKILLS_LIMIT: usize = 25;
 /// Hard cap for `limit`.
 ///
@@ -17,7 +17,7 @@ pub const DEFAULT_LIST_SKILLS_LIMIT: usize = 25;
 pub const MAX_LIST_SKILLS_LIMIT: usize = 50;
 /// Default truncation length for `summary` / compact `description`.
 ///
-/// Unchanged by PIP-3407: trimming it to 120 chars measured a further ~21%
+/// Trimming it to 120 chars measured a further ~21%
 /// saving per page, but a clipped one-liner pushes the agent into an extra
 /// `get_skill_info` round trip to choose a skill, and that round trip costs
 /// far more than the ~500 tokens saved. Bounding the page is the fix; the
@@ -26,7 +26,7 @@ pub const DEFAULT_SUMMARY_CHARS: usize = 200;
 
 /// Fields included when `fields` is omitted (compact mode).
 ///
-/// Slimmed in PIP-3407: this payload is fetched on nearly every discovery
+/// Intentionally slim: this payload is fetched on nearly every discovery
 /// turn and its cost multiplies with the number of live DCC hosts, so the
 /// default carries only what an agent needs to *pick* a skill — identity
 /// (`name`, `dcc`), a one-line `summary`, and the cheap routing signals
@@ -37,8 +37,8 @@ pub const DEFAULT_SUMMARY_CHARS: usize = 200;
 /// one field clients branch on without a second call (`list_skills` is the
 /// progressive-loading contract, see
 /// `tests/test_mcp_mcpcall_e2e.py::TestMcpcallProgressiveLoading`). It is
-/// redundant with `status == "loaded"` but was already public before
-/// PIP-3407, so dropping it silently here broke that contract. It costs one
+/// redundant with `status == "loaded"` but was already public, so dropping
+/// it silently here broke that contract. It costs one
 /// boolean per row (~4 tokens); the 13-field legacy set it replaced is still
 /// ~20% heavier.
 const COMPACT_FIELDS: &[&str] = &[
@@ -56,7 +56,7 @@ const COMPACT_FIELDS: &[&str] = &[
 ///
 /// Used by the gateway's fan-out so each backend returns every column of its
 /// catalogue: paging has to happen once, on the merged result, otherwise
-/// every host applies `offset` to its own list and pages overlap (PIP-3407).
+/// every host applies `offset` to its own list and pages overlap.
 /// The gateway walks each host with bounded pages of
 /// [`MAX_LIST_SKILLS_LIMIT`] rows and follows `next_offset`.
 pub const ALL_LIST_SKILLS_FIELDS: &[&str] = &[
@@ -109,7 +109,7 @@ fn parse_offset(args: &Value) -> usize {
 /// A missing (or zero) `limit` falls back to [`DEFAULT_LIST_SKILLS_LIMIT`]
 /// instead of returning the whole catalogue: `list_skills` fans out across
 /// every live DCC host, so an unbounded default grows the tool result with
-/// the size of the whole studio (PIP-3407). `0` is treated as "unset" to
+/// the size of the whole studio. `0` is treated as "unset" to
 /// match the search path (`SearchQuery::limit`).
 ///
 /// There is deliberately no opt-out. The gateway fan-out used to pass an
@@ -246,7 +246,7 @@ pub fn project_list_skills_payload(mut payload: Value, args: &Value) -> Value {
     // Stable tie-breaker for the merged gateway union. `build_list_skills_response`
     // sorts by name with a *stable* sort, so rows sharing a name keep the order
     // they arrived in — and that order is the gateway's fan-out order, which comes
-    // out of a `DashMap` and is not reproducible between calls (PIP-3432). Sort by
+    // out of a `DashMap` and is not reproducible between calls. Sort by
     // the full host identity first so a name collision across hosts pages
     // deterministically instead of reshuffling mid-walk.
     skills.sort_by(|a, b| skill_row_key(a).cmp(&skill_row_key(b)));
@@ -405,7 +405,7 @@ mod tests {
         assert!(skill.get("tool_names").is_none());
         assert!(skill.get("tags").is_none());
         assert_eq!(payload["truncated"], false);
-        // Low-signal fields stay out of the default page (PIP-3407).
+        // Low-signal fields stay out of the default page.
         assert!(skill.get("version").is_none());
         assert!(skill.get("scope").is_none());
         assert!(skill.get("layer").is_none());
@@ -657,7 +657,7 @@ mod tests {
     fn merged_rows_with_the_same_name_keep_a_stable_order() {
         // The gateway merges rows from several hosts, and `build_list_skills_response`
         // sorts by name with a *stable* sort — so without a tie-breaker the
-        // surviving order is the fan-out's `DashMap` iteration order (PIP-3432).
+        // surviving order is the fan-out's `DashMap` iteration order.
         let row = |id: &str, dcc: &str, description: &str| {
             json!({
                 "name": "shared",
