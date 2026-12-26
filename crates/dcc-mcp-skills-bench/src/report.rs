@@ -1,4 +1,4 @@
-//! Report rendering (PIP-3408).
+//! Report rendering.
 //!
 //! Two renderings of the same measurement:
 //!

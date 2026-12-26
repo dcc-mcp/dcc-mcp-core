@@ -1,4 +1,4 @@
-//! Skills benchmark CLI (PIP-3408, PIP-3703).
+//! Skills benchmark CLI.
 
 use std::path::PathBuf;
 

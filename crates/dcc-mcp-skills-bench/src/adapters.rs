@@ -1,4 +1,4 @@
-//! Cross-adapter seed harvest (PIP-3701).
+//! Cross-adapter seed harvest.
 //!
 //! [`crate::seeds`] harvests the skills **this repository** ships. That pool
 //! is 26 skills, which is not a catalogue: at `SCALE_300` the synthetic
