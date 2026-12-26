@@ -1,4 +1,4 @@
-//! Session model — first-class entity for session lifecycle tracking (PIP-2751).
+//! Session model — first-class entity for session lifecycle tracking.
 //!
 //! Provides a formal Session struct with start/end time, status, parent-child
 //! relationship, tool-call and error counts, and disconnect/crash reason.
@@ -47,7 +47,7 @@ pub enum SessionEndReason {
     ThreadAffinityFailure { detail: String },
 }
 
-/// A first-class session entity for the observability system (PIP-2751).
+/// A first-class session entity for the observability system.
 ///
 /// Tracks the full lifecycle of an MCP session: creation, activity, termination,
 /// parent-child relationships, and aggregated statistics.

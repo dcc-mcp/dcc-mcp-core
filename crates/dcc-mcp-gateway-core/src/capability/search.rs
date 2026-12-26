@@ -31,7 +31,7 @@ pub fn search_page(snapshot: &IndexSnapshot, query: &SearchQuery) -> SearchPage 
     dcc_mcp_gateway_search::search_page(snapshot.records.as_ref(), query)
 }
 
-/// Paginated search that attaches explicit `dcc-cua` fallback advice (PIP-3702).
+/// Paginated search that attaches explicit `dcc-cua` fallback advice.
 ///
 /// Used by surfaces that must offer an exit when the index has no callable
 /// interface for a request. `probe` is consulted only when the fallback

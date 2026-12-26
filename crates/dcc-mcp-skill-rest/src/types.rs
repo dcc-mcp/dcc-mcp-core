@@ -237,7 +237,7 @@ pub struct DescribeResponse {
 /// | `project_scope` | Client | Project identifier for data isolation |
 /// | `search_id` | Client/Gateway | Telemetry correlation id |
 ///
-/// See `docs/guide/agents-reference.md#request-level-context-passthrough-_meta----pip-520`.
+/// See "Request-Level Context Passthrough (`_meta`)" in `docs/guide/agents-reference.md`.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct CallRequest {
     pub tool_slug: ToolSlug,

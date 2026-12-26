@@ -1085,7 +1085,7 @@ mod unit_tests {
         assert_eq!(meta.risk.as_deref(), Some("mutation"));
     }
 
-    // ── discovery_only (PIP-2420) ─────────────────────────────────────────
+    // ── discovery_only ────────────────────────────────────────────────────
 
     #[test]
     fn discovery_only_tool_is_marked() {
