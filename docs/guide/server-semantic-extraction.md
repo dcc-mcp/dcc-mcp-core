@@ -147,9 +147,11 @@ flowchart TD
 
 ### Python 3.7 Floor
 
-`config/vfx-platform-baseline.json` locks `python37_floor.floor = ">=3.7"`
-through `2028-12-31`. Neither extraction may raise `requires-python`, drop
-`cp37` semantic wheels, or remove `py3-none-manylinux2014` server wheel tags.
+`config/vfx-platform-baseline.json` records `python37_floor.floor = ">=3.7"`
+(baseline review date `2028-12-31`), and `compatibility/python.json` governs
+Python 3.7 under long-term support. Neither extraction may raise
+`requires-python` or alter `cp37` semantic wheels or `py3-none-manylinux2014`
+server wheel tags.
 
 ## 3. Version and Pinning Contract
 
@@ -338,8 +340,8 @@ Required benchmark evidence before cutover (Stage 2):
   `scripts/release/build_manylinux_semantic_wheel.sh`,
   `tests/test_build_wheels_workflow.py`, and
   `tests/test_python_support_contract.py` are not modified here.
-- Python 3.7 compatibility floor through `2028-12-31` (merged in `#3134`) is
-  preserved.
+- Python 3.7 compatibility floor (preserved under `#3134` and
+  `compatibility/python.json`) is maintained.
 
 ### Unverified in Stage 1 (deferred to Stage 2 / independent repo PRs)
 
