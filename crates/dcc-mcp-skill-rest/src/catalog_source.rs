@@ -117,7 +117,7 @@ pub struct CatalogAction {
     /// describe-time so agents can pre-plan recovery steps (issue #1408).
     pub next_tools: NextTools,
     /// Ready-to-copy call examples from `tools.yaml`. Surfaced in
-    /// `metadata.dcc.call_examples` at describe-time (PIP-577).
+    /// `metadata.dcc.call_examples` at describe-time.
     pub call_examples: Option<Vec<CallExample>>,
     /// Precomputed lowercased fields for zero-alloc `/v1/search` and O(1) lookup.
     pub(crate) precomputed: PrecomputedActionSearch,

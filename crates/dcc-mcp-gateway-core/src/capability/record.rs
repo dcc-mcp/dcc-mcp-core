@@ -867,7 +867,7 @@ mod unit_tests {
         assert!(!s.contains("\"tags\""), "bare record JSON: {s}");
     }
 
-    // ── discovery_only (PIP-2420) ─────────────────────────────────────────
+    // ── discovery_only ────────────────────────────────────────────────────
 
     #[test]
     fn discovery_only_tool_is_not_callable() {

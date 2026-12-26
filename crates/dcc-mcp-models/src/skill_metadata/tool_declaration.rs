@@ -609,7 +609,7 @@ impl<'de> serde::Deserialize<'de> for ToolDeclaration {
             #[serde(default)]
             requires: Vec<String>,
 
-            // ── Call examples (PIP-577) ─────────────────────────────
+            // ── Call examples ───────────────────────────────────────
             #[serde(default, rename = "call_examples")]
             call_examples: Option<Vec<CallExample>>,
         }

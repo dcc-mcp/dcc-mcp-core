@@ -476,7 +476,7 @@ impl ToolDispatcher {
     ///
     /// Tool handlers access this via `params["_meta"]` (Rust) or
     /// `params.get("_meta", {})` (Python).  See the agent reference
-    /// (`docs/guide/agents-reference.md#request-level-context-passthrough-_meta----pip-520`)
+    /// ("Request-Level Context Passthrough (`_meta`)" in `docs/guide/agents-reference.md`)
     /// for usage patterns.
     ///
     /// # Errors

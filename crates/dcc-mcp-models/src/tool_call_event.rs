@@ -1,4 +1,4 @@
-//! Structured tool-call event model for the observability system (PIP-2751).
+//! Structured tool-call event model for the observability system.
 //!
 //! Replaces opaque audit JSON with a structured schema that enables:
 //! - Session → request → batch child → tool/skill trace chains

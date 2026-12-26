@@ -1292,7 +1292,7 @@ async fn call_thread_affinity_violation_includes_context() {
     assert_eq!(ctx["observed_context"], "worker_no_dispatcher");
 }
 
-// ── PIP-520: _meta passthrough business scenario tests ──────────────
+// ── _meta passthrough business scenario tests ───────────────────────
 
 /// Fixture that registers tools which consume `_meta` from their params.
 /// Models realistic adapter skills that need request-level context.
