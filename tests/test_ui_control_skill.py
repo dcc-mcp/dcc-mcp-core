@@ -1991,7 +1991,10 @@ def test_ui_control_cua_host_stop_and_idle_prune_remove_dead_bridge_sessions(mon
     assert "timeout-stop" not in backend._CLIENTS
 
     backend._CLIENTS["closed-idle"] = {"client": make_client("closed-idle", None), "last_activity": 0.0}
-    backend._CLIENTS["transport-idle"] = {"client": make_client("transport-idle", "transport_error"), "last_activity": 0.0}
+    backend._CLIENTS["transport-idle"] = {
+        "client": make_client("transport-idle", "transport_error"),
+        "last_activity": 0.0,
+    }
     backend._prune_idle_clients(backend._IDLE_LEASE_SECONDS + 1.0)
     assert "closed-idle" not in backend._CLIENTS
     assert "transport-idle" not in backend._CLIENTS
