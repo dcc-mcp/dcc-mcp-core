@@ -305,6 +305,17 @@ def probe_sidecar_tool(
             http_status=status_code,
             response=parsed,
         )
+    if "result" in parsed and "error" in parsed:
+        return _probe_result(
+            False,
+            "probe_bad_response",
+            "Probe tool returned a JSON-RPC response with both result and error.",
+            mcp_url=url,
+            tool_name=name,
+            request_id=request_id,
+            http_status=status_code,
+            response=parsed,
+        )
     if parsed.get("error"):
         error = parsed.get("error") if isinstance(parsed.get("error"), dict) else {"message": parsed.get("error")}
         return _probe_result(
@@ -515,38 +526,8 @@ def _read_sse_probe_response(response: Any, request_id: str, deadline: float) ->
     return fallback
 
 
-def _parse_probe_response(response_body: str, content_type: str, request_id: str) -> Any:
-    media_type = content_type.split(";", 1)[0].strip().lower()
-    if media_type != "text/event-stream":
-        return _json_loads(response_body)
-
-    data_lines = []  # type: List[str]
-    fallback = None  # type: Any
-    for line in _split_sse_lines(response_body):
-        if line == "":
-            if data_lines:
-                parsed = _json_loads("\n".join(data_lines))
-                data_lines = []
-                if isinstance(parsed, dict) and parsed.get("id") == request_id:
-                    return parsed
-                if fallback is None:
-                    fallback = parsed
-            continue
-        if line.startswith(":"):
-            continue
-        if line.startswith("data:"):
-            value = line[5:]
-            if value.startswith(" "):
-                value = value[1:]
-            data_lines.append(value)
-
-    if data_lines:
-        parsed = _json_loads("\n".join(data_lines))
-        if isinstance(parsed, dict) and parsed.get("id") == request_id:
-            return parsed
-        if fallback is None:
-            fallback = parsed
-    return fallback
+def _parse_probe_response(response_body: str, _content_type: str, _request_id: str) -> Any:
+    return _json_loads(response_body)
 
 
 def _query_runtime_state(*args: Any, **kwargs: Any) -> Dict[str, Any]:
