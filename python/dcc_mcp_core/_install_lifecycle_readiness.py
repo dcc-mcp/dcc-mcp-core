@@ -269,8 +269,11 @@ def probe_sidecar_tool(
                 response_body = response.read().decode("utf-8", errors="replace")
                 parsed = _parse_probe_response(response_body, content_type, request_id)
     except urllib.error.HTTPError as exc:
-        response_body = exc.read().decode("utf-8", errors="replace")
-        parsed = _json_loads(response_body)
+        try:
+            response_body = exc.read().decode("utf-8", errors="replace")
+            parsed = _json_loads(response_body)
+        except (OSError, ValueError, http.client.HTTPException):
+            parsed = None
         return _probe_result(
             False,
             "probe_http_error",
@@ -326,7 +329,18 @@ def probe_sidecar_tool(
             response=parsed,
         )
     result = parsed.get("result")
-    if isinstance(result, dict) and result.get("success") is False:
+    if not isinstance(result, dict):
+        return _probe_result(
+            False,
+            "probe_bad_response",
+            "Probe tool returned a non-object JSON-RPC result.",
+            mcp_url=url,
+            tool_name=name,
+            request_id=request_id,
+            http_status=status_code,
+            response=parsed,
+        )
+    if result.get("success") is False:
         return _probe_result(
             False,
             "probe_failed",
@@ -449,9 +463,18 @@ def _set_response_timeout(response: Any, timeout: float) -> None:
         sock.settimeout(max(0.01, timeout))
 
 
+def _strip_single_line_ending(text: str) -> str:
+    if text.endswith("\r\n"):
+        return text[:-2]
+    if text.endswith("\n") or text.endswith("\r"):
+        return text[:-1]
+    return text
+
+
 def _read_sse_probe_response(response: Any, request_id: str, deadline: float) -> Any:
     data_lines = []  # type: List[str]
     fallback = None  # type: Any
+    saw_first_chunk = False
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -461,7 +484,11 @@ def _read_sse_probe_response(response: Any, request_id: str, deadline: float) ->
         if not raw_chunk:
             break
         raw_text = raw_chunk.decode("utf-8", errors="replace") if isinstance(raw_chunk, bytes) else str(raw_chunk)
-        for line in _split_sse_lines(raw_text.rstrip("\r\n")):
+        if not saw_first_chunk:
+            saw_first_chunk = True
+            if raw_text.startswith("\ufeff"):
+                raw_text = raw_text[1:]
+        for line in _split_sse_lines(_strip_single_line_ending(raw_text)):
             if line == "":
                 if data_lines:
                     parsed = _json_loads("\n".join(data_lines))
