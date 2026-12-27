@@ -87,6 +87,29 @@ def test_parses_package_environment_requests(declaration, expected):
     assert core_bounds.parse_requirement(declaration).to_spec() == expected
 
 
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("0.19.3rc1", core_bounds.CoreVersion(0, 19, 3)),
+        ("0.19.3-rc1", core_bounds.CoreVersion(0, 19, 3)),
+        ("0.21.0rc2", core_bounds.CoreVersion(0, 21, 0)),
+        ("0.19.3+build.1", core_bounds.CoreVersion(0, 19, 3)),
+        ("v0.19.3rc1", core_bounds.CoreVersion(0, 19, 3)),
+        ("0.20.24a1", core_bounds.CoreVersion(0, 20, 24)),
+        ("0.20.24b1", core_bounds.CoreVersion(0, 20, 24)),
+        ("0.20.24.dev1", core_bounds.CoreVersion(0, 20, 24)),
+        ("0.20.24.post1", core_bounds.CoreVersion(0, 20, 24)),
+        ("0.20.24.1", core_bounds.CoreVersion(0, 20, 24)),
+        ("", None),
+        ("   ", None),
+        ("not-a-version", None),
+        ("rc1", None),
+    ],
+)
+def test_parses_prerelease_and_build_suffixes(raw, expected):
+    assert core_bounds.CoreVersion.parse(raw) == expected
+
+
 @pytest.mark.parametrize("declaration", ["dcc_mcp_core", "dcc-mcp-3dsmax", "dcc-mcp-core"])
 def test_bare_names_are_unbounded(declaration):
     assert core_bounds.parse_requirement(declaration).is_unbounded()

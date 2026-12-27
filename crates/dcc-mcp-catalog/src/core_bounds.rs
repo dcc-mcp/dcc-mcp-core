@@ -68,31 +68,27 @@ impl CoreVersion {
         }
     }
 
-    /// Parse `0.19.3`, `0.20`, `0`, or `v0.19.3`.
+    /// Parse `0.19.3`, `0.20`, `0`, `v0.19.3`, or `0.19.3rc1`.
     ///
-    /// Missing components default to `0`; local build metadata is dropped.
-    /// Release suffixes and extra components remain unknown.
+    /// Missing components default to `0`; pre-release and build suffixes are
+    /// dropped. Returns `None` for anything that is not numeric.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let trimmed = text.trim().trim_start_matches(['v', 'V']);
-        // shortcut: release suffixes remain unknown until PEP 440 ordering is represented.
-        let numeric = trimmed.split('+').next().unwrap_or(trimmed);
+        let numeric = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
         if numeric.is_empty() {
             return None;
         }
         let mut parts = numeric.split('.');
-        let major = Self::component(parts.next()?)?;
+        let major = Self::leading_digits(parts.next()?)?;
         let minor = match parts.next() {
-            Some(part) => Self::component(part)?,
+            Some(part) => Self::leading_digits(part).unwrap_or(0),
             None => 0,
         };
         let patch = match parts.next() {
-            Some(part) => Self::component(part)?,
+            Some(part) => Self::leading_digits(part).unwrap_or(0),
             None => 0,
         };
-        if parts.next().is_some() {
-            return None;
-        }
         Some(Self {
             major,
             minor,
@@ -128,11 +124,15 @@ impl CoreVersion {
         format!("{}.{}", self.major, self.minor)
     }
 
-    fn component(text: &str) -> Option<u32> {
-        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+    fn leading_digits(text: &str) -> Option<u32> {
+        let end = text
+            .bytes()
+            .position(|byte| !byte.is_ascii_digit())
+            .unwrap_or(text.len());
+        if end == 0 {
             return None;
         }
-        text.parse().ok()
+        text[..end].parse().ok()
     }
 }
 
@@ -1032,28 +1032,34 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_release_suffixes_cannot_establish_compatibility() {
-        for version in [
-            "0.20.24rc1",
-            "0.20.24a1",
-            "0.20.24b1",
-            "0.20.24.dev1",
-            "0.20.24.post1",
-            "0.20.24-rc1",
-            "0.20.24.1",
+    fn parses_prerelease_and_build_suffixes_like_python() {
+        for (raw, expected) in [
+            ("0.19.3rc1", Some(CoreVersion::new(0, 19, 3))),
+            ("0.19.3-rc1", Some(CoreVersion::new(0, 19, 3))),
+            ("0.21.0rc2", Some(CoreVersion::new(0, 21, 0))),
+            ("0.19.3+build.1", Some(CoreVersion::new(0, 19, 3))),
+            ("v0.19.3rc1", Some(CoreVersion::new(0, 19, 3))),
+            ("0.20.24rc1", Some(CoreVersion::new(0, 20, 24))),
+            ("0.20.24a1", Some(CoreVersion::new(0, 20, 24))),
+            ("0.20.24b1", Some(CoreVersion::new(0, 20, 24))),
+            ("0.20.24.dev1", Some(CoreVersion::new(0, 20, 24))),
+            ("0.20.24.post1", Some(CoreVersion::new(0, 20, 24))),
+            ("0.20.24-rc1", Some(CoreVersion::new(0, 20, 24))),
+            ("0.20.24.1", Some(CoreVersion::new(0, 20, 24))),
+            ("0.20.24+build.1", Some(CoreVersion::new(0, 20, 24))),
+            ("", None),
+            ("   ", None),
+            ("not-a-version", None),
+            ("rc1", None),
         ] {
-            let report = check_runtime(">=0.20.24,<0.21.0", version, &policy());
-            assert_eq!(
-                report.verdict,
-                RuntimeVerdict::UnknownCoreVersion,
-                "{version}"
-            );
-            assert!(!report.is_ok());
+            assert_eq!(CoreVersion::parse(raw), expected, "{raw}");
         }
-        assert_eq!(
-            CoreVersion::parse("0.20.24+build.1"),
-            Some(CoreVersion::new(0, 20, 24))
-        );
+        let report = check_runtime(">=0.19.3,<0.20.0", "0.19.3rc1", &policy());
+        assert_eq!(report.verdict, RuntimeVerdict::Supported);
+        assert_eq!(report.running.as_deref(), Some("0.19.3"));
+        let dashed = check_runtime(">=0.19.3,<0.20.0", "0.19.3-rc1", &policy());
+        assert_eq!(dashed.verdict, RuntimeVerdict::Supported);
+        assert_eq!(dashed.running.as_deref(), Some("0.19.3"));
     }
 
     #[test]
