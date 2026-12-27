@@ -255,8 +255,7 @@ class CoreRequirement:
         """
         if self.unsupported:
             raise ValueError(
-                "a package-environment token cannot express unsupported specifier(s): "
-                + ", ".join(self.unsupported)
+                "a package-environment token cannot express unsupported specifier(s): " + ", ".join(self.unsupported)
             )
         if self.lower is None or self.upper is None:
             raise ValueError("a package-environment token needs both a lower and an upper bound")
