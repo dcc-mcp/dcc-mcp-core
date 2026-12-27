@@ -35,6 +35,7 @@ class UiControlHostClient:
         capabilities = getattr(getattr(self._bridge, "contract", None), "capabilities", ())
         self._supports_native_menu_path = "native_menu_path" in capabilities
         self._window_capability: Optional[str] = None
+        self._stop_acknowledged: bool = False
         self._target: Dict[str, Any] = {}
         self._latest_observation_id: Optional[str] = None
         self._latest_accessibility_state_id: Optional[str] = None
@@ -171,6 +172,7 @@ class UiControlHostClient:
                 "action_completed",
             )
             if bool(response.get("target_closed")):
+                self._stop_acknowledged = True
                 self._window_capability = None
                 self._bridge.close()
             return response
@@ -184,26 +186,33 @@ class UiControlHostClient:
 
     def stop(self) -> Dict[str, Any]:
         """Stop this session and release its bridge connection."""
-        stopped_response = {"type": "session_stopped", "session_id": self.session_id, "cleanup_pending": False}
         if self._window_capability is None:
-            return stopped_response
+            return self._stopped_response()
         try:
             if getattr(self._bridge, "is_closed", False):
-                return stopped_response
+                return self._stopped_response()
             response = self._call(
                 "stop_session",
                 {"session_id": self.session_id},
                 "session_stopped",
             )
+            self._stop_acknowledged = not bool(response.get("cleanup_pending"))
         except UiControlHostError as exc:
             if exc.code in {"timeout", "transport_error"}:
-                return stopped_response
+                return self._stopped_response()
             raise
         finally:
             self._window_capability = None
             self._invalidate_observation()
             self._bridge.close()
         return response
+
+    def _stopped_response(self) -> Dict[str, Any]:
+        return {
+            "type": "session_stopped",
+            "session_id": self.session_id,
+            "cleanup_pending": not self._stop_acknowledged,
+        }
 
     def _snapshot_call(self, method: str, *, max_depth: int, max_nodes: int) -> Dict[str, Any]:
         response = self._call(
