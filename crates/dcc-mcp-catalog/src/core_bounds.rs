@@ -79,15 +79,24 @@ impl CoreVersion {
         if numeric.is_empty() {
             return None;
         }
-        let mut parts = numeric.split('.');
-        let major = Self::leading_digits(parts.next()?)?;
-        let minor = match parts.next() {
-            Some(part) => Self::leading_digits(part).unwrap_or(0),
-            None => 0,
+        let (major, rest) = Self::take_digits(numeric)?;
+        let (minor, rest) = match rest.strip_prefix('.') {
+            Some(after_dot) if after_dot.bytes().next().is_some_and(|b| b.is_ascii_digit()) => {
+                Self::take_digits(after_dot)?
+            }
+            _ => {
+                return Some(Self {
+                    major,
+                    minor: 0,
+                    patch: 0,
+                });
+            }
         };
-        let patch = match parts.next() {
-            Some(part) => Self::leading_digits(part).unwrap_or(0),
-            None => 0,
+        let patch = match rest.strip_prefix('.') {
+            Some(after_dot) if after_dot.bytes().next().is_some_and(|b| b.is_ascii_digit()) => {
+                Self::take_digits(after_dot)?.0
+            }
+            _ => 0,
         };
         Some(Self {
             major,
@@ -124,7 +133,7 @@ impl CoreVersion {
         format!("{}.{}", self.major, self.minor)
     }
 
-    fn leading_digits(text: &str) -> Option<u32> {
+    fn take_digits(text: &str) -> Option<(u32, &str)> {
         let end = text
             .bytes()
             .position(|byte| !byte.is_ascii_digit())
@@ -132,7 +141,8 @@ impl CoreVersion {
         if end == 0 {
             return None;
         }
-        text[..end].parse().ok()
+        let value = text[..end].parse().ok()?;
+        Some((value, &text[end..]))
     }
 }
 
@@ -1047,6 +1057,13 @@ mod tests {
             ("0.20.24-rc1", Some(CoreVersion::new(0, 20, 24))),
             ("0.20.24.1", Some(CoreVersion::new(0, 20, 24))),
             ("0.20.24+build.1", Some(CoreVersion::new(0, 20, 24))),
+            ("0.19rc1.2", Some(CoreVersion::new(0, 19, 0))),
+            ("0rc1.2.3", Some(CoreVersion::new(0, 0, 0))),
+            ("0..2", Some(CoreVersion::new(0, 0, 0))),
+            ("1.rc1.2", Some(CoreVersion::new(1, 0, 0))),
+            ("0.99999999999999", None),
+            ("0.1.99999999999999", None),
+            ("99999999999999.0.0", None),
             ("", None),
             ("   ", None),
             ("not-a-version", None),
