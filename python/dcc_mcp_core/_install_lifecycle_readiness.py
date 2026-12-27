@@ -550,14 +550,6 @@ class _DeadlineResponseFP:
         return getattr(self._fp, name)
 
 
-def _strip_single_line_ending(text: str) -> str:
-    if text.endswith("\r\n"):
-        return text[:-2]
-    if text.endswith("\n") or text.endswith("\r"):
-        return text[:-1]
-    return text
-
-
 _SSE_READ_CHUNK_BYTES = 4096
 _MAX_SSE_LINE_BYTES = 1024 * 1024
 
@@ -650,17 +642,6 @@ def _read_sse_probe_response(response: Any, request_id: str, deadline: float) ->
         if wrapped_reader is not None and getattr(response, "fp", None) is wrapped_reader:
             response.fp = orig_fp
 
-    if buffer:
-        for line in _split_sse_lines(_strip_single_line_ending(buffer)):
-            matched, fallback, found = _process_sse_line(line, data_lines, request_id, fallback)
-            if found:
-                return matched
-    if data_lines:
-        parsed = _json_loads("\n".join(data_lines))
-        if isinstance(parsed, dict) and parsed.get("id") == request_id:
-            return parsed
-        if fallback is None:
-            fallback = parsed
     return fallback
 
 

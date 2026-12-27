@@ -1023,6 +1023,34 @@ def test_probe_sidecar_tool_sse_cr_cr_lf_and_u2028() -> None:
     assert result["result"]["content"][0]["text"] == "a\u2028b"
 
 
+@pytest.mark.parametrize("terminator", ["", "\n", "\r", "\r\n"])
+def test_probe_sidecar_tool_discards_incomplete_sse_event_at_eof(terminator: str) -> None:
+    sse_body = 'data: {"jsonrpc":"2.0","id":"__REQUEST_ID__","result":{"content":[]}}' + terminator
+    server, url, _requests = _start_probe_server(sse_body, content_type="text/event-stream")
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+@pytest.mark.parametrize("terminator", ["\n\n", "\r\r", "\r\n\r\n"])
+def test_probe_sidecar_tool_accepts_complete_sse_event_line_endings(terminator: str) -> None:
+    sse_body = 'data: {"jsonrpc":"2.0","id":"__REQUEST_ID__","result":{"content":[]}}' + terminator
+    server, url, _requests = _start_probe_server(sse_body, content_type="text/event-stream")
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is True
+    assert result["status"] == "probe_ok"
+
+
 def _make_chunked_sse_response(chunks: list[bytes]):
     class FakeResponse:
         def __init__(self, items: list[bytes]) -> None:
