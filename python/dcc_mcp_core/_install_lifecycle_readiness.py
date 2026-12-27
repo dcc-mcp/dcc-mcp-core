@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import http.client
+import re
 import time
 from typing import Any
 from typing import Dict
@@ -253,12 +255,19 @@ def probe_sidecar_tool(
         method="POST",
     )
 
+    timeout = max(0.1, float(timeout_secs))
+    deadline = time.monotonic() + timeout
     try:
-        with urllib.request.urlopen(request, timeout=max(0.1, float(timeout_secs))) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             status_code = int(getattr(response, "status", 200))
             headers = getattr(response, "headers", None)
             content_type = str(headers.get("Content-Type", "") if headers is not None else "")
-            response_body = response.read().decode("utf-8", errors="replace")
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            if media_type == "text/event-stream":
+                parsed = _read_sse_probe_response(response, request_id, deadline)
+            else:
+                response_body = response.read().decode("utf-8", errors="replace")
+                parsed = _parse_probe_response(response_body, content_type, request_id)
     except urllib.error.HTTPError as exc:
         response_body = exc.read().decode("utf-8", errors="replace")
         parsed = _json_loads(response_body)
@@ -272,7 +281,7 @@ def probe_sidecar_tool(
             http_status=exc.code,
             response=parsed,
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         return _probe_result(
             False,
             "probe_unreachable",
@@ -282,8 +291,6 @@ def probe_sidecar_tool(
             request_id=request_id,
             error=str(exc),
         )
-
-    parsed = _parse_probe_response(response_body, content_type, request_id)
     if not isinstance(parsed, dict) or parsed.get("jsonrpc") != "2.0" or parsed.get("id") != request_id:
         return _probe_result(
             False,
@@ -430,6 +437,57 @@ def _json_loads(value: str) -> Any:
         return value
 
 
+def _split_sse_lines(response_body: str) -> List[str]:
+    return re.split(r"\r\n|\r|\n", response_body)
+
+
+def _set_response_timeout(response: Any, timeout: float) -> None:
+    fp = getattr(response, "fp", None)
+    raw = getattr(fp, "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        sock.settimeout(max(0.01, timeout))
+
+
+def _read_sse_probe_response(response: Any, request_id: str, deadline: float) -> Any:
+    data_lines = []  # type: List[str]
+    fallback = None  # type: Any
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Probe SSE response timed out.")
+        _set_response_timeout(response, remaining)
+        raw_chunk = response.readline()
+        if not raw_chunk:
+            break
+        raw_text = raw_chunk.decode("utf-8", errors="replace") if isinstance(raw_chunk, bytes) else str(raw_chunk)
+        for line in _split_sse_lines(raw_text.rstrip("\r\n")):
+            if line == "":
+                if data_lines:
+                    parsed = _json_loads("\n".join(data_lines))
+                    data_lines = []
+                    if isinstance(parsed, dict) and parsed.get("id") == request_id:
+                        return parsed
+                    if fallback is None:
+                        fallback = parsed
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                value = line[5:]
+                if value.startswith(" "):
+                    value = value[1:]
+                data_lines.append(value)
+
+    if data_lines:
+        parsed = _json_loads("\n".join(data_lines))
+        if isinstance(parsed, dict) and parsed.get("id") == request_id:
+            return parsed
+        if fallback is None:
+            fallback = parsed
+    return fallback
+
+
 def _parse_probe_response(response_body: str, content_type: str, request_id: str) -> Any:
     media_type = content_type.split(";", 1)[0].strip().lower()
     if media_type != "text/event-stream":
@@ -437,8 +495,7 @@ def _parse_probe_response(response_body: str, content_type: str, request_id: str
 
     data_lines = []  # type: List[str]
     fallback = None  # type: Any
-    for raw_line in response_body.splitlines():
-        line = raw_line.rstrip("\r")
+    for line in _split_sse_lines(response_body):
         if line == "":
             if data_lines:
                 parsed = _json_loads("\n".join(data_lines))
