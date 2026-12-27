@@ -41,9 +41,7 @@ def _start_probe_server(
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             accept = self.headers.get("accept", "")
-            if require_sse_accept and (
-                "application/json" not in accept or "text/event-stream" not in accept
-            ):
+            if require_sse_accept and ("application/json" not in accept or "text/event-stream" not in accept):
                 body = json.dumps({"error": "Not Acceptable"}).encode("utf-8")
                 self.send_response(406)
                 self.send_header("content-type", "application/json")
