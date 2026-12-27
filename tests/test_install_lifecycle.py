@@ -1068,6 +1068,52 @@ def test_read_sse_probe_response_enforces_line_limit_after_cr() -> None:
         readiness_lifecycle._read_sse_probe_response(oversized, "req-1", time.monotonic() + 2.0)
 
 
+def test_read_sse_probe_response_enforces_line_limit_with_delimiter_in_same_read() -> None:
+    payload = b"data: " + b"x" * (readiness_lifecycle._MAX_SSE_LINE_BYTES + 10) + b"\n\n"
+
+    class _SingleReadResponse:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+            self._sent = False
+
+        def read1(self, _amt: int = -1) -> bytes:
+            if self._sent:
+                return b""
+            self._sent = True
+            return self._data
+
+    with pytest.raises(ValueError, match="exceeded maximum allowed length"):
+        readiness_lifecycle._read_sse_probe_response(_SingleReadResponse(payload), "req-1", time.monotonic() + 2.0)
+
+
+def test_probe_sidecar_tool_trickled_chunk_framing_times_out() -> None:
+    def handle(conn, req_id: str, stop_event: threading.Event) -> None:
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        event = json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"content": []}}).encode("utf-8")
+        payload = b"data: " + event + b"\n\n"
+        try:
+            conn.sendall(f"{len(payload):x};ext=".encode("ascii"))
+            for _ in range(12):
+                if stop_event.wait(0.03):
+                    return
+                conn.sendall(b"a")
+            conn.sendall(b"\r\n" + payload + b"\r\n0\r\n\r\n")
+        except OSError:
+            return
+
+    handle_obj, url, _stop = _start_raw_socket_probe_server(handle)
+    try:
+        start = time.monotonic()
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=0.15)
+        elapsed = time.monotonic() - start
+    finally:
+        handle_obj.close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_unreachable"
+    assert elapsed < 0.35
+
+
 def test_probe_sidecar_tool_rejects_result_and_error_together() -> None:
     body = json.dumps({"jsonrpc": "2.0", "id": "__REQUEST_ID__", "result": {"success": True}, "error": {}})
     server, url, _requests = _start_probe_server(body)

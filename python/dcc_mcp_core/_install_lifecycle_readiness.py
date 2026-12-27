@@ -474,6 +474,82 @@ def _set_response_timeout(response: Any, timeout: float) -> None:
         sock.settimeout(max(0.01, timeout))
 
 
+class _DeadlineResponseFP:
+    """Wrap an HTTPResponse fp so framing and payload reads honor an absolute deadline."""
+
+    def __init__(self, fp: Any, deadline: float) -> None:
+        self._fp = fp
+        self._deadline = deadline
+        self._buf = bytearray()
+        raw = getattr(fp, "raw", None)
+        sock = getattr(raw, "_sock", None)
+        self._sock = sock if sock is not None and hasattr(sock, "settimeout") else None
+
+    def _update_timeout(self) -> None:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Probe SSE response timed out.")
+        if self._sock is not None:
+            self._sock.settimeout(max(0.01, remaining))
+
+    def _fill(self) -> bytes:
+        self._update_timeout()
+        chunk = self._fp.read1(_SSE_READ_CHUNK_BYTES)
+        if chunk:
+            self._buf.extend(chunk)
+        return chunk
+
+    def readline(self, limit: int = -1) -> bytes:
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl != -1:
+                end = nl + 1
+                if limit is not None and limit >= 0 and end > limit:
+                    end = limit
+                out = bytes(self._buf[:end])
+                del self._buf[:end]
+                return out
+            if limit is not None and limit >= 0 and len(self._buf) >= limit:
+                out = bytes(self._buf[:limit])
+                del self._buf[:limit]
+                return out
+            if not self._fill():
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+
+    def read1(self, amt: int = -1) -> bytes:
+        if self._buf:
+            if amt is None or amt < 0 or amt >= len(self._buf):
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            out = bytes(self._buf[:amt])
+            del self._buf[:amt]
+            return out
+        self._update_timeout()
+        return self._fp.read1(amt)
+
+    def read(self, amt: int = -1) -> bytes:
+        if amt == 0:
+            return b""
+        if amt is None or amt < 0:
+            while self._fill():
+                pass
+            out = bytes(self._buf)
+            self._buf.clear()
+            return out
+        while len(self._buf) < amt:
+            if not self._fill():
+                break
+        out = bytes(self._buf[:amt])
+        del self._buf[:amt]
+        return out
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._fp, name)
+
+
 def _strip_single_line_ending(text: str) -> str:
     if text.endswith("\r\n"):
         return text[:-2]
@@ -527,40 +603,52 @@ def _read_sse_probe_response(response: Any, request_id: str, deadline: float) ->
     buffer = ""
     saw_first_char = False
     skip_next_lf = False
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Probe SSE response timed out.")
-        _set_response_timeout(response, remaining)
-        raw_chunk = _read_sse_chunk(response)
-        if not raw_chunk:
-            buffer += decoder.decode(b"", final=True)
-            break
-        text = decoder.decode(raw_chunk) if isinstance(raw_chunk, bytes) else str(raw_chunk)
-        if not saw_first_char and text:
-            saw_first_char = True
-            if text.startswith("\ufeff"):
-                text = text[1:]
-        if skip_next_lf and text:
-            skip_next_lf = False
-            if text.startswith("\n"):
-                text = text[1:]
-                if not text:
-                    continue
-        buffer += text
-        if len(buffer) > _MAX_SSE_LINE_BYTES and "\n" not in buffer and "\r" not in buffer:
-            raise ValueError("Probe SSE line exceeded maximum allowed length.")
-        parts = _split_sse_lines(buffer)
-        if buffer.endswith("\r"):
-            skip_next_lf = True
-            buffer = ""
-        else:
-            buffer = parts[-1]
-        complete_lines = parts[:-1]
-        for line in complete_lines:
-            matched, fallback, found = _process_sse_line(line, data_lines, request_id, fallback)
-            if found:
-                return matched
+    orig_fp = getattr(response, "fp", None)
+    wrapped_reader = None
+    if orig_fp is not None and callable(getattr(orig_fp, "read1", None)):
+        wrapped_reader = _DeadlineResponseFP(orig_fp, deadline)
+        response.fp = wrapped_reader
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Probe SSE response timed out.")
+            if wrapped_reader is None:
+                _set_response_timeout(response, remaining)
+            raw_chunk = _read_sse_chunk(response)
+            if time.monotonic() > deadline:
+                raise TimeoutError("Probe SSE response timed out.")
+            if not raw_chunk:
+                buffer += decoder.decode(b"", final=True)
+                break
+            text = decoder.decode(raw_chunk) if isinstance(raw_chunk, bytes) else str(raw_chunk)
+            if not saw_first_char and text:
+                saw_first_char = True
+                if text.startswith("\ufeff"):
+                    text = text[1:]
+            if skip_next_lf and text:
+                skip_next_lf = False
+                if text.startswith("\n"):
+                    text = text[1:]
+                    if not text:
+                        continue
+            buffer += text
+            parts = _split_sse_lines(buffer)
+            if any(len(part) > _MAX_SSE_LINE_BYTES for part in parts):
+                raise ValueError("Probe SSE line exceeded maximum allowed length.")
+            if buffer.endswith("\r"):
+                skip_next_lf = True
+                buffer = ""
+            else:
+                buffer = parts[-1]
+            complete_lines = parts[:-1]
+            for line in complete_lines:
+                matched, fallback, found = _process_sse_line(line, data_lines, request_id, fallback)
+                if found:
+                    return matched
+    finally:
+        if wrapped_reader is not None and getattr(response, "fp", None) is wrapped_reader:
+            response.fp = orig_fp
 
     if buffer:
         for line in _split_sse_lines(_strip_single_line_ending(buffer)):
