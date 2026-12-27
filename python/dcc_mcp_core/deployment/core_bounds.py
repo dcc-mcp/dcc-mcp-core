@@ -248,10 +248,16 @@ class CoreRequirement:
         than quietly widening it.
 
         Raises:
-            ValueError: When the range is missing a bound, or the upper bound
-                is inclusive and would be widened by the token form.
+            ValueError: When the declaration carries unsupported specifiers,
+                the range is missing a bound, or the upper bound is inclusive
+                and would be widened by the token form.
 
         """
+        if self.unsupported:
+            raise ValueError(
+                "a package-environment token cannot express unsupported specifier(s): "
+                + ", ".join(self.unsupported)
+            )
         if self.lower is None or self.upper is None:
             raise ValueError("a package-environment token needs both a lower and an upper bound")
         lower, lower_exclusive = self.lower
