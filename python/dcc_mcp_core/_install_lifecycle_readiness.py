@@ -482,41 +482,85 @@ def _strip_single_line_ending(text: str) -> str:
     return text
 
 
+_SSE_READ_CHUNK_BYTES = 4096
+_MAX_SSE_LINE_BYTES = 1024 * 1024
+
+
+def _read_sse_chunk(response: Any) -> Any:
+    read1 = getattr(response, "read1", None)
+    if callable(read1):
+        return read1(_SSE_READ_CHUNK_BYTES)
+    return response.readline(_MAX_SSE_LINE_BYTES)
+
+
+def _process_sse_line(
+    line: str,
+    data_lines: List[str],
+    request_id: str,
+    fallback: Any,
+) -> tuple:
+    if line == "":
+        if data_lines:
+            parsed = _json_loads("\n".join(data_lines))
+            data_lines.clear()
+            if isinstance(parsed, dict) and parsed.get("id") == request_id:
+                return parsed, fallback, True
+            if fallback is None:
+                fallback = parsed
+        return None, fallback, False
+    if line.startswith(":"):
+        return None, fallback, False
+    if line.startswith("data:"):
+        value = line[5:]
+        if value.startswith(" "):
+            value = value[1:]
+        data_lines.append(value)
+    return None, fallback, False
+
+
 def _read_sse_probe_response(response: Any, request_id: str, deadline: float) -> Any:
+    import codecs
+
     data_lines = []  # type: List[str]
     fallback = None  # type: Any
-    saw_first_chunk = False
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    buffer = ""
+    saw_first_char = False
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Probe SSE response timed out.")
         _set_response_timeout(response, remaining)
-        raw_chunk = response.readline()
+        raw_chunk = _read_sse_chunk(response)
         if not raw_chunk:
+            buffer += decoder.decode(b"", final=True)
             break
-        raw_text = raw_chunk.decode("utf-8", errors="replace") if isinstance(raw_chunk, bytes) else str(raw_chunk)
-        if not saw_first_chunk:
-            saw_first_chunk = True
-            if raw_text.startswith("\ufeff"):
-                raw_text = raw_text[1:]
-        for line in _split_sse_lines(_strip_single_line_ending(raw_text)):
-            if line == "":
-                if data_lines:
-                    parsed = _json_loads("\n".join(data_lines))
-                    data_lines = []
-                    if isinstance(parsed, dict) and parsed.get("id") == request_id:
-                        return parsed
-                    if fallback is None:
-                        fallback = parsed
-                continue
-            if line.startswith(":"):
-                continue
-            if line.startswith("data:"):
-                value = line[5:]
-                if value.startswith(" "):
-                    value = value[1:]
-                data_lines.append(value)
+        text = decoder.decode(raw_chunk) if isinstance(raw_chunk, bytes) else str(raw_chunk)
+        if not saw_first_char and text:
+            saw_first_char = True
+            if text.startswith("\ufeff"):
+                text = text[1:]
+        buffer += text
+        if len(buffer) > _MAX_SSE_LINE_BYTES and "\n" not in buffer and "\r" not in buffer:
+            raise ValueError("Probe SSE line exceeded maximum allowed length.")
+        parts = _split_sse_lines(buffer)
+        # Keep the trailing partial line (unless it ended with CR, wait for possible LF).
+        if buffer.endswith("\r"):
+            buffer = "\r"
+            complete_lines = parts[:-1]
+        else:
+            buffer = parts[-1]
+            complete_lines = parts[:-1]
+        for line in complete_lines:
+            matched, fallback, found = _process_sse_line(line, data_lines, request_id, fallback)
+            if found:
+                return matched
 
+    if buffer:
+        for line in _split_sse_lines(_strip_single_line_ending(buffer)):
+            matched, fallback, found = _process_sse_line(line, data_lines, request_id, fallback)
+            if found:
+                return matched
     if data_lines:
         parsed = _json_loads("\n".join(data_lines))
         if isinstance(parsed, dict) and parsed.get("id") == request_id:
