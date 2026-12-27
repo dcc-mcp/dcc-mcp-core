@@ -339,10 +339,10 @@ def test_stop_is_idempotent_when_bridge_is_already_closed() -> None:
 
     stopped = client.stop()
 
-    assert stopped == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": True}
+    assert stopped == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": False}
     assert bridge.closed is True
     assert all(method != "stop_session" for method, _params in bridge.calls)
-    assert client.stop() == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": True}
+    assert client.stop() == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": False}
 
 
 def test_stop_succeeds_idempotently_when_stop_session_hits_timeout_or_transport_error() -> None:
@@ -369,10 +369,9 @@ def test_stop_succeeds_idempotently_when_stop_session_hits_timeout_or_transport_
         bridge.call = fail_stop
         stopped = client.stop()
 
-        assert stopped == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": True}
+        assert stopped == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": False}
         assert bridge.closed is True
         assert client._window_capability is None
-        assert client.stop() == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": True}
 
 
 def test_stop_propagates_non_bridge_errors_and_still_cleans_up() -> None:

@@ -1931,6 +1931,72 @@ def test_ui_control_cua_host_retries_pending_cleanup(monkeypatch: Any) -> None:
     assert backend._CLIENTS == {}
 
 
+def test_ui_control_cua_host_stop_and_idle_prune_remove_dead_bridge_sessions(monkeypatch: Any) -> None:
+    backend = _load_cua_module()
+    host_client_cls = backend._HostClient
+    _configure_fake_host(backend, monkeypatch)
+
+    class DeadBridge:
+        def __init__(self, *, error_code: str | None = None) -> None:
+            self.closed = error_code is None
+            self.error_code = error_code
+            self.contract = type("Contract", (), {"capabilities": ()})()
+
+        @property
+        def is_closed(self) -> bool:
+            return self.closed
+
+        def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            if method == "open_session":
+                return {
+                    "type": "session_opened",
+                    "session_id": params["session_id"],
+                    "window_capability": "cap-1",
+                    "target": {"process_id": 1234, "window_handle": "0x100"},
+                }
+            if method == "stop_session" and self.error_code is not None:
+                raise backend.UiControlHostError(self.error_code, f"failed: {self.error_code}")
+            raise AssertionError(f"unexpected call: {method}")
+
+        def close(self) -> None:
+            self.closed = True
+
+    def make_client(session_id: str, error_code: str | None) -> Any:
+        bridge = DeadBridge(error_code=error_code)
+        bridge.closed = False
+        client = host_client_cls(
+            bridge=bridge,
+            session_id=session_id,
+            task_grant_id=f"grant-{session_id}",
+            dcc_type="blender",
+            process_id=1234,
+            window_handle="0x100",
+            allow_raw_input=False,
+            allow_menu_invoke=False,
+        )
+        if error_code is None:
+            bridge.close()
+        return client
+
+    backend._CLIENTS["closed-stop"] = {"client": make_client("closed-stop", None), "last_activity": 0.0}
+    stopped = backend.stop_computer_use_tool({"session_id": "closed-stop"})
+    assert stopped["success"] is True
+    assert stopped["context"]["cleanup_pending"] is False
+    assert "closed-stop" not in backend._CLIENTS
+
+    backend._CLIENTS["timeout-stop"] = {"client": make_client("timeout-stop", "timeout"), "last_activity": 0.0}
+    stopped_timeout = backend.stop_computer_use_tool({"session_id": "timeout-stop"})
+    assert stopped_timeout["success"] is True
+    assert stopped_timeout["context"]["cleanup_pending"] is False
+    assert "timeout-stop" not in backend._CLIENTS
+
+    backend._CLIENTS["closed-idle"] = {"client": make_client("closed-idle", None), "last_activity": 0.0}
+    backend._CLIENTS["transport-idle"] = {"client": make_client("transport-idle", "transport_error"), "last_activity": 0.0}
+    backend._prune_idle_clients(backend._IDLE_LEASE_SECONDS + 1.0)
+    assert "closed-idle" not in backend._CLIENTS
+    assert "transport-idle" not in backend._CLIENTS
+
+
 def test_ui_control_cua_host_resume_always_round_trips_to_trusted_surface(monkeypatch: Any) -> None:
     backend = _load_cua_module()
     _configure_fake_host(backend, monkeypatch)
