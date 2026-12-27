@@ -29,16 +29,42 @@ def test_install_lifecycle_library_does_not_own_cli_parser() -> None:
     assert not hasattr(lifecycle, "main")
 
 
-def _start_probe_server(response_payload: dict) -> tuple[HTTPServer, str, list[dict]]:
+def _start_probe_server(
+    response_payload: object,
+    *,
+    content_type: str = "application/json",
+    require_sse_accept: bool = False,
+    echo_request_id: bool = True,
+) -> tuple[HTTPServer, str, list[dict]]:
     requests: list[dict] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
+            accept = self.headers.get("accept", "")
+            if require_sse_accept and (
+                "application/json" not in accept or "text/event-stream" not in accept
+            ):
+                body = json.dumps({"error": "Not Acceptable"}).encode("utf-8")
+                self.send_response(406)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             length = int(self.headers.get("content-length", "0"))
-            requests.append(json.loads(self.rfile.read(length).decode("utf-8")))
-            body = json.dumps(response_payload).encode("utf-8")
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+            requests.append(req)
+            if isinstance(response_payload, str):
+                body_text = response_payload.replace("__REQUEST_ID__", str(req.get("id", "")))
+                body = body_text.encode("utf-8")
+            else:
+                payload = dict(response_payload)
+                if echo_request_id and "id" not in payload:
+                    payload["id"] = req.get("id")
+                body = json.dumps(payload).encode("utf-8")
             self.send_response(200)
-            self.send_header("content-type", "application/json")
+            self.send_header("content-type", content_type)
             self.send_header("content-length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -658,7 +684,10 @@ def test_sidecar_readiness_status_reports_ambiguous_instance_prefix(tmp_path: Pa
 
 
 def test_probe_sidecar_tool_posts_jsonrpc_tools_call() -> None:
-    server, url, requests = _start_probe_server({"jsonrpc": "2.0", "id": "ignored", "result": {"success": True}})
+    server, url, requests = _start_probe_server(
+        {"jsonrpc": "2.0", "result": {"success": True}},
+        require_sse_accept=True,
+    )
     try:
         result = lifecycle.probe_sidecar_tool(
             url,
@@ -680,11 +709,83 @@ def test_probe_sidecar_tool_posts_jsonrpc_tools_call() -> None:
     }
 
 
+def test_probe_sidecar_tool_accepts_sse_response() -> None:
+    sse_body = (
+        ": keepalive\n\n"
+        "event: message\n"
+        'data: {"jsonrpc": "2.0", "id": "other-id", "result": {"success": false}}\n\n'
+        "event: message\n"
+        'data: {"jsonrpc": "2.0", "id": "__REQUEST_ID__", "result": {"success": true}}\n\n'
+    )
+    server, url, _requests = _start_probe_server(
+        sse_body,
+        content_type="text/event-stream; charset=utf-8",
+        require_sse_accept=True,
+    )
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "blender_scene__info", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is True
+    assert result["status"] == "probe_ok"
+    assert result["result"] == {"success": True}
+
+
+def test_probe_sidecar_tool_rejects_mismatched_id() -> None:
+    server, url, _requests = _start_probe_server(
+        {"jsonrpc": "2.0", "id": "unrelated-id", "result": {"success": True}},
+    )
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+def test_probe_sidecar_tool_rejects_missing_result() -> None:
+    server, url, _requests = _start_probe_server(
+        {"jsonrpc": "2.0"},
+    )
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+def test_probe_sidecar_tool_rejects_structured_content_failure() -> None:
+    server, url, _requests = _start_probe_server(
+        {
+            "jsonrpc": "2.0",
+            "result": {
+                "isError": False,
+                "structuredContent": {"success": False, "message": "host bridge down"},
+            },
+        }
+    )
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "premiere_timeline__inspect", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_failed"
+    assert result["message"] == "host bridge down"
+
+
 def test_probe_sidecar_tool_reports_jsonrpc_error() -> None:
     server, url, _requests = _start_probe_server(
         {
             "jsonrpc": "2.0",
-            "id": "ignored",
             "error": {
                 "code": -32000,
                 "message": "sidecar-dispatcher-unavailable",
@@ -707,7 +808,6 @@ def test_probe_sidecar_tool_reports_mcp_error_result() -> None:
     server, url, _requests = _start_probe_server(
         {
             "jsonrpc": "2.0",
-            "id": "ignored",
             "result": {
                 "isError": True,
                 "content": [{"type": "text", "text": "dispatcher unavailable"}],

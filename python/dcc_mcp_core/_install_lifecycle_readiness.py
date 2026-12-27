@@ -248,7 +248,7 @@ def probe_sidecar_tool(
         data=body,
         headers={
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": "application/json, text/event-stream",
         },
         method="POST",
     )
@@ -256,6 +256,8 @@ def probe_sidecar_tool(
     try:
         with urllib.request.urlopen(request, timeout=max(0.1, float(timeout_secs))) as response:
             status_code = int(getattr(response, "status", 200))
+            headers = getattr(response, "headers", None)
+            content_type = str(headers.get("Content-Type", "") if headers is not None else "")
             response_body = response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         response_body = exc.read().decode("utf-8", errors="replace")
@@ -281,12 +283,12 @@ def probe_sidecar_tool(
             error=str(exc),
         )
 
-    parsed = _json_loads(response_body)
-    if not isinstance(parsed, dict):
+    parsed = _parse_probe_response(response_body, content_type, request_id)
+    if not isinstance(parsed, dict) or parsed.get("jsonrpc") != "2.0" or parsed.get("id") != request_id:
         return _probe_result(
             False,
             "probe_bad_response",
-            "Probe tool returned a non-JSON-RPC response.",
+            "Probe tool returned a malformed or mismatched JSON-RPC response.",
             mcp_url=url,
             tool_name=name,
             request_id=request_id,
@@ -305,6 +307,17 @@ def probe_sidecar_tool(
             http_status=status_code,
             error=error,
         )
+    if "result" not in parsed:
+        return _probe_result(
+            False,
+            "probe_bad_response",
+            "Probe tool returned a JSON-RPC response without a result.",
+            mcp_url=url,
+            tool_name=name,
+            request_id=request_id,
+            http_status=status_code,
+            response=parsed,
+        )
     result = parsed.get("result")
     if isinstance(result, dict) and result.get("success") is False:
         return _probe_result(
@@ -322,6 +335,22 @@ def probe_sidecar_tool(
             False,
             "probe_failed",
             str(result.get("message") or result.get("error") or "Probe tool returned isError=true."),
+            mcp_url=url,
+            tool_name=name,
+            request_id=request_id,
+            http_status=status_code,
+            result=result,
+        )
+    structured = result.get("structuredContent") if isinstance(result, dict) else None
+    if isinstance(structured, dict) and structured.get("success") is False:
+        return _probe_result(
+            False,
+            "probe_failed",
+            str(
+                structured.get("message")
+                or structured.get("error")
+                or "Probe tool returned structuredContent.success=false."
+            ),
             mcp_url=url,
             tool_name=name,
             request_id=request_id,
@@ -399,6 +428,41 @@ def _json_loads(value: str) -> Any:
         return json.loads(value)
     except ValueError:
         return value
+
+
+def _parse_probe_response(response_body: str, content_type: str, request_id: str) -> Any:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type != "text/event-stream":
+        return _json_loads(response_body)
+
+    data_lines = []  # type: List[str]
+    fallback = None  # type: Any
+    for raw_line in response_body.splitlines():
+        line = raw_line.rstrip("\r")
+        if line == "":
+            if data_lines:
+                parsed = _json_loads("\n".join(data_lines))
+                data_lines = []
+                if isinstance(parsed, dict) and parsed.get("id") == request_id:
+                    return parsed
+                if fallback is None:
+                    fallback = parsed
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            value = line[5:]
+            if value.startswith(" "):
+                value = value[1:]
+            data_lines.append(value)
+
+    if data_lines:
+        parsed = _json_loads("\n".join(data_lines))
+        if isinstance(parsed, dict) and parsed.get("id") == request_id:
+            return parsed
+        if fallback is None:
+            fallback = parsed
+    return fallback
 
 
 def _query_runtime_state(*args: Any, **kwargs: Any) -> Dict[str, Any]:
