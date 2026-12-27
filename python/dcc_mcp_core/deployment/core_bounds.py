@@ -135,7 +135,7 @@ ENVIRONMENT_WIDER = "environment_wider"
 PACKAGING_WIDER = "packaging_wider"
 DECLARATION_UNUSABLE = "declaration_unusable"
 
-_VERSION_PREFIX = re.compile(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?")
+_VERSION_PREFIX = re.compile(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
 _OPERATORS = ("===", "==", "!=", "~=", "<=", ">=", "<", ">")
 # The version range of a `<name>-<range>` package-environment request, anchored
 # at the end so a name that itself contains a dash (`dcc-mcp-core`) keeps it.
@@ -151,13 +151,13 @@ class CoreVersion(NamedTuple):
 
     @classmethod
     def parse(cls, text: str) -> Optional[CoreVersion]:
-        """Parse ``0.19.3``, ``0.20``, ``0``, ``v0.19.3``, or ``0.19.3rc1``.
+        """Parse ``0.19.3``, ``0.20``, ``0``, or ``v0.19.3``.
 
-        Missing components default to ``0``; pre-release and build suffixes are
-        dropped. Returns ``None`` for anything that is not numeric.
+        Missing components default to ``0``; local build metadata is dropped.
+        Release suffixes and extra components remain unknown (return ``None``).
         """
         candidate = str(text).strip().lstrip("vV")
-        candidate = re.split(r"[-+]", candidate, maxsplit=1)[0]
+        candidate = candidate.split("+", 1)[0]
         match = _VERSION_PREFIX.match(candidate)
         if match is None:
             return None

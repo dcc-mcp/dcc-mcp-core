@@ -90,29 +90,30 @@ def test_parses_package_environment_requests(declaration, expected):
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        ("0.19.3rc1", core_bounds.CoreVersion(0, 19, 3)),
-        ("0.19.3-rc1", core_bounds.CoreVersion(0, 19, 3)),
-        ("0.21.0rc2", core_bounds.CoreVersion(0, 21, 0)),
         ("0.19.3+build.1", core_bounds.CoreVersion(0, 19, 3)),
-        ("v0.19.3rc1", core_bounds.CoreVersion(0, 19, 3)),
-        ("0.20.24rc1", core_bounds.CoreVersion(0, 20, 24)),
-        ("0.20.24-rc1", core_bounds.CoreVersion(0, 20, 24)),
-        ("0.20.24a1", core_bounds.CoreVersion(0, 20, 24)),
-        ("0.20.24b1", core_bounds.CoreVersion(0, 20, 24)),
-        ("0.20.24.dev1", core_bounds.CoreVersion(0, 20, 24)),
-        ("0.20.24.post1", core_bounds.CoreVersion(0, 20, 24)),
-        ("0.20.24.1", core_bounds.CoreVersion(0, 20, 24)),
-        ("0.19rc1.2", core_bounds.CoreVersion(0, 19, 0)),
-        ("0rc1.2.3", core_bounds.CoreVersion(0, 0, 0)),
-        ("0..2", core_bounds.CoreVersion(0, 0, 0)),
-        ("1.rc1.2", core_bounds.CoreVersion(1, 0, 0)),
+        ("0.20.24+build.1", core_bounds.CoreVersion(0, 20, 24)),
+        ("0.19.3rc1", None),
+        ("0.19.3-rc1", None),
+        ("0.21.0rc2", None),
+        ("v0.19.3rc1", None),
+        ("0.20.24rc1", None),
+        ("0.20.24-rc1", None),
+        ("0.20.24a1", None),
+        ("0.20.24b1", None),
+        ("0.20.24.dev1", None),
+        ("0.20.24.post1", None),
+        ("0.20.24.1", None),
+        ("0.19rc1.2", None),
+        ("0rc1.2.3", None),
+        ("0..2", None),
+        ("1.rc1.2", None),
         ("", None),
         ("   ", None),
         ("not-a-version", None),
         ("rc1", None),
     ],
 )
-def test_parses_prerelease_and_build_suffixes(raw, expected):
+def test_unsupported_release_suffixes_return_none(raw, expected):
     assert core_bounds.CoreVersion.parse(raw) == expected
 
 

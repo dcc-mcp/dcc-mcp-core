@@ -68,36 +68,31 @@ impl CoreVersion {
         }
     }
 
-    /// Parse `0.19.3`, `0.20`, `0`, `v0.19.3`, or `0.19.3rc1`.
+    /// Parse `0.19.3`, `0.20`, `0`, or `v0.19.3`.
     ///
-    /// Missing components default to `0`; pre-release and build suffixes are
-    /// dropped. Returns `None` for anything that is not numeric.
+    /// Missing components default to `0`; local build metadata is dropped.
+    /// Release suffixes and extra components remain unknown.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let trimmed = text.trim().trim_start_matches(['v', 'V']);
-        let numeric = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
+        // shortcut: release suffixes remain unknown until PEP 440 ordering is represented.
+        let numeric = trimmed.split('+').next().unwrap_or(trimmed);
         if numeric.is_empty() {
             return None;
         }
-        let (major, rest) = Self::take_digits(numeric)?;
-        let (minor, rest) = match rest.strip_prefix('.') {
-            Some(after_dot) if after_dot.bytes().next().is_some_and(|b| b.is_ascii_digit()) => {
-                Self::take_digits(after_dot)?
-            }
-            _ => {
-                return Some(Self {
-                    major,
-                    minor: 0,
-                    patch: 0,
-                });
-            }
+        let mut parts = numeric.split('.');
+        let major = Self::component(parts.next()?)?;
+        let minor = match parts.next() {
+            Some(part) => Self::component(part)?,
+            None => 0,
         };
-        let patch = match rest.strip_prefix('.') {
-            Some(after_dot) if after_dot.bytes().next().is_some_and(|b| b.is_ascii_digit()) => {
-                Self::take_digits(after_dot)?.0
-            }
-            _ => 0,
+        let patch = match parts.next() {
+            Some(part) => Self::component(part)?,
+            None => 0,
         };
+        if parts.next().is_some() {
+            return None;
+        }
         Some(Self {
             major,
             minor,
@@ -133,16 +128,11 @@ impl CoreVersion {
         format!("{}.{}", self.major, self.minor)
     }
 
-    fn take_digits(text: &str) -> Option<(u32, &str)> {
-        let end = text
-            .bytes()
-            .position(|byte| !byte.is_ascii_digit())
-            .unwrap_or(text.len());
-        if end == 0 {
+    fn component(text: &str) -> Option<u32> {
+        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        let value = text[..end].parse().ok()?;
-        Some((value, &text[end..]))
+        text.parse().ok()
     }
 }
 
@@ -1042,41 +1032,28 @@ mod tests {
     }
 
     #[test]
-    fn parses_prerelease_and_build_suffixes_like_python() {
-        for (raw, expected) in [
-            ("0.19.3rc1", Some(CoreVersion::new(0, 19, 3))),
-            ("0.19.3-rc1", Some(CoreVersion::new(0, 19, 3))),
-            ("0.21.0rc2", Some(CoreVersion::new(0, 21, 0))),
-            ("0.19.3+build.1", Some(CoreVersion::new(0, 19, 3))),
-            ("v0.19.3rc1", Some(CoreVersion::new(0, 19, 3))),
-            ("0.20.24rc1", Some(CoreVersion::new(0, 20, 24))),
-            ("0.20.24a1", Some(CoreVersion::new(0, 20, 24))),
-            ("0.20.24b1", Some(CoreVersion::new(0, 20, 24))),
-            ("0.20.24.dev1", Some(CoreVersion::new(0, 20, 24))),
-            ("0.20.24.post1", Some(CoreVersion::new(0, 20, 24))),
-            ("0.20.24-rc1", Some(CoreVersion::new(0, 20, 24))),
-            ("0.20.24.1", Some(CoreVersion::new(0, 20, 24))),
-            ("0.20.24+build.1", Some(CoreVersion::new(0, 20, 24))),
-            ("0.19rc1.2", Some(CoreVersion::new(0, 19, 0))),
-            ("0rc1.2.3", Some(CoreVersion::new(0, 0, 0))),
-            ("0..2", Some(CoreVersion::new(0, 0, 0))),
-            ("1.rc1.2", Some(CoreVersion::new(1, 0, 0))),
-            ("0.99999999999999", None),
-            ("0.1.99999999999999", None),
-            ("99999999999999.0.0", None),
-            ("", None),
-            ("   ", None),
-            ("not-a-version", None),
-            ("rc1", None),
+    fn unsupported_release_suffixes_cannot_establish_compatibility() {
+        for version in [
+            "0.20.24rc1",
+            "0.20.24a1",
+            "0.20.24b1",
+            "0.20.24.dev1",
+            "0.20.24.post1",
+            "0.20.24-rc1",
+            "0.20.24.1",
         ] {
-            assert_eq!(CoreVersion::parse(raw), expected, "{raw}");
+            let report = check_runtime(">=0.20.24,<0.21.0", version, &policy());
+            assert_eq!(
+                report.verdict,
+                RuntimeVerdict::UnknownCoreVersion,
+                "{version}"
+            );
+            assert!(!report.is_ok());
         }
-        let report = check_runtime(">=0.19.3,<0.20.0", "0.19.3rc1", &policy());
-        assert_eq!(report.verdict, RuntimeVerdict::Supported);
-        assert_eq!(report.running.as_deref(), Some("0.19.3"));
-        let dashed = check_runtime(">=0.19.3,<0.20.0", "0.19.3-rc1", &policy());
-        assert_eq!(dashed.verdict, RuntimeVerdict::Supported);
-        assert_eq!(dashed.running.as_deref(), Some("0.19.3"));
+        assert_eq!(
+            CoreVersion::parse("0.20.24+build.1"),
+            Some(CoreVersion::new(0, 20, 24))
+        );
     }
 
     #[test]
