@@ -44,7 +44,7 @@ def test_explicit_timeout_remains_bounded_and_does_not_replay(tmp_path, monkeypa
         assert observed == [0.25]
         with pytest.raises(CuaCliError) as closed:
             bridge.call("ping")
-        assert closed.value.code == "transport_error"
+        assert closed.value.code == "timeout"
         assert observed == [0.25]
     finally:
         bridge.close()

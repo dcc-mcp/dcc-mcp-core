@@ -318,3 +318,87 @@ def test_cua_tree_uses_parent_indices_and_normalizes_driver_frames() -> None:
     button = root["children"][0]
     assert button["name"] == "Increment"
     assert button["bounds"] == {"x": 10, "y": 20, "width": 30, "height": 40}
+
+
+def test_stop_is_idempotent_when_bridge_is_already_closed() -> None:
+    client_module = _load(_CLIENT_PATH, "_test_cua_stop_closed_bridge")
+    bridge = FakeBridge()
+    bridge.is_closed = False
+    client = client_module.UiControlHostClient(
+        session_id="maya",
+        task_grant_id="grant-1",
+        dcc_type="maya",
+        process_id=42,
+        window_handle=500,
+        allow_raw_input=False,
+        allow_menu_invoke=True,
+        bridge=bridge,
+    )
+    client.snapshot(max_depth=5, max_nodes=250)
+    bridge.is_closed = True
+
+    stopped = client.stop()
+
+    assert stopped == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": False}
+    assert bridge.closed is True
+    assert all(method != "stop_session" for method, _params in bridge.calls)
+    assert client.stop() == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": False}
+
+
+def test_stop_succeeds_idempotently_when_stop_session_hits_timeout_or_transport_error() -> None:
+    client_module = _load(_CLIENT_PATH, "_test_cua_stop_timeout_error")
+
+    for error_code in ("timeout", "transport_error"):
+        bridge = FakeBridge()
+        client = client_module.UiControlHostClient(
+            session_id="maya",
+            task_grant_id="grant-1",
+            dcc_type="maya",
+            process_id=42,
+            window_handle=500,
+            allow_raw_input=False,
+            allow_menu_invoke=True,
+            bridge=bridge,
+        )
+
+        def fail_stop(method: str, params: dict[str, Any], _code: str = error_code) -> dict[str, Any]:
+            if method == "stop_session":
+                raise client_module.UiControlHostError(_code, "bridge unavailable")
+            raise AssertionError(method)
+
+        bridge.call = fail_stop
+        stopped = client.stop()
+
+        assert stopped == {"type": "session_stopped", "session_id": "maya", "cleanup_pending": False}
+        assert bridge.closed is True
+        assert client._window_capability is None
+
+
+def test_stop_propagates_non_bridge_errors_and_still_cleans_up() -> None:
+    client_module = _load(_CLIENT_PATH, "_test_cua_stop_protocol_error")
+    bridge = FakeBridge()
+    client = client_module.UiControlHostClient(
+        session_id="maya",
+        task_grant_id="grant-1",
+        dcc_type="maya",
+        process_id=42,
+        window_handle=500,
+        allow_raw_input=False,
+        allow_menu_invoke=True,
+        bridge=bridge,
+    )
+
+    def fail_stop(method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "stop_session":
+            raise client_module.UiControlHostError("protocol_mismatch", "bad ack")
+        raise AssertionError(method)
+
+    bridge.call = fail_stop
+    try:
+        client.stop()
+    except client_module.UiControlHostError as exc:
+        assert exc.code == "protocol_mismatch"
+    else:
+        raise AssertionError("protocol_mismatch must propagate from stop()")
+    assert bridge.closed is True
+    assert client._window_capability is None
