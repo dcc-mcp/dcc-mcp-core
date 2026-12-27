@@ -961,7 +961,7 @@ def test_probe_sidecar_tool_http_error_truncated_body_returns_http_error(raw_res
 
     assert result["success"] is False
     assert result["status"] == "probe_http_error"
-    assert result["response"] is None
+    assert "response" not in result
 
 
 @pytest.mark.parametrize("bad_result", [None, "ok", [1, 2], 42, True])
@@ -1111,7 +1111,7 @@ def test_probe_sidecar_tool_handles_truncated_http_error_body(monkeypatch: pytes
     assert result["success"] is False
     assert result["status"] == "probe_http_error"
     assert result["http_status"] == 502
-    assert result["response"] is None
+    assert "response" not in result
 
 
 def test_sidecar_readiness_status_accepts_probe_success(
