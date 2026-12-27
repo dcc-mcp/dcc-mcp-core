@@ -526,6 +526,7 @@ def _read_sse_probe_response(response: Any, request_id: str, deadline: float) ->
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     buffer = ""
     saw_first_char = False
+    skip_next_lf = False
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -540,17 +541,22 @@ def _read_sse_probe_response(response: Any, request_id: str, deadline: float) ->
             saw_first_char = True
             if text.startswith("\ufeff"):
                 text = text[1:]
+        if skip_next_lf and text:
+            skip_next_lf = False
+            if text.startswith("\n"):
+                text = text[1:]
+                if not text:
+                    continue
         buffer += text
         if len(buffer) > _MAX_SSE_LINE_BYTES and "\n" not in buffer and "\r" not in buffer:
             raise ValueError("Probe SSE line exceeded maximum allowed length.")
         parts = _split_sse_lines(buffer)
-        # Keep the trailing partial line (unless it ended with CR, wait for possible LF).
         if buffer.endswith("\r"):
-            buffer = "\r"
-            complete_lines = parts[:-1]
+            skip_next_lf = True
+            buffer = ""
         else:
             buffer = parts[-1]
-            complete_lines = parts[:-1]
+        complete_lines = parts[:-1]
         for line in complete_lines:
             matched, fallback, found = _process_sse_line(line, data_lines, request_id, fallback)
             if found:
