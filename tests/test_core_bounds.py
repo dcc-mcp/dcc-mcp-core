@@ -87,6 +87,43 @@ def test_parses_package_environment_requests(declaration, expected):
     assert core_bounds.parse_requirement(declaration).to_spec() == expected
 
 
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("0.19.3+build.1", core_bounds.CoreVersion(0, 19, 3)),
+        ("0.20.24+build.1", core_bounds.CoreVersion(0, 20, 24)),
+        ("0.19.3rc1", None),
+        ("0.19.3-rc1", None),
+        ("0.21.0rc2", None),
+        ("v0.19.3rc1", None),
+        ("0.20.24rc1", None),
+        ("0.20.24-rc1", None),
+        ("0.20.24a1", None),
+        ("0.20.24b1", None),
+        ("0.20.24.dev1", None),
+        ("0.20.24.post1", None),
+        ("0.20.24.1", None),
+        ("0.19rc1.2", None),
+        ("0rc1.2.3", None),
+        ("0..2", None),
+        ("1.rc1.2", None),
+        ("", None),
+        ("   ", None),
+        ("not-a-version", None),
+        ("rc1", None),
+    ],
+)
+def test_unsupported_release_suffixes_return_none(raw, expected):
+    assert core_bounds.CoreVersion.parse(raw) == expected
+
+
+def test_to_package_environment_rejects_unsupported_specifiers():
+    requirement = core_bounds.parse_requirement(">=0.19.0,>=0.19.3rc1,<0.20.0")
+    assert requirement.unsupported == [">=0.19.3rc1"]
+    with pytest.raises(ValueError, match="unsupported"):
+        requirement.to_package_environment()
+
+
 @pytest.mark.parametrize("declaration", ["dcc_mcp_core", "dcc-mcp-3dsmax", "dcc-mcp-core"])
 def test_bare_names_are_unbounded(declaration):
     assert core_bounds.parse_requirement(declaration).is_unbounded()
