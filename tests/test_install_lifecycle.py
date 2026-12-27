@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 
 import pytest
@@ -886,8 +887,6 @@ def _send_chunk(conn, payload: bytes) -> None:
 
 
 def test_probe_sidecar_tool_open_chunked_sse_returns_immediately() -> None:
-    import time
-
     def handle(conn, req_id: str, stop_event: threading.Event) -> None:
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
         event = json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"content": []}}).encode("utf-8")
@@ -908,8 +907,6 @@ def test_probe_sidecar_tool_open_chunked_sse_returns_immediately() -> None:
 
 
 def test_probe_sidecar_tool_keepalive_chunked_sse_times_out() -> None:
-    import time
-
     def handle(conn, _req_id: str, stop_event: threading.Event) -> None:
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
         while not stop_event.is_set():
@@ -1100,6 +1097,7 @@ def test_probe_sidecar_tool_rejects_non_dict_result() -> None:
 def test_probe_sidecar_tool_handles_truncated_http_error_body(monkeypatch: pytest.MonkeyPatch) -> None:
     import http.client
     import urllib.error
+    import urllib.request
 
     class BrokenError(urllib.error.HTTPError):
         def read(self, _amt=None) -> bytes:
