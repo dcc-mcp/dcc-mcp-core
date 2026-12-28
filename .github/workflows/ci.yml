@@ -986,7 +986,7 @@ jobs:
           path: dist/
       - name: Install wheel + test deps
         run: |
-          pip install dist/*.whl
+          python -m pip install dist/*.whl
           python scripts/ci/install_python37_test_toolchain.py
         shell: bash
       - name: Run py37-lite runtime smoke
