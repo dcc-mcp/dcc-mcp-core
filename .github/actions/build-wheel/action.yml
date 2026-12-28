@@ -65,13 +65,16 @@ runs:
       # Windows py37 is provisioned from SHA-256 verified vx-org/python
       # portable archives via setup-windows-python37, and macOS py37 uses
       # setup-macos-python37 because CPython 3.7 predates Apple Silicon and
-      # has no upstream arm64 build.
+      # has no upstream arm64 build. Linux py37 verification runs inside
+      # ghcr.io/vx-org/python-3.7-builder:3.7.9; the host runner only needs a
+      # modern Python for stdlib license/notice staging so Linux py37 lanes
+      # never depend on actions/setup-python 3.7 archives.
       if: >-
         !(runner.os == 'Windows' && inputs.python-version == '3.7') &&
         !(runner.os == 'macOS' && inputs.python-version == '3.7')
       uses: actions/setup-python@v6
       with:
-        python-version: ${{ inputs.python-version }}
+        python-version: ${{ (runner.os == 'Linux' && inputs.python-version == '3.7') && '3.12' || inputs.python-version }}
 
     - name: Setup Windows Python 3.7
       if: runner.os == 'Windows' && inputs.python-version == '3.7'
@@ -244,7 +247,7 @@ runs:
         target: ${{ inputs.target }}
         args: ${{ steps.resolve-features.outputs.value }}
         rust-toolchain: ${{ inputs.rust-version }}
-        maturin-version: ${{ inputs.maturin-version }}
+        maturin-version: ${{ inputs.python-version == '3.7' && 'v1.15.0' || inputs.maturin-version }}
         # sccache's background server can time out while starting inside the
         # short-lived manylinux container. Keep host builds cached, but make
         # Linux container builds deterministic instead of relying on a daemon.
@@ -322,6 +325,13 @@ runs:
             --profile "$profile" \
             --platform "$platform" \
             dist/*.whl
+        elif [[ "${{ runner.os }}" == "Linux" && "${{ inputs.python-version }}" == "3.7" ]]; then
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/workspace" -w /workspace \
+            ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+            python3.7 scripts/ci/check_python_wheel.py \
+              --profile "$profile" \
+              --platform "$platform" \
+              dist/*.whl
         else
           ${{ inputs.python-version == '3.7' && 'python3.7' || 'python' }} scripts/ci/check_python_wheel.py \
             --profile "$profile" \
@@ -337,8 +347,12 @@ runs:
           if [[ "${{ runner.os }}" == "Windows" ]]; then
             : "${PYTHON37_EXE:?setup-windows-python37 did not export PYTHON37_EXE}"
             "$PYTHON37_EXE" scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
+          elif [[ "${{ runner.os }}" == "Linux" ]]; then
+            docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/workspace" -w /workspace \
+              ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+              python3.7 scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
           else
-            python3.7 scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
+            ${{ inputs.python-version == '3.7' && 'python3.7' || 'python' }} scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
           fi
         fi
 
@@ -346,6 +360,20 @@ runs:
       if: inputs.test-wheel == 'true'
       shell: bash
       run: |
+        if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "Linux" ]]; then
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/workspace" -w /workspace \
+            ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+            bash -euo pipefail -c '
+              trap "rm -rf /workspace/test-env" EXIT
+              python3.7 -m venv test-env
+              test-env/bin/python -m pip install --upgrade "pip<24.1" wheel
+              test-env/bin/python -m pip --version
+              test-env/bin/python -m pip install --force-reinstall dist/*.whl
+              test-env/bin/python -m pip check
+              test-env/bin/python scripts/ci/smoke_python37_runtime.py --profile native_py37
+            '
+          exit 0
+        fi
         # macOS can still resolve bare `python` to the runner's interpreter,
         # so select the installed native 3.7 explicitly on non-Windows lanes.
         # Windows must use the original python.exe name: its python3.7 copy

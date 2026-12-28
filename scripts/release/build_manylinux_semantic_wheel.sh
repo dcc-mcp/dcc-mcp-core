@@ -24,9 +24,13 @@ mode="${1:-abi3}"
 
 case "$mode" in
   abi3)
+    builder_image="ghcr.io/pyo3/maturin:v1.13.3"
     maturin_args=(--features python-bindings,ext-module,abi3-py38)
     ;;
   py37)
+    # Use the self-maintained manylinux_2_28 + CPython 3.7.9 + pinned Rust 1.95.0 /
+    # maturin 1.15.0 builder image for Python 3.7 cp37-cp37m wheels.
+    builder_image="ghcr.io/vx-org/python-3.7-builder:3.7.9"
     maturin_args=(--features python-bindings,ext-module -i python3.7)
     ;;
   *)
@@ -42,22 +46,18 @@ maturin_args_str="${maturin_args[*]}"
 # The `ghcr.io/pyo3/maturin` image declares `maturin` as its ENTRYPOINT, so
 # any trailing argv is forwarded to `maturin` (running `... sh -c "..."`
 # therefore fails with `unrecognized subcommand 'sh'`). Override the
-# entrypoint to `/bin/sh` so the shell receives `-c "..."` directly.
+# entrypoint to `/bin/sh` so both `ghcr.io/pyo3/maturin` (abi3) and
+# `ghcr.io/vx-org/python-3.7-builder` (py37) execute `-c "..."` directly.
 #
-# The maturin v1.13.3 image is built FROM `quay.io/pypa/manylinux2014_x86_64`
-# (CentOS 7 / glibc 2.17, OpenSSL 1.0.2). `dcc-mcp-semantic`'s fastembed
-# dep is pinned to **rustls** (`hf-hub-rustls-tls`,
-# `ort-download-binaries-rustls-tls`) so the wheel build is OpenSSL-free
-# and there is no need to install openssl-devel inside the container.
-# The `--manylinux 2_28` flag forward-tags the produced wheel; glibc 2.17
-# is a strict subset of 2.28 so the wheel still runs on every
-# manylinux_2_28 host.
+# `dcc-mcp-semantic`'s fastembed dep is pinned to **rustls**
+# (`hf-hub-rustls-tls`, `ort-download-binaries-rustls-tls`) so the wheel
+# build is OpenSSL-free.
 docker run --rm \
   --entrypoint /bin/sh \
   -v "$PWD:/io" \
   -e CARGO_TARGET_DIR=/io/target-manylinux-semantic \
   -w /io/pkg/dcc-mcp-core-semantic \
-  ghcr.io/pyo3/maturin:v1.13.3 \
+  "$builder_image" \
   -c "maturin build --release --manylinux 2_28 --out wheels ${maturin_args_str}"
 
 if command -v sudo >/dev/null 2>&1; then

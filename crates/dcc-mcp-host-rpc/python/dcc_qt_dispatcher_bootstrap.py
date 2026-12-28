@@ -46,8 +46,8 @@ Why a separate file
 
 Splitting bootstrap (this file) from the dispatcher source
 (``dcc_mcp_core.host.qt_dispatcher``) lets each be unit-tested with stock Python
-in CI — the dispatcher's pure-Python parts (``_DispatchRegistry``,
-``execute`` semantics) run without Qt; the bootstrap's installer
+in CI — the dispatcher's pure-Python parts (``_DispatchRegistry``)
+run without Qt; the bootstrap's installer
 logic runs without any TCP socket. Both are then re-tested by the
 ``QtServerClient`` integration tests with a real Qt server in the
 loop.

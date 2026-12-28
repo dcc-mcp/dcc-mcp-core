@@ -41,7 +41,7 @@ One JSON object per ``\\n``-terminated line in each direction.
 
 Request::
 
-    {"id": "req-1", "method": "execute", "params": {"code": "1+2"}}
+    {"id": "req-1", "method": "ping", "params": {}}
 
 Successful response::
 
@@ -60,14 +60,6 @@ Built-in handlers
 ``ping``
     Cheap health check. Returns ``{"pong": True, "version": ...}``.
 
-``execute``
-    Runs arbitrary Python via :func:`ast.parse` + :func:`compile`. If
-    the source ends in an expression statement, that expression is
-    evaluated as the result; everything before runs as a side-effect
-    body. ``params.result_type`` selects between ``"value"`` (default,
-    JSON-serialisable representation) and ``"repr"`` (``repr(value)``)
-    for non-JSON-serialisable objects.
-
 ``get_session_info``
     Returns Python version, executable path, Qt binding name, and the
     dispatcher version string.
@@ -77,24 +69,21 @@ Built-in handlers
     follow-up calls can read everything the DCC printed (Maya
     "Script Editor" output, ``print`` statements, etc.).
 
-``create_module``
-    Synthesise a Python module from a source string. Used so the
-    sidecar can install per-DCC dispatcher extensions (Maya-specific
-    helpers, Houdini ``hou`` wrappers, …) without requiring a
-    ``.py`` file on disk. Idempotent on ``version`` match.
+Dynamic source execution is deliberately absent from the wire registry.
+Adapters that need host-specific behaviour must register a typed ``dispatch``
+handler during trusted in-process setup. A TCP caller can therefore never
+submit Python source for ``exec``/``eval`` or persistent module injection.
 """
 
 
 # JSON envelope; broad ``except`` is the whole point of this dispatcher.
 
-import ast
 from collections import deque
 import contextlib
 import json
 import sys
 import threading
 import traceback
-import types
 
 DISPATCHER_VERSION = "1"
 DEFAULT_CAPTURE_BUFFER_CHARS = 1024 * 1024
@@ -287,13 +276,10 @@ class _DispatchRegistry:
         self._handlers = {
             "ping": self._ping,
             "dispatch": self._dispatch,
-            "execute": self._execute,
             "get_session_info": self._get_session_info,
             "install_stream_capture": self._install_stream_capture,
             "get_buffered_output": self._get_buffered_output,
-            "create_module": self._create_module,
         }
-        self._exec_globals: dict = {"__name__": "__dcc_qt_dispatcher__"}
         self._captured = _BoundedTextBuffer(max_chars=max_capture_chars)
         self._capture_active = False
         self._stdout_orig = sys.stdout
@@ -363,78 +349,8 @@ class _DispatchRegistry:
             raise RuntimeError("no dispatch_handler registered")
         return self._dispatch_handler(params or {})
 
-    def _execute_core(self, params):
-        code = params.get("code", "")
-        if not isinstance(code, str):
-            raise TypeError("`code` must be a string")
-        result_type = (params.get("result_type") or "value").lower()
-        tree = ast.parse(code, filename="<dcc-execute>", mode="exec")
-        last_expr = None
-        if tree.body and isinstance(tree.body[-1], ast.Expr):
-            last_expr = tree.body[-1].value
-            tree.body = tree.body[:-1]
-        exec(
-            compile(tree, "<dcc-execute>", "exec"),
-            self._exec_globals,
-        )
-        if last_expr is None:
-            return None, "void", True
-        value = eval(
-            compile(ast.Expression(body=last_expr), "<dcc-execute>", "eval"),
-            self._exec_globals,
-        )
-        return value, result_type, False
-
-    def _execute(self, params):
-        value, result_type, is_void = self._execute_core(params)
-        if is_void:
-            return {"value": None, "result_type": "void"}
-        if result_type == "repr":
-            return {"value": repr(value), "result_type": "repr"}
-        if isinstance(value, (type(None), bool, int, float, str)):
-            return {"value": value, "result_type": "value"}
-        # default "value": be liberal — fall back to repr for objects
-        # that aren't JSON-serialisable so the gateway never sees a
-        # serialisation error from this surface.
-        try:
-            json.dumps(value)
-            serialised = value
-        except (TypeError, ValueError):
-            serialised = repr(value)
-        return {"value": serialised, "result_type": "value"}
-
     def dispatch_wire_bytes(self, request_id, method, params):
         """Dispatch *method* and return a single-encoded JSON-line ``bytes`` frame."""
-        if method == "execute" and self._handlers.get("execute") == self._execute:
-            try:
-                value, result_type, is_void = self._execute_core(params or {})
-                if is_void:
-                    payload = {"id": request_id, "result": {"value": None, "result_type": "void"}}
-                    return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
-                if result_type == "repr":
-                    payload = {"id": request_id, "result": {"value": repr(value), "result_type": "repr"}}
-                    return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
-                if isinstance(value, (type(None), bool, int, float, str)):
-                    payload = {"id": request_id, "result": {"value": value, "result_type": "value"}}
-                    return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
-                try:
-                    value_json = json.dumps(value, ensure_ascii=False)
-                except (TypeError, ValueError):
-                    value_json = json.dumps(repr(value), ensure_ascii=False)
-                id_json = json.dumps(request_id, ensure_ascii=False)
-                envelope = '{"id":' + id_json + ',"result":{"value":' + value_json + ',"result_type":"value"}}'
-                return envelope.encode("utf-8") + b"\n"
-            except Exception as exc:
-                outcome = {
-                    "error": {
-                        "code": "handler-exception",
-                        "message": f"{exc.__class__.__name__}: {exc}",
-                        "traceback": traceback.format_exc(),
-                    }
-                }
-                payload = {"id": request_id}
-                payload.update(outcome)
-                return json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n"
         outcome = self.dispatch(method, params)
         payload = {"id": request_id}
         payload.update(outcome)
@@ -493,28 +409,6 @@ class _DispatchRegistry:
             return getter(params or {})
         text = self._captured.drain() if params.get("drain", True) else self._captured.getvalue()
         return {"output": text}
-
-    def _create_module(self, params):
-        name = params.get("name")
-        source = params.get("source")
-        if not isinstance(name, str) or not name:
-            raise ValueError("`name` must be a non-empty string")
-        if not isinstance(source, str):
-            raise TypeError("`source` must be a string")
-        version = params.get("version") or ""
-        existing = sys.modules.get(name)
-        if existing is not None and getattr(existing, "__dcc_mcp_module_version__", None) == version and version:
-            return {"installed": False, "reused": True, "name": name, "version": version}
-        module = types.ModuleType(name)
-        module.__file__ = f"<dcc-mcp-create-module:{name}>"
-        if version:
-            module.__dcc_mcp_module_version__ = version
-        exec(
-            compile(source, module.__file__, "exec"),
-            module.__dict__,
-        )
-        sys.modules[name] = module
-        return {"installed": True, "name": name, "version": version}
 
 
 class QtCommandServer:
