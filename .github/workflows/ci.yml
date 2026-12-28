@@ -597,6 +597,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/vx-org/python-3.7-builder:3.7.9
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
     steps:
       - uses: actions/checkout@v6
       - name: Verify Python 3.7 builder toolchain
@@ -966,6 +969,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/vx-org/python-3.7-builder:3.7.9
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
     steps:
       - uses: actions/checkout@v6
       - name: Verify Python 3.7 builder toolchain
@@ -1290,6 +1296,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/vx-org/python-3.7-builder:3.7.9
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
     steps:
       - uses: actions/checkout@v6
       - name: Run py37 syntax check

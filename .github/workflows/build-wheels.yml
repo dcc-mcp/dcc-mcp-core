@@ -93,7 +93,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: read
     outputs:
       mode: ${{ steps.classify.outputs.mode }}
     steps:
@@ -292,6 +291,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/vx-org/python-3.7-builder:3.7.9
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
     permissions:
       contents: read
       packages: read
