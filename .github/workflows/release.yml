@@ -42,6 +42,7 @@ concurrency:
 
 permissions:
   contents: write
+  packages: read
   pull-requests: write
   id-token: write
   attestations: write
