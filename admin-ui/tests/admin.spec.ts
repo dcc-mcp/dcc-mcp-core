@@ -1334,6 +1334,82 @@ test.describe('Admin Page', () => {
     await expect(page.locator('#admin-theme-select')).toHaveAttribute('aria-label', 'Theme: Dark');
   });
 
+  test('keeps neutral dark surfaces scoped, keyboard reachable, and narrow layouts intact', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await page.goto('/admin/');
+
+    const layout = await page.evaluate(() => ({
+      documentWidth: document.documentElement.scrollWidth,
+      viewportWidth: window.innerWidth,
+      direction: getComputedStyle(document.querySelector('.app-shell') as HTMLElement).flexDirection,
+      sideRailDisplay: getComputedStyle(document.querySelector('.side-rail') as HTMLElement).display,
+    }));
+    expect(layout.documentWidth).toBeLessThanOrEqual(layout.viewportWidth + 2);
+    expect(layout.direction).toBe('column');
+    expect(layout.sideRailDisplay).toBe('none');
+
+    await chooseSidebarSelectOption(page, 'admin-theme-select', 'Dark');
+    const themeSelect = page.locator('#admin-theme-select');
+    await themeSelect.focus();
+    await expect(themeSelect).toBeFocused();
+    const focusStyle = await themeSelect.evaluate((node) => {
+      const style = getComputedStyle(node as HTMLElement);
+      return { outlineStyle: style.outlineStyle, outlineColor: style.outlineColor };
+    });
+    expect(focusStyle.outlineStyle).toBe('solid');
+    expect(focusStyle.outlineColor).toBe('rgb(120, 226, 254)');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('option', { name: 'Light', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    const darkTokens = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      const token = (name: string) => style.getPropertyValue(name).trim().toLowerCase().replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3');
+      return {
+        background: token('--background'),
+        card: token('--card'),
+        muted: token('--muted'),
+        secondary: token('--muted-foreground'),
+        border: token('--border'),
+        primary: token('--primary'),
+        ring: token('--ring'),
+      };
+    });
+    expect(darkTokens).toEqual({
+      background: '#161618',
+      card: '#1d1d20',
+      muted: '#242428',
+      secondary: '#9c9ca3',
+      border: '#343438',
+      primary: '#57d4f3',
+      ring: '#78e2fe',
+    });
+
+    await chooseSidebarSelectOption(page, 'admin-theme-select', 'Light');
+    const lightTokens = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      const token = (name: string) => style.getPropertyValue(name).trim().toLowerCase().replace(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/, '#$1$1$2$2$3$3');
+      return {
+        background: token('--background'),
+        card: token('--card'),
+        muted: token('--muted'),
+        secondary: token('--muted-foreground'),
+        border: token('--border'),
+        primary: token('--primary'),
+        ring: token('--ring'),
+      };
+    });
+    expect(lightTokens).toEqual({
+      background: '#f1f5f9',
+      card: '#ffffff',
+      muted: '#e6eef6',
+      secondary: '#49607a',
+      border: '#d5dfea',
+      primary: '#1559bc',
+      ring: '#00658d',
+    });
+  });
+
   test.describe('Integrations panel', () => {
     test('shows integration rows with empty state for webhooks/wecom/otlp', async ({ page }) => {
       await page.goto('/admin/?panel=integrations');

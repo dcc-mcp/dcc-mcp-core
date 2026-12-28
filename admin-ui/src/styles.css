@@ -3,6 +3,7 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
 @import "./styles/studio.css";
+@import "./styles/dashboard-neutral.css";
 
 @custom-variant dark (&:is(.dark *));
 

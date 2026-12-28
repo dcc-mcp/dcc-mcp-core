@@ -1,0 +1,18 @@
+/*
+ * Dashboard dark surface adapter.
+ * Keep the pinned Studio source unchanged and soften the Admin dark workbench
+ * surfaces toward the matte neutral reference. Action and status colors remain
+ * owned by Studio so interaction meaning does not change.
+ *
+ * Reference provenance, read-only and not an integration dependency
+ * @auroraview/agent-ui 0.7.0, src/themes.css
+ * main revision 827c541836e5448ec9ed4d7f61bb14b77559b3a2
+ * SHA-256 5d25ad1b3af61df8412af9e491f05f72cbb90ddac7c4cb7413c45eb8208e4972
+ */
+:root.dark {
+  --dcc-canvas: #161618;
+  --dcc-panel: #1D1D20;
+  --dcc-inset: #242428;
+  --dcc-secondary: #9C9CA3;
+  --dcc-line: #343438;
+}
