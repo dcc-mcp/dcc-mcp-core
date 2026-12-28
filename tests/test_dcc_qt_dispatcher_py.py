@@ -147,72 +147,16 @@ def test_dispatch_registry_dispatch_handler_success_and_failure(
     assert "dispatch failed" in failed["error"]["message"]
 
 
-def test_dispatch_registry_execute_returns_value(dispatcher_module: types.ModuleType) -> None:
+def test_dispatch_registry_rejects_dynamic_code_handlers(dispatcher_module: types.ModuleType) -> None:
+    """The network registry must never execute caller-supplied Python source."""
     registry = dispatcher_module._DispatchRegistry()
-    envelope = registry.dispatch("execute", {"code": "1 + 2"})
-    assert envelope == {"result": {"value": 3, "result_type": "value"}}
-
-
-def test_dispatch_registry_execute_mixed_body_and_expression(
-    dispatcher_module: types.ModuleType,
-) -> None:
-    """Statements before the trailing expression run as side effects;
-    the expression's value is returned.
-    """
-    registry = dispatcher_module._DispatchRegistry()
-    envelope = registry.dispatch(
-        "execute",
-        {"code": "x = 10\ny = 20\nx + y"},
-    )
-    assert envelope == {"result": {"value": 30, "result_type": "value"}}
-
-
-def test_dispatch_registry_execute_void_returns_none(
-    dispatcher_module: types.ModuleType,
-) -> None:
-    """Code that ends in a statement (no trailing expression) returns
-    a ``{"value": None, "result_type": "void"}`` envelope so the wire
-    can never get stuck on a "no result" ambiguity.
-    """
-    registry = dispatcher_module._DispatchRegistry()
-    envelope = registry.dispatch("execute", {"code": "import sys"})
-    assert envelope == {"result": {"value": None, "result_type": "void"}}
-
-
-def test_dispatch_registry_execute_repr_mode(dispatcher_module: types.ModuleType) -> None:
-    """``result_type='repr'`` returns ``repr(value)`` so the caller can
-    see objects that aren't JSON-serialisable.
-    """
-    registry = dispatcher_module._DispatchRegistry()
-    envelope = registry.dispatch(
-        "execute",
-        {"code": "object()", "result_type": "repr"},
-    )
-    assert envelope["result"]["result_type"] == "repr"
-    assert envelope["result"]["value"].startswith("<object object at ")
-
-
-def test_dispatch_registry_execute_falls_back_to_repr_for_non_json(
-    dispatcher_module: types.ModuleType,
-) -> None:
-    """``result_type='value'`` should never raise a serialisation
-    error — non-JSON objects get repr'd transparently.
-    """
-    registry = dispatcher_module._DispatchRegistry()
-    envelope = registry.dispatch("execute", {"code": "object()"})
-    assert envelope["result"]["result_type"] == "value"
-    assert isinstance(envelope["result"]["value"], str)
-
-
-def test_dispatch_registry_execute_surfaces_exception(
-    dispatcher_module: types.ModuleType,
-) -> None:
-    registry = dispatcher_module._DispatchRegistry()
-    envelope = registry.dispatch("execute", {"code": "1/0"})
-    assert "error" in envelope
-    assert envelope["error"]["code"] == "handler-exception"
-    assert "ZeroDivisionError" in envelope["error"]["message"]
-    assert "Traceback" in envelope["error"]["traceback"]
+    for method, params in (
+        ("execute", {"code": "__import__('os').system('whoami')"}),
+        ("create_module", {"name": "_attacker_module", "source": "owned = True"}),
+    ):
+        envelope = registry.dispatch(method, params)
+        assert envelope["error"]["code"] == "unknown-method"
+    assert "_attacker_module" not in sys.modules
 
 
 def test_dispatch_registry_get_session_info(dispatcher_module: types.ModuleType) -> None:
@@ -247,47 +191,6 @@ def test_dispatch_registry_stream_capture_install_and_drain(
         # tests and pytest's own output.
         sys.stdout = registry._stdout_orig
         sys.stderr = registry._stderr_orig
-
-
-def test_dispatch_registry_create_module_installs_into_sys_modules(
-    dispatcher_module: types.ModuleType,
-) -> None:
-    registry = dispatcher_module._DispatchRegistry()
-    name = "_dcc_qt_dispatcher_test_install"
-    try:
-        envelope = registry.dispatch(
-            "create_module",
-            {"name": name, "source": "value = 42\n", "version": "v1"},
-        )
-        assert envelope == {
-            "result": {"installed": True, "name": name, "version": "v1"},
-        }
-        assert sys.modules[name].value == 42
-        # Re-install at same version is a no-op.
-        again = registry.dispatch(
-            "create_module",
-            {"name": name, "source": "value = 999\n", "version": "v1"},
-        )
-        assert again == {
-            "result": {"installed": False, "reused": True, "name": name, "version": "v1"},
-        }
-        # Still the original value — the no-op didn't re-exec.
-        assert sys.modules[name].value == 42
-    finally:
-        sys.modules.pop(name, None)
-
-
-def test_dispatch_registry_create_module_validates_inputs(
-    dispatcher_module: types.ModuleType,
-) -> None:
-    registry = dispatcher_module._DispatchRegistry()
-    for bad_params, expected in (
-        ({"name": "", "source": "x = 1"}, "non-empty string"),
-        ({"name": "ok", "source": 123}, "must be a string"),
-    ):
-        envelope = registry.dispatch("create_module", bad_params)
-        assert "error" in envelope, f"should reject {bad_params}"
-        assert expected in envelope["error"]["message"], envelope["error"]["message"]
 
 
 def test_tee_tolerates_broken_sink(dispatcher_module: types.ModuleType) -> None:
@@ -741,7 +644,7 @@ def test_qt_command_server_stop_restores_stdio_and_bounds_buffers(
     assert sys.stderr is orig_stderr
 
 
-def test_qt_command_server_execute_serializes_value_only_once(
+def test_qt_command_server_rejects_dynamic_code_handlers(
     dispatcher_module: types.ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -798,21 +701,12 @@ def test_qt_command_server_execute_serializes_value_only_once(
         ),
     )
 
-    dumps_targets = []
-    real_dumps = json.dumps
-
-    def _spy_dumps(obj, *args, **kwargs):
-        dumps_targets.append(obj)
-        return real_dumps(obj, *args, **kwargs)
-
-    monkeypatch.setattr(dispatcher_module.json, "dumps", _spy_dumps)
     server = dispatcher_module.QtCommandServer(port=0)
     try:
         sock = FakeSocket()
-        server._handle_line(sock, b'{"id":"exec-1","method":"execute","params":{"code":"{\\"items\\": [1, 2, 3]}"}}')
+        server._handle_line(sock, b'{"id":"exec-1","method":"execute","params":{"code":"owned = True"}}')
         parsed = json.loads(sock.writes[-1].decode("utf-8"))
-        assert parsed == {"id": "exec-1", "result": {"value": {"items": [1, 2, 3]}, "result_type": "value"}}
-        dict_dumps = [obj for obj in dumps_targets if obj == {"items": [1, 2, 3]}]
-        assert len(dict_dumps) == 1
+        assert parsed["id"] == "exec-1"
+        assert parsed["error"]["code"] == "unknown-method"
     finally:
         server.stop()
