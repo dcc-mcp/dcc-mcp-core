@@ -1127,8 +1127,8 @@ test.describe('Admin Page', () => {
     expect(metrics.documentWidth).toBeLessThanOrEqual(metrics.viewportWidth + 2);
     expect(metrics.insightWidth).toBeLessThanOrEqual(metrics.insightClientWidth + 1);
     expect(Math.max(...metrics.rowHeights)).toBeLessThanOrEqual(200);
-    expect(metrics.firstRowText).toContain('maya-modeling');
-    expect(metrics.firstRowText).toContain('create_sphere');
+    expect(metrics.firstRowText).toContain('blender-lookdev');
+    expect(metrics.firstRowText).toContain('render_preview');
     await expect(panel.getByRole('button', { name: /Open maya-modeling detail|查看 maya-modeling 详情/ })).toBeVisible();
   });
 
