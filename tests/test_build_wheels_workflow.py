@@ -59,7 +59,7 @@ def test_py37_lite_build_generates_and_stages_package_notices() -> None:
     assert job["container"]["image"] == "ghcr.io/vx-org/python-3.7-builder:3.7.9"
     assert job["container"]["credentials"] == {
         "username": "${{ github.actor }}",
-        "password": "${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}",
+        "password": "${{ secrets.RELEASE_TOKEN || github.token }}",
     }
     steps = job["steps"]
     assert all(not str(step.get("uses", "")).startswith("actions/setup-python") for step in steps)
