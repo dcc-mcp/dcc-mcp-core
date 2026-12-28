@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 
 import pytest
@@ -29,16 +30,40 @@ def test_install_lifecycle_library_does_not_own_cli_parser() -> None:
     assert not hasattr(lifecycle, "main")
 
 
-def _start_probe_server(response_payload: dict) -> tuple[HTTPServer, str, list[dict]]:
+def _start_probe_server(
+    response_payload: object,
+    *,
+    content_type: str = "application/json",
+    require_sse_accept: bool = False,
+    echo_request_id: bool = True,
+) -> tuple[HTTPServer, str, list[dict]]:
     requests: list[dict] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
+            accept = self.headers.get("accept", "")
+            if require_sse_accept and ("application/json" not in accept or "text/event-stream" not in accept):
+                body = json.dumps({"error": "Not Acceptable"}).encode("utf-8")
+                self.send_response(406)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             length = int(self.headers.get("content-length", "0"))
-            requests.append(json.loads(self.rfile.read(length).decode("utf-8")))
-            body = json.dumps(response_payload).encode("utf-8")
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+            requests.append(req)
+            if isinstance(response_payload, str):
+                body_text = response_payload.replace("__REQUEST_ID__", str(req.get("id", "")))
+                body = body_text.encode("utf-8")
+            else:
+                payload = dict(response_payload)
+                if echo_request_id and "id" not in payload:
+                    payload["id"] = req.get("id")
+                body = json.dumps(payload).encode("utf-8")
             self.send_response(200)
-            self.send_header("content-type", "application/json")
+            self.send_header("content-type", content_type)
             self.send_header("content-length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -658,7 +683,10 @@ def test_sidecar_readiness_status_reports_ambiguous_instance_prefix(tmp_path: Pa
 
 
 def test_probe_sidecar_tool_posts_jsonrpc_tools_call() -> None:
-    server, url, requests = _start_probe_server({"jsonrpc": "2.0", "id": "ignored", "result": {"success": True}})
+    server, url, requests = _start_probe_server(
+        {"jsonrpc": "2.0", "result": {"success": True}},
+        require_sse_accept=True,
+    )
     try:
         result = lifecycle.probe_sidecar_tool(
             url,
@@ -680,11 +708,83 @@ def test_probe_sidecar_tool_posts_jsonrpc_tools_call() -> None:
     }
 
 
+def test_probe_sidecar_tool_accepts_sse_response() -> None:
+    sse_body = (
+        ": keepalive\n\n"
+        "event: message\n"
+        'data: {"jsonrpc": "2.0", "id": "other-id", "result": {"success": false}}\n\n'
+        "event: message\n"
+        'data: {"jsonrpc": "2.0", "id": "__REQUEST_ID__", "result": {"success": true}}\n\n'
+    )
+    server, url, _requests = _start_probe_server(
+        sse_body,
+        content_type="text/event-stream; charset=utf-8",
+        require_sse_accept=True,
+    )
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "blender_scene__info", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is True
+    assert result["status"] == "probe_ok"
+    assert result["result"] == {"success": True}
+
+
+def test_probe_sidecar_tool_rejects_mismatched_id() -> None:
+    server, url, _requests = _start_probe_server(
+        {"jsonrpc": "2.0", "id": "unrelated-id", "result": {"success": True}},
+    )
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+def test_probe_sidecar_tool_rejects_missing_result() -> None:
+    server, url, _requests = _start_probe_server(
+        {"jsonrpc": "2.0"},
+    )
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+def test_probe_sidecar_tool_rejects_structured_content_failure() -> None:
+    server, url, _requests = _start_probe_server(
+        {
+            "jsonrpc": "2.0",
+            "result": {
+                "isError": False,
+                "structuredContent": {"success": False, "message": "host bridge down"},
+            },
+        }
+    )
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "premiere_timeline__inspect", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_failed"
+    assert result["message"] == "host bridge down"
+
+
 def test_probe_sidecar_tool_reports_jsonrpc_error() -> None:
     server, url, _requests = _start_probe_server(
         {
             "jsonrpc": "2.0",
-            "id": "ignored",
             "error": {
                 "code": -32000,
                 "message": "sidecar-dispatcher-unavailable",
@@ -707,7 +807,6 @@ def test_probe_sidecar_tool_reports_mcp_error_result() -> None:
     server, url, _requests = _start_probe_server(
         {
             "jsonrpc": "2.0",
-            "id": "ignored",
             "result": {
                 "isError": True,
                 "content": [{"type": "text", "text": "dispatcher unavailable"}],
@@ -723,6 +822,370 @@ def test_probe_sidecar_tool_reports_mcp_error_result() -> None:
     assert result["success"] is False
     assert result["status"] == "probe_failed"
     assert result["result"]["isError"] is True
+
+
+def _start_raw_socket_probe_server(handler) -> tuple[object, str, threading.Event]:
+    import contextlib
+    import socket
+
+    stop_event = threading.Event()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    srv.settimeout(0.2)
+    port = srv.getsockname()[1]
+
+    def _serve() -> None:
+        while not stop_event.is_set():
+            try:
+                conn, _addr = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                header_bytes, _, rest = data.partition(b"\r\n\r\n")
+                content_length = 0
+                for line in header_bytes.decode("latin1").split("\r\n")[1:]:
+                    if line.lower().startswith("content-length:"):
+                        content_length = int(line.split(":", 1)[1].strip())
+                while len(rest) < content_length:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    rest += chunk
+                req_id = ""
+                if rest:
+                    req_id = str(json.loads(rest.decode("utf-8")).get("id", ""))
+                handler(conn, req_id, stop_event)
+            finally:
+                with contextlib.suppress(OSError):
+                    conn.close()
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+
+    class _Handle:
+        def close(self) -> None:
+            stop_event.set()
+            with contextlib.suppress(OSError):
+                srv.close()
+            thread.join(timeout=1.0)
+
+    return _Handle(), f"http://127.0.0.1:{port}/mcp", stop_event
+
+
+def _send_chunk(conn, payload: bytes) -> None:
+    conn.sendall(f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n")
+
+
+def test_probe_sidecar_tool_open_chunked_sse_returns_immediately() -> None:
+    def handle(conn, req_id: str, stop_event: threading.Event) -> None:
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        event = json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"content": []}}).encode("utf-8")
+        _send_chunk(conn, b"data: " + event + b"\n\n")
+        stop_event.wait(2.0)
+
+    handle_obj, url, _stop = _start_raw_socket_probe_server(handle)
+    try:
+        start = time.monotonic()
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=1.5)
+        elapsed = time.monotonic() - start
+    finally:
+        handle_obj.close()
+
+    assert result["success"] is True
+    assert result["status"] == "probe_ok"
+    assert elapsed < 1.0
+
+
+def test_probe_sidecar_tool_keepalive_chunked_sse_times_out() -> None:
+    def handle(conn, _req_id: str, stop_event: threading.Event) -> None:
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        while not stop_event.is_set():
+            try:
+                _send_chunk(conn, b": keepalive\n")
+            except OSError:
+                break
+            stop_event.wait(0.05)
+
+    handle_obj, url, _stop = _start_raw_socket_probe_server(handle)
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=0.3)
+    finally:
+        handle_obj.close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_unreachable"
+
+
+def test_probe_sidecar_tool_truncated_chunked_sse_returns_unreachable() -> None:
+    def handle(conn, _req_id: str, _stop_event: threading.Event) -> None:
+        conn.sendall(
+            b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n10\r\ndata: {"a":'
+        )
+
+    handle_obj, url, _stop = _start_raw_socket_probe_server(handle)
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        handle_obj.close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_unreachable"
+
+
+@pytest.mark.parametrize(
+    "raw_response",
+    [
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npartial",
+        b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n10\r\npart",
+    ],
+)
+def test_probe_sidecar_tool_http_error_truncated_body_returns_http_error(raw_response: bytes) -> None:
+    def handle(conn, _req_id: str, _stop_event: threading.Event) -> None:
+        conn.sendall(raw_response)
+
+    handle_obj, url, _stop = _start_raw_socket_probe_server(handle)
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        handle_obj.close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_http_error"
+    assert "response" not in result
+
+
+@pytest.mark.parametrize("bad_result", [None, "ok", [1, 2], 42, True])
+def test_probe_sidecar_tool_rejects_non_object_result(bad_result: object) -> None:
+    server, url, _requests = _start_probe_server({"jsonrpc": "2.0", "result": bad_result})
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+def test_probe_sidecar_tool_sse_bom_handling() -> None:
+    # Single leading UTF-8 BOM is stripped and event-body BOM is preserved.
+    sse_single_bom = (
+        "\ufeffdata: "
+        '{"jsonrpc":"2.0","id":"__REQUEST_ID__","result":{"content":[{"type":"text","text":"\\ufeffhi"}]}}\n\n'
+    )
+    server, url, _requests = _start_probe_server(sse_single_bom, content_type="text/event-stream")
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is True
+    assert result["status"] == "probe_ok"
+    assert result["result"]["content"][0]["text"] == "\ufeffhi"
+
+    # Double leading UTF-8 BOM must not both be stripped.
+    sse_double_bom = '\ufeff\ufeffdata: {"jsonrpc":"2.0","id":"__REQUEST_ID__","result":{"content":[]}}\n\n'
+    server2, url2, _requests2 = _start_probe_server(sse_double_bom, content_type="text/event-stream")
+    try:
+        result2 = lifecycle.probe_sidecar_tool(url2, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server2.shutdown()
+        server2.server_close()
+
+    assert result2["success"] is False
+    assert result2["status"] == "probe_bad_response"
+
+
+def test_probe_sidecar_tool_sse_cr_cr_lf_and_u2028() -> None:
+    sse_body = (
+        'data: {"jsonrpc":"2.0","id":"__REQUEST_ID__","result":{"content":[{"type":"text","text":"a\u2028b"}]}}\r\r\n'
+    )
+    server, url, _requests = _start_probe_server(sse_body, content_type="text/event-stream")
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is True
+    assert result["status"] == "probe_ok"
+    assert result["result"]["content"][0]["text"] == "a\u2028b"
+
+
+@pytest.mark.parametrize("terminator", ["", "\n", "\r", "\r\n"])
+def test_probe_sidecar_tool_discards_incomplete_sse_event_at_eof(terminator: str) -> None:
+    sse_body = 'data: {"jsonrpc":"2.0","id":"__REQUEST_ID__","result":{"content":[]}}' + terminator
+    server, url, _requests = _start_probe_server(sse_body, content_type="text/event-stream")
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+@pytest.mark.parametrize("terminator", ["\n\n", "\r\r", "\r\n\r\n"])
+def test_probe_sidecar_tool_accepts_complete_sse_event_line_endings(terminator: str) -> None:
+    sse_body = 'data: {"jsonrpc":"2.0","id":"__REQUEST_ID__","result":{"content":[]}}' + terminator
+    server, url, _requests = _start_probe_server(sse_body, content_type="text/event-stream")
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is True
+    assert result["status"] == "probe_ok"
+
+
+def _make_chunked_sse_response(chunks: list[bytes]):
+    class FakeResponse:
+        def __init__(self, items: list[bytes]) -> None:
+            self._items = list(items)
+
+        def read1(self, _size: int) -> bytes:
+            if not self._items:
+                return b""
+            return self._items.pop(0)
+
+    return FakeResponse(chunks)
+
+
+def test_read_sse_probe_response_handles_cross_chunk_cr_and_crlf() -> None:
+    req_id = "req-1"
+    bare_cr = _make_chunked_sse_response(
+        [
+            b'data: {"jsonrpc":"2.0",\r',
+            b'data: "id":"req-1","result":{"ok":true}}\r\r',
+        ]
+    )
+    parsed_cr = readiness_lifecycle._read_sse_probe_response(bare_cr, req_id, time.monotonic() + 2.0)
+    assert parsed_cr == {"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}}
+
+    split_crlf = _make_chunked_sse_response(
+        [
+            b'data: {"jsonrpc":"2.0",\r',
+            b'\ndata: "id":"req-1","result":{"ok":true}}\r\n\r\n',
+        ]
+    )
+    parsed_crlf = readiness_lifecycle._read_sse_probe_response(split_crlf, req_id, time.monotonic() + 2.0)
+    assert parsed_crlf == {"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}}
+
+
+def test_read_sse_probe_response_enforces_line_limit_after_cr() -> None:
+    oversized = _make_chunked_sse_response(
+        [
+            b'data: {"jsonrpc":"2.0",\r',
+            b"x" * (readiness_lifecycle._MAX_SSE_LINE_BYTES + 1),
+        ]
+    )
+    with pytest.raises(ValueError, match="exceeded maximum allowed length"):
+        readiness_lifecycle._read_sse_probe_response(oversized, "req-1", time.monotonic() + 2.0)
+
+
+def test_read_sse_probe_response_enforces_line_limit_with_delimiter_in_same_read() -> None:
+    payload = b"data: " + b"x" * (readiness_lifecycle._MAX_SSE_LINE_BYTES + 10) + b"\n\n"
+
+    class _SingleReadResponse:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+            self._sent = False
+
+        def read1(self, _amt: int = -1) -> bytes:
+            if self._sent:
+                return b""
+            self._sent = True
+            return self._data
+
+    with pytest.raises(ValueError, match="exceeded maximum allowed length"):
+        readiness_lifecycle._read_sse_probe_response(_SingleReadResponse(payload), "req-1", time.monotonic() + 2.0)
+
+
+def test_probe_sidecar_tool_trickled_chunk_framing_times_out() -> None:
+    def handle(conn, req_id: str, stop_event: threading.Event) -> None:
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        event = json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"content": []}}).encode("utf-8")
+        payload = b"data: " + event + b"\n\n"
+        try:
+            conn.sendall(f"{len(payload):x};ext=".encode("ascii"))
+            for _ in range(12):
+                if stop_event.wait(0.03):
+                    return
+                conn.sendall(b"a")
+            conn.sendall(b"\r\n" + payload + b"\r\n0\r\n\r\n")
+        except OSError:
+            return
+
+    handle_obj, url, _stop = _start_raw_socket_probe_server(handle)
+    try:
+        start = time.monotonic()
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=0.15)
+        elapsed = time.monotonic() - start
+    finally:
+        handle_obj.close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_unreachable"
+    assert elapsed < 0.35
+
+
+def test_probe_sidecar_tool_rejects_result_and_error_together() -> None:
+    body = json.dumps({"jsonrpc": "2.0", "id": "__REQUEST_ID__", "result": {"success": True}, "error": {}})
+    server, url, _requests = _start_probe_server(body)
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+def test_probe_sidecar_tool_rejects_non_dict_result() -> None:
+    body = json.dumps({"jsonrpc": "2.0", "id": "__REQUEST_ID__", "result": "ok"})
+    server, url, _requests = _start_probe_server(body)
+    try:
+        result = lifecycle.probe_sidecar_tool(url, "maya_diagnostics__ping", timeout_secs=2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert result["success"] is False
+    assert result["status"] == "probe_bad_response"
+
+
+def test_probe_sidecar_tool_handles_truncated_http_error_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    class BrokenError(urllib.error.HTTPError):
+        def read(self, _amt=None) -> bytes:
+            raise http.client.IncompleteRead(b"partial")
+
+    def raise_broken(*_args, **_kwargs):
+        raise BrokenError("http://127.0.0.1:9999/mcp", 502, "Bad Gateway", None, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", raise_broken)
+    result = lifecycle.probe_sidecar_tool("http://127.0.0.1:9999/mcp", "maya_diagnostics__ping", timeout_secs=1.0)
+    assert result["success"] is False
+    assert result["status"] == "probe_http_error"
+    assert result["http_status"] == 502
+    assert "response" not in result
 
 
 def test_sidecar_readiness_status_accepts_probe_success(

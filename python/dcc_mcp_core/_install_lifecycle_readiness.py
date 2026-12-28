@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import http.client
+import re
 import time
 from typing import Any
 from typing import Dict
@@ -248,18 +250,30 @@ def probe_sidecar_tool(
         data=body,
         headers={
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": "application/json, text/event-stream",
         },
         method="POST",
     )
 
+    timeout = max(0.1, float(timeout_secs))
+    deadline = time.monotonic() + timeout
     try:
-        with urllib.request.urlopen(request, timeout=max(0.1, float(timeout_secs))) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             status_code = int(getattr(response, "status", 200))
-            response_body = response.read().decode("utf-8", errors="replace")
+            headers = getattr(response, "headers", None)
+            content_type = str(headers.get("Content-Type", "") if headers is not None else "")
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            if media_type == "text/event-stream":
+                parsed = _read_sse_probe_response(response, request_id, deadline)
+            else:
+                response_body = response.read().decode("utf-8", errors="replace")
+                parsed = _parse_probe_response(response_body, content_type, request_id)
     except urllib.error.HTTPError as exc:
-        response_body = exc.read().decode("utf-8", errors="replace")
-        parsed = _json_loads(response_body)
+        try:
+            response_body = exc.read().decode("utf-8", errors="replace")
+            parsed = _json_loads(response_body)
+        except (OSError, ValueError, http.client.HTTPException):
+            parsed = None
         return _probe_result(
             False,
             "probe_http_error",
@@ -270,7 +284,7 @@ def probe_sidecar_tool(
             http_status=exc.code,
             response=parsed,
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         return _probe_result(
             False,
             "probe_unreachable",
@@ -280,13 +294,22 @@ def probe_sidecar_tool(
             request_id=request_id,
             error=str(exc),
         )
-
-    parsed = _json_loads(response_body)
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed, dict) or parsed.get("jsonrpc") != "2.0" or parsed.get("id") != request_id:
         return _probe_result(
             False,
             "probe_bad_response",
-            "Probe tool returned a non-JSON-RPC response.",
+            "Probe tool returned a malformed or mismatched JSON-RPC response.",
+            mcp_url=url,
+            tool_name=name,
+            request_id=request_id,
+            http_status=status_code,
+            response=parsed,
+        )
+    if "result" in parsed and "error" in parsed:
+        return _probe_result(
+            False,
+            "probe_bad_response",
+            "Probe tool returned a JSON-RPC response with both result and error.",
             mcp_url=url,
             tool_name=name,
             request_id=request_id,
@@ -305,8 +328,30 @@ def probe_sidecar_tool(
             http_status=status_code,
             error=error,
         )
+    if "result" not in parsed:
+        return _probe_result(
+            False,
+            "probe_bad_response",
+            "Probe tool returned a JSON-RPC response without a result.",
+            mcp_url=url,
+            tool_name=name,
+            request_id=request_id,
+            http_status=status_code,
+            response=parsed,
+        )
     result = parsed.get("result")
-    if isinstance(result, dict) and result.get("success") is False:
+    if not isinstance(result, dict):
+        return _probe_result(
+            False,
+            "probe_bad_response",
+            "Probe tool returned a non-object JSON-RPC result.",
+            mcp_url=url,
+            tool_name=name,
+            request_id=request_id,
+            http_status=status_code,
+            response=parsed,
+        )
+    if result.get("success") is False:
         return _probe_result(
             False,
             "probe_failed",
@@ -322,6 +367,22 @@ def probe_sidecar_tool(
             False,
             "probe_failed",
             str(result.get("message") or result.get("error") or "Probe tool returned isError=true."),
+            mcp_url=url,
+            tool_name=name,
+            request_id=request_id,
+            http_status=status_code,
+            result=result,
+        )
+    structured = result.get("structuredContent") if isinstance(result, dict) else None
+    if isinstance(structured, dict) and structured.get("success") is False:
+        return _probe_result(
+            False,
+            "probe_failed",
+            str(
+                structured.get("message")
+                or structured.get("error")
+                or "Probe tool returned structuredContent.success=false."
+            ),
             mcp_url=url,
             tool_name=name,
             request_id=request_id,
@@ -399,6 +460,193 @@ def _json_loads(value: str) -> Any:
         return json.loads(value)
     except ValueError:
         return value
+
+
+def _split_sse_lines(response_body: str) -> List[str]:
+    return re.split(r"\r\n|\r|\n", response_body)
+
+
+def _set_response_timeout(response: Any, timeout: float) -> None:
+    fp = getattr(response, "fp", None)
+    raw = getattr(fp, "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        sock.settimeout(max(0.01, timeout))
+
+
+class _DeadlineResponseFP:
+    """Wrap an HTTPResponse fp so framing and payload reads honor an absolute deadline."""
+
+    def __init__(self, fp: Any, deadline: float) -> None:
+        self._fp = fp
+        self._deadline = deadline
+        self._buf = bytearray()
+        raw = getattr(fp, "raw", None)
+        sock = getattr(raw, "_sock", None)
+        self._sock = sock if sock is not None and hasattr(sock, "settimeout") else None
+
+    def _update_timeout(self) -> None:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Probe SSE response timed out.")
+        if self._sock is not None:
+            self._sock.settimeout(max(0.01, remaining))
+
+    def _fill(self) -> bytes:
+        self._update_timeout()
+        chunk = self._fp.read1(_SSE_READ_CHUNK_BYTES)
+        if chunk:
+            self._buf.extend(chunk)
+        return chunk
+
+    def readline(self, limit: int = -1) -> bytes:
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl != -1:
+                end = nl + 1
+                if limit is not None and limit >= 0 and end > limit:
+                    end = limit
+                out = bytes(self._buf[:end])
+                del self._buf[:end]
+                return out
+            if limit is not None and limit >= 0 and len(self._buf) >= limit:
+                out = bytes(self._buf[:limit])
+                del self._buf[:limit]
+                return out
+            if not self._fill():
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+
+    def read1(self, amt: int = -1) -> bytes:
+        if self._buf:
+            if amt is None or amt < 0 or amt >= len(self._buf):
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            out = bytes(self._buf[:amt])
+            del self._buf[:amt]
+            return out
+        self._update_timeout()
+        return self._fp.read1(amt)
+
+    def read(self, amt: int = -1) -> bytes:
+        if amt == 0:
+            return b""
+        if amt is None or amt < 0:
+            while self._fill():
+                pass
+            out = bytes(self._buf)
+            self._buf.clear()
+            return out
+        while len(self._buf) < amt:
+            if not self._fill():
+                break
+        out = bytes(self._buf[:amt])
+        del self._buf[:amt]
+        return out
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._fp, name)
+
+
+_SSE_READ_CHUNK_BYTES = 4096
+_MAX_SSE_LINE_BYTES = 1024 * 1024
+
+
+def _read_sse_chunk(response: Any) -> Any:
+    read1 = getattr(response, "read1", None)
+    if callable(read1):
+        return read1(_SSE_READ_CHUNK_BYTES)
+    return response.readline(_MAX_SSE_LINE_BYTES)
+
+
+def _process_sse_line(
+    line: str,
+    data_lines: List[str],
+    request_id: str,
+    fallback: Any,
+) -> tuple:
+    if line == "":
+        if data_lines:
+            parsed = _json_loads("\n".join(data_lines))
+            data_lines.clear()
+            if isinstance(parsed, dict) and parsed.get("id") == request_id:
+                return parsed, fallback, True
+            if fallback is None:
+                fallback = parsed
+        return None, fallback, False
+    if line.startswith(":"):
+        return None, fallback, False
+    if line.startswith("data:"):
+        value = line[5:]
+        if value.startswith(" "):
+            value = value[1:]
+        data_lines.append(value)
+    return None, fallback, False
+
+
+def _read_sse_probe_response(response: Any, request_id: str, deadline: float) -> Any:
+    import codecs
+
+    data_lines = []  # type: List[str]
+    fallback = None  # type: Any
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    buffer = ""
+    saw_first_char = False
+    skip_next_lf = False
+    orig_fp = getattr(response, "fp", None)
+    wrapped_reader = None
+    if orig_fp is not None and callable(getattr(orig_fp, "read1", None)):
+        wrapped_reader = _DeadlineResponseFP(orig_fp, deadline)
+        response.fp = wrapped_reader
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Probe SSE response timed out.")
+            if wrapped_reader is None:
+                _set_response_timeout(response, remaining)
+            raw_chunk = _read_sse_chunk(response)
+            if time.monotonic() > deadline:
+                raise TimeoutError("Probe SSE response timed out.")
+            if not raw_chunk:
+                buffer += decoder.decode(b"", final=True)
+                break
+            text = decoder.decode(raw_chunk) if isinstance(raw_chunk, bytes) else str(raw_chunk)
+            if not saw_first_char and text:
+                saw_first_char = True
+                if text.startswith("\ufeff"):
+                    text = text[1:]
+            if skip_next_lf and text:
+                skip_next_lf = False
+                if text.startswith("\n"):
+                    text = text[1:]
+                    if not text:
+                        continue
+            buffer += text
+            parts = _split_sse_lines(buffer)
+            if any(len(part) > _MAX_SSE_LINE_BYTES for part in parts):
+                raise ValueError("Probe SSE line exceeded maximum allowed length.")
+            if buffer.endswith("\r"):
+                skip_next_lf = True
+                buffer = ""
+            else:
+                buffer = parts[-1]
+            complete_lines = parts[:-1]
+            for line in complete_lines:
+                matched, fallback, found = _process_sse_line(line, data_lines, request_id, fallback)
+                if found:
+                    return matched
+    finally:
+        if wrapped_reader is not None and getattr(response, "fp", None) is wrapped_reader:
+            response.fp = orig_fp
+
+    return fallback
+
+
+def _parse_probe_response(response_body: str, _content_type: str, _request_id: str) -> Any:
+    return _json_loads(response_body)
 
 
 def _query_runtime_state(*args: Any, **kwargs: Any) -> Dict[str, Any]:
