@@ -595,7 +595,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.checks).py37
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/vx-org/python-3.7-builder:3.7.9
+      image: ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35
     steps:
       - uses: actions/checkout@v6
       - name: Verify Python 3.7 builder toolchain
@@ -690,7 +690,7 @@ jobs:
             -v "$PWD:/workspace" \
             -v "$HOME/.vx:/root/.vx" \
             -w /workspace \
-            ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+            ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35 \
             sleep infinity
           docker exec py37-native-builder bash -euo pipefail -c '
             ln -sf /opt/vx-python37/bin/python3.7 /opt/vx-python37/bin/python
@@ -964,7 +964,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.checks).py37
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/vx-org/python-3.7-builder:3.7.9
+      image: ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35
     steps:
       - uses: actions/checkout@v6
       - name: Verify Python 3.7 builder toolchain
@@ -1288,7 +1288,7 @@ jobs:
     if: fromJSON(needs.plan.outputs.checks).python
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/vx-org/python-3.7-builder:3.7.9
+      image: ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35
     steps:
       - uses: actions/checkout@v6
       - name: Run py37 syntax check

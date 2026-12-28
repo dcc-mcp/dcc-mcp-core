@@ -66,7 +66,7 @@ runs:
       # portable archives via setup-windows-python37, and macOS py37 uses
       # setup-macos-python37 because CPython 3.7 predates Apple Silicon and
       # has no upstream arm64 build. Linux py37 verification runs inside
-      # ghcr.io/vx-org/python-3.7-builder:3.7.9; the host runner only needs a
+      # ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35; the host runner only needs a
       # modern Python for stdlib license/notice staging so Linux py37 lanes
       # never depend on actions/setup-python 3.7 archives.
       if: >-
@@ -327,7 +327,7 @@ runs:
             dist/*.whl
         elif [[ "${{ runner.os }}" == "Linux" && "${{ inputs.python-version }}" == "3.7" ]]; then
           docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/workspace" -w /workspace \
-            ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+            ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35 \
             python3.7 scripts/ci/check_python_wheel.py \
               --profile "$profile" \
               --platform "$platform" \
@@ -349,7 +349,7 @@ runs:
             "$PYTHON37_EXE" scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
           elif [[ "${{ runner.os }}" == "Linux" ]]; then
             docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/workspace" -w /workspace \
-              ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+              ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35 \
               python3.7 scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
           else
             ${{ inputs.python-version == '3.7' && 'python3.7' || 'python' }} scripts/ci/smoke_zero_typing_extensions.py --wheel 'dist/*.whl'
@@ -362,7 +362,7 @@ runs:
       run: |
         if [[ "${{ inputs.python-version }}" == "3.7" && "${{ runner.os }}" == "Linux" ]]; then
           docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/workspace" -w /workspace \
-            ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+            ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35 \
             bash -euo pipefail -c '
               trap "rm -rf /workspace/test-env" EXIT
               python3.7 -m venv test-env

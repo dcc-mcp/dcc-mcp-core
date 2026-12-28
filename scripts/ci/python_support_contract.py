@@ -92,7 +92,7 @@ def validate_contract(contract: dict[str, Any]) -> None:
     ):
         raise ContractError(
             "native_py37.linux_builder_image must pin ghcr.io/vx-org/python-3.7-builder:3.7.9 "
-            "(with optional sha256 digest)"
+            "with an optional sha256 digest"
         )
     if native.get("maturin_version") != "1.15.0":
         raise ContractError("native_py37.maturin_version must stay pinned to 1.15.0 for pyo3 0.28 cp37 builds")

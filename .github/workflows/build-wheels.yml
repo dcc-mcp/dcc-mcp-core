@@ -289,7 +289,7 @@ jobs:
       needs.classify-release-assets.outputs.mode == 'rebuild')
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/vx-org/python-3.7-builder:3.7.9
+      image: ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35
     permissions:
       contents: read
     steps:
@@ -386,7 +386,7 @@ jobs:
         shell: bash
         run: >-
           docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/workspace" -w /workspace
-          ghcr.io/vx-org/python-3.7-builder:3.7.9
+          ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35
           python3.7 .workflow-tools/scripts/ci/check_python_wheel.py
           --profile native_py37
           --platform linux-x86_64
@@ -404,7 +404,7 @@ jobs:
             -e GIT_CONFIG_VALUE_0=/workspace \
             -v "$PWD:/workspace" \
             -w /workspace \
-            ghcr.io/vx-org/python-3.7-builder:3.7.9 \
+            ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35 \
             bash -euo pipefail -s <<'EOF'
           trap 'rm -rf /workspace/test-env' EXIT
           ln -sf /opt/vx-python37/bin/python3.7 /opt/vx-python37/bin/python

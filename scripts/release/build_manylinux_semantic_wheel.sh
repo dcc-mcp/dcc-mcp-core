@@ -30,7 +30,7 @@ case "$mode" in
   py37)
     # Use the self-maintained manylinux_2_28 + CPython 3.7.9 + pinned Rust 1.95.0 /
     # maturin 1.15.0 builder image for Python 3.7 cp37-cp37m wheels.
-    builder_image="ghcr.io/vx-org/python-3.7-builder:3.7.9"
+    builder_image="ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35"
     maturin_args=(--features python-bindings,ext-module -i python3.7)
     ;;
   *)
