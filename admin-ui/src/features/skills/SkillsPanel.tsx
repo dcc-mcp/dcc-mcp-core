@@ -1,5 +1,5 @@
 import { skillStateLabel } from './skill-load-state';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RiRefreshLine } from '@remixicon/react';
 import { type InterpolationValues, type MessageKey } from '../../i18n';
 import { haystack, matchesListFilter, PanelHeader, StatusLine } from '../../admin-ui-core';
@@ -9,11 +9,13 @@ import { DetailDialog } from '../../components/ui/detail-dialog';
 import { type SkillPathRow, type SkillRow } from '../../admin-types';
 import { SkillDetailPanel } from './SkillDetailPanel';
 import { SkillInventoryList } from './SkillInventoryList';
+import SkillInventoryFilters from './InventoryFilters';
 import { SkillSearchPathsTable } from './SkillSearchPathsTable';
 import { SkillsSummaryGrid } from './SkillsSummaryGrid';
 import { useSkillDetail } from './hooks/useSkillDetail';
 import { useSkillPaths } from './hooks/useSkillPaths';
 import { useSkillsInventory } from './hooks/useSkillsInventory';
+import { filterAndSortSkillInventory, type SkillInventoryStatusFilter } from './skillInventoryFilters';
 
 type Translator = (key: MessageKey, values?: InterpolationValues) => string;
 type SkillInsight = { tone: 'ok' | 'warn' | 'err' | 'muted'; label: string; value: number | string; detail: string };
@@ -140,6 +142,8 @@ export function SkillsPanel({
       ),
     onError,
   });
+  const [statusFilter, setStatusFilter] = useState<SkillInventoryStatusFilter>('all');
+  const [dccFilter, setDccFilter] = useState('all');
 
   // Refresh on panel show so navigation away/back surfaces fresh data.
   useEffect(() => {
@@ -169,7 +173,7 @@ export function SkillsPanel({
   }, [active, highlightSkillName, inventory.skills.length, onHighlightConsumed]);
 
   const selectedSkill = inventory.skills.find((skill) => skill.name === detailStore.selected?.name);
-  const filteredSkills = useMemo(() => {
+  const searchedSkills = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return inventory.skills;
     return inventory.skills.filter((skill) =>
@@ -192,6 +196,11 @@ export function SkillsPanel({
       ),
     );
   }, [inventory.skills, search, t]);
+
+  const filteredSkills = useMemo(
+    () => filterAndSortSkillInventory(searchedSkills, { status: statusFilter, dccType: dccFilter }),
+    [dccFilter, searchedSkills, statusFilter],
+  );
 
   const filteredPaths = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -221,6 +230,7 @@ export function SkillsPanel({
   );
 
   if (!active) return null;
+
 
   return (
     <section className="panel active skill-paths-panel" data-panel="skill-paths">
@@ -257,6 +267,14 @@ export function SkillsPanel({
       </div>
       <div className="skill-inventory-section">
         <h3 className="section-kicker">{t('skillPaths.section.loadedSkills')}</h3>
+        <SkillInventoryFilters
+          skills={searchedSkills}
+          status={statusFilter}
+          dccType={dccFilter}
+          onStatusChange={setStatusFilter}
+          onDccTypeChange={setDccFilter}
+          t={t}
+        />
         {inventory.skills.length === 0 ? (
           <p className="empty">{t('skillPaths.empty.skills')}</p>
         ) : filteredSkills.length === 0 ? (

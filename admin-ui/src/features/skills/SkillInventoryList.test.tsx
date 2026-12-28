@@ -101,6 +101,7 @@ describe('SkillInventoryList', () => {
     fireEvent.click(row.querySelector('summary')!);
     expect(within(row).getByText('blender-1')).toHaveClass('is-unloaded');
     expect(within(row).getByText('maya-1')).toHaveClass('is-loaded');
+    expect(row.querySelectorAll('.skill-inventory-dcc-icons img')).toHaveLength(2);
   });
 
   it('shows catalog availability without inventing an instance or a partial state', () => {
