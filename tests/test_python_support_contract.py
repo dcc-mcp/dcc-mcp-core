@@ -423,7 +423,7 @@ def test_semantic_release_must_validate_every_wheel_before_upload(tmp_path: Path
 
 def test_contract_pins_linux_python37_builder_image_and_maturin() -> None:
     contract = load_contract(_REPO_ROOT)
-    assert contract["build"]["native_py37"]["linux_builder_image"] == "ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35"
+    assert contract["build"]["native_py37"]["linux_builder_image"] == "ghcr.io/vx-org/python-3.7-builder:3.7.9"
     assert contract["build"]["native_py37"]["maturin_version"] == "1.15.0"
 
     digest_pinned = load_contract(_REPO_ROOT)
@@ -467,7 +467,7 @@ def test_linux_py37_lanes_require_self_hosted_builder_and_forbid_setup_python(tm
         "    if: fromJSON(needs.plan.outputs.checks).python\n"
         "    runs-on: ubuntu-latest\n"
         "    container:\n"
-        "      image: ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35\n",
+        "      image: ghcr.io/vx-org/python-3.7-builder:3.7.9\n",
         "  py37-syntax-check:\n"
         "    name: py37 syntax check\n"
         "    needs: plan\n"

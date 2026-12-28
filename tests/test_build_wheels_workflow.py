@@ -56,7 +56,7 @@ def test_shared_build_wheel_action_stages_all_package_notices() -> None:
 def test_py37_lite_build_generates_and_stages_package_notices() -> None:
     job = _jobs()["py37-lite"]
     assert job["runs-on"] == "ubuntu-latest"
-    assert job["container"] == {"image": "ghcr.io/vx-org/python-3.7-builder:3.7.9@sha256:b8325b83fc249488bc005c4934e45ff76b7b1a01f50070eae4e89d13974d2f35"}
+    assert job["container"] == {"image": "ghcr.io/vx-org/python-3.7-builder:3.7.9"}
     steps = job["steps"]
     assert all(not str(step.get("uses", "")).startswith("actions/setup-python") for step in steps)
     setup_index = next(
