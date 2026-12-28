@@ -7,6 +7,7 @@ import { formatTraceDate, resolveDccIcon } from '../../admin-ui-core';
 import { type SkillInstanceRef, type SkillRow } from '../../admin-types';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
+import { skillDccTypes } from './skillInventoryFilters';
 import './SkillInventoryList.css';
 
 type Translator = (key: MessageKey, values?: InterpolationValues) => string;
@@ -125,7 +126,8 @@ function SkillIdentityCell({
   const [failedLogo, setFailedLogo] = useState<string>();
   const logo = logoUrl && logoUrl !== failedLogo ? logoUrl : undefined;
   const theme = useContext(ResolvedThemeContext);
-  const dccIcon = resolveDccIcon(skill.dcc_type || skill.dcc_types[0] || '', theme);
+  const dccTypes = skillDccTypes(skill);
+  const dccIcon = resolveDccIcon(dccTypes[0] ?? '', theme);
 
   return (
     <div className="skill-inventory-skill-cell">
@@ -135,6 +137,14 @@ function SkillIdentityCell({
       >
         <img src={logo ?? dccIcon} alt="" onError={logo ? () => setFailedLogo(logo) : undefined} />
       </div>
+      {dccTypes.length > 1 ? (
+        <div className="skill-inventory-dcc-icons" aria-label={dccTypes.join(', ')}>
+          {dccTypes.slice(0, 4).map((type) => (
+            <img key={type} src={resolveDccIcon(type, theme)} alt="" title={type} />
+          ))}
+          {dccTypes.length > 4 ? <span aria-hidden="true">+{dccTypes.length - 4}</span> : null}
+        </div>
+      ) : null}
       <div className="skill-inventory-identity">
         <div className="skill-inventory-title-line">
         <button

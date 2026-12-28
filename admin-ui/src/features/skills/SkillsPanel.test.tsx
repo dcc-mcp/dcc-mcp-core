@@ -68,6 +68,24 @@ it('recomputes localized state search when the language changes', async () => {
   expect(await screen.findByText('maya-history', { selector: '.skill-inventory-title' })).toBeVisible();
 });
 
+it('filters the inventory by load state and DCC type', async () => {
+  mockInventory();
+  const t = createTranslator('en');
+  render(<SkillsPanel active search="" updatedAt="" t={t} {...callbacks} />);
+
+  expect(await screen.findByText('maya-history', { selector: '.skill-inventory-title' })).toBeVisible();
+  expect(screen.getByText('blender-ready', { selector: '.skill-inventory-title' })).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: /Not loaded/ }));
+  expect(screen.getByText('maya-history', { selector: '.skill-inventory-title' })).toBeVisible();
+  expect(screen.queryByText('blender-ready', { selector: '.skill-inventory-title' })).not.toBeInTheDocument();
+
+  fireEvent.click(within(screen.getByRole('group', { name: 'Load state' })).getByRole('button', { name: /All/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Maya' }));
+  expect(screen.getByText('maya-history', { selector: '.skill-inventory-title' })).toBeVisible();
+  expect(screen.queryByText('blender-ready', { selector: '.skill-inventory-title' })).not.toBeInTheDocument();
+});
+
 it('refreshes the displayed live state when reloading an open detail', async () => {
   const t = createTranslator('en');
   let loaded = true;
