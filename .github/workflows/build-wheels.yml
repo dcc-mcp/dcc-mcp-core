@@ -85,6 +85,7 @@ concurrency:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   classify-release-assets:
@@ -92,6 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
     outputs:
       mode: ${{ steps.classify.outputs.mode }}
     steps:
@@ -292,6 +294,7 @@ jobs:
       image: ghcr.io/vx-org/python-3.7-builder:3.7.9
     permissions:
       contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v6
         with:
