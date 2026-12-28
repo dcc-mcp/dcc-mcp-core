@@ -410,6 +410,7 @@ class _DispatchRegistry:
         text = self._captured.drain() if params.get("drain", True) else self._captured.getvalue()
         return {"output": text}
 
+
 class QtCommandServer:
     r"""JSON-line ``QTcpServer`` cooperatively scheduled on the Qt main thread.
 
