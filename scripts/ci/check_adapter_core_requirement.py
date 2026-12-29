@@ -18,11 +18,12 @@ and ``dcc_mcp_core.deployment.core_bounds``:
    Compares ``[project].dependencies`` in ``pyproject.toml`` with the literal
    ``requires`` list/tuple in ``package.py``. ``package.py`` is parsed with
    :mod:`ast` only and is never imported or executed. Any unreadable or drifted
-   requirement fails closed.
+   requirement fails closed. Pure-pip adapters may omit a Rez ``package.py``;
+   in that case only ``pyproject.toml`` bounds are checked.
 
 Exit codes: 0 = clean, 1 = validation or contract failure, 2 = usage error.
 
-Stdlib only, Python 3.7+ compatible.
+Python 3.7+ compatible. Requires PyYAML to parse catalog YAML files.
 """
 
 from __future__ import annotations
@@ -37,15 +38,21 @@ import sys
 from typing import Any
 from typing import Sequence
 
+try:
+    import yaml
+except ImportError:  # pragma: no cover - verified by unit test
+    yaml = None  # type: ignore[assignment]
+
 CONTRACT_RELATIVE_PATH = Path("compatibility") / "core-bounds.json"
 CATALOG_RELATIVE_PATH = Path("dcc-mcp-catalog.yml")
 CORE_BOUNDS_RELATIVE_PATH = Path("python") / "dcc_mcp_core" / "deployment" / "core_bounds.py"
 
 _PACKAGE_PY_MAX_DEPTH = 3
 _REQUIRES_DIST_RE = re.compile(r"""^\s*["']([A-Za-z0-9._\-]+)\s*(.*?)["']\s*,?\s*$""")
-_ENTRY_NAME_RE = re.compile(r"""^\s{2}-\s+name:\s*(.+?)\s*$""")
-_ENTRY_FIELD_RE = re.compile(r"""^\s{4}(core_requirement|min_core_version):\s*(.+?)\s*$""")
-_TOP_LEVEL_KEY_RE = re.compile(r"""^[A-Za-z_][A-Za-z0-9_-]*:""")
+# Mirrors ``core_bounds._REQUEST_SUFFIX`` so hyphenated package names such as
+# ``dcc-mcp-core-0.20.14..0.21.0`` keep their full name before matching.
+_REQUEST_SUFFIX = re.compile(r"-\d[\d.]*(?:\.\.\d[\d.]*)?$")
+_MUTATING_LIST_METHODS = frozenset({"append", "clear", "extend", "insert", "pop", "remove", "reverse", "sort"})
 
 
 class Finding:
@@ -92,53 +99,82 @@ def _load_core_bounds(root: Path) -> Any:
     return module
 
 
-def _unquote_yaml_scalar(raw: str) -> str:
-    """Strip inline comments and surrounding quotes from a simple YAML scalar."""
-    text = raw.strip()
-    if not text:
-        return ""
-    if text[0] in ("'", '"'):
-        quote = text[0]
-        end = text.find(quote, 1)
-        if end != -1:
-            return text[1:end]
-        return text[1:].strip()
-    return text.split("#", 1)[0].strip()
-
-
-def parse_catalog_entries(catalog_path: Path) -> list[dict[str, str]]:
-    """Parse entry names and core version fields from ``dcc-mcp-catalog.yml``."""
-    entries: list[dict[str, str]] = []
-    in_entries = False
-    current: dict[str, str] | None = None
-
-    for raw_line in catalog_path.read_text(encoding="utf-8").splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if _TOP_LEVEL_KEY_RE.match(raw_line):
-            in_entries = stripped.startswith("entries:")
-            if not in_entries and current is not None:
-                entries.append(current)
-                current = None
-            continue
-        if not in_entries:
-            continue
-        name_match = _ENTRY_NAME_RE.match(raw_line)
-        if name_match is not None:
-            if current is not None:
-                entries.append(current)
-            current = {"name": _unquote_yaml_scalar(name_match.group(1))}
-            continue
-        if current is None:
-            continue
-        field_match = _ENTRY_FIELD_RE.match(raw_line)
-        if field_match is not None:
-            current[field_match.group(1)] = _unquote_yaml_scalar(field_match.group(2))
-
-    if current is not None:
-        entries.append(current)
+def parse_catalog_entries(catalog_path: Path) -> list[dict[str, Any]]:
+    """Parse catalog entries from ``dcc-mcp-catalog.yml`` using PyYAML."""
+    if yaml is None:
+        raise RuntimeError("PyYAML is required to parse catalog YAML; install it with `python -m pip install pyyaml`")
+    data = yaml.safe_load(catalog_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("catalog root must be a YAML mapping")
+    raw_entries = data.get("entries")
+    if not isinstance(raw_entries, list):
+        raise ValueError("catalog must define an 'entries' list")
+    entries: list[dict[str, Any]] = []
+    for index, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            raise ValueError(f"catalog entry at index {index} must be a YAML mapping")
+        entries.append(item)
     return entries
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _resolve_policy_values(
+    policy: dict[str, Any],
+    core_bounds: Any,
+    *,
+    scope: str | None = None,
+) -> tuple[bool, bool, int, list[Finding]]:
+    """Extract validated policy values, falling back to ``core_bounds`` defaults on error."""
+    findings: list[Finding] = []
+    raw_lower = policy.get("require_lower_bound", core_bounds.REQUIRE_LOWER_BOUND)
+    if isinstance(raw_lower, bool):
+        require_lower = raw_lower
+    else:
+        require_lower = bool(core_bounds.REQUIRE_LOWER_BOUND)
+        if scope is not None:
+            findings.append(
+                Finding(
+                    "error",
+                    scope,
+                    "invalid_contract",
+                    f"require_lower_bound must be a boolean, got {type(raw_lower).__name__}",
+                )
+            )
+
+    raw_upper = policy.get("require_upper_bound", core_bounds.REQUIRE_UPPER_BOUND)
+    if isinstance(raw_upper, bool):
+        require_upper = raw_upper
+    else:
+        require_upper = bool(core_bounds.REQUIRE_UPPER_BOUND)
+        if scope is not None:
+            findings.append(
+                Finding(
+                    "error",
+                    scope,
+                    "invalid_contract",
+                    f"require_upper_bound must be a boolean, got {type(raw_upper).__name__}",
+                )
+            )
+
+    raw_max_minor = policy.get("max_minor_lines", core_bounds.MAX_MINOR_LINES)
+    if _is_strict_int(raw_max_minor) and raw_max_minor >= 1:
+        max_minor = int(raw_max_minor)
+    else:
+        max_minor = int(core_bounds.MAX_MINOR_LINES)
+        if scope is not None:
+            findings.append(
+                Finding(
+                    "error",
+                    scope,
+                    "invalid_contract",
+                    f"max_minor_lines must be a positive integer, got {raw_max_minor!r}",
+                )
+            )
+
+    return require_lower, require_upper, max_minor, findings
 
 
 def check_contract(contract_path: Path, core_bounds: Any) -> tuple[dict[str, Any] | None, list[Finding]]:
@@ -202,19 +238,64 @@ def check_contract(contract_path: Path, core_bounds: Any) -> tuple[dict[str, Any
         )
         return contract, findings
 
-    require_lower = bool(policy.get("require_lower_bound", core_bounds.REQUIRE_LOWER_BOUND))
-    require_upper = bool(policy.get("require_upper_bound", core_bounds.REQUIRE_UPPER_BOUND))
-    max_minor = int(policy.get("max_minor_lines", core_bounds.MAX_MINOR_LINES))
+    require_lower, require_upper, max_minor, policy_findings = _resolve_policy_values(
+        policy, core_bounds, scope="core-bounds.json"
+    )
+    findings.extend(policy_findings)
 
-    for case in cases:
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict):
+            findings.append(
+                Finding(
+                    "error",
+                    "core-bounds.json",
+                    "invalid_contract",
+                    f"reported_cases[{index}] must be a JSON object",
+                )
+            )
+            continue
         adapter = str(case.get("adapter", "<unknown>"))
         version = str(case.get("adapter_version", "<unknown>"))
-        expected_map = case.get("expected_codes") or {}
+        case_scope = f"{adapter}-{version}"
+        expected_map = case.get("expected_codes")
+        if expected_map is None:
+            expected_map = {}
+        elif not isinstance(expected_map, dict):
+            findings.append(
+                Finding(
+                    "error",
+                    case_scope,
+                    "invalid_contract",
+                    "expected_codes must be a JSON object",
+                )
+            )
+            continue
         for field in ("packaging_requirement", "package_environment_request"):
-            declaration = str(case.get(field, ""))
-            expected_codes = list(expected_map.get(field, []))
+            raw_declaration = case.get(field, "")
+            if not isinstance(raw_declaration, str):
+                findings.append(
+                    Finding(
+                        "error",
+                        case_scope,
+                        "invalid_contract",
+                        f"{field} must be a string",
+                    )
+                )
+                continue
+            raw_expected_codes = expected_map.get(field, [])
+            if not isinstance(raw_expected_codes, list):
+                findings.append(
+                    Finding(
+                        "error",
+                        case_scope,
+                        "invalid_contract",
+                        f"expected_codes.{field} must be a list",
+                    )
+                )
+                continue
+            expected_codes = list(raw_expected_codes)
             report = core_bounds.evaluate(
-                declaration,
+                raw_declaration,
                 require_lower_bound=require_lower,
                 require_upper_bound=require_upper,
                 max_minor_lines=max_minor,
@@ -224,9 +305,9 @@ def check_contract(contract_path: Path, core_bounds: Any) -> tuple[dict[str, Any
                 findings.append(
                     Finding(
                         "error",
-                        f"{adapter}-{version}",
+                        case_scope,
                         "reported_case_drift",
-                        f"{field} '{declaration}': expected {expected_codes}, got {actual_codes}",
+                        f"{field} '{raw_declaration}': expected {expected_codes}, got {actual_codes}",
                     )
                 )
 
@@ -240,23 +321,34 @@ def check_catalog(catalog_path: Path, core_bounds: Any, policy: dict[str, Any]) 
         findings.append(Finding("error", str(catalog_path), "missing_catalog", "catalog file does not exist"))
         return 0, findings
 
+    yaml_errors: tuple[type[BaseException], ...] = (OSError, ValueError, RuntimeError)
+    if yaml is not None:
+        yaml_errors = (*yaml_errors, yaml.YAMLError)
     try:
         entries = parse_catalog_entries(catalog_path)
-    except OSError as exc:
+    except yaml_errors as exc:
         findings.append(Finding("error", str(catalog_path), "unreadable_catalog", str(exc)))
         return 0, findings
 
-    require_lower = bool(policy.get("require_lower_bound", core_bounds.REQUIRE_LOWER_BOUND))
-    require_upper = bool(policy.get("require_upper_bound", core_bounds.REQUIRE_UPPER_BOUND))
-    max_minor = int(policy.get("max_minor_lines", core_bounds.MAX_MINOR_LINES))
+    require_lower, require_upper, max_minor, _ = _resolve_policy_values(policy, core_bounds)
 
     checked = 0
     for entry in entries:
-        name = entry.get("name", "<unknown>")
-        requirement = entry.get("core_requirement")
-        if requirement is None:
+        name = str(entry.get("name", "<unknown>"))
+        if "core_requirement" not in entry:
             continue
         checked += 1
+        requirement = entry["core_requirement"]
+        if not isinstance(requirement, str):
+            findings.append(
+                Finding(
+                    "error",
+                    f"catalog:{name}",
+                    "invalid_core_requirement",
+                    f"core_requirement must be a string, got {type(requirement).__name__}",
+                )
+            )
+            continue
         report = core_bounds.evaluate(
             requirement,
             require_lower_bound=require_lower,
@@ -277,7 +369,11 @@ def check_catalog(catalog_path: Path, core_bounds: Any, policy: dict[str, Any]) 
 
 
 def _project_dependencies(pyproject: Path) -> list[str]:
-    """Return ``[project].dependencies`` entries of *pyproject*."""
+    """Return ``[project].dependencies`` entries of *pyproject*.
+
+    Falls back to text scanning only when no TOML parser is installed. Once a
+    TOML parser is available, parse errors fail closed by raising ``ValueError``.
+    """
     tomllib: Any = None
     try:
         import tomllib as _tomllib  # type: ignore[import-not-found]
@@ -291,22 +387,56 @@ def _project_dependencies(pyproject: Path) -> list[str]:
         except ImportError:
             return _project_dependencies_from_text(pyproject)
     try:
-        document = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return _project_dependencies_from_text(pyproject)
-    project = document.get("project") or {}
-    dependencies = project.get("dependencies")
-    if not isinstance(dependencies, list):
+        raw_text = pyproject.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"failed to read {pyproject.name}: {exc}") from exc
+    try:
+        document = tomllib.loads(raw_text)
+    except ValueError as exc:
+        raise ValueError(f"failed to parse {pyproject.name}: {exc}") from exc
+    if not isinstance(document, dict):
+        raise ValueError(f"{pyproject.name} root must be a table")
+    project = document.get("project")
+    if project is None:
         return []
-    return [str(entry) for entry in dependencies]
+    if not isinstance(project, dict):
+        raise ValueError(f"{pyproject.name} [project] must be a table")
+    dependencies = project.get("dependencies")
+    if dependencies is None:
+        return []
+    if not isinstance(dependencies, list):
+        raise ValueError(f"{pyproject.name} [project].dependencies must be a list")
+    if any(not isinstance(entry, str) for entry in dependencies):
+        raise ValueError(f"{pyproject.name} [project].dependencies entries must be strings")
+    return list(dependencies)
+
+
+def _extract_inline_toml_list(text: str) -> str | None:
+    """Return the ``[...]`` slice starting at index 0 if closed on this line."""
+    quote: str | None = None
+    escaped = False
+    for index, ch in enumerate(text):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == "]":
+            return text[: index + 1]
+    return None
 
 
 def _project_dependencies_from_text(pyproject: Path) -> list[str]:
     """Return ``[project].dependencies`` entries without a TOML parser."""
     try:
         lines = pyproject.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
+    except OSError as exc:
+        raise ValueError(f"failed to read {pyproject.name}: {exc}") from exc
     entries: list[str] = []
     in_project = False
     in_dependencies = False
@@ -326,10 +456,20 @@ def _project_dependencies_from_text(pyproject: Path) -> list[str]:
             if match is not None:
                 entries.append(f"{match.group(1)} {match.group(2)}".strip())
             continue
-        if re.match(r"^dependencies\s*=\s*\[", line):
-            in_dependencies = True
-            if line.endswith("]"):
+        dep_match = re.match(r"^dependencies\s*=\s*(\[.*)$", line)
+        if dep_match is not None:
+            inline_list = _extract_inline_toml_list(dep_match.group(1))
+            if inline_list is not None:
+                try:
+                    parsed = ast.literal_eval(inline_list)
+                except (SyntaxError, ValueError) as exc:
+                    raise ValueError(f"failed to parse inline dependencies in {pyproject.name}: {exc}") from exc
+                if not isinstance(parsed, list) or any(not isinstance(item, str) for item in parsed):
+                    raise ValueError(f"{pyproject.name} [project].dependencies must be a list of strings")
+                entries.extend(parsed)
                 in_dependencies = False
+            else:
+                in_dependencies = True
     return entries
 
 
@@ -344,53 +484,118 @@ def _ast_string_value(node: ast.AST) -> str | None:
     return None
 
 
+def _extract_literal_string_list(value: ast.AST) -> list[str] | None:
+    if not isinstance(value, (ast.List, ast.Tuple)):
+        return None
+    entries: list[str] = []
+    for element in value.elts:
+        text = _ast_string_value(element)
+        if text is None:
+            return None
+        entries.append(text)
+    return entries
+
+
+def _targets_name(target: ast.AST, name: str) -> bool:
+    if isinstance(target, ast.Name):
+        return target.id == name
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_targets_name(element, name) for element in target.elts)
+    return False
+
+
+def _node_touches_requires_dynamically(node: ast.AST) -> bool:
+    """Return True if *node* mutates or rebinds ``requires`` outside a literal assign."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        return False
+    if isinstance(node, ast.Assign) and any(_targets_name(target, "requires") for target in node.targets):
+        return True
+    if isinstance(node, ast.AnnAssign) and _targets_name(node.target, "requires"):
+        return True
+    if isinstance(node, ast.AugAssign) and _targets_name(node.target, "requires"):
+        return True
+    if isinstance(node, ast.Delete) and any(_targets_name(target, "requires") for target in node.targets):
+        return True
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "requires"
+        and node.func.attr in _MUTATING_LIST_METHODS
+    ):
+        return True
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "requires"
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+    ):
+        return True
+    return any(_node_touches_requires_dynamically(child) for child in ast.iter_child_nodes(node))
+
+
 def _package_py_requires(package_py: Path) -> list[str] | None:
-    """Return literal ``requires`` strings from ``package.py`` using ``ast`` only."""
+    """Return literal ``requires`` strings from ``package.py`` using ``ast`` only.
+
+    Scans the full module body so multiple assignments, conditional overrides,
+    augmented assignments, or in-place mutations fail closed (return ``None``).
+    """
     try:
         tree = ast.parse(package_py.read_text(encoding="utf-8"), filename=str(package_py))
     except (OSError, SyntaxError):
         return None
+    found: list[str] | None = None
     for node in tree.body:
-        if not isinstance(node, ast.Assign):
-            continue
-        targets = [target for target in node.targets if isinstance(target, ast.Name)]
-        if not any(target.id == "requires" for target in targets):
-            continue
-        value = node.value
-        if not isinstance(value, (ast.List, ast.Tuple)):
+        if isinstance(node, ast.Assign):
+            if any(_targets_name(target, "requires") for target in node.targets):
+                if found is not None or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
+                    return None
+                parsed = _extract_literal_string_list(node.value)
+                if parsed is None:
+                    return None
+                found = parsed
+                continue
+        elif isinstance(node, ast.AnnAssign):
+            if _targets_name(node.target, "requires"):
+                if found is not None or not isinstance(node.target, ast.Name) or node.value is None:
+                    return None
+                parsed = _extract_literal_string_list(node.value)
+                if parsed is None:
+                    return None
+                found = parsed
+                continue
+        elif _node_touches_requires_dynamically(node):
             return None
-        entries: list[str] = []
-        for element in value.elts:
-            text = _ast_string_value(element)
-            if text is None:
-                return None
-            entries.append(text)
-        return entries
-    return None
+    return found
 
 
 def _find_package_py(root: Path) -> Path | None:
     """Return the shallowest ``package.py`` under *root*, if any."""
     candidates = sorted(
-        path for path in root.rglob("package.py") if len(path.relative_to(root).parts) <= _PACKAGE_PY_MAX_DEPTH
+        (path for path in root.rglob("package.py") if len(path.relative_to(root).parts) <= _PACKAGE_PY_MAX_DEPTH),
+        key=lambda path: (len(path.relative_to(root).parts), path.relative_to(root).as_posix()),
     )
     return candidates[0] if candidates else None
 
 
-def _core_requirement_from_dependencies(dependencies: Sequence[str], core_names: set[str]) -> str | None:
+def _core_requirements_from_dependencies(dependencies: Sequence[str], core_names: set[str]) -> list[str]:
+    matched: list[str] = []
     for entry in dependencies:
         name = re.split(r"[\s\[<>=!~;]", entry.strip(), maxsplit=1)[0].strip()
         if name.replace("-", "_").lower() in core_names:
-            return entry.strip()
-    return None
+            matched.append(entry.strip())
+    return matched
 
 
-def _core_requirement_from_package(requires: Sequence[str], core_names: set[str]) -> str | None:
+def _core_requirements_from_package(requires: Sequence[str], core_names: set[str]) -> list[str]:
+    matched: list[str] = []
     for entry in requires:
-        name = entry.split("-", 1)[0].strip()
+        stripped = entry.strip()
+        candidate = _REQUEST_SUFFIX.sub("", stripped)
+        name = re.split(r"[\[\(\)<>=!~;\s]", candidate, maxsplit=1)[0].strip()
         if name.replace("-", "_").lower() in core_names:
-            return entry.strip()
-    return None
+            matched.append(stripped)
+    return matched
 
 
 def check_adapter_root(root: Path, core_bounds: Any, policy: dict[str, Any]) -> list[Finding]:
@@ -404,9 +609,13 @@ def check_adapter_root(root: Path, core_bounds: Any, policy: dict[str, Any]) -> 
     if not pyproject.is_file():
         return [Finding("error", scope, "missing_pyproject", "no pyproject.toml to read a declared requirement from")]
 
-    dependencies = _project_dependencies(pyproject)
-    declared_text = _core_requirement_from_dependencies(dependencies, core_names)
-    if declared_text is None:
+    try:
+        dependencies = _project_dependencies(pyproject)
+    except ValueError as exc:
+        return [Finding("error", scope, "invalid_pyproject", str(exc))]
+
+    declared_entries = _core_requirements_from_dependencies(dependencies, core_names)
+    if not declared_entries:
         return [
             Finding(
                 "error",
@@ -416,20 +625,21 @@ def check_adapter_root(root: Path, core_bounds: Any, policy: dict[str, Any]) -> 
             )
         ]
 
-    require_lower = bool(policy.get("require_lower_bound", core_bounds.REQUIRE_LOWER_BOUND))
-    require_upper = bool(policy.get("require_upper_bound", core_bounds.REQUIRE_UPPER_BOUND))
-    max_minor = int(policy.get("max_minor_lines", core_bounds.MAX_MINOR_LINES))
+    require_lower, require_upper, max_minor, _ = _resolve_policy_values(policy, core_bounds)
 
     findings: list[Finding] = []
-    declared_report = core_bounds.evaluate(
-        declared_text,
-        require_lower_bound=require_lower,
-        require_upper_bound=require_upper,
-        max_minor_lines=max_minor,
-    )
-    if not declared_report["ok"]:
-        codes = ",".join(str(code) for code in declared_report["codes"])
-        findings.append(Finding("error", scope, codes or "invalid_declared_requirement", declared_report["message"]))
+    for declared_text in declared_entries:
+        declared_report = core_bounds.evaluate(
+            declared_text,
+            require_lower_bound=require_lower,
+            require_upper_bound=require_upper,
+            max_minor_lines=max_minor,
+        )
+        if not declared_report["ok"]:
+            codes = ",".join(str(code) for code in declared_report["codes"])
+            findings.append(
+                Finding("error", scope, codes or "invalid_declared_requirement", declared_report["message"])
+            )
 
     package_py = _find_package_py(root)
     if package_py is None:
@@ -442,13 +652,16 @@ def check_adapter_root(root: Path, core_bounds: Any, policy: dict[str, Any]) -> 
                 "error",
                 scope,
                 "unparseable_package_py",
-                f"{package_py.name} has no literal 'requires' list to read a package-environment requirement from",
+                (
+                    f"{package_py.name} has no single literal 'requires' list "
+                    "to read a package-environment requirement from"
+                ),
             )
         )
         return findings
 
-    observed_text = _core_requirement_from_package(requires, core_names)
-    if observed_text is None:
+    observed_entries = _core_requirements_from_package(requires, core_names)
+    if not observed_entries:
         findings.append(
             Finding(
                 "error",
@@ -459,18 +672,23 @@ def check_adapter_root(root: Path, core_bounds: Any, policy: dict[str, Any]) -> 
         )
         return findings
 
-    comparison = core_bounds.compare_declarations(declared_text, observed_text)
-    if not comparison["ok"]:
-        expected = core_bounds.to_package_environment(declared_text)
-        hint = f" Expected '{expected}'." if expected else ""
-        findings.append(
-            Finding(
-                "error",
-                scope,
-                str(comparison["drift"]),
-                f"{pyproject.name} declares '{declared_text}', but {package_py.name} declares '{observed_text}'.{hint}",
-            )
-        )
+    for declared_text in declared_entries:
+        for observed_text in observed_entries:
+            comparison = core_bounds.compare_declarations(declared_text, observed_text)
+            if not comparison["ok"]:
+                expected = core_bounds.to_package_environment(declared_text)
+                hint = f" Expected '{expected}'." if expected else ""
+                findings.append(
+                    Finding(
+                        "error",
+                        scope,
+                        str(comparison["drift"]),
+                        (
+                            f"{pyproject.name} declares '{declared_text}', but {package_py.name} "
+                            f"declares '{observed_text}'.{hint}"
+                        ),
+                    )
+                )
     return findings
 
 
