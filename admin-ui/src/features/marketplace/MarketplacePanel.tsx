@@ -27,6 +27,7 @@ import type {
 } from '../../admin-types';
 import { marketplacePackageSkills } from '../../admin-types';
 import { MarketplaceCard } from './MarketplaceCard';
+import { MarketplaceHostIcon } from './MarketplaceIcon';
 import { MarketplaceDetailModal } from './MarketplaceDetailModal';
 import { MarketplaceInstalledDetailPanel } from './MarketplaceInstalledDetailPanel';
 import { MarketplaceInstalledList } from './MarketplaceInstalledList';
@@ -634,6 +635,7 @@ export function MarketplacePanel({
               <button
                 type="button"
                 className={`marketplace-dcc-chip${dccFilter === null ? ' active' : ''}`}
+                aria-pressed={dccFilter === null}
                 onClick={() => setDccFilter(null)}
               >
                 {t('marketplace.filter.dccAll')}
@@ -643,8 +645,10 @@ export function MarketplacePanel({
                   key={dcc}
                   type="button"
                   className={`marketplace-dcc-chip${dccFilter === dcc ? ' active' : ''}`}
+                  aria-pressed={dccFilter === dcc}
                   onClick={() => setDccFilter(dccFilter === dcc ? null : dcc)}
                 >
+                  <MarketplaceHostIcon dcc={dcc} />
                   {dcc}
                 </button>
               ))}

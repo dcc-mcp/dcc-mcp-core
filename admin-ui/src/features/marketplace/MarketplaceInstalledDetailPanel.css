@@ -25,6 +25,7 @@
   border-radius: var(--radius);
   margin: 0.35rem 0 1.2rem;
   overflow: hidden;
+  overflow-wrap: anywhere;
   padding: 1rem;
 }
 

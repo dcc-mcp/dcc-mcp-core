@@ -7,6 +7,7 @@ import { type InterpolationValues, type MessageKey } from '../../i18n';
 import type { InstalledMarketplacePackage, MarketplaceEntry } from '../../admin-types';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
+import { MarketplaceHostIcon } from './MarketplaceIcon';
 import './MarketplaceInstalledDetailPanel.css';
 
 type Translator = (key: MessageKey, values?: InterpolationValues) => string;
@@ -49,7 +50,10 @@ export function MarketplaceInstalledDetailPanel({
         <div>
           <h3>{pkg.name}</h3>
           <div className="marketplace-installed-detail-meta">
-            <Badge variant="outline" className="source-pill">{pkg.dcc}</Badge>
+            <Badge variant="outline" className="source-pill marketplace-installed-dcc">
+              <MarketplaceHostIcon dcc={pkg.dcc} />
+              {pkg.dcc}
+            </Badge>
             <span className="marketplace-installed-detail-version">
               {t('marketplace.detail.version')}: {version}
             </span>

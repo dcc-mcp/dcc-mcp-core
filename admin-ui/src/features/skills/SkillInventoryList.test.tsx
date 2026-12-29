@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveDccIcon } from '../../admin-ui-core';
+import { resolveHostIcon } from '../../admin-ui-core';
 import { normalizeSkillRow } from '../../admin-types';
 import { ResolvedThemeContext, type ResolvedTheme } from '../../theme';
 import { createTranslator } from '../../i18n';
@@ -16,15 +16,15 @@ describe('SkillInventoryList', () => {
     const view = (theme: ResolvedTheme, logoUrl = logo) => (
       <ResolvedThemeContext.Provider value={theme}>
         <SkillInventoryList
-          skills={[normalizeSkillRow({ name: 'modeling', dcc_type: 'maya', branding: { logo_url: logoUrl } })]}
+          skills={[normalizeSkillRow({ name: 'modeling', dcc_type: 'unity', branding: { logo_url: logoUrl } })]}
           selected={null} onOpen={vi.fn()} t={t}
         />
       </ResolvedThemeContext.Provider>
     );
     const { container, rerender } = render(view('light'));
     const avatar = () => container.querySelector('.skill-inventory-avatar img')!;
-    const light = resolveDccIcon('maya', 'light');
-    const dark = resolveDccIcon('maya', 'dark');
+    const light = resolveHostIcon('unity', 'light');
+    const dark = resolveHostIcon('unity', 'dark');
     expect(light).not.toBe(dark);
     expect(avatar()).toHaveAttribute('src', logo);
     fireEvent.error(avatar());

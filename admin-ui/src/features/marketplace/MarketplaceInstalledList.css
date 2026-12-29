@@ -11,7 +11,13 @@
   align-items: center;
   display: grid;
   gap: 0.85rem;
-  grid-template-columns: minmax(16rem, 1.5fr) minmax(8rem, 0.75fr) minmax(9rem, 0.85fr) minmax(9rem, 0.75fr) minmax(13rem, auto);
+  /* Keep headings and rows aligned whether or not Update is available. */
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.85fr) minmax(0, 0.8fr) minmax(0, 1fr) 19rem;
+  overflow-wrap: anywhere;
+}
+
+.marketplace-installed-list-header > :last-child {
+  text-align: right;
 }
 
 .marketplace-installed-list-header {
@@ -83,6 +89,10 @@
 .marketplace-installed-dcc {
   background: var(--brand-100);
   color: var(--brand-dark);
+  height: auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .marketplace-installed-path {
@@ -140,9 +150,6 @@
 
 .marketplace-installed-time-cell {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .marketplace-installed-actions {

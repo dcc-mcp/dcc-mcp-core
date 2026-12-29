@@ -22,7 +22,7 @@ import {
   groupRows,
   instanceGroupLabel,
   McpBackendLinks,
-  resolveDccIcon,
+  resolveHostIcon,
   statusClass,
   StatusBadge,
   StatusLine,
@@ -111,7 +111,7 @@ export function InstancesPanel({
                         >
                           <div className="instance-row-main">
                             <div className="instance-identity">
-                              <img src={resolveDccIcon(instance.dcc_type, theme)} alt="" className="dcc-icon" aria-hidden />
+                              <img src={resolveHostIcon(instance.dcc_type, theme)} alt="" className="dcc-icon" aria-hidden />
                               <div className="instance-identity-copy">
                                 <div className="instance-title">
                                   {instance.display_name ?? compactInstanceId(instance.instance_id)}

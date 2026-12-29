@@ -1,5 +1,4 @@
-import { ResolvedThemeContext } from '../../theme';
-import { useContext, useState } from 'react';
+import { useState } from 'react';
 import './MarketplaceCard.css';
 import type { InterpolationValues, MessageKey } from '../../i18n';
 import {
@@ -8,7 +7,7 @@ import {
   type MarketplaceEntry,
   type InstalledMarketplacePackage,
 } from '../../admin-types';
-import { resolveDccIcon } from '../../platform';
+import { MarketplaceHostIcon, MarketplacePackageIcon } from './MarketplaceIcon';
 
 type Translator = (key: MessageKey, values?: InterpolationValues) => string;
 
@@ -66,12 +65,8 @@ export function MarketplaceCard({
   const version = entry.version ?? t('marketplace.card.noVersion');
   const maintainer = entry.maintainer ?? undefined;
   const isInstalling = installingKeyName(installingKey) === entry.name;
-  const [iconFailed, setIconFailed] = useState(false);
-  const [showcaseFailed, setShowcaseFailed] = useState(false);
-  const theme = useContext(ResolvedThemeContext);
-  const dccIcon = entry.dcc.length === 1 ? resolveDccIcon(entry.dcc[0], theme) : null;
-  const icon = entry.icon && !iconFailed ? entry.icon : dccIcon;
-  const showcase = entry.showcase && !showcaseFailed ? entry.showcase : null;
+  const [failedShowcase, setFailedShowcase] = useState<string | null>(null);
+  const showcase = entry.showcase && entry.showcase !== failedShowcase ? entry.showcase : null;
   const packageSkills = marketplacePackageSkills(entry);
   const packageFormat = marketplacePackageFormat(entry);
   const sharedPkg = findInstalled(installedDccs, SHARED_DCC);
@@ -122,23 +117,12 @@ export function MarketplaceCard({
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
-            onError={() => setShowcaseFailed(true)}
+            onError={() => setFailedShowcase(showcase)}
           />
         ) : (
           <div className="marketplace-card-media-fallback" aria-hidden="true">
             <span className="marketplace-card-media-grid" />
-            {icon ? (
-              <img
-                className="marketplace-card-media-icon"
-                src={icon}
-                alt=""
-                onError={() => setIconFailed(true)}
-              />
-            ) : (
-              <span className="marketplace-card-media-monogram">
-                {entry.name.charAt(0).toUpperCase()}
-              </span>
-            )}
+            <MarketplacePackageIcon entry={entry} variant="card-media" />
           </div>
         )}
         <div className="marketplace-card-media-shade" aria-hidden="true" />
@@ -171,19 +155,7 @@ export function MarketplaceCard({
 
       <div className="marketplace-card-body">
         <div className="marketplace-card-head">
-          {icon ? (
-            <img
-              className="marketplace-card-icon"
-              src={icon}
-              alt=""
-              aria-hidden
-              onError={() => setIconFailed(true)}
-            />
-          ) : (
-            <span className="marketplace-card-icon-fallback">
-              {entry.name.charAt(0).toUpperCase()}
-            </span>
-          )}
+          <MarketplacePackageIcon entry={entry} variant="card" />
           <div className="marketplace-card-title-group">
             <h3 className="marketplace-card-name" title={entry.name}>
               {entry.name}
@@ -221,8 +193,9 @@ export function MarketplaceCard({
                       }
                       onClick={(e) => { e.stopPropagation(); onUninstall(pkg); }}
                     >
-                      <span className="marketplace-card-chip-check">✓</span>
+                      <MarketplaceHostIcon dcc={dcc} />
                       {dcc}
+                      <span className="marketplace-card-chip-check">✓</span>
                     </button>
                   );
                 }
@@ -235,6 +208,7 @@ export function MarketplaceCard({
                     title={t('marketplace.card.installFor', { dcc })}
                     onClick={(e) => { e.stopPropagation(); onInstall(entry, dcc); }}
                   >
+                    <MarketplaceHostIcon dcc={dcc} />
                     {isInstalling
                       ? t('marketplace.card.installing')
                       : t('marketplace.card.installDcc', { dcc })}
