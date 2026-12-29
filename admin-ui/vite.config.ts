@@ -10,6 +10,13 @@ export default defineConfig({
   // it never participates in the production single-file build, so the
   // bundle shipped through the gateway stays unchanged.
   plugins: [react(), tailwindcss(), viteSingleFile(), adminApiMockPlugin()],
+  // Prevent Vite from discovering ancestor postcss.config.* files in nested
+  // checkouts; @tailwindcss/vite already handles Tailwind 4 CSS processing.
+  css: {
+    postcss: {
+      plugins: [],
+    },
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
