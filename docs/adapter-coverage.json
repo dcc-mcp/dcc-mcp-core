@@ -107,7 +107,7 @@
         "max"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-3dsmax",
-      "version": "0.2.22",
+      "version": "0.2.23",
       "pip_package": "dcc-mcp-3dsmax",
       "pointer": true,
       "registry": "pending",
@@ -532,7 +532,7 @@
         "roblox"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-roblox-studio",
-      "version": "0.1.4",
+      "version": "0.1.5",
       "pip_package": "dcc-mcp-roblox-studio",
       "pointer": true,
       "registry": "pending",

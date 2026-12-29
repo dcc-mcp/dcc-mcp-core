@@ -173,15 +173,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-3dsmax"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues"
     tags: ["adapter", "3dsmax", "3ds-max", "official", "pip", "core"]
-    version: "0.2.22"
+    version: "0.2.23"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
+      sop_version: 1
       type: pip
       pip_package: "dcc-mcp-3dsmax"
-      url: "https://files.pythonhosted.org/packages/3c/6b/c7a59939519a3cc15f1cc1eee37e42d7e299cd3956949e82931fc5fcf972/dcc_mcp_3dsmax-0.2.22-py3-none-any.whl"
-      sha256: "36c792308e4dabce2c884098d017924970ef7d90e3acdf7419e9596ea65ffab2"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/c42d5678af3ec54689b5c6d32c33b31498d5425f/install.md"
+      url: "https://files.pythonhosted.org/packages/cb/83/d32f4f1b11f0a57da1dbac67035bc8721769a26bb7ffc76906458cbd73da/dcc_mcp_3dsmax-0.2.23-py3-none-any.whl"
+      sha256: "32096ebf81b0e7db197bfa2d7b9ba309c39f7103e11fa7e8d6236a321b8cdbb4"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/80af519c21aa8b6eb3d2872afc0b146f6a70656c/install.md"
 
   - name: "dcc-mcp-photoshop"
     core_requirement: ">=0.22.2,<0.23.0"
@@ -754,17 +755,17 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-roblox-studio"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-roblox-studio/issues"
     tags: ["adapter", "roblox-studio", "roblox", "official", "pip", "game-engine", "websocket"]
-    version: "0.1.4"
+    version: "0.1.5"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       sop_version: 1
       type: pip
       pip_package: "dcc-mcp-roblox-studio"
-      url: "https://files.pythonhosted.org/packages/20/77/8cacc67065cccdc0f8c7b868e1a5eb2e723981874e5dcafee8133f546c04/dcc_mcp_roblox_studio-0.1.4-py3-none-any.whl"
-      sha256: "03f5c6f862664bded7af58a2db60b85320073757c43dc58dd3cfa63a3095d9e9"
+      url: "https://files.pythonhosted.org/packages/09/da/76af2d8a18f60d365d84798d01c2ecc39cd60ef8bb68b43b99cdaacc7ffd/dcc_mcp_roblox_studio-0.1.5-py3-none-any.whl"
+      sha256: "ab686192ec9fe16f310845895aded48431bb1886601916ed556af5669a29cf54"
       entry_point: "dcc_mcp_roblox_studio.server:main"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-roblox-studio/4c887a47fc1325086e32698b9df5d3e9f7ef1d0c/install.md"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-roblox-studio/3e6d5467db281ad233222b77ed5e9872aac70207/install.md"
 
   - name: "autodesk-product-help"
     description: "Opt-in Autodesk Product Help remote MCP connector for read-only documentation lookup"
