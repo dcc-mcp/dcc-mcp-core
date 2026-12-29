@@ -25,8 +25,6 @@ See [third-party notices](../../../../THIRD_PARTY_NOTICES.txt) for attribution.
 | [Material Maker](https://github.com/RodZill4/material-maker/blob/bc8ed144edba4229d50913ad485664b7bc40b6af/icon.png) · MIT | material-maker | PNG resized to 96 × 96 and encoded as lossless WebP |
 | [RenderDoc](https://github.com/baldurk/renderdoc/blob/0fbee98867bedfbbbd3d451ffce58f7d9547fc34/qrenderdoc/Resources/logo.svg) · MIT | renderdoc | Added a 1024 × 1024 viewBox to the SVG |
 | [Tracy Profiler](https://github.com/wolfpld/tracy/blob/de70b3704b33e69b409754593b28ff1f61ab0c45/icon/icon.svg) · BSD-3-Clause | tracy | Original SVG |
-| [Adobe Substance 3D Assets](https://substance3d.adobe.com/assets/) | substance | Original [32 px site icon](https://source-prod.ethos551-prod-va6.ethos.adobe.net/assets/favicon-32x32.png) for the generic Substance family identifier. Designer and Painter retain their individual marks. |
-| [Foundry Mari](https://www.foundry.com/products/mari) | mari | The symbol from the [product lockup](https://www.foundry.com/sites/default/files/product-logos/website_productpages-logos_MARI_white_0.svg) uses the first 15 paths in a 44 × 45 viewBox. Original white for dark backgrounds, dark fill for light backgrounds. |
 
 The WebP imports use Sharp 0.34.5 with `resize(96, 96).webp({ lossless: true, effort: 6 })`.
 This is a one-time asset preparation step. The Admin UI has no dependency on Sharp.

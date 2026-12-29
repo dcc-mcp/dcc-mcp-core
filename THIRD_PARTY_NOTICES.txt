@@ -15,11 +15,8 @@ Gateway Admin application icons
 Product names and marks belong to their respective owners and identify
 compatible software. See admin-ui/src/assets/host-icons/README.md and
 admin-ui/src/assets/integration-icons/README.md for source revisions,
-file mappings and asset preparation details. The WeCom mark comes from
-Tencent's WeCom site. The Substance family mark is Adobe's site icon.
-The Mari symbol comes from Foundry's product logo, with a dark fill
-variant for light backgrounds. The OpenTelemetry icon comes from CNCF Artwork
-and is subject to the Linux Foundation's trademark guidelines.
+file mappings and asset preparation details. The OpenTelemetry icon comes
+from CNCF Artwork and is subject to the Linux Foundation's trademark guidelines.
 
 Dashboard Icons (homarr-labs/dashboard-icons) and AYON Applications
 (ynput/ayon-applications) are distributed under Apache-2.0. The license

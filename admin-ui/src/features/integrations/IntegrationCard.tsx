@@ -4,7 +4,6 @@ import type { IntegrationEntry, IntegrationKind } from '../../admin-types';
 import openTelemetryIcon from '../../assets/integration-icons/opentelemetry.svg';
 import sentryIcon from '../../assets/integration-icons/sentry.svg';
 import webhookIcon from '../../assets/integration-icons/webhook.svg';
-import wecomIcon from '../../assets/integration-icons/wecom.png';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 
@@ -17,10 +16,9 @@ export type IntegrationCardProps = {
   t: Translator;
 };
 
-const KIND_ICONS: Record<IntegrationKind, string> = {
+const KIND_ICONS: Partial<Record<IntegrationKind, string>> = {
   sentry: sentryIcon,
   webhooks: webhookIcon,
-  wecom: wecomIcon,
   otlp: openTelemetryIcon,
 };
 

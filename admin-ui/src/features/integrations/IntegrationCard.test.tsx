@@ -5,7 +5,6 @@ import type { IntegrationEntry, IntegrationKind } from '../../admin-types';
 import openTelemetryIcon from '../../assets/integration-icons/opentelemetry.svg';
 import sentryIcon from '../../assets/integration-icons/sentry.svg';
 import webhookIcon from '../../assets/integration-icons/webhook.svg';
-import wecomIcon from '../../assets/integration-icons/wecom.png';
 import { createTranslator } from '../../i18n';
 import { IntegrationCard } from './IntegrationCard';
 
@@ -25,7 +24,6 @@ describe('IntegrationCard', () => {
   it.each([
     ['sentry', sentryIcon],
     ['webhooks', webhookIcon],
-    ['wecom', wecomIcon],
     ['otlp', openTelemetryIcon],
   ] as const)('uses a decorative local icon for %s and edits the same integration', (kind, icon) => {
     const onEdit = renderCard(kind);
@@ -36,9 +34,11 @@ describe('IntegrationCard', () => {
     expect(onEdit).toHaveBeenCalledWith(kind);
   });
 
-  it('keeps the generic icon for integration kinds added by newer gateways', () => {
-    renderCard('future' as IntegrationKind);
+  it.each(['wecom', 'future'])('uses the generic integration icon for %s', (kind) => {
+    const onEdit = renderCard(kind as IntegrationKind);
     expect(screen.getByRole('article').querySelector('svg.integration-card-icon')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: t('integrations.action.edit') }));
+    expect(onEdit).toHaveBeenCalledWith(kind);
   });
 
   it('keeps the webhook key out of the WeCom preview', () => {

@@ -80,8 +80,6 @@ describe('resolveHostIcon', () => {
     ['Substance Painter', 'substance3d_painter'],
     ['MotionBuilder', 'mobu'],
     ['Python', 'python'],
-    ['Mari', 'mari'],
-    ['Substance', 'substance'],
   ])('uses a local application icon for %s', (alias, canonical) => {
     const icon = resolveHostIcon(alias);
     expect(icon).toBe(resolveHostIcon(canonical));
@@ -91,8 +89,18 @@ describe('resolveHostIcon', () => {
 
   it('switches monochrome variants and keeps full-color marks across themes', () => {
     expect(resolveHostIcon('Unreal Engine', 'dark')).not.toBe(resolveHostIcon('unreal', 'light'));
-    expect(resolveHostIcon('Mari', 'dark')).not.toBe(resolveHostIcon('Mari', 'light'));
     expect(resolveHostIcon('maya', 'dark')).toBe(resolveHostIcon('maya', 'light'));
+  });
+
+  it.each([
+    ['Mari', 'mari'],
+    ['Substance', 'substance3d_painter'],
+  ])('uses themed Studio workflow artwork for %s', (name, studioId) => {
+    for (const theme of ['light', 'dark'] as const) {
+      const icon = resolveHostIcon(name, theme);
+      expect(icon).toBe(resolveDccIcon(studioId, theme));
+      expect(icon).not.toBe(DCC_ICON_FALLBACK);
+    }
   });
 
   it('distinguishes the shared Substance host from the two named applications', () => {
