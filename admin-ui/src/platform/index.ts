@@ -42,6 +42,8 @@ function buildIconMap(theme: 'light' | 'dark'): Record<string, string> {
   }
   // Preserve public lookup keys, including hosts without a Studio equivalent.
   icons.substance_painter = icons.substance3d_painter;
+  // Studio has no family-level mark. Use its painting workflow for shared packages.
+  icons.substance = icons.substance3d_painter;
   icons.figma = DCC_ICON_FALLBACK;
   icons.inkscape = DCC_ICON_FALLBACK;
   return icons;
