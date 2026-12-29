@@ -494,3 +494,48 @@ def test_macos_py37_smoke_upgrades_pip_before_installing() -> None:
     assert "python3.7 .workflow-tools/scripts/ci/python37_wheel_smoke.py" in run
     assert "python -m pip" not in run
     assert "python .workflow-tools/" not in run
+
+
+def test_linux_py37_docker_run_authenticates_to_ghcr() -> None:
+    """Raw docker run pulls of python-3.7-builder must log in to ghcr.io first."""
+    action = yaml_loads((REPO_ROOT / ".github" / "actions" / "build-wheel" / "action.yml").read_text(encoding="utf-8"))
+    inputs = action["inputs"]
+    assert inputs["ghcr-username"]["required"] is False
+    assert inputs["ghcr-token"]["required"] is False
+
+    steps = action["runs"]["steps"]
+    login_index = next(
+        index for index, step in enumerate(steps) if step.get("name") == "Log in to GHCR for Python 3.7 builder image"
+    )
+    check_index = next(
+        index for index, step in enumerate(steps) if step.get("name") == "Check Python compatibility wheel contract"
+    )
+    assert login_index < check_index
+    login_step = steps[login_index]
+    assert login_step["if"] == "runner.os == 'Linux' && inputs.python-version == '3.7'"
+    assert login_step["env"] == {
+        "GHCR_USERNAME": "${{ inputs.ghcr-username || github.actor }}",
+        "GHCR_TOKEN": "${{ inputs.ghcr-token || github.token }}",
+    }
+    assert "docker login ghcr.io" in login_step["run"]
+    assert "--password-stdin" in login_step["run"]
+
+    ci_workflow = yaml_loads((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    ci_native = ci_workflow["jobs"]["python37-native"]
+    ci_build = next(step for step in ci_native["steps"] if step.get("uses") == "./.github/actions/build-wheel")
+    assert ci_build["with"]["ghcr-username"] == "${{ github.actor }}"
+    assert ci_build["with"]["ghcr-token"] == "${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}"
+    ci_start = next(
+        step for step in ci_native["steps"] if step.get("name") == "Start Linux Python 3.7 builder container"
+    )
+    assert ci_start["env"] == {
+        "GHCR_USERNAME": "${{ github.actor }}",
+        "GHCR_TOKEN": "${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}",
+    }
+    assert ci_start["run"].index("docker login ghcr.io") < ci_start["run"].index("docker run -d")
+
+    bw_native = _jobs()["linux-py37"]
+    assert bw_native["permissions"]["packages"] == "read"
+    bw_build = next(step for step in bw_native["steps"] if step.get("uses") == "./.github/actions/build-wheel")
+    assert bw_build["with"]["ghcr-username"] == "${{ github.actor }}"
+    assert bw_build["with"]["ghcr-token"] == "${{ secrets.RELEASE_TOKEN || github.token }}"
