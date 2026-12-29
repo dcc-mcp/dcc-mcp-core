@@ -1,4 +1,4 @@
-//! Shared marketplace domain layer — PIP-626.
+//! Shared marketplace domain layer.
 //!
 //! This crate is the canonical marketplace implementation used by the CLI,
 //! the Gateway admin panel, and any future marketplace bridge.

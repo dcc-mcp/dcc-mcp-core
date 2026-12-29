@@ -49,7 +49,7 @@ impl RestResponseMetadata {
         self
     }
 
-    /// Mark this response as served from the search cache (PIP-2471).
+    /// Mark this response as served from the search cache.
     pub(crate) fn with_search_cache_hit(mut self, hit: bool) -> Self {
         self.search_cache_hit = hit;
         self

@@ -933,7 +933,7 @@ mod tests {
         );
     }
 
-    // ── kind=all size ceiling tests (PIP-2454 v2) ─────────────────────
+    // ── kind=all size ceiling tests ──────────────────────────────────
 
     /// Build a worst-case tool hit with realistic field sizes (~400 chars).
     fn worst_case_tool_hit(slug: &str, dcc: &str) -> Value {

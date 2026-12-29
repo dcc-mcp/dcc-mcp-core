@@ -1,7 +1,7 @@
 //! JSON-RPC 2.0 over WebSocket protocol types for the marketplace WS bridge.
 //!
 //! Implements the request/response/notification envelopes plus the method
-//! dispatch, error codes, and operation state machine defined in PIP-1096 M2.
+//! dispatch, error codes, and operation state machine.
 
 #![allow(dead_code)]
 
@@ -15,7 +15,7 @@ use serde_json::Value;
 
 // ── Application error codes ───────────────────────────────────────────────
 
-/// Domain error codes for marketplace operations (PIP-1096 M2).
+/// Domain error codes for marketplace operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
 pub enum MarketplaceErrorCode {
