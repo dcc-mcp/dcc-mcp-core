@@ -511,14 +511,15 @@ pub async fn call_local(
         meta.unwrap_or_else(|| json!({})),
         &route.entry.dcc_type,
     ));
-    let result = mcp_call_tool(
-        &local_instance::mcp_url(&route.entry),
-        &route.backend_tool,
-        arguments.clone(),
-        meta,
-    )
-    .await
-    .with_context(|| format!("calling local tool {}", route.tool_slug))?;
+    // Route only exact skill-discovery read tools to the discovery endpoint;
+    // keep skill loading, info, host actions, and mutations on dispatch.
+    let target_url = match route.backend_tool.as_str() {
+        "list_skills" | "search_skills" => local_instance::discovery_mcp_url(&route.entry),
+        _ => local_instance::mcp_url(&route.entry),
+    };
+    let result = mcp_call_tool(&target_url, &route.backend_tool, arguments.clone(), meta)
+        .await
+        .with_context(|| format!("calling local tool {}", route.tool_slug))?;
 
     Ok(json!({
         "success": !result.get("isError").and_then(Value::as_bool).unwrap_or(false),
