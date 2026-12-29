@@ -1,7 +1,8 @@
 import { RiRefreshLine } from '@remixicon/react';
 import { Button } from '../../components/ui/button';
-import { StatusBadge, StatusLine, TimeValue } from '../../admin-ui-core';
+import { PanelHeader, StatusBadge, StatusLine, TimeValue } from '../../admin-ui-core';
 import type { ActivityEvent, NavigateOptions, Panel, Translator } from '../../admin-types';
+import './activity.css';
 
 export type ActivityPanelProps = {
   updatedAt: string;
@@ -22,28 +23,40 @@ export function ActivityPanel({
   onRefresh,
   t,
 }: ActivityPanelProps) {
+  const activityLabels = {
+    time: t('common.table.time'),
+    status: t('common.table.status'),
+    kind: t('common.table.kind'),
+    message: t('common.table.message'),
+    dcc: t('common.table.dcc'),
+    actor: t('common.table.actor'),
+    platform: t('common.table.platform'),
+    sourceIp: t('common.table.sourceIp'),
+    request: t('common.table.request'),
+    ms: t('common.table.ms'),
+  };
+
   return (
     <section className="panel active activity-panel">
-      <h2>{t('activity.title')}</h2>
+      <PanelHeader
+        title={t('activity.title')}
+        action={
+          <Button type="button" size="sm" onClick={onRefresh}>
+            <RiRefreshLine data-icon="inline-start" aria-hidden="true" />
+            {t('action.refresh')}
+          </Button>
+        }
+      />
       <StatusLine text={updatedAt} error={error} />
       {activity.length === 0 ? (
         <p className="empty">{t('activity.empty.none')}</p>
       ) : filteredActivity.length === 0 ? (
         <p className="empty">{t('activity.empty.search')}</p>
       ) : (
-        <table>
+        <table className="record-table">
           <thead>
             <tr>
-              <th>{t('common.table.time')}</th>
-              <th>{t('common.table.status')}</th>
-              <th>{t('common.table.kind')}</th>
-              <th>{t('common.table.message')}</th>
-              <th>{t('common.table.dcc')}</th>
-              <th>{t('common.table.actor')}</th>
-              <th>{t('common.table.platform')}</th>
-              <th>{t('common.table.sourceIp')}</th>
-              <th>{t('common.table.request')}</th>
-              <th>{t('common.table.ms')}</th>
+              {Object.entries(activityLabels).map(([key, label]) => <th key={key}>{label}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -57,13 +70,13 @@ export function ActivityPanel({
                   <td>
                     <StatusBadge value={event.status} />
                   </td>
-                  <td>{event.kind}</td>
-                  <td title={event.message}>{event.message}</td>
-                  <td>{event.correlation?.dcc_type ?? '-'}</td>
-                  <td>{event.correlation?.actor_name ?? event.correlation?.actor_id ?? '-'}</td>
-                  <td>{event.correlation?.client_platform ?? '-'}</td>
-                  <td>{event.correlation?.source_ip ?? '-'}</td>
-                  <td>
+                  <td data-label={activityLabels.kind}>{event.kind}</td>
+                  <td data-label={activityLabels.message} className="activity-message" title={event.message}>{event.message}</td>
+                  <td data-label={activityLabels.dcc}>{event.correlation?.dcc_type ?? '-'}</td>
+                  <td data-label={activityLabels.actor}>{event.correlation?.actor_name ?? event.correlation?.actor_id ?? '-'}</td>
+                  <td data-label={activityLabels.platform}>{event.correlation?.client_platform ?? '-'}</td>
+                  <td data-label={activityLabels.sourceIp}>{event.correlation?.source_ip ?? '-'}</td>
+                  <td data-label={activityLabels.request}>
                     {requestId ? (
                       <Button
                         variant="secondary"
@@ -78,17 +91,13 @@ export function ActivityPanel({
                       '-'
                     )}
                   </td>
-                  <td>{event.duration_ms ?? '-'}</td>
+                  <td data-label={activityLabels.ms}>{event.duration_ms ?? '-'}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       )}
-      <Button type="button" size="sm" onClick={onRefresh}>
-        <RiRefreshLine data-icon="inline-start" aria-hidden="true" />
-        {t('action.refresh')}
-      </Button>
     </section>
   );
 }

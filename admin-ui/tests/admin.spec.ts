@@ -565,6 +565,28 @@ test.describe('Admin Page', () => {
     await expect(page.locator('.instance-row')).toContainText('Blender Lookdev');
   });
 
+  test('keeps localized update controls and endpoint links inside each instance card', async ({ page }) => {
+    await page.goto('/?panel=instances&lang=zh-CN');
+    const rows = page.locator('.instance-row');
+    await expect(rows).toHaveCount(2);
+
+    for (const width of [1280, 1152, 1025, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      const overflow = await rows.evaluateAll((cards) => cards.flatMap((card) => {
+        const bounds = card.getBoundingClientRect();
+        const elements = card.querySelectorAll<HTMLElement>(
+          '.instance-row-actions, .instance-update-meta, .instance-update-help, button, .instance-link-groups > span',
+        );
+        return [card, ...elements].filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return element.scrollWidth > element.clientWidth + 1
+            || rect.left < bounds.left - 1 || rect.right > bounds.right + 1;
+        }).map((element) => element.className);
+      }));
+      expect(overflow, `Overflowing instance content at ${width}px`).toEqual([]);
+    }
+  });
+
   test('keeps instance rows aligned at tablet width', async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.goto('/?panel=instances', { waitUntil: 'domcontentloaded' });

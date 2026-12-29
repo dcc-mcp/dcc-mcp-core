@@ -1,0 +1,31 @@
+.activity-panel {
+  container: activity / inline-size;
+}
+
+.activity-panel td {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.activity-panel time {
+  white-space: nowrap;
+}
+
+/* Keep the event and its trace link together when ten columns no longer fit. */
+@container activity (width < 56rem) {
+  .activity-panel td:nth-child(2) {
+    grid-column-end: -1;
+    justify-self: end;
+  }
+
+  .activity-message {
+    grid-column: span 3;
+  }
+}
+
+@container activity (width < 36rem) {
+  .activity-panel td:nth-child(3),
+  .activity-message {
+    grid-column: 1 / -1;
+  }
+}
