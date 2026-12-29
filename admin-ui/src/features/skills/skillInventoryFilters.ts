@@ -26,23 +26,14 @@ export function skillMatchesInventoryFilters(skill: SkillRow, filters: SkillInve
   return true;
 }
 
-function loadRank(skill: SkillRow): number {
-  if (skill.load_state === 'loaded') return 0;
-  if (skill.load_state === 'partial') return 1;
-  if (skill.load_state === 'unloaded' || skill.load_state === 'catalog_only') return 2;
-  return 3;
-}
+const skillCollator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
 
 export function sortSkillInventorySkills(skills: SkillRow[]): SkillRow[] {
-  return [...skills].sort((left, right) => {
-    const rank = loadRank(left) - loadRank(right);
-    if (rank !== 0) return rank;
-
-    const name = left.name.localeCompare(right.name, undefined, { sensitivity: 'base', numeric: true });
-    if (name !== 0) return name;
-
-    return left.dcc_type.localeCompare(right.dcc_type, undefined, { sensitivity: 'base', numeric: true });
-  });
+  return [...skills].sort((left, right) =>
+    Number(isSkillLoaded(right)) - Number(isSkillLoaded(left)) ||
+    skillCollator.compare(left.name, right.name) ||
+    skillCollator.compare(left.dcc_type, right.dcc_type)
+  );
 }
 
 export function filterAndSortSkillInventory(skills: SkillRow[], filters: SkillInventoryFilterState): SkillRow[] {

@@ -1,10 +1,29 @@
 .skill-inventory-list {
   container: skill-inventory / inline-size;
+  margin: 12px 0 24px;
+  min-width: 0;
+}
+.skill-inventory-group {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  margin: 12px 0 24px;
   min-width: 0;
+}
+.skill-inventory-group + .skill-inventory-group { margin-top: 16px; }
+.skill-inventory-group > h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  font: 600 13px/20px var(--font-sans);
+}
+.skill-inventory-group > h4 span {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
 }
 .skill-inventory-filters {
   display: grid;
@@ -64,9 +83,7 @@
   min-width: 0;
   transition: background-color 120ms ease;
 }
-.skill-inventory-row:first-child { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
 .skill-inventory-row:last-child { border-bottom: 0; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
-.skill-inventory-row:only-child { border-radius: var(--radius-lg); }
 .skill-inventory-row:hover { background: color-mix(in srgb, var(--muted) 35%, transparent); }
 .skill-inventory-row.is-selected { background: color-mix(in srgb, var(--primary) 5%, var(--card)); }
 .skill-inventory-row.is-partial { border-left: 3px solid var(--warning, #d97706); }
@@ -125,7 +142,7 @@
 .skill-inventory-load-state.is-loaded { color: var(--ok); background: color-mix(in srgb, var(--ok) 8%, var(--card)); }
 .skill-inventory-load-state.is-partial { color: var(--warning, #d97706); background: color-mix(in srgb, var(--warning, #d97706) 8%, var(--card)); }
 .skill-inventory-action-cell { justify-self: end; }
-.skill-inventory-action { min-height: 32px; background: transparent; }
+.skill-inventory-action { min-height: 32px; padding-inline: 10px; background: transparent; }
 .skill-inventory-disclosure { grid-column: 1 / -1; min-width: 0; margin-left: 44px; }
 .skill-inventory-disclosure > summary {
   display: flex;
