@@ -1,4 +1,5 @@
-import { RiAddLine, RiDeleteBinLine } from '@remixicon/react';
+import { useId, useState } from 'react';
+import { RiAddLine, RiArrowDownSLine, RiArrowRightSLine, RiDeleteBinLine } from '@remixicon/react';
 import { type InterpolationValues, type MessageKey } from '../../i18n';
 import { EmptyRow } from '../../admin-ui-core';
 import { type SkillPathRow } from '../../admin-types';
@@ -21,9 +22,7 @@ export type SkillSearchPathsTableProps = {
 
 /// Skill-search-path management section.
 ///
-/// Surfaces the "add new path" input above a table of every directory
-/// the catalog scans. The component is intentionally dumb — input value
-/// + busy flag are owned by the hook; this view only formats them.
+/// Keep the input available even when the directory list is collapsed.
 export function SkillSearchPathsTable({
   paths,
   filtered,
@@ -34,38 +33,56 @@ export function SkillSearchPathsTable({
   onDelete,
   t,
 }: SkillSearchPathsTableProps) {
+  const tableId = useId();
+  const [expanded, setExpanded] = useState(true);
+  const Chevron = expanded ? RiArrowDownSLine : RiArrowRightSLine;
   const canAdd = input.trim().length > 0 && !busy;
 
   return (
     <div className="skill-inventory-section">
-      <h3 className="section-kicker">{t('skillPaths.section.searchPaths')}</h3>
-      <div className="skill-path-add">
+      <form
+        className="skill-path-add"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!canAdd) return;
+          setExpanded(true);
+          onAdd();
+        }}
+      >
+        <h3>
+          <Button
+            type="button"
+            variant="ghost"
+            aria-controls={tableId}
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            <Chevron data-icon="inline-start" aria-hidden="true" />
+            {t('skillPaths.section.searchPaths')}
+            <span className="muted">{filtered.length}</span>
+          </Button>
+        </h3>
         <Input
           type="text"
-          className="list-search-input"
           placeholder={t('skillPaths.placeholder.addDirectoryPath')}
           value={input}
           onChange={(e) => onInputChange(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && canAdd) {
-              e.preventDefault();
-              onAdd();
-            }
-          }}
           aria-label={t('skillPaths.input.newPath')}
         />
-        <Button
-          type="button"
-          size="sm"
-          disabled={!canAdd}
-          onClick={() => onAdd()}
-        >
+        <Button type="submit" variant="outline" disabled={!canAdd}>
           <RiAddLine data-icon="inline-start" aria-hidden="true" />
           {t('skillPaths.action.addPath')}
         </Button>
-      </div>
-      <div className="skill-path-table-wrap" role="region" aria-label={t('skillPaths.section.searchPaths')} tabIndex={0}>
-        <table>
+      </form>
+      <div
+        id={tableId}
+        hidden={!expanded}
+        className="skill-path-table-wrap"
+        role="region"
+        aria-label={t('skillPaths.section.searchPaths')}
+        tabIndex={0}
+      >
+        <table className="record-table">
           <thead>
             <tr>
               <th>{t('skillPaths.table.source')}</th>
@@ -82,16 +99,16 @@ export function SkillSearchPathsTable({
             ) : (
               filtered.map((row) => (
                 <tr key={`${row.source}-${row.path_hash ?? row.path}-${row.id ?? 'x'}`}>
-                  <td>
+                  <td data-label={t('skillPaths.table.source')}>
                     <Badge variant="outline" className="source-pill" data-source={row.source} title={row.source}>
                       {row.source_label ?? row.source}
                     </Badge>
                   </td>
-                  <td>
+                  <td data-label={t('skillPaths.table.pathAlias')}>
                     <span className="mono-path">{row.display_path ?? row.path}</span>
                     {row.path_alias ? <div className="muted">{row.path_alias}</div> : null}
                   </td>
-                  <td>
+                  <td data-label={t('skillPaths.table.status')}>
                     <Badge
                       variant={
                         row.status === 'present'

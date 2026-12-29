@@ -5,15 +5,45 @@
 
 .skill-path-add {
   align-items: center;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0.5rem;
   margin-bottom: 0.75rem;
 }
 
+.skill-path-add h3 {
+  margin: 0;
+}
+
+.skill-path-add [data-slot='button'],
 .skill-path-add [data-slot='input'] {
-  flex: 1 1 240px;
-  min-width: 0;
+  height: 40px;
+}
+
+.skill-path-add [data-slot='input'] {
+  background: var(--input-background);
+  border-radius: var(--radius-md);
+  border-color: var(--input);
+}
+
+.skill-path-add [data-slot='input']:focus-visible {
+  border-color: var(--ring);
+}
+
+@container skill-panel (width < 36rem) {
+  .skill-paths-panel .panel-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    margin-bottom: 1rem;
+  }
+
+  .skill-path-add {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .skill-path-add h3 {
+    grid-column: 1 / -1;
+  }
 }
 
 .skill-summary-grid {
@@ -88,8 +118,17 @@
 
 .skill-path-table-wrap {
   max-width: 100%;
-  overflow-x: auto;
+  max-height: 20rem;
+  overflow: auto;
   border-radius: var(--radius-lg);
+}
+
+.skill-path-table-wrap table {
+  margin: 0;
+}
+
+.skill-path-table-wrap td:last-child:not([colspan]) {
+  text-align: end;
 }
 
 .skill-path-table-wrap:focus-visible {
@@ -97,8 +136,32 @@
   outline-offset: 2px;
 }
 
-.skill-path-table-wrap table {
-  min-width: 560px;
+@container skill-panel (36rem <= width < 56rem) {
+  .skill-path-table-wrap .record-table tbody tr {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) 6rem 6rem;
+    align-items: center;
+  }
+}
+
+@container skill-panel (width < 36rem) {
+  .skill-path-table-wrap .record-table tbody tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    row-gap: 4px;
+  }
+
+  .skill-path-table-wrap .record-table td[data-label]::before {
+    display: none;
+  }
+
+  .skill-path-table-wrap td:nth-child(2) {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .skill-path-table-wrap td:nth-child(3) {
+    text-align: end;
+  }
 }
 
 .skill-paths-panel th,

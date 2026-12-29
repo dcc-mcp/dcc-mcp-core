@@ -1043,10 +1043,19 @@ test.describe('Admin Page', () => {
     await expect(page.locator('.skill-paths-panel')).not.toContainText('G:/custom/admin-skills');
     await expect(page.getByRole('button', { name: 'Add path' })).toBeDisabled();
     const newPathInput = page.getByLabel('New skill path');
+    const toggle = page.getByRole('button', { name: /Skill search paths/ });
+    const pathList = page.getByRole('region', { name: 'Skill search paths' });
+    await expect(pathList).toBeVisible();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(pathList).toBeHidden();
+    await expect(newPathInput).toBeInViewport();
     await newPathInput.fill('G:/new/team-skills');
     await expect(page.getByRole('button', { name: 'Add path' })).toBeEnabled();
     await newPathInput.press('Enter');
-    await expect(page.locator('.skill-paths-panel')).toContainText('admin_custom #8');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(pathList).toBeVisible();
+    await expect(pathList).toContainText('admin_custom #8');
     await expect(page.locator('.skill-paths-panel')).not.toContainText('G:/new/team-skills');
     await page.getByRole('button', { name: 'Remove' }).first().click();
     await expect(page.locator('.skill-paths-panel')).not.toContainText('admin_custom #7');
@@ -1063,6 +1072,8 @@ test.describe('Admin Page', () => {
     await expect(page.getByRole('search').getByLabel('Filter current panel')).toBeVisible();
     await expect(tabs).toBeVisible();
     await expect(header).toBeVisible();
+    await expect(page.getByLabel('New skill path')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: 'Add path' })).toBeInViewport({ ratio: 1 });
 
     const layout = await page.evaluate(() => {
       const rectFor = (selector: string) => {
@@ -1078,8 +1089,13 @@ test.describe('Admin Page', () => {
         };
       };
       const searchRect = rectFor('.list-search-wrap[data-panel="discover"]');
+      const toolbar = document.querySelector('.discover-toolbar')!;
+      const dividerTop = toolbar.getBoundingClientRect().bottom - parseFloat(getComputedStyle(toolbar).borderBottomWidth);
+      const inputRect = rectFor('.discover-toolbar .list-search-input');
       const tabsRect = rectFor('.discover-toolbar [role="tablist"]');
       const headerRect = rectFor('.skill-paths-panel .panel-header');
+      const pathListRect = rectFor('.skill-path-table-wrap');
+      const summaryRect = rectFor('.skill-summary-grid');
       const firstRowRect = rectFor('.skill-inventory-row');
       const firstRowHitTarget = document.elementFromPoint(
         Math.min(firstRowRect.right - 4, firstRowRect.left + 24),
@@ -1087,7 +1103,9 @@ test.describe('Admin Page', () => {
       );
       return {
         searchAlignedWithTabs: Math.abs(searchRect.top - tabsRect.top) <= 12,
+        searchDividerGap: dividerTop - inputRect.bottom,
         toolbarBeforeHeader: Math.max(searchRect.bottom, tabsRect.bottom) <= headerRect.top,
+        pathsBeforeInventory: pathListRect.bottom <= summaryRect.top && summaryRect.bottom <= firstRowRect.top,
         firstRowHeight: firstRowRect.bottom - firstRowRect.top,
         firstRowCoveredBySearch: Boolean(firstRowHitTarget?.closest('.list-search-wrap')),
         noHorizontalOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2,
@@ -1096,7 +1114,9 @@ test.describe('Admin Page', () => {
     });
 
     expect(layout.searchAlignedWithTabs).toBe(true);
+    expect(layout.searchDividerGap).toBeGreaterThanOrEqual(8);
     expect(layout.toolbarBeforeHeader).toBe(true);
+    expect(layout.pathsBeforeInventory).toBe(true);
     expect(layout.firstRowHeight).toBeLessThanOrEqual(150);
     expect(layout.firstRowCoveredBySearch).toBe(false);
     expect(layout.noHorizontalOverflow).toBe(true);
@@ -1133,6 +1153,8 @@ test.describe('Admin Page', () => {
     await expect(panel.locator('.skill-inventory-row')).toHaveCount(2);
     await expect(panel.locator('.skill-inventory-list-header')).toBeHidden();
     await expect(panel.locator('.skill-insight-strip')).toBeVisible();
+    await expect(panel.getByLabel('New skill path')).toBeInViewport({ ratio: 1 });
+    await expect(panel.getByRole('button', { name: 'Add path' })).toBeInViewport({ ratio: 1 });
 
     const metrics = await panel.evaluate((root) => {
       const rows = Array.from(root.querySelectorAll('.skill-inventory-row'));
