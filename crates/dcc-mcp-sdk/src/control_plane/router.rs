@@ -514,6 +514,242 @@ mod tests {
         assert_eq!(called["success"], true);
     }
 
+    fn recording_mcp_app(
+        server_name: &'static str,
+        allowed_tools: &'static [&'static str],
+        calls: std::sync::Arc<parking_lot::Mutex<Vec<String>>>,
+    ) -> axum::routing::MethodRouter {
+        post(move |Json(req): Json<Value>| {
+            let calls = calls.clone();
+            async move {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                match method {
+                    "initialize" => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": { "tools": { "listChanged": false } },
+                            "serverInfo": { "name": server_name, "version": "0.22.5" }
+                        }
+                    })),
+                    "tools/call" => {
+                        let name = req
+                            .pointer("/params/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        calls.lock().push(name.to_string());
+                        if allowed_tools.contains(&name) {
+                            let body = json!({ "endpoint": server_name, "tool": name });
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": body.to_string() }],
+                                    "isError": false
+                                }
+                            }))
+                        } else {
+                            Json(json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {
+                                    "code": -32601,
+                                    "message": format!("Unknown tool on {server_name}: {name}")
+                                }
+                            }))
+                        }
+                    }
+                    other => Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32601,
+                            "message": format!("method not found: {other:?}")
+                        }
+                    })),
+                }
+            }
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_split_endpoint_routes_only_exact_skill_discovery_tools_to_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch_calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let discovery_calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let (sidecar_base, _h1) = spawn_axum(Router::new().route(
+            "/mcp",
+            recording_mcp_app(
+                "dispatch",
+                &[
+                    "load_skill",
+                    "get_skill_info",
+                    "maya_primitives__create_sphere",
+                    "maya_utils__list_skills",
+                ],
+                dispatch_calls.clone(),
+            ),
+        ))
+        .await;
+        let (discovery_base, _h2) = spawn_axum(Router::new().route(
+            "/mcp",
+            recording_mcp_app(
+                "discovery",
+                &["list_skills", "search_skills"],
+                discovery_calls.clone(),
+            ),
+        ))
+        .await;
+        let (_reg, entry) =
+            register_sidecar(dir.path(), "maya", &sidecar_base, Some(&discovery_base));
+        let short = crate::control_plane::local_instance::instance_short(&entry);
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+
+        // Exact skill discovery tools route to discovery_mcp_url (slug and direct forms).
+        let list_res = cp
+            .call(
+                format!("maya.{short}.list_skills"),
+                None,
+                None,
+                json!({}),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res["success"], true);
+        let search_res = cp
+            .call(
+                "search_skills".into(),
+                Some("maya".into()),
+                Some(short.clone()),
+                json!({ "query": "sphere" }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_res["success"], true);
+
+        // Non-discovery tools stay on dispatch mcp_url.
+        for tool in [
+            "load_skill",
+            "get_skill_info",
+            "maya_primitives__create_sphere",
+            "maya_utils__list_skills",
+        ] {
+            let res = cp
+                .call(format!("maya.{short}.{tool}"), None, None, json!({}), None)
+                .await
+                .unwrap();
+            assert_eq!(res["success"], true, "{tool} should succeed on dispatch");
+        }
+
+        assert_eq!(
+            *discovery_calls.lock(),
+            vec!["list_skills", "search_skills"]
+        );
+        assert_eq!(
+            *dispatch_calls.lock(),
+            vec![
+                "load_skill",
+                "get_skill_info",
+                "maya_primitives__create_sphere",
+                "maya_utils__list_skills",
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_skill_discovery_call_does_not_retry_dispatch_when_discovery_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let dispatch_calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let discovery_calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let (sidecar_base, _h1) = spawn_axum(Router::new().route(
+            "/mcp",
+            recording_mcp_app("dispatch", &["list_skills"], dispatch_calls.clone()),
+        ))
+        .await;
+        let (discovery_base, _h2) = spawn_axum(Router::new().route(
+            "/mcp",
+            recording_mcp_app("discovery", &[], discovery_calls.clone()),
+        ))
+        .await;
+        let (_reg, entry) =
+            register_sidecar(dir.path(), "maya", &sidecar_base, Some(&discovery_base));
+        let short = crate::control_plane::local_instance::instance_short(&entry);
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+
+        let err = cp
+            .call(
+                format!("maya.{short}.list_skills"),
+                None,
+                None,
+                json!({}),
+                None,
+            )
+            .await;
+        assert!(err.is_err(), "discovery error must not retry on dispatch");
+        assert_eq!(*discovery_calls.lock(), vec!["list_skills"]);
+        assert!(dispatch_calls.lock().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_single_endpoint_falls_back_to_mcp_url_for_skill_discovery_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+        let (base, _h) = spawn_axum(Router::new().route(
+            "/mcp",
+            recording_mcp_app("single", &["list_skills", "search_skills"], calls.clone()),
+        ))
+        .await;
+        let (_reg, entry) = register_sidecar(dir.path(), "blender", &base, None);
+        let short = crate::control_plane::local_instance::instance_short(&entry);
+
+        let cp = DccControlPlane::new(
+            GatewayTarget::Local,
+            Endpoint::new("http://127.0.0.1:1"),
+            dir.path().to_path_buf(),
+        );
+
+        let list_res = cp
+            .call(
+                format!("blender.{short}.list_skills"),
+                None,
+                None,
+                json!({}),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res["success"], true);
+        let search_res = cp
+            .call(
+                "search_skills".into(),
+                Some("blender".into()),
+                Some(short),
+                json!({ "query": "mesh" }),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_res["success"], true);
+        assert_eq!(*calls.lock(), vec!["list_skills", "search_skills"]);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dispatch_only_sidecar_without_gateway_errors_instead_of_returning_zero_hits() {
         let dir = tempfile::tempdir().unwrap();

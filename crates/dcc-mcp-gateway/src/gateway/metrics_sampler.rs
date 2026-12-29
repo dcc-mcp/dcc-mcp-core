@@ -129,6 +129,7 @@ pub(crate) fn sample(pids: &[u32]) -> (HashMap<u32, ProcessMetrics>, MachineMetr
 }
 
 /// Return the gateway process RSS in bytes using the cached sampler.
+#[cfg(any(feature = "admin", test))]
 pub(crate) fn self_rss_bytes() -> Option<u64> {
     let self_pid = std::process::id();
     let (processes, _) = sample(&[self_pid]);
