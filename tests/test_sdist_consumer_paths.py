@@ -101,8 +101,14 @@ def test_sdist_pip_discovery_uses_literal_project_paths(tmp_path: Path) -> None:
             assert (target / "PKG-INFO").is_file()
         else:
             assert not (target / "pyproject.toml").exists()
-            with pytest.raises(exceptions.InstallationError, match=r"neither 'setup\.py' nor 'pyproject\.toml'"):
-                pyproject.load_pyproject_toml(*arguments)
+            assert not (target / "setup.py").exists()
+            # pip < 21 (e.g. bundled with Python 3.7.9) returns None to fall back to the legacy path
+            # rather than raising InstallationError when both files are absent.
+            if "neither 'setup.py' nor 'pyproject.toml'" in inspect.getsource(pyproject.load_pyproject_toml):
+                with pytest.raises(exceptions.InstallationError, match=r"neither 'setup\.py' nor 'pyproject\.toml'"):
+                    pyproject.load_pyproject_toml(*arguments)
+            else:
+                assert pyproject.load_pyproject_toml(*arguments) is None
 
 
 def test_sdist_keeps_unicode_content_under_literal_root(tmp_path: Path) -> None:
