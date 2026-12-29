@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { RiRefreshLine } from '@remixicon/react';
+import { RiArrowDownSLine, RiRefreshLine } from '@remixicon/react';
 
 import {
   actorLabel,
@@ -63,6 +63,17 @@ type PayloadSection = { role: string; content: string };
 
 const POLL_INTERVAL_MS = 5_000;
 
+function SectionHeading({ title, expanded, onToggle }: { title: string; expanded: boolean; onToggle: () => void }) {
+  return (
+    <>
+      <strong className="experiment-heading">{title}</strong>
+      <button type="button" className="experiment-disclosure" aria-expanded={expanded} onClick={onToggle}>
+        {title}<RiArrowDownSLine size={18} aria-hidden="true" />
+      </button>
+    </>
+  );
+}
+
 function percentile(values: number[], ratio: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -121,7 +132,7 @@ function DetailView({
   return (
     <div className="experiment-trace-detail">
       <header className="experiment-detail-header">
-        <Button type="button" variant="secondary" size="sm" onClick={onBack}>← {t('experiments.action.back')}</Button>
+        <Button type="button" variant="outline" size="sm" onClick={onBack}>← {t('experiments.action.back')}</Button>
         <div className="experiment-trace-identity">
           <strong>{detail.tool_slug ?? detail.method}</strong>
           <span><b>{t('experiments.detail.traceId')}</b> <code>{detail.request_id}</code></span>
@@ -164,7 +175,7 @@ function DetailView({
           </div>
         </aside>
 
-        <main className="experiment-span-detail">
+        <section className="experiment-span-detail">
           <header>
             <div>
               <Badge variant="outline" className={span?.ok ? 'tone-ok' : 'tone-err'}>{span?.ok ? 'SPAN' : 'ERROR'}</Badge>
@@ -208,7 +219,7 @@ function DetailView({
               {judges.map((judge) => <span key={judge.evaluator_id}><Badge variant="outline" className={judge.status === 'passed' ? 'tone-ok' : 'tone-err'}>{judge.status}</Badge>{judge.evaluator_id} · {judge.summary}</span>)}
             </footer>
           ) : null}
-        </main>
+        </section>
       </div>
     </div>
   );
@@ -226,6 +237,8 @@ export function ExperimentsPanel({ active, t }: { active: boolean; t: Translator
   const [traceFilter, setTraceFilter] = useState('');
   const [sessionFilter, setSessionFilter] = useState('');
   const [actorFilter, setActorFilter] = useState('');
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
+  const [runsExpanded, setRunsExpanded] = useState(false);
 
   const polling = active && autoRefresh ? POLL_INTERVAL_MS : false;
   const listQuery = useQuery({
@@ -290,7 +303,7 @@ export function ExperimentsPanel({ active, t }: { active: boolean; t: Translator
         action={(
           <div className="experiment-header-actions">
             <label><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} /> {t('experiments.action.autoRefresh')}</label>
-            <Button type="button" size="sm" onClick={() => Promise.all([listQuery.refetch(), experimentQuery.refetch(), tracesQuery.refetch()])}>
+            <Button type="button" variant="outline" size="sm" onClick={() => Promise.all([listQuery.refetch(), experimentQuery.refetch(), tracesQuery.refetch()])}>
               <RiRefreshLine data-icon="inline-start" aria-hidden="true" />{t('experiments.action.refresh')}
             </Button>
           </div>
@@ -302,24 +315,37 @@ export function ExperimentsPanel({ active, t }: { active: boolean; t: Translator
         <DetailView detail={traceDetailQuery.data} experiment={experiment} judges={experimentQuery.data?.judge_results ?? []} onBack={() => setSelectedTraceId(null)} t={t} />
       ) : (
         <div className="experiment-monitor">
-          <aside className="experiment-filter-rail" aria-label={t('experiments.filter.title')}>
-            <div className="experiment-filter-head"><strong>{t('experiments.filter.title')}</strong><button type="button" onClick={resetFilters}>{t('experiments.action.reset')}</button></div>
-            <label>{t('experiments.filter.scenario')}
+          <aside className="experiment-filter-rail" aria-label={t('experiments.filter.title')} data-expanded={filtersExpanded}>
+            <div className="experiment-filter-head">
+              <SectionHeading title={t('experiments.filter.title')} expanded={filtersExpanded} onToggle={() => setFiltersExpanded(!filtersExpanded)} />
+              <Button type="button" variant="outline" size="sm" onClick={resetFilters}>{t('experiments.action.reset')}</Button>
+            </div>
+            <label className="experiment-scenario">{t('experiments.filter.scenario')}
               <select value={experimentId ?? ''} onChange={(event) => setSelectedExperimentId(event.target.value)}>
                 {listQuery.data?.experiments.map((item) => <option key={item.experiment_id} value={item.experiment_id}>{item.name}</option>)}
               </select>
             </label>
-            <fieldset><legend>{t('experiments.filter.status')}</legend>
-              <label><input type="checkbox" checked={includeOk} onChange={(event) => setIncludeOk(event.target.checked)} /> OK</label>
-              <label><input type="checkbox" checked={includeError} onChange={(event) => setIncludeError(event.target.checked)} /> ERROR</label>
+            <fieldset>
+              <legend>{t('experiments.filter.status')}</legend>
+              <div className="experiment-status-options">
+                <label><input type="checkbox" checked={includeOk} onChange={(event) => setIncludeOk(event.target.checked)} /> OK</label>
+                <label><input type="checkbox" checked={includeError} onChange={(event) => setIncludeError(event.target.checked)} /> ERROR</label>
+              </div>
             </fieldset>
-            <fieldset><legend>{t('experiments.filter.latency')}</legend><div className="experiment-range"><Input type="number" value={minLatency} onChange={(event) => setMinLatency(event.target.value)} placeholder="Min" /><span>–</span><Input type="number" value={maxLatency} onChange={(event) => setMaxLatency(event.target.value)} placeholder="Max" /></div></fieldset>
+            <fieldset>
+              <legend>{t('experiments.filter.latency')}</legend>
+              <div className="experiment-range">
+                <Input type="number" value={minLatency} onChange={(event) => setMinLatency(event.target.value)} aria-label="Min" placeholder="Min" />
+                <span aria-hidden="true">–</span>
+                <Input type="number" value={maxLatency} onChange={(event) => setMaxLatency(event.target.value)} aria-label="Max" placeholder="Max" />
+              </div>
+            </fieldset>
             <label>{t('experiments.filter.trace')}<Input value={traceFilter} onChange={(event) => setTraceFilter(event.target.value)} placeholder={t('experiments.filter.enter')} /></label>
             <label>{t('experiments.filter.session')}<Input value={sessionFilter} onChange={(event) => setSessionFilter(event.target.value)} placeholder={t('experiments.filter.enter')} /></label>
             <label>{t('experiments.filter.actor')}<Input value={actorFilter} onChange={(event) => setActorFilter(event.target.value)} placeholder={t('experiments.filter.enter')} /></label>
           </aside>
 
-          <main className="experiment-trace-workspace">
+          <div className="experiment-trace-workspace">
             <div className="experiment-toolbar">
               <nav role="tablist" className="experiment-view-tabs">
                 <button type="button" role="tab" aria-selected={view === 'trace'} className={view === 'trace' ? 'active' : ''} onClick={() => setView('trace')}>Trace</button>
@@ -327,9 +353,12 @@ export function ExperimentsPanel({ active, t }: { active: boolean; t: Translator
               </nav>
               <code>{experiment?.scenario_id ?? '—'}</code>
             </div>
-            <section className="experiment-run-overview" aria-label={t('experiments.runs.title')}>
+            <section className="experiment-run-overview" aria-label={t('experiments.runs.title')} data-expanded={runsExpanded}>
               <header>
-                <div><strong>{t('experiments.runs.title')}</strong><span>{t('experiments.runs.meta')}</span></div>
+                <div>
+                  <SectionHeading title={t('experiments.runs.title')} expanded={runsExpanded} onToggle={() => setRunsExpanded(!runsExpanded)} />
+                  <span>{t('experiments.runs.meta')}</span>
+                </div>
                 <span>{experimentQuery.data?.metrics?.runs?.total ?? 0} {t('experiments.runs.runs')} · {experimentQuery.data?.metrics?.judges?.total ?? 0} Judge</span>
               </header>
               <div className="experiment-run-grid">
@@ -340,7 +369,7 @@ export function ExperimentsPanel({ active, t }: { active: boolean; t: Translator
                   const duration = typeof run.metrics?.duration_ms === 'number' ? run.metrics.duration_ms : null;
                   return (
                     <article key={run.run_id} className={`experiment-run-card ${run.status}`}>
-                      <div><span className={`experiment-status-dot ${run.status === 'passed' ? 'ok' : 'err'}`} /><strong>{label}</strong><Badge variant="outline">{run.status}</Badge></div>
+                      <div><strong>{label}</strong><Badge variant="outline" className={run.status === 'passed' ? 'tone-ok' : 'tone-err'}>{run.status}</Badge></div>
                       <code title={run.session_id}>{compactId(run.session_id)}</code>
                       <small title={parent ?? undefined}>{parent ? `↳ ${parent}` : t('experiments.runs.root')}{calls != null ? ` · ${calls} ${t('experiments.runs.calls')}` : ''}{duration != null ? ` · ${formatDurationMs(duration)}` : ''}</small>
                     </article>
@@ -372,9 +401,12 @@ export function ExperimentsPanel({ active, t }: { active: boolean; t: Translator
                     <tr className="experiment-trace-row" key={trace.request_id} tabIndex={0} onClick={() => setSelectedTraceId(trace.request_id)} onKeyDown={(event) => { if (event.key === 'Enter') setSelectedTraceId(trace.request_id); }}>
                       <td><span className={`experiment-status-dot ${trace.success ? 'ok' : 'err'}`} /><span className="sr-only">{trace.status}</span></td>
                       <td><strong>{trace.tool}</strong><small>{compactId(trace.request_id)} · {trace.success ? 'Completed' : 'Failed'}</small></td>
-                      <td>{formatTraceDate(trace.timestamp)}</td><td><span className="experiment-latency">{formatDurationMs(trace.total_ms)}</span></td>
-                      <td><code title={trace.session_id ?? ''}>{trace.session_id ?? '—'}</code></td><td>{actorLabel(trace)}</td>
-                      <td><small>↑ {formatTokenCount(trace.input_tokens)}<br />↓ {formatTokenCount(trace.output_tokens)}</small></td><td>{trace.dcc_type ?? '—'}</td>
+                      <td data-label={t('experiments.table.started')}>{formatTraceDate(trace.timestamp)}</td>
+                      <td data-label={t('experiments.table.latency')}><span className="experiment-latency">{formatDurationMs(trace.total_ms)}</span></td>
+                      <td data-label={t('experiments.table.session')}><code title={trace.session_id ?? ''}>{trace.session_id ?? '—'}</code></td>
+                      <td data-label={t('experiments.table.actor')}>{actorLabel(trace)}</td>
+                      <td data-label={t('experiments.kpi.tokens')}><small>↑ {formatTokenCount(trace.input_tokens)}<br />↓ {formatTokenCount(trace.output_tokens)}</small></td>
+                      <td data-label={t('experiments.table.app')}>{trace.dcc_type ?? '—'}</td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -387,7 +419,7 @@ export function ExperimentsPanel({ active, t }: { active: boolean; t: Translator
                 </table>
               </div>
             )}
-          </main>
+          </div>
         </div>
       )}
     </section>
