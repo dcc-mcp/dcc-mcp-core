@@ -57,6 +57,14 @@ inputs:
     description: 'Path to windows_authenticode.py for release signing. Callers on a release tag pass the workflow-ref copy so the gate follows the executing workflow, not the tag.'
     required: false
     default: 'scripts/release/windows_authenticode.py'
+  ghcr-username:
+    description: 'Optional GHCR username for pulling the Linux Python 3.7 builder image. Defaults to github.actor.'
+    required: false
+    default: ''
+  ghcr-token:
+    description: 'Optional GHCR token for pulling the Linux Python 3.7 builder image. Defaults to github.token when unset.'
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -274,6 +282,19 @@ runs:
       shell: bash
       run: |
         vx uvx --python 3.12 check-wheel-contents --ignore W004 dist/*.whl
+
+    - name: Log in to GHCR for Python 3.7 builder image
+      if: runner.os == 'Linux' && inputs.python-version == '3.7'
+      shell: bash
+      env:
+        GHCR_USERNAME: ${{ inputs.ghcr-username || github.actor }}
+        GHCR_TOKEN: ${{ inputs.ghcr-token || github.token }}
+      run: |
+        if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USERNAME" ]]; then
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+        else
+          echo "::notice::GHCR token unavailable; attempting unauthenticated pull of python-3.7-builder image."
+        fi
 
     - name: Check Python compatibility wheel contract
       shell: bash

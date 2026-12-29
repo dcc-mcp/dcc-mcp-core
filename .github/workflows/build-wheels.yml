@@ -357,6 +357,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -387,6 +388,8 @@ jobs:
           # Keep tagged package source immutable; venv verification belongs to
           # this workflow so backfills do not rerun a tag's broken test step.
           test-wheel: 'false'
+          ghcr-username: ${{ github.actor }}
+          ghcr-token: ${{ secrets.RELEASE_TOKEN || github.token }}
       - name: Check native Python 3.7 wheel contract
         shell: bash
         run: >-

@@ -664,13 +664,6 @@ jobs:
         with:
           name: admin-ui-bundle
           path: crates/dcc-mcp-gateway-admin/src/generated
-      - name: Log in to GHCR for Linux Python 3.7 builder
-        if: runner.os == 'Linux'
-        env:
-          GHCR_ACTOR: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
-        shell: bash
-        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
       - uses: ./.github/actions/build-wheel
         with:
           target: ${{ matrix.target }}
@@ -683,6 +676,8 @@ jobs:
           test-wheel: ${{ (matrix.platform == 'windows-x86_64' || matrix.platform == 'macos-x86_64') && 'true' || 'false' }}
           generate-stubs: "false"
           prebuild-admin-ui: "false"
+          ghcr-username: ${{ github.actor }}
+          ghcr-token: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
       - name: Verify Windows Python 3.7 clean venv
         if: runner.os == 'Windows'
         shell: bash
@@ -702,8 +697,16 @@ jobs:
       - name: Start Linux Python 3.7 builder container
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
         run: |
           set -euo pipefail
+          if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USERNAME" ]]; then
+            printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+          else
+            echo "::notice::GHCR token unavailable; attempting unauthenticated pull of python-3.7-builder image."
+          fi
           mkdir -p "$HOME/.vx"
           docker rm -f py37-native-builder 2>/dev/null || true
           docker run -d \
