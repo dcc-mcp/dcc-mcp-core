@@ -99,11 +99,38 @@ def _load_core_bounds(root: Path) -> Any:
     return module
 
 
+def _load_yaml_unique_keys(text: str) -> Any:
+    """Parse YAML while rejecting duplicate mapping keys at any nesting level."""
+
+    class _UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[name-defined,misc]
+        pass
+
+    def _construct_mapping(loader: Any, node: Any, deep: bool = False) -> dict[Any, Any]:
+        mapping: dict[Any, Any] = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _UniqueKeySafeLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        _construct_mapping,
+    )
+    return yaml.load(text, Loader=_UniqueKeySafeLoader)
+
+
 def parse_catalog_entries(catalog_path: Path) -> list[dict[str, Any]]:
     """Parse catalog entries from ``dcc-mcp-catalog.yml`` using PyYAML."""
     if yaml is None:
         raise RuntimeError("PyYAML is required to parse catalog YAML; install it with `python -m pip install pyyaml`")
-    data = yaml.safe_load(catalog_path.read_text(encoding="utf-8"))
+    data = _load_yaml_unique_keys(catalog_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("catalog root must be a YAML mapping")
     raw_entries = data.get("entries")
@@ -283,13 +310,15 @@ def check_contract(contract_path: Path, core_bounds: Any) -> tuple[dict[str, Any
                 )
                 continue
             raw_expected_codes = expected_map.get(field, [])
-            if not isinstance(raw_expected_codes, list):
+            if not isinstance(raw_expected_codes, list) or any(
+                not isinstance(item, str) for item in raw_expected_codes
+            ):
                 findings.append(
                     Finding(
                         "error",
                         case_scope,
                         "invalid_contract",
-                        f"expected_codes.{field} must be a list",
+                        f"expected_codes.{field} must be a list of strings",
                     )
                 )
                 continue
@@ -431,6 +460,39 @@ def _extract_inline_toml_list(text: str) -> str | None:
     return None
 
 
+def _split_toml_array_items(text: str) -> list[str]:
+    """Split a TOML array slice on top-level commas outside quotes and comments."""
+    items: list[str] = []
+    start = 0
+    quote: str | None = None
+    escaped = False
+    for index, ch in enumerate(text):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == "#":
+            tail = text[start:index].strip()
+            if tail:
+                items.append(tail)
+            return items
+        elif ch == ",":
+            item = text[start:index].strip()
+            if item:
+                items.append(item)
+            start = index + 1
+    tail = text[start:].strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
 def _project_dependencies_from_text(pyproject: Path) -> list[str]:
     """Return ``[project].dependencies`` entries without a TOML parser."""
     try:
@@ -440,10 +502,18 @@ def _project_dependencies_from_text(pyproject: Path) -> list[str]:
     entries: list[str] = []
     in_project = False
     in_dependencies = False
+    seen_project = False
+    seen_dependencies = False
     for raw in lines:
         line = raw.strip()
         if line.startswith("[") and line.endswith("]"):
-            in_project = line == "[project]"
+            if line == "[project]":
+                if seen_project:
+                    raise ValueError(f"duplicate [project] table in {pyproject.name}")
+                seen_project = True
+                in_project = True
+            else:
+                in_project = False
             in_dependencies = False
             continue
         if not in_project:
@@ -452,12 +522,16 @@ def _project_dependencies_from_text(pyproject: Path) -> list[str]:
             if line.startswith("]"):
                 in_dependencies = False
                 continue
-            match = _REQUIRES_DIST_RE.match(line)
-            if match is not None:
-                entries.append(f"{match.group(1)} {match.group(2)}".strip())
+            for item in _split_toml_array_items(line):
+                match = _REQUIRES_DIST_RE.match(item)
+                if match is not None:
+                    entries.append(f"{match.group(1)} {match.group(2)}".strip())
             continue
         dep_match = re.match(r"^dependencies\s*=\s*(\[.*)$", line)
         if dep_match is not None:
+            if seen_dependencies:
+                raise ValueError(f"duplicate [project].dependencies assignment in {pyproject.name}")
+            seen_dependencies = True
             inline_list = _extract_inline_toml_list(dep_match.group(1))
             if inline_list is not None:
                 try:
@@ -469,6 +543,10 @@ def _project_dependencies_from_text(pyproject: Path) -> list[str]:
                 entries.extend(parsed)
                 in_dependencies = False
             else:
+                for item in _split_toml_array_items(dep_match.group(1)[1:]):
+                    match = _REQUIRES_DIST_RE.match(item)
+                    if match is not None:
+                        entries.append(f"{match.group(1)} {match.group(2)}".strip())
                 in_dependencies = True
     return entries
 
@@ -505,9 +583,11 @@ def _targets_name(target: ast.AST, name: str) -> bool:
 
 
 def _node_touches_requires_dynamically(node: ast.AST) -> bool:
-    """Return True if *node* mutates or rebinds ``requires`` outside a literal assign."""
+    """Return True if *node* references, mutates, or rebinds ``requires`` outside a literal assign."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
         return False
+    if isinstance(node, ast.Name) and node.id == "requires":
+        return True
     if isinstance(node, ast.Assign) and any(_targets_name(target, "requires") for target in node.targets):
         return True
     if isinstance(node, ast.AnnAssign) and _targets_name(node.target, "requires"):
@@ -538,7 +618,7 @@ def _package_py_requires(package_py: Path) -> list[str] | None:
     """Return literal ``requires`` strings from ``package.py`` using ``ast`` only.
 
     Scans the full module body so multiple assignments, conditional overrides,
-    augmented assignments, or in-place mutations fail closed (return ``None``).
+    augmented assignments, aliases, or in-place mutations fail closed (return ``None``).
     """
     try:
         tree = ast.parse(package_py.read_text(encoding="utf-8"), filename=str(package_py))
@@ -555,16 +635,15 @@ def _package_py_requires(package_py: Path) -> list[str] | None:
                     return None
                 found = parsed
                 continue
-        elif isinstance(node, ast.AnnAssign):
-            if _targets_name(node.target, "requires"):
-                if found is not None or not isinstance(node.target, ast.Name) or node.value is None:
-                    return None
-                parsed = _extract_literal_string_list(node.value)
-                if parsed is None:
-                    return None
-                found = parsed
-                continue
-        elif _node_touches_requires_dynamically(node):
+        elif isinstance(node, ast.AnnAssign) and _targets_name(node.target, "requires"):
+            if found is not None or not isinstance(node.target, ast.Name) or node.value is None:
+                return None
+            parsed = _extract_literal_string_list(node.value)
+            if parsed is None:
+                return None
+            found = parsed
+            continue
+        if _node_touches_requires_dynamically(node):
             return None
     return found
 

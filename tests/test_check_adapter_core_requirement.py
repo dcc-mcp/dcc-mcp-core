@@ -231,6 +231,13 @@ def test_malformed_contract_emits_structured_json_findings(tmp_path, capsys):
                         "package_environment_request": "dcc_mcp_core-0",
                         "expected_codes": ["not-a-dict"],
                     },
+                    {
+                        "adapter": "dcc-mcp-bad-item",
+                        "adapter_version": "0.1.0",
+                        "packaging_requirement": ">=0.20.14,<0.21.0",
+                        "package_environment_request": "dcc_mcp_core-0",
+                        "expected_codes": {"packaging_requirement": [5]},
+                    },
                 ],
             }
         ),
@@ -255,6 +262,49 @@ def test_single_line_dependencies_text_fallback(tmp_path):
     assert gate._project_dependencies_from_text(pyproject) == ["dcc-mcp-core>=0.20.14,<0.21.0"]
 
 
+def test_duplicate_yaml_keys_fail_closed(tmp_path, capsys):
+    catalog = tmp_path / "dcc-mcp-catalog.yml"
+    catalog.write_text(
+        'version: "1"\nentries:\n  - name: "dcc-mcp-adapter"\n    core_requirement: ">=0.20.0"\nentries: []\n',
+        encoding="utf-8",
+    )
+    gate = _load_script()
+    exit_code = gate.main(["--root", str(ROOT), "--catalog", str(catalog), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert any(
+        item["code"] == "unreadable_catalog" and "duplicate key" in item["message"] for item in payload["findings"]
+    )
+
+
+def test_text_fallback_rejects_duplicate_inline_dependencies(tmp_path):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        "[project]\n"
+        'dependencies = ["dcc-mcp-core>=0.20.14,<0.21.0"]\n'
+        'dependencies = ["dcc-mcp-core>=0.20.14,<0.21.0"]\n',
+        encoding="utf-8",
+    )
+    gate = _load_script()
+    with pytest.raises(ValueError, match="duplicate"):
+        gate._project_dependencies_from_text(pyproject)
+
+
+def test_text_fallback_keeps_opening_line_multiline_dependency(tmp_path):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        "[project]\n"
+        'dependencies = ["dcc-mcp-core",\n'
+        "    \"dcc-mcp-core>=0.20.14,<0.21.0; python_version < '3.11'\",\n"
+        "]\n",
+        encoding="utf-8",
+    )
+    gate = _load_script()
+    deps = gate._project_dependencies_from_text(pyproject)
+    assert "dcc-mcp-core" in deps
+    assert any(">=0.20.14,<0.21.0" in item for item in deps), deps
+
+
 @pytest.mark.parametrize(
     "package_source",
     [
@@ -262,6 +312,8 @@ def test_single_line_dependencies_text_fallback(tmp_path):
         'requires = ["dcc_mcp_core-0.20.14..0.21.0"]\nrequires.append("dcc_mcp_core-0")\n',
         'requires = ["dcc_mcp_core-0.20.14..0.21.0"]\nrequires += ["dcc_mcp_core-0"]\n',
         'requires = ["dcc_mcp_core-0.20.14..0.21.0"]\nif True:\n    requires = ["dcc_mcp_core-0"]\n',
+        'requires = ["dcc_mcp_core-0.20.14..0.21.0"]\nrequires[0] = "dcc_mcp_core-0"\n',
+        'requires = ["dcc_mcp_core-0.20.14..0.21.0"]\nalias = requires\nalias.append("dcc_mcp_core-0")\n',
     ],
 )
 def test_package_py_multiple_or_dynamic_requires_fail_closed(tmp_path, capsys, package_source):
