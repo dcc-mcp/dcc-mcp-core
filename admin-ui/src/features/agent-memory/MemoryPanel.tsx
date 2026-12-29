@@ -5,6 +5,7 @@ import type { MemoryFilters, MemoryRow, Translator } from '../../admin-types';
 import type { SessionsTab } from '../../navigation';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
+import { Input } from '../../components/ui/input';
 import {
   Select,
   SelectContent,
@@ -98,6 +99,17 @@ export function MemoryPanel({
     forgetMemory.mutate(body);
   };
 
+  const memoryLabels = {
+    created: t('memory.table.created'),
+    layer: t('memory.table.layer'),
+    key: t('memory.table.key'),
+    dcc: t('memory.table.dcc'),
+    session: t('memory.table.session'),
+    score: t('memory.table.score'),
+    payload: t('memory.table.payload'),
+    actions: t('memory.table.actions'),
+  };
+
   return (
     <section className="panel active memory-panel" data-panel="sessions">
       <PanelHeader
@@ -155,27 +167,31 @@ export function MemoryPanel({
             </SelectGroup>
           </SelectContent>
         </Select>
-        <input
+        <Input
           className="filter-input memory-filter-input"
           value={dccName}
+          aria-label={t('memory.filter.dcc')}
           onChange={(event) => setDccName(event.target.value)}
           placeholder={t('memory.filter.dcc')}
         />
-        <input
+        <Input
           className="filter-input memory-filter-input"
           value={sessionId}
+          aria-label={t('memory.filter.session')}
           onChange={(event) => onSessionIdChange(event.target.value)}
           placeholder={t('memory.filter.session')}
         />
-        <input
+        <Input
           className="filter-input memory-filter-input"
           value={keyPrefix}
+          aria-label={t('memory.filter.keyPrefix')}
           onChange={(event) => setKeyPrefix(event.target.value)}
           placeholder={t('memory.filter.keyPrefix')}
         />
-        <input
+        <Input
           className="filter-input memory-filter-search"
           value={search}
+          aria-label={t('memory.filter.search')}
           onChange={(event) => setSearch(event.target.value)}
           placeholder={t('memory.filter.search')}
         />
@@ -198,18 +214,11 @@ export function MemoryPanel({
         <MetricTile label={t('memory.metric.dccs')} value={Object.keys(payload?.summary.by_dcc ?? {}).length} />
       </div>
 
-      <div className="table-scroll memory-table-wrap">
-        <table className="admin-table memory-table">
+      <div className="table-scroll memory-table-wrap" tabIndex={0} role="region" aria-label={t('memory.title')}>
+        <table className="admin-table memory-table record-table">
           <thead>
             <tr>
-              <th>{t('memory.table.created')}</th>
-              <th>{t('memory.table.layer')}</th>
-              <th>{t('memory.table.key')}</th>
-              <th>{t('memory.table.dcc')}</th>
-              <th>{t('memory.table.session')}</th>
-              <th>{t('memory.table.score')}</th>
-              <th>{t('memory.table.payload')}</th>
-              <th>{t('memory.table.actions')}</th>
+              {Object.entries(memoryLabels).map(([key, label]) => <th key={key}>{label}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -218,15 +227,15 @@ export function MemoryPanel({
             ) : (
               visibleRows.map((row) => (
                 <tr key={row.id}>
-                  <td><TimeValue value={createdIso(row)} /></td>
-                  <td><Badge variant="outline" className="source-pill">{row.layer}</Badge></td>
-                  <td><code title={row.key}>{row.key}</code></td>
-                  <td>{row.dcc_name || '-'}</td>
-                  <td><span className="mono-path">{row.session_id}</span></td>
-                  <td className={row.score > 0 ? 'memory-score-ok' : row.score < 0 ? 'memory-score-err' : ''}>
+                  <td data-label={memoryLabels.created}><TimeValue value={createdIso(row)} /></td>
+                  <td data-label={memoryLabels.layer}><Badge variant="outline" className="source-pill">{row.layer}</Badge></td>
+                  <td data-label={memoryLabels.key}><code title={row.key}>{row.key}</code></td>
+                  <td data-label={memoryLabels.dcc}>{row.dcc_name || '-'}</td>
+                  <td data-label={memoryLabels.session}><span className="mono-path">{row.session_id}</span></td>
+                  <td data-label={memoryLabels.score} className={row.score > 0 ? 'memory-score-ok' : row.score < 0 ? 'memory-score-err' : ''}>
                     {row.score.toFixed(1)}
                   </td>
-                  <td><pre className="memory-payload">{payloadText(row)}</pre></td>
+                  <td data-label={memoryLabels.payload}><pre className="memory-payload">{payloadText(row)}</pre></td>
                   <td>
                     <Button
                       type="button"

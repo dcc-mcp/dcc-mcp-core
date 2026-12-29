@@ -300,6 +300,7 @@
   height: 168px;
   margin-block: auto;
   padding-top: 0;
+  position: relative;
 }
 
 .overview-activity .hour-bar {
@@ -311,21 +312,23 @@
 .overview-activity .hour-col {
   align-self: flex-start;
   height: calc(100% - 22px);
-  position: relative;
 }
 
 .overview-activity .hour-tick {
   font-family: var(--font-sans);
   font-size: 11px;
-  inset-block-start: 100%;
+  inset-block-end: 0;
   margin-top: 6px;
   min-height: 16px;
   position: absolute;
+  white-space: nowrap;
+  width: max-content;
 }
 
 .overview-issues {
   background: var(--card);
   border: 1px solid var(--border);
+  container-type: inline-size;
   min-width: 0;
 }
 
@@ -376,6 +379,8 @@
 
 .overview-panel .metric-tile {
   background: var(--card);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .overview-panel .stats-charts {
@@ -385,6 +390,52 @@
 
 .overview-panel .hbar-fill {
   background: var(--chart-4);
+}
+
+/* Traffic has nine columns. Give the log the full row until both panes fit. */
+.overview-panel .trace-layout {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: none;
+}
+
+.overview-panel .trace-list {
+  display: block;
+  max-height: max(18rem, 48dvh);
+  overflow: auto;
+}
+
+.overview-panel .trace-list table {
+  margin-bottom: 0;
+}
+
+.overview-panel .trace-list th {
+  min-width: 4.25rem;
+  white-space: normal;
+}
+
+.overview-panel .trace-list .table-actions {
+  flex-wrap: nowrap;
+}
+
+.overview-panel .trace-list :is(td, .mono-path, th) {
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.overview-panel .metric-grid.compact {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+@container (width >= 78rem) {
+  .overview-panel .trace-layout {
+    grid-template-columns: minmax(0, 1fr) 28%;
+  }
+}
+
+@container (width < 62rem) {
+  .overview-panel .metric-grid.compact {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @container (width < 720px) {
@@ -401,6 +452,19 @@
     padding-bottom: 12px;
   }
 
+  .overview-toolbar .stats-actions,
+  .overview-toolbar .table-actions {
+    align-items: center;
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+  }
+
+  .overview-toolbar .stats-actions [data-slot="button"] {
+    width: auto;
+  }
+
+  .overview-panel .metric-grid.compact,
   .overview-panel .stats-hero {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -416,9 +480,15 @@
   .overview-panel .hero-metric:nth-child(n + 3) {
     border-top: 1px solid var(--border);
   }
+}
 
+@container (width < 420px) {
   .overview-issue {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .overview-issue > button {
+    align-self: flex-end;
   }
 }

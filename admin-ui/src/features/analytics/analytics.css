@@ -383,7 +383,7 @@
 .analytics-insight-grid {
   display: grid;
   gap: min(7vw, 4.5rem);
-  grid-template-columns: minmax(16rem, 1fr) minmax(16rem, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   margin: 3.6rem auto 0;
   max-width: 68rem;
 }

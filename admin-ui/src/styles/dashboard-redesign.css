@@ -9,12 +9,14 @@
 }
 
 .workspace {
+  --workspace-gutter: clamp(24px, 3.2vw, 48px);
+  --workspace-max: 1440px;
   background: var(--background);
 }
 
 .workspace-bar {
   background: var(--background);
-  padding-inline: 28px;
+  padding-inline: max(var(--workspace-gutter), (100% - var(--workspace-max)) / 2);
   position: relative;
   z-index: 2;
 }
@@ -34,12 +36,13 @@
 }
 
 .main-stage {
-  padding: 32px clamp(24px, 3.2vw, 48px) 48px;
+  padding: 32px var(--workspace-gutter) 48px;
 }
 
-.panel {
-  margin: 0 auto;
-  max-width: 1440px;
+.panel,
+.main-stage > .list-search-wrap {
+  margin-inline: auto;
+  max-width: var(--workspace-max);
 }
 
 h2 {
@@ -50,7 +53,18 @@ h2 {
 
 .panel-header {
   align-items: center;
+  grid-template-columns: minmax(0, 1fr);
   margin-bottom: 24px;
+}
+
+.panel-header > * {
+  min-width: 0;
+}
+
+@media (min-width: 761px) {
+  .panel-header > :first-child {
+    flex: 1 1 18rem;
+  }
 }
 
 .panel-meta {
@@ -160,6 +174,49 @@ h2 {
 .metric-detail {
   font-size: 12px;
   line-height: 1.45;
+}
+
+.task-summary,
+.sessions-summary {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow-wrap: anywhere;
+  padding: 14px 16px;
+}
+
+.task-summary {
+  margin-bottom: 16px;
+}
+
+.task-summary dt,
+.sessions-summary dt {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.task-summary dd,
+.sessions-summary dd {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 550;
+  margin-top: 4px;
+}
+
+@container tasks (width >= 52rem) {
+  .task-summary {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+}
+
+@container (width < 35rem) {
+  .task-summary,
+  .sessions-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .ide-card-action {
@@ -356,12 +413,8 @@ tbody tr:hover td {
 }
 
 @media (max-width: 1024px) {
-  .workspace-bar {
-    padding-inline: 20px;
-  }
-
-  .main-stage {
-    padding-inline: 20px;
+  .workspace {
+    --workspace-gutter: 20px;
   }
 }
 

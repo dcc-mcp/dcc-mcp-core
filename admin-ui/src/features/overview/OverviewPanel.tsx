@@ -500,6 +500,19 @@ export function OverviewPanel({
 
   if (!active) return null;
 
+  // The same localized headings label fields when a row reflows on narrow screens.
+  const trafficLabels = {
+    time: t('common.table.time'),
+    request: t('common.table.request'),
+    method: t('traffic.table.method'),
+    leg: t('traffic.table.leg'),
+    http: t('traffic.table.http'),
+    session: t('traffic.table.session'),
+    bytes: t('traffic.table.bytes'),
+    redaction: t('traffic.table.redaction'),
+    actions: t('common.table.actions'),
+  };
+
   return (
     <section className="panel active overview-panel" data-panel="overview">
       <PanelHeader
@@ -702,18 +715,12 @@ export function OverviewPanel({
           ) : (
             <div className="trace-layout">
               <div className="trace-list">
-                <table>
+                <table className="record-table">
                   <thead>
                     <tr>
-                      <th>{t('common.table.time')}</th>
-                      <th>{t('common.table.request')}</th>
-                      <th>{t('traffic.table.method')}</th>
-                      <th>{t('traffic.table.leg')}</th>
-                      <th>{t('traffic.table.http')}</th>
-                      <th>{t('traffic.table.session')}</th>
-                      <th>{t('traffic.table.bytes')}</th>
-                      <th>{t('traffic.table.redaction')}</th>
-                      <th>{t('common.table.actions')}</th>
+                      {Object.entries(trafficLabels).map(([key, label]) => (
+                        <th key={key} scope="col">{label}</th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
@@ -721,28 +728,30 @@ export function OverviewPanel({
                       const requestId = trafficRequestId(frame);
                       return (
                         <tr key={frame.id ?? `${requestId ?? 'traffic'}-${index}`}>
-                          <td>
+                          <td data-label={trafficLabels.time}>
                             <TimeValue value={trafficTimestamp(frame)} />
                           </td>
-                          <td>
+                          <td data-label={trafficLabels.request}>
                             <span className="mono-path">{compactId(requestId)}</span>
                             <div className="muted">{compactId(frame.correlation?.trace_id)}</div>
                           </td>
-                          <td>
+                          <td data-label={trafficLabels.method}>
                             <span className="mono-path">{trafficMethod(frame)}</span>
                             <div className="muted">{frame.attributes?.mcp?.kind ?? '-'}</div>
                           </td>
-                          <td>
+                          <td data-label={trafficLabels.leg}>
                             {frame.attributes?.leg ?? '-'}
                             <div className="muted">{frame.attributes?.transport ?? '-'}</div>
                           </td>
-                          <td>
+                          <td data-label={trafficLabels.http}>
                             {frame.attributes?.http?.method ?? '-'} {frame.attributes?.http?.url ?? ''}
                             <div className="muted">{frame.attributes?.http?.status ?? '-'}</div>
                           </td>
-                          <td className="mono-path">{compactId(trafficSessionId(frame))}</td>
-                          <td>{formatBytes(trafficBodyBytes(frame))}</td>
-                          <td className="mono-path">
+                          <td data-label={trafficLabels.session} className="mono-path">
+                            {compactId(trafficSessionId(frame))}
+                          </td>
+                          <td data-label={trafficLabels.bytes}>{formatBytes(trafficBodyBytes(frame))}</td>
+                          <td data-label={trafficLabels.redaction} className="mono-path">
                             {compactList(trafficRedactedPaths(frame), t('governance.privacy.none'))}
                           </td>
                           <td>

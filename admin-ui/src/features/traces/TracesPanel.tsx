@@ -182,10 +182,30 @@ export function TracesPanel({
     };
   }, [stats, traces]);
 
+  const callLabels = {
+    time: t('common.table.time'),
+    request: t('common.table.request'),
+    tool: t('common.table.tool'),
+    appType: t('common.table.appType'),
+    instance: t('common.table.instance'),
+    actor: t('common.table.actor'),
+    agent: t('calls.table.agent'),
+    platform: t('common.table.platform'),
+    sourceIp: t('common.table.sourceIp'),
+    transport: t('calls.table.transport'),
+    format: t('calls.table.format'),
+    returned: t('calls.table.returned'),
+    saved: t('calls.table.saved'),
+    status: t('common.table.status'),
+    error: t('calls.table.error'),
+    ms: t('common.table.ms'),
+    detail: t('calls.table.detail'),
+  };
+
   return (
     <section className="panel active traces-panel" data-panel="traces">
       <PanelHeader
-        title={t('traces.title')}
+        title={tracesTab === 'traces' ? t('traces.title') : t('calls.title')}
         meta={t('traces.meta')}
         action={
           <div className="table-actions">
@@ -310,8 +330,6 @@ export function TracesPanel({
         </>
       ) : (
         <>
-          <h2>{t('calls.title')}</h2>
-          <StatusLine text={updatedAt} error={error} />
           {calls.length === 0 ? (
             <p className="empty">{t('calls.empty.none')}</p>
           ) : filteredCalls.length === 0 ? (
@@ -320,28 +338,12 @@ export function TracesPanel({
             Array.from(groupRows(filteredCalls, callGroupLabel).entries())
               .sort(([a], [b]) => a.localeCompare(b))
               .map(([group, groupCalls]) => (
-                <div key={group} className="group-block">
+                <div key={group} className="group-block table-scroll calls-group" role="region" aria-label={group} tabIndex={0}>
                   <h3 className="group-title">{group}</h3>
-                  <table>
+                  <table className="record-table">
                     <thead>
                       <tr>
-                        <th>{t('common.table.time')}</th>
-                        <th>{t('common.table.request')}</th>
-                        <th>{t('common.table.tool')}</th>
-                        <th>{t('common.table.appType')}</th>
-                        <th>{t('common.table.instance')}</th>
-                        <th>{t('common.table.actor')}</th>
-                        <th>{t('calls.table.agent')}</th>
-                        <th>{t('common.table.platform')}</th>
-                        <th>{t('common.table.sourceIp')}</th>
-                        <th>{t('calls.table.transport')}</th>
-                        <th>{t('calls.table.format')}</th>
-                        <th>{t('calls.table.returned')}</th>
-                        <th>{t('calls.table.saved')}</th>
-                        <th>{t('common.table.status')}</th>
-                        <th>{t('calls.table.error')}</th>
-                        <th>{t('common.table.ms')}</th>
-                        <th>{t('calls.table.detail')}</th>
+                        {Object.entries(callLabels).map(([key, label]) => <th key={key}>{label}</th>)}
                       </tr>
                     </thead>
                     <tbody>
@@ -355,10 +357,10 @@ export function TracesPanel({
                           : '';
                         return (
                           <tr key={call.request_id} className={`latency-row ${latencyClass(call.duration_ms)}`}>
-                            <td>
+                            <td data-label={callLabels.time}>
                               <TimeValue value={call.timestamp} />
                             </td>
-                            <td>
+                            <td data-label={callLabels.request}>
                               <Button
                                 variant="secondary"
                                 size="xs"
@@ -369,10 +371,10 @@ export function TracesPanel({
                                 {call.request_id.slice(0, 12)}
                               </Button>
                             </td>
-                            <td>{call.tool}</td>
-                            <td>{call.dcc_type}</td>
-                            <td>{compactInstanceId(call.instance_id)}</td>
-                            <td title={call.actor_id ?? call.auth_subject ?? ''}>
+                            <td data-label={callLabels.tool}>{call.tool}</td>
+                            <td data-label={callLabels.appType}>{call.dcc_type}</td>
+                            <td data-label={callLabels.instance}>{compactInstanceId(call.instance_id)}</td>
+                            <td data-label={callLabels.actor} title={call.actor_id ?? call.auth_subject ?? ''}>
                               <span className="trust-cell">
                                 {actorLabel(call)}
                                 {trustChip(
@@ -380,28 +382,28 @@ export function TracesPanel({
                                 )}
                               </span>
                             </td>
-                            <td title={call.agent_id ?? call.agent_name ?? ''}>{agentLabel(call)}</td>
-                            <td title={[call.client_platform, call.client_os, call.client_host].filter(Boolean).join(' / ')}>
+                            <td data-label={callLabels.agent} title={call.agent_id ?? call.agent_name ?? ''}>{agentLabel(call)}</td>
+                            <td data-label={callLabels.platform} title={[call.client_platform, call.client_os, call.client_host].filter(Boolean).join(' / ')}>
                               <span className="trust-cell">
                                 {platformLabel(call)}
                                 {trustChip(firstTrust(call, ['client_platform', 'client_os', 'client_host']))}
                               </span>
                             </td>
-                            <td>
+                            <td data-label={callLabels.sourceIp}>
                               <span className="trust-cell">
                                 {sourceIpLabel(call)}
                                 {trustChip(trustFor(call, 'source_ip'))}
                               </span>
                             </td>
-                            <td>{call.transport ?? '-'}</td>
-                            <td>{responseFormatLabel(call)}</td>
-                            <td>{returnedTokensLabel(call)}</td>
-                            <td>{savedTokensLabel(call)}</td>
-                            <td>
+                            <td data-label={callLabels.transport}>{call.transport ?? '-'}</td>
+                            <td data-label={callLabels.format}>{responseFormatLabel(call)}</td>
+                            <td data-label={callLabels.returned}>{returnedTokensLabel(call)}</td>
+                            <td data-label={callLabels.saved}>{savedTokensLabel(call)}</td>
+                            <td data-label={callLabels.status}>
                               <StatusBadge value={call.status} />
                             </td>
-                            <td title={call.error ?? ''}>{call.error ? call.error.slice(0, 80) : '-'}</td>
-                            <td className="latency-cell">
+                            <td data-label={callLabels.error} title={call.error ?? ''}>{call.error ? call.error.slice(0, 80) : '-'}</td>
+                            <td data-label={callLabels.ms} className="latency-cell">
                               <LatencyValue value={call.duration_ms} t={t} />
                               {slowestSpan ? <div className="latency-subtext">{slowestSpan}</div> : null}
                             </td>
