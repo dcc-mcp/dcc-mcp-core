@@ -103,6 +103,28 @@
         "package_environment_request": ["upper_bound_too_wide"]
       },
       "observed_core": "0.20.28"
+    },
+    {
+      "adapter": "dcc-mcp-maya",
+      "adapter_version": "0.9.5-rc1",
+      "packaging_requirement": ">=0.19.3rc1,<0.20.0",
+      "package_environment_request": "dcc_mcp_core-0.19",
+      "expected_codes": {
+        "packaging_requirement": ["unsupported_specifier", "missing_lower_bound"],
+        "package_environment_request": []
+      },
+      "observed_core": "0.20.28"
+    },
+    {
+      "adapter": "dcc-mcp-maya",
+      "adapter_version": "0.9.5-rc1",
+      "packaging_requirement": ">=0.19.3-rc1,<0.20.0",
+      "package_environment_request": "dcc_mcp_core-0.19",
+      "expected_codes": {
+        "packaging_requirement": ["unsupported_specifier", "missing_lower_bound"],
+        "package_environment_request": []
+      },
+      "observed_core": "0.20.28"
     }
   ]
 }
