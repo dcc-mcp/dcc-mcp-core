@@ -25,7 +25,10 @@ def _load_script():
 
 def test_script_is_python_37_syntax_compatible():
     source = SCRIPT.read_text(encoding="utf-8")
-    ast.parse(source, filename=str(SCRIPT), feature_version=(3, 7))
+    if sys.version_info >= (3, 8):
+        ast.parse(source, filename=str(SCRIPT), feature_version=(3, 7))
+    else:
+        ast.parse(source, filename=str(SCRIPT))
 
 
 def test_repository_contract_and_catalog_pass(capsys):

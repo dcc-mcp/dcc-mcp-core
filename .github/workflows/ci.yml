@@ -86,6 +86,8 @@ jobs:
 
   adapter-core-requirement:
     name: Adapter core requirement
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
