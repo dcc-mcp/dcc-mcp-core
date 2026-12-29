@@ -25,7 +25,7 @@ rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 | `dcc-mcp-maya` | maya | 0.9.53 | `dcc-mcp-maya` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-blender` | blender | 0.2.35 | `dcc-mcp-blender` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-houdini` | houdini | 0.45.0 | `dcc-mcp-houdini` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
-| `dcc-mcp-3dsmax` | 3dsmax, 3ds max, 3ds-max, max | 0.2.22 | `dcc-mcp-3dsmax` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
+| `dcc-mcp-3dsmax` | 3dsmax, 3ds max, 3ds-max, max | 0.2.23 | `dcc-mcp-3dsmax` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-photoshop` | photoshop | 0.1.50 | `dcc-mcp-photoshop` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-nuke` | nuke | 0.23.0 | `dcc-mcp-nuke` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-unreal` | unreal | 0.3.19 | `dcc-mcp-unreal` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
@@ -60,7 +60,7 @@ rg -c '^    tags: \[.*"adapter".*\]' dcc-mcp-catalog.yml
 | `dcc-mcp-word` | word | 0.1.2 | `dcc-mcp-word` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-fpt` | shotgrid | 0.1.9 | `dcc-mcp-fpt` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-openusd` | openusd | 0.8.2 | `dcc-mcp-openusd` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
-| `dcc-mcp-roblox-studio` | roblox-studio, roblox | 0.1.4 | `dcc-mcp-roblox-studio` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
+| `dcc-mcp-roblox-studio` | roblox-studio, roblox | 0.1.5 | `dcc-mcp-roblox-studio` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-autocad` | autocad | 0.1.2 | `dcc-mcp-autocad` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-capcut` | capcut | 0.5.0 | `dcc-mcp-capcut` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
 | `dcc-mcp-epic` | epic, unreal | 0.2.1 | `dcc-mcp-epic` | generated | pending | registry entry waits on the Pass B gate: the core entry must be queryable on registry.modelcontextprotocol.io first |
