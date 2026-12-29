@@ -1034,6 +1034,9 @@ mod tests {
     #[test]
     fn unsupported_release_suffixes_cannot_establish_compatibility() {
         for version in [
+            "0.19.3rc1",
+            "0.19.3-rc1",
+            "0.21.0rc2",
             "0.20.24rc1",
             "0.20.24a1",
             "0.20.24b1",
