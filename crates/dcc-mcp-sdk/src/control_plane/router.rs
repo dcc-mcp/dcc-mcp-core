@@ -517,7 +517,7 @@ mod tests {
     fn recording_mcp_app(
         server_name: &'static str,
         allowed_tools: &'static [&'static str],
-        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        calls: std::sync::Arc<parking_lot::Mutex<Vec<String>>>,
     ) -> axum::routing::MethodRouter {
         post(move |Json(req): Json<Value>| {
             let calls = calls.clone();
@@ -539,7 +539,7 @@ mod tests {
                             .pointer("/params/name")
                             .and_then(Value::as_str)
                             .unwrap_or("");
-                        calls.lock().unwrap().push(name.to_string());
+                        calls.lock().push(name.to_string());
                         if allowed_tools.contains(&name) {
                             let body = json!({ "endpoint": server_name, "tool": name });
                             Json(json!({
@@ -577,8 +577,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn local_split_endpoint_routes_only_exact_skill_discovery_tools_to_discovery() {
         let dir = tempfile::tempdir().unwrap();
-        let dispatch_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let discovery_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dispatch_calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let discovery_calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
 
         let (sidecar_base, _h1) = spawn_axum(Router::new().route(
             "/mcp",
@@ -652,11 +652,11 @@ mod tests {
         }
 
         assert_eq!(
-            *discovery_calls.lock().unwrap(),
+            *discovery_calls.lock(),
             vec!["list_skills", "search_skills"]
         );
         assert_eq!(
-            *dispatch_calls.lock().unwrap(),
+            *dispatch_calls.lock(),
             vec![
                 "load_skill",
                 "get_skill_info",
@@ -669,8 +669,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn local_skill_discovery_call_does_not_retry_dispatch_when_discovery_errors() {
         let dir = tempfile::tempdir().unwrap();
-        let dispatch_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let discovery_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let dispatch_calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let discovery_calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
 
         let (sidecar_base, _h1) = spawn_axum(Router::new().route(
             "/mcp",
@@ -702,14 +702,14 @@ mod tests {
             )
             .await;
         assert!(err.is_err(), "discovery error must not retry on dispatch");
-        assert_eq!(*discovery_calls.lock().unwrap(), vec!["list_skills"]);
-        assert!(dispatch_calls.lock().unwrap().is_empty());
+        assert_eq!(*discovery_calls.lock(), vec!["list_skills"]);
+        assert!(dispatch_calls.lock().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn local_single_endpoint_falls_back_to_mcp_url_for_skill_discovery_tools() {
         let dir = tempfile::tempdir().unwrap();
-        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
 
         let (base, _h) = spawn_axum(Router::new().route(
             "/mcp",
@@ -747,7 +747,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(search_res["success"], true);
-        assert_eq!(*calls.lock().unwrap(), vec!["list_skills", "search_skills"]);
+        assert_eq!(*calls.lock(), vec!["list_skills", "search_skills"]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
