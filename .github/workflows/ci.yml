@@ -662,6 +662,13 @@ jobs:
         with:
           name: admin-ui-bundle
           path: crates/dcc-mcp-gateway-admin/src/generated
+      - name: Log in to GHCR for Linux Python 3.7 builder
+        if: runner.os == 'Linux'
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+        shell: bash
+        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_ACTOR" --password-stdin
       - uses: ./.github/actions/build-wheel
         with:
           target: ${{ matrix.target }}
