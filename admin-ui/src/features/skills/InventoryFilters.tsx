@@ -1,7 +1,7 @@
 import { ResolvedThemeContext } from '../../theme';
 import { useContext } from 'react';
 import type { ReactNode } from 'react';
-import { resolveDccIcon } from '../../platform';
+import { resolveHostIcon } from '../../platform';
 import type { InterpolationValues, MessageKey } from '../../i18n';
 import type { SkillRow } from '../../admin-types';
 import { isSkillLoaded, skillDccTypes, type SkillInventoryStatusFilter } from './skillInventoryFilters';
@@ -19,14 +19,37 @@ export type SkillInventoryFiltersProps = {
 
 const DCC_LABELS: Record<string, string> = {
   '3dsmax': '3ds Max',
+  aftereffects: 'After Effects',
+  autocad: 'AutoCAD',
   blender: 'Blender',
   c4d: 'Cinema 4D',
+  capcut: 'CapCut',
+  comfyui: 'ComfyUI',
+  epic: 'Epic Games',
+  freecad: 'FreeCAD',
+  gimp: 'GIMP',
   houdini: 'Houdini',
+  marmoset: 'Marmoset Toolbag',
+  marvelousdesigner: 'Marvelous Designer',
   maya: 'Maya',
+  mobu: 'MotionBuilder',
   nuke: 'Nuke',
+  obs: 'OBS Studio',
+  openscad: 'OpenSCAD',
+  openusd: 'OpenUSD',
+  powerpoint: 'PowerPoint',
+  premiere: 'Premiere Pro',
+  renderdoc: 'RenderDoc',
+  roblox: 'Roblox Studio',
+  shotgrid: 'ShotGrid',
+  sketchup: 'SketchUp',
+  speedtree: 'SpeedTree',
+  substance3d_designer: 'Substance 3D Designer',
   substance3d_painter: 'Substance 3D Painter',
-  unreal: 'Unreal Engine',
+  touchdesigner: 'TouchDesigner',
   unity: 'Unity',
+  unreal: 'Unreal Engine',
+  wwise: 'Wwise',
   zbrush: 'ZBrush',
 };
 
@@ -75,7 +98,7 @@ export function SkillInventoryFilters({
             <FilterButton
               key={type}
               active={dccType === type}
-              icon={resolveDccIcon(type, theme)}
+              icon={resolveHostIcon(type, theme)}
               onClick={() => onDccTypeChange(type)}
             >
               {dccLabel(type)}

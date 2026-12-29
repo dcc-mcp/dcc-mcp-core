@@ -3,7 +3,7 @@ import { useContext, useState } from 'react';
 import { skillStateLabel } from './skill-load-state';
 import { RiArrowDownSLine, RiArrowRightLine } from '@remixicon/react';
 import { type InterpolationValues, type MessageKey } from '../../i18n';
-import { formatTraceDate, resolveDccIcon } from '../../admin-ui-core';
+import { formatTraceDate, resolveHostIcon } from '../../admin-ui-core';
 import { type SkillInstanceRef, type SkillRow } from '../../admin-types';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -127,7 +127,7 @@ function SkillIdentityCell({
   const logo = logoUrl && logoUrl !== failedLogo ? logoUrl : undefined;
   const theme = useContext(ResolvedThemeContext);
   const dccTypes = skillDccTypes(skill);
-  const dccIcon = resolveDccIcon(dccTypes[0] ?? '', theme);
+  const dccIcon = resolveHostIcon(dccTypes[0] ?? '', theme);
 
   return (
     <div className="skill-inventory-skill-cell">
@@ -140,7 +140,7 @@ function SkillIdentityCell({
       {dccTypes.length > 1 ? (
         <div className="skill-inventory-dcc-icons" aria-label={dccTypes.join(', ')}>
           {dccTypes.slice(0, 4).map((type) => (
-            <img key={type} src={resolveDccIcon(type, theme)} alt="" title={type} />
+            <img key={type} src={resolveHostIcon(type, theme)} alt="" title={type} />
           ))}
           {dccTypes.length > 4 ? <span aria-hidden="true">+{dccTypes.length - 4}</span> : null}
         </div>

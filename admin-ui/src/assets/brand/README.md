@@ -22,4 +22,4 @@ Admin and VitePress share `admin-ui/src/styles/studio.css`. It adapts the light 
 
 The [local manifest](artwork.json) lists original Studio paths and SHA-256 values for the Admin tile, documentation, theme and host artwork. The page embeds the Buddy tile as its favicon. Windows server packaging keeps its independent Server icon.
 
-Instances, skills and Marketplace fallbacks use 49 light/dark workflow icon pairs from Studio. Roblox Studio shares the Roblox artwork. Unknown hosts, including Figma and Inkscape, use the generic fallback. Explicit skill and package icons retain priority.
+Instances, Skills and Marketplace use [application icons](../host-icons/README.md) where available. Studio provides 49 light/dark workflow icon pairs as fallbacks. Roblox Studio shares the Roblox artwork. Unknown hosts use the generic fallback. Explicit skill and package icons retain priority. See [integration icons](../integration-icons/README.md) for the service marks used in Integrations.

@@ -82,7 +82,7 @@
   background: var(--muted);
   overflow: hidden;
 }
-.skill-inventory-avatar img { width: 24px; height: 24px; object-fit: contain; }
+.skill-inventory-avatar img { width: 28px; height: 28px; object-fit: contain; }
 .skill-inventory-dcc-icons { display: flex; align-items: center; gap: 3px; min-height: 32px; margin-top: 4px; }
 .skill-inventory-dcc-icons img { width: 18px; height: 18px; object-fit: contain; }
 .skill-inventory-dcc-icons span { color: var(--muted-foreground); font-size: 11px; font-variant-numeric: tabular-nums; }

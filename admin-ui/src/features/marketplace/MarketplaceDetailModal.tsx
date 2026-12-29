@@ -1,5 +1,4 @@
-import { ResolvedThemeContext } from '../../theme';
-import { useContext, useState } from 'react';
+import { useState } from 'react';
 import { DetailDialog } from '../../components/ui/detail-dialog';
 import type { InterpolationValues, MessageKey } from '../../i18n';
 import {
@@ -7,7 +6,7 @@ import {
   marketplacePackageSkills,
   type MarketplaceEntry,
 } from '../../admin-types';
-import { resolveDccIcon } from '../../platform';
+import { MarketplaceHostIcon, MarketplacePackageIcon } from './MarketplaceIcon';
 
 type Translator = (key: MessageKey, values?: InterpolationValues) => string;
 
@@ -32,8 +31,6 @@ export function MarketplaceDetailModal({
   onClose,
   t,
 }: MarketplaceDetailModalProps) {
-  const theme = useContext(ResolvedThemeContext);
-  const [failedIcon, setFailedIcon] = useState<string | null>(null);
   const [failedShowcase, setFailedShowcase] = useState<string | null>(null);
   if (!entry) return null;
 
@@ -43,8 +40,6 @@ export function MarketplaceDetailModal({
   const sourceLabel = entry.source_name ?? null;
   const sourceUrl = entry.source_url ?? null;
   const hasUrl = Boolean(entry.url);
-  const dccIcon = entry.dcc.length === 1 ? resolveDccIcon(entry.dcc[0], theme) : null;
-  const icon = entry.icon && entry.icon !== failedIcon ? entry.icon : dccIcon;
   const showcase = entry.showcase && entry.showcase !== failedShowcase ? entry.showcase : null;
   const requirements = [
     ...(entry.requires?.env ?? []).map((value) => `${value} · env`),
@@ -109,19 +104,7 @@ export function MarketplaceDetailModal({
       ) : null}
 
       <div className="marketplace-detail-header">
-        {icon ? (
-          <img
-            className="marketplace-detail-icon"
-            src={icon}
-            alt=""
-            aria-hidden
-            onError={() => { if (icon === entry.icon) setFailedIcon(icon); }}
-          />
-        ) : (
-          <span className="marketplace-detail-icon-fallback">
-            {entry.name.charAt(0).toUpperCase()}
-          </span>
-        )}
+        <MarketplacePackageIcon entry={entry} variant="detail" />
         <h2 className="marketplace-detail-name">{entry.name}</h2>
       </div>
 
@@ -246,6 +229,7 @@ export function MarketplaceDetailModal({
             <div className="marketplace-detail-chip-row">
               {entry.dcc.map((dcc) => (
                 <span key={dcc} className="marketplace-card-chip marketplace-card-chip-tag">
+                  <MarketplaceHostIcon dcc={dcc} />
                   {dcc}
                 </span>
               ))}
