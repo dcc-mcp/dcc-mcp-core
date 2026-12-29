@@ -5,7 +5,7 @@
 //! `mcp_url` so a client that has read this resource has everything it
 //! needs to connect — there is no follow-up tool call.
 //!
-//! ## PIP-2725: instance query surface (first slice)
+//! ## Instance query surface (first slice)
 //!
 //! The list endpoint now supports filtering (`dcc_type`, `query`,
 //! `status`, `limit`/`offset`) and compact projection by default.
@@ -38,7 +38,7 @@ pub fn pointer() -> Value {
     json!({
         "uri":         ROOT_URI,
         "name":        "DCC instance registry",
-        "description": "List live, routable DCC instances registered with the gateway. Supports filtering: ?dcc_type=maya, ?query=<substring>, ?status=available, ?limit=N, ?offset=N, ?verbose=true. Historical/non-routable rows require an explicit diagnostic view via ?include_stale=true, ?include_dead=true, or ?view=all (stale + dead). Default response is compact (~500B/hit); verbose returns full instance objects. Honesty fields (list_ok, index_health) separate listing success from dispatch readiness (PIP-2725).",
+        "description": "List live, routable DCC instances registered with the gateway. Supports filtering: ?dcc_type=maya, ?query=<substring>, ?status=available, ?limit=N, ?offset=N, ?verbose=true. Historical/non-routable rows require an explicit diagnostic view via ?include_stale=true, ?include_dead=true, or ?view=all (stale + dead). Default response is compact (~500B/hit); verbose returns full instance objects. Honesty fields (list_ok, index_health) separate listing success from dispatch readiness.",
         "mimeType":    "application/json"
     })
 }
@@ -172,7 +172,7 @@ pub fn parse(uri: &str) -> Option<Query> {
 /// Render the payload for a `gateway://instances*` read.
 ///
 /// List responses include `list_ok` and `index_health` honesty fields
-/// (PIP-2725) that separate the listing operation's success from
+/// that separate the listing operation's success from
 /// per-instance dispatch readiness. A response with `list_ok: true` may
 /// still carry `index_health: "degraded"` or instances whose
 /// `dispatch.ready` is `false` — callers must check both.
@@ -328,7 +328,7 @@ pub async fn build_payload(gs: &GatewayState, query: &Query) -> Result<Value, St
     }
 }
 
-/// Compact instance projection (~500B/hit target, PIP-2725).
+/// Compact instance projection (~500B/hit target).
 ///
 /// Includes only the fields an agent needs to select an `instance_id`:
 /// identity, type, version, status, staleness, and separated
@@ -431,7 +431,7 @@ pub fn instance_matches_query(e: &ServiceEntry, query_lower: &str) -> bool {
             .is_some_and(|s| s.to_ascii_lowercase().contains(query_lower))
 }
 
-/// Compute a human-readable index health signal (PIP-2725 honesty field).
+/// Compute a human-readable index health signal (honesty field).
 ///
 /// - `"healthy"`: registry has live entries, no evictions.
 /// - `"degraded"`: entries present but evictions occurred.
@@ -606,7 +606,7 @@ mod tests {
         );
     }
 
-    // ── New PIP-2725 parse tests ─────────────────────────────────────────
+    // ── Instance query parse tests ───────────────────────────────────────
 
     #[test]
     fn parse_with_dcc_type() {

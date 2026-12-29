@@ -131,7 +131,7 @@ impl AdminSqliteReader {
             .collect()
     }
 
-    /// PIP-2751: List sessions with optional filters.
+    /// List sessions with optional filters.
     #[must_use]
     pub fn list_sessions(
         &self,
@@ -146,14 +146,14 @@ impl AdminSqliteReader {
             .collect()
     }
 
-    /// PIP-2751: Get a single session by id.
+    /// Get a single session by id.
     #[must_use]
     pub fn get_session(&self, session_id: &str) -> Option<serde_json::Value> {
         let s = self.inner.get_session_json(session_id)?;
         serde_json::from_str(&s).ok()
     }
 
-    /// PIP-2751: List session events.
+    /// List session events.
     #[must_use]
     pub fn list_session_events(&self, session_id: &str, limit: usize) -> Vec<serde_json::Value> {
         self.inner
@@ -232,7 +232,7 @@ impl AdminSqliteReader {
             .collect()
     }
 
-    /// PIP-2751: List tool calls for a session.
+    /// List tool calls for a session.
     #[must_use]
     pub fn list_tool_calls(&self, session_id: &str, limit: usize) -> Vec<serde_json::Value> {
         self.inner
@@ -242,7 +242,7 @@ impl AdminSqliteReader {
             .collect()
     }
 
-    /// PIP-2751: List all tool calls with optional session filter.
+    /// List all tool calls with optional session filter.
     #[must_use]
     pub fn list_all_tool_calls(
         &self,

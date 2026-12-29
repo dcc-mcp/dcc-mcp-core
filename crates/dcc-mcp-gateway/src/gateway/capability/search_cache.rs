@@ -1,4 +1,4 @@
-//! LRU cache for hot gateway search queries (PIP-2471).
+//! LRU cache for hot gateway search queries.
 //!
 //! Agents often repeat discovery loops with the same query/filters;
 //! this cache avoids redundant scoring at scale.

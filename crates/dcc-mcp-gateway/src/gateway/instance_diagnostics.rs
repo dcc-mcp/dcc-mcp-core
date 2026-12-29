@@ -167,7 +167,7 @@ impl HostExecutionStatus {
     ///
     /// When `uses_sidecar` is true, only `dispatcher` and `dcc` are
     /// required — sidecar dispatch does not need host execution bridge
-    /// or main thread executor (PIP-2420).
+    /// or main thread executor.
     #[must_use]
     pub fn from_diagnostics(diag: Option<&InstanceDiagnostics>, uses_sidecar: bool) -> Self {
         let Some(report) = diag.and_then(|d| d.readiness.as_ref()) else {
@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn sidecar_ready_without_host_execution_bits() {
         // Sidecar-dispatch instances don't need host_execution_bridge
-        // or main_thread_executor (PIP-2420).
+        // or main_thread_executor.
         let diag = diag_with(ReadinessReport {
             process: true,
             dcc: true,

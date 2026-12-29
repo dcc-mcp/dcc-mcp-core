@@ -768,7 +768,7 @@ pub async fn call_service(
     // Discovery-only tools (e.g. dcc_capability_manifest) must not be
     // dispatched via sidecar tools/call — they are served by the discovery
     // MCP endpoint. Return a clear error so callers get actionable guidance
-    // instead of a cryptic backend failure (PIP-2420).
+    // instead of a cryptic backend failure.
     if record.discovery_only {
         return Err(ServiceError::new(
             "discovery-only-tool",
@@ -811,7 +811,7 @@ pub async fn call_service(
         // _meta is intentionally NOT forwarded into sidecar params.
         // The sidecar tools/call contract expects only {name, arguments};
         // injecting _meta at the params level leaks gateway-internal
-        // metadata into adapter tool kwargs (PIP-2420).
+        // metadata into adapter tool kwargs.
         let params = json!({
             "name": &record.callable_id,
             "arguments": arguments,
