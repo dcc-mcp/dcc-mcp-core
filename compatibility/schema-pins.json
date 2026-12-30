@@ -28,6 +28,12 @@
         "v0.20.54": "110ac96445e8c4666f1609105a54c38621b93f3f91a48ecb51feb0071328da70"
       }
     },
+    "https://dcc-mcp.github.io/dcc-mcp-core/schemas/model-spec-v2.schema.json": {
+      "path": "python/dcc_mcp_core/schemas/model-spec-v2.schema.json",
+      "released": {
+        "v0.22.8": "800099f13db5203de592f24debd89ea3c1c261253a0663b9a12df8ae60d58a7a"
+      }
+    },
     "https://dcc-mcp.github.io/dcc-mcp-core/schemas/model-state-v1.schema.json": {
       "path": "python/dcc_mcp_core/schemas/model-state-v1.schema.json",
       "released": {
