@@ -557,6 +557,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
+      packages: read
     env:
       WINDOWS_SIGNING_PROVIDER: ${{ secrets.WINDOWS_SIGNING_PROVIDER }}
       WINDOWS_SIGNING_PUBLISHER: ${{ secrets.WINDOWS_SIGNING_PUBLISHER }}
@@ -657,6 +658,19 @@ jobs:
             --out wheels
 
       # ── Linux (py37) — cp37-cp37m, non-abi3 for Python 3.7 DCC hosts ──
+      - name: Log in to GHCR for Python 3.7 builder image
+        if: matrix.target == 'linux-py37'
+        shell: bash
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+        run: |
+          if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USERNAME" ]]; then
+            printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+          else
+            echo "::notice::GHCR token unavailable; attempting unauthenticated pull of python-3.7-builder image."
+          fi
+
       - name: Build wheel (Linux py37)
         if: matrix.target == 'linux-py37'
         shell: bash
