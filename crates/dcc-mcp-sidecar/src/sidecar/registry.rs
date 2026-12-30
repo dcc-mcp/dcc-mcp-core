@@ -131,7 +131,7 @@ pub(crate) async fn republish_mcp_listener_async(
     key: &ServiceKey,
     handle: &crate::sidecar_mcp::SidecarMcpListenerHandle,
     dispatch_ready: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ServiceEntry> {
     let reg = Arc::clone(registry);
     let key = key.clone();
     let bind_addr = handle.bind_addr;
@@ -160,7 +160,7 @@ pub(crate) async fn mark_sidecar_boot_failure_async(
 pub(crate) async fn mark_sidecar_dispatch_ready_async(
     registry: &Arc<FileRegistry>,
     key: &ServiceKey,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ServiceEntry> {
     let reg = Arc::clone(registry);
     let key = key.clone();
     tokio::task::spawn_blocking(move || mark_sidecar_dispatch_ready(&reg, &key))
@@ -184,7 +184,8 @@ pub(crate) fn republish_mcp_listener_values(
     bind_addr: std::net::SocketAddr,
     mcp_url: String,
     dispatch_ready: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ServiceEntry> {
+    let mut updated_entry = None;
     let found = registry.patch_entry(key, |entry| {
         entry.host = bind_addr.ip().to_string();
         entry.port = bind_addr.port();
@@ -214,12 +215,13 @@ pub(crate) fn republish_mcp_listener_values(
             );
             entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
         }
+        updated_entry = Some(entry.clone());
         true
     })?;
     if !found {
         anyhow::bail!("registry row vanished before mcp_url republish");
     }
-    Ok(())
+    updated_entry.ok_or_else(|| anyhow::anyhow!("registry row missing after mcp_url republish"))
 }
 
 pub(crate) fn mark_sidecar_boot_failure(
@@ -260,7 +262,8 @@ pub(crate) fn mark_sidecar_boot_failure(
 pub(crate) fn mark_sidecar_dispatch_ready(
     registry: &Arc<FileRegistry>,
     key: &ServiceKey,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ServiceEntry> {
+    let mut updated_entry = None;
     let found = registry.patch_entry(key, |entry| {
         entry.status = ServiceStatus::Available;
         entry.metadata.insert(
@@ -278,12 +281,13 @@ pub(crate) fn mark_sidecar_dispatch_ready(
         entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
         entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
         entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
+        updated_entry = Some(entry.clone());
         true
     })?;
     if !found {
         anyhow::bail!("registry row vanished before sidecar dispatch-ready update");
     }
-    Ok(())
+    updated_entry.ok_or_else(|| anyhow::anyhow!("registry row missing after dispatch-ready update"))
 }
 
 pub(crate) fn build_service_entry(args: &SidecarArgs, registry_dir: &Path) -> ServiceEntry {

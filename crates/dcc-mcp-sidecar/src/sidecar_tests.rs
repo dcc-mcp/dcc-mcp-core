@@ -695,7 +695,7 @@ async fn sidecar_heartbeat_keeps_runtime_responsive() {
     let hb_handle = spawn_sidecar_heartbeat(
         registry.clone(),
         key.clone(),
-        entry,
+        SidecarHeartbeatState::new(entry),
         Duration::from_millis(10),
     );
     let before = registry
@@ -737,7 +737,7 @@ async fn sidecar_heartbeat_keeps_registry_row_fresh() {
     let handle = spawn_sidecar_heartbeat(
         registry.clone(),
         key.clone(),
-        entry.clone(),
+        SidecarHeartbeatState::new(entry.clone()),
         Duration::from_millis(10),
     );
     tokio::time::sleep(Duration::from_millis(40)).await;
@@ -754,21 +754,38 @@ async fn sidecar_heartbeat_keeps_registry_row_fresh() {
 async fn sidecar_heartbeat_restores_a_row_removed_by_gateway_restart() {
     let registry_dir = TempDir::new().expect("tempdir");
     let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
-    let entry = ServiceEntry::new("maya", "127.0.0.1", 55202)
+    let mut entry = ServiceEntry::new("maya", "127.0.0.1", 0)
         .with_pid(std::process::id())
         .with_host_pid(std::process::id());
+    entry.status = dcc_mcp_transport::discovery::types::ServiceStatus::Booting;
     let key = entry.key();
     registry
         .register(entry.clone())
-        .expect("register sidecar row");
+        .expect("register sidecar boot row");
+
+    let hb_state = SidecarHeartbeatState::new(entry);
+    let addr: std::net::SocketAddr = "127.0.0.1:55202".parse().expect("socket addr");
+    let url = format!("http://{addr}/mcp");
+    let published = crate::sidecar::registry::republish_mcp_listener_values(
+        &registry,
+        &key,
+        addr,
+        url.clone(),
+        true,
+    )
+    .expect("publish live listener");
+    hb_state.update_entry(published);
+
+    // Simulate a gateway restart rewriting services.json and dropping the row
+    // before the heartbeat task performs its first get_async read.
+    registry.deregister(&key).expect("simulate gateway rewrite");
 
     let handle = spawn_sidecar_heartbeat(
         registry.clone(),
         key.clone(),
-        entry,
+        hb_state,
         Duration::from_millis(10),
     );
-    registry.deregister(&key).expect("simulate gateway rewrite");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
     loop {
@@ -786,7 +803,54 @@ async fn sidecar_heartbeat_restores_a_row_removed_by_gateway_restart() {
     let restored = registry.get(&key).expect("restored sidecar row");
     assert_eq!(restored.dcc_type, "maya");
     assert_eq!(restored.port, 55202);
+    assert_eq!(
+        restored.status,
+        dcc_mcp_transport::discovery::types::ServiceStatus::Available
+    );
+    assert_eq!(
+        restored.metadata.get("mcp_url").map(String::as_str),
+        Some(url.as_str())
+    );
+    assert_eq!(
+        restored
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
     assert_eq!(restored.host_pid, Some(std::process::id()));
+}
+
+#[tokio::test]
+async fn sidecar_heartbeat_stop_restores_prevents_restore_after_deregister() {
+    let registry_dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
+    let entry = ServiceEntry::new("houdini", "127.0.0.1", 55203)
+        .with_pid(std::process::id())
+        .with_host_pid(std::process::id());
+    let key = entry.key();
+    registry
+        .register(entry.clone())
+        .expect("register sidecar row");
+
+    let hb_state = SidecarHeartbeatState::new(entry);
+    hb_state.stop_restores();
+    let handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        hb_state,
+        Duration::from_millis(10),
+    );
+    registry.deregister(&key).expect("deregister on shutdown");
+
+    let _ = tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("heartbeat task should exit after stop_restores");
+
+    assert!(
+        registry.get(&key).is_none(),
+        "stopped heartbeat must not restore a deregistered sidecar row"
+    );
 }
 
 /// PPID-watch happy path: spawn a real child process, register a sidecar

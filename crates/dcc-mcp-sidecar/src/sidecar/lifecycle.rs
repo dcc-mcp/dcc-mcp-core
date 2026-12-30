@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dcc_mcp_transport::discovery::file_registry::FileRegistry;
+use dcc_mcp_transport::discovery::file_registry::{FileRegistry, RegistrationCancelToken};
 use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceKey};
 use tokio::sync::watch;
 
@@ -47,14 +47,87 @@ pub(crate) fn spawn_ppid_watcher(
     });
 }
 
+struct RestoreGate {
+    stopped: bool,
+    in_flight: Option<Arc<RegistrationCancelToken>>,
+}
+
+/// Shared state between the sidecar lifecycle and its heartbeat task so
+/// startup endpoint/readiness updates are retained immediately and shutdown
+/// can cancel any in-flight restore before deregistering the row.
+#[derive(Clone)]
+pub(crate) struct SidecarHeartbeatState {
+    last_entry: Arc<Mutex<ServiceEntry>>,
+    restore_gate: Arc<Mutex<RestoreGate>>,
+}
+
+impl SidecarHeartbeatState {
+    pub(crate) fn new(entry: ServiceEntry) -> Self {
+        Self {
+            last_entry: Arc::new(Mutex::new(entry)),
+            restore_gate: Arc::new(Mutex::new(RestoreGate {
+                stopped: false,
+                in_flight: None,
+            })),
+        }
+    }
+
+    pub(crate) fn update_entry(&self, entry: ServiceEntry) {
+        *self.last_entry.lock().unwrap_or_else(|e| e.into_inner()) = entry;
+    }
+
+    fn update_entry_from_read(&self, observed: ServiceEntry) {
+        let mut entry = self.last_entry.lock().unwrap_or_else(|e| e.into_inner());
+        // Avoid letting a stale pre-publication read overwrite a published endpoint.
+        if entry.port != 0 && observed.port == 0 {
+            return;
+        }
+        *entry = observed;
+    }
+
+    fn snapshot_entry(&self) -> ServiceEntry {
+        self.last_entry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Prevent future heartbeat restores and cancel any in-flight restore
+    /// token before shutdown calls `deregister_async`.
+    pub(crate) fn stop_restores(&self) {
+        let token = {
+            let mut gate = self.restore_gate.lock().unwrap_or_else(|e| e.into_inner());
+            gate.stopped = true;
+            gate.in_flight.take()
+        };
+        if let Some(token) = token {
+            let _ = token.cancel();
+        }
+    }
+
+    fn begin_restore(&self) -> Option<Arc<RegistrationCancelToken>> {
+        let mut gate = self.restore_gate.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.stopped {
+            return None;
+        }
+        let token = RegistrationCancelToken::new();
+        gate.in_flight = Some(Arc::clone(&token));
+        Some(token)
+    }
+
+    fn finish_restore(&self) {
+        let mut gate = self.restore_gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.in_flight = None;
+    }
+}
+
 pub(crate) fn spawn_sidecar_heartbeat(
     registry: Arc<FileRegistry>,
     key: ServiceKey,
-    entry: ServiceEntry,
+    state: SidecarHeartbeatState,
     interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut last_entry = entry;
         loop {
             tokio::time::sleep(interval).await;
 
@@ -63,23 +136,39 @@ pub(crate) fn spawn_sidecar_heartbeat(
             // registration can be restored with the same instance identity,
             // endpoint and host binding before the next heartbeat.
             if let Ok(Some(current)) = registry.get_async(key.clone()).await {
-                last_entry = current;
+                state.update_entry_from_read(current);
             }
             match registry.heartbeat_async(key.clone()).await {
                 Ok(true) => {}
-                Ok(false) => match registry.register_async(last_entry.clone()).await {
-                    Ok(()) => tracing::info!(
-                        dcc = %key.dcc_type,
-                        instance_id = %key.instance_id,
-                        "sidecar registry row restored after heartbeat miss"
-                    ),
-                    Err(err) => tracing::warn!(
-                        dcc = %key.dcc_type,
-                        instance_id = %key.instance_id,
-                        error = %err,
-                        "sidecar registry row restore failed after heartbeat miss"
-                    ),
-                },
+                Ok(false) => {
+                    let Some(token) = state.begin_restore() else {
+                        return;
+                    };
+                    let snapshot = state.snapshot_entry();
+                    let result = registry.register_cancellable_async(snapshot, token).await;
+                    state.finish_restore();
+                    match result {
+                        Ok(true) => tracing::info!(
+                            dcc = %key.dcc_type,
+                            instance_id = %key.instance_id,
+                            "sidecar registry row restored after heartbeat miss"
+                        ),
+                        Ok(false) => {
+                            tracing::debug!(
+                                dcc = %key.dcc_type,
+                                instance_id = %key.instance_id,
+                                "sidecar registry row restore cancelled for shutdown"
+                            );
+                            return;
+                        }
+                        Err(err) => tracing::warn!(
+                            dcc = %key.dcc_type,
+                            instance_id = %key.instance_id,
+                            error = %err,
+                            "sidecar registry row restore failed after heartbeat miss"
+                        ),
+                    }
+                }
                 Err(err) => {
                     tracing::warn!(
                         dcc = %key.dcc_type,
@@ -172,10 +261,12 @@ pub(crate) fn should_retry_host_rpc_connect(args: &SidecarArgs) -> bool {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_host_rpc_reconnector(
     state: crate::sidecar_mcp::SidecarMcpState,
     registry: Arc<FileRegistry>,
     key: ServiceKey,
+    heartbeat_state: SidecarHeartbeatState,
     host_rpc: String,
     connect_timeout: Duration,
     allow_stub_dispatch_ready: bool,
@@ -205,13 +296,16 @@ pub(crate) fn spawn_host_rpc_reconnector(
                         return;
                     }
                     state.replace_host_rpc(connected).await;
-                    if let Err(err) = mark_sidecar_dispatch_ready_async(&registry, &key).await {
-                        tracing::warn!(
-                            dcc = %key.dcc_type,
-                            instance_id = %key.instance_id,
-                            error = %err,
-                            "FileRegistry failed to publish sidecar dispatch-ready after host-rpc reconnect"
-                        );
+                    match mark_sidecar_dispatch_ready_async(&registry, &key).await {
+                        Ok(updated) => heartbeat_state.update_entry(updated),
+                        Err(err) => {
+                            tracing::warn!(
+                                dcc = %key.dcc_type,
+                                instance_id = %key.instance_id,
+                                error = %err,
+                                "FileRegistry failed to publish sidecar dispatch-ready after host-rpc reconnect"
+                            );
+                        }
                     }
                     tracing::info!(
                         dcc = %key.dcc_type,

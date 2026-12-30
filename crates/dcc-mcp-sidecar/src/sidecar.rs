@@ -76,8 +76,9 @@ type GuardianHandleInner = crate::gateway_daemon::GatewayGuardianHandle;
 #[cfg(not(feature = "gateway-daemon"))]
 type GuardianHandleInner = tokio::task::JoinHandle<()>;
 use lifecycle::{
-    client_connect, should_retry_host_rpc_connect, spawn_host_rpc_reconnector, spawn_ppid_watcher,
-    spawn_sidecar_heartbeat, spawn_sidecar_metadata_feed,
+    SidecarHeartbeatState, client_connect, should_retry_host_rpc_connect,
+    spawn_host_rpc_reconnector, spawn_ppid_watcher, spawn_sidecar_heartbeat,
+    spawn_sidecar_metadata_feed,
 };
 use registry::{
     build_service_entry, default_registry_dir, mark_sidecar_boot_failure_async,
@@ -250,10 +251,11 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
     #[cfg(not(feature = "gateway-daemon"))]
     let gateway_guardian_watchdog: Option<tokio::task::JoinHandle<()>> = None;
 
+    let heartbeat_state = SidecarHeartbeatState::new(entry.clone());
     let heartbeat_handle = spawn_sidecar_heartbeat(
         registry.clone(),
         key.clone(),
-        entry.clone(),
+        heartbeat_state.clone(),
         SIDECAR_HEARTBEAT_INTERVAL,
     );
     let metadata_feed_handle = args.metadata_file.clone().map(|path| {
@@ -403,19 +405,21 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
                 dispatch_ready,
                 "sidecar MCP listener up"
             );
-            if let Err(err) =
-                republish_mcp_listener_async(&registry, &key, &handle, dispatch_ready).await
-            {
-                tracing::warn!(
-                    error = %err,
-                    "FileRegistry republish with mcp_url failed; gateway will route via stub"
-                );
+            match republish_mcp_listener_async(&registry, &key, &handle, dispatch_ready).await {
+                Ok(updated) => heartbeat_state.update_entry(updated),
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "FileRegistry republish with mcp_url failed; gateway will route via stub"
+                    );
+                }
             }
             if !dispatch_ready && should_retry_host_rpc_connect(&args) {
                 host_rpc_reconnect_handle = Some(spawn_host_rpc_reconnector(
                     reconnect_state,
                     registry.clone(),
                     key.clone(),
+                    heartbeat_state.clone(),
                     args.host_rpc.clone(),
                     Duration::from_secs(args.connect_timeout_secs),
                     args.allow_stub_dispatch_ready,
@@ -503,7 +507,9 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
         tracing::info!(mcp_url = %state_close_url, "sidecar MCP listener stopped");
     }
 
+    heartbeat_state.stop_restores();
     heartbeat_handle.abort();
+    let _ = heartbeat_handle.await;
     if let Some(handle) = metadata_feed_handle {
         handle.abort();
     }
