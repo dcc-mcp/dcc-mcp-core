@@ -349,3 +349,7 @@ pub(crate) fn spawn_host_rpc_reconnector(
         }
     })
 }
+
+#[cfg(test)]
+#[path = "lifecycle_tests.rs"]
+mod lifecycle_tests;
