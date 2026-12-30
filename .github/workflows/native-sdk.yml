@@ -1,0 +1,157 @@
+name: Native SDK
+
+on:
+  pull_request:
+    paths:
+      - "crates/dcc-mcp-ffi/**"
+      - "crates/dcc-mcp-sdk/**"
+      - "scripts/release/package_native_sdk.py"
+      - "scripts/ci/smoke_native_sdk.py"
+      - "templates/native-sdk-cmake/**"
+      - "examples/native-sdk-consumer/**"
+      - "tests/test_native_sdk_packaging.py"
+      - ".github/workflows/native-sdk.yml"
+  workflow_dispatch:
+    inputs:
+      features:
+        description: "Optional comma-separated dcc-mcp-ffi Cargo features (e.g. gateway-inproc,marketplace)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-sdk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packaging-tests:
+    name: Native SDK packaging contract tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install --disable-pip-version-check pytest
+
+      - name: Run packaging & negative artifact gate tests
+        run: pytest --noconftest tests/test_native_sdk_packaging.py -v
+
+  build-and-smoke:
+    name: Build & relocate-smoke (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            runtime_lib: target/x86_64-pc-windows-msvc/release/dcc_mcp_ffi.dll
+            implib: target/x86_64-pc-windows-msvc/release/dcc_mcp_ffi.dll.lib
+            archive_ext: zip
+            cmake_arch: x64
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            runtime_lib: target/x86_64-unknown-linux-gnu/release/libdcc_mcp_ffi.so
+            implib: ""
+            archive_ext: tar.gz
+            cmake_arch: ""
+          - os: macos-15-intel
+            platform: macos-x86_64
+            target: x86_64-apple-darwin
+            runtime_lib: target/x86_64-apple-darwin/release/libdcc_mcp_ffi.dylib
+            implib: ""
+            archive_ext: tar.gz
+            cmake_arch: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-sdk-${{ matrix.target }}-${{ inputs.features || 'default' }}
+
+      - name: Build dcc-mcp-ffi once for target
+        shell: bash
+        env:
+          EXTRA_FEATURES: ${{ inputs.features }}
+        run: |
+          set -euo pipefail
+          if [ -n "$EXTRA_FEATURES" ]; then
+            cargo build --release -p dcc-mcp-ffi --target "${{ matrix.target }}" --features "$EXTRA_FEATURES"
+          else
+            cargo build --release -p dcc-mcp-ffi --target "${{ matrix.target }}"
+          fi
+
+      - name: Package SDK archive with manifest and checksum
+        id: pack
+        shell: bash
+        env:
+          EXTRA_FEATURES: ${{ inputs.features }}
+        run: |
+          set -euo pipefail
+          args=(
+            package
+            --platform "${{ matrix.platform }}"
+            --runtime-lib "${{ matrix.runtime_lib }}"
+            --target-triple "${{ matrix.target }}"
+            --out-dir dist/native-sdk
+            --checksums-manifest dist/native-sdk/SHA256SUMS.txt
+            --source-commit "${{ github.sha }}"
+            --source-ref "${{ github.ref }}"
+            --ci-run-id "${{ github.run_id }}"
+            --ci-run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            --report "dist/native-sdk/package-report-${{ matrix.platform }}.json"
+          )
+          if [ -n "${{ matrix.implib }}" ]; then
+            args+=(--implib "${{ matrix.implib }}")
+          fi
+          if [ -n "$EXTRA_FEATURES" ]; then
+            args+=(--features "$EXTRA_FEATURES")
+          fi
+          out="$(python scripts/release/package_native_sdk.py "${args[@]}")"
+          archive_path="$(python -c 'import json,sys; print(json.loads(sys.argv[1])["archive_path"])' "$out")"
+          archive_sha="$(python -c 'import json,sys; print(json.loads(sys.argv[1])["archive_sha256"])' "$out")"
+          echo "archive_path=$archive_path" >> "$GITHUB_OUTPUT"
+          echo "archive_sha256=$archive_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Verify and relocate-smoke exact packaged archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_args=(
+            --archive "${{ steps.pack.outputs.archive_path }}"
+            --expected-sha256 "${{ steps.pack.outputs.archive_sha256 }}"
+            --report "dist/native-sdk/smoke-report-${{ matrix.platform }}.json"
+          )
+          if [ -n "${{ matrix.cmake_arch }}" ]; then
+            smoke_args+=(--arch "${{ matrix.cmake_arch }}")
+          fi
+          python scripts/ci/smoke_native_sdk.py "${smoke_args[@]}"
+
+      - name: Upload native SDK artifact and preserved digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: dcc-mcp-ffi-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            dist/native-sdk/dcc-mcp-ffi-*.${{ matrix.archive_ext }}
+            dist/native-sdk/dcc-mcp-ffi-*.${{ matrix.archive_ext }}.sha256
+            dist/native-sdk/SHA256SUMS.txt
+            dist/native-sdk/package-report-${{ matrix.platform }}.json
+            dist/native-sdk/smoke-report-${{ matrix.platform }}.json
