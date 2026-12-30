@@ -151,6 +151,17 @@ def test_server_and_skill_helpers_fallback_without_core(monkeypatch, tmp_path) -
     assert server_base._PKG_VERSION == "0.0.0-dev"
 
 
+def test_get_skills_dir_falls_back_when_core_blocked_after_cached_probe(monkeypatch) -> None:
+    """Blocked ``_core`` sentinel must override a cached availability probe."""
+    core_availability = importlib.import_module("dcc_mcp_core._runtime.core_availability")
+    monkeypatch.setattr(core_availability, "_CORE_AVAILABLE", True)
+    modules = _import_without_core(monkeypatch, "dcc_mcp_core._runtime.skill_paths")
+    skill_paths = modules["dcc_mcp_core._runtime.skill_paths"]
+
+    assert core_availability.is_core_extension_available() is False
+    assert skill_paths.get_skills_dir("maya").endswith(str(Path(".dcc-mcp") / "skills" / "maya"))
+
+
 @pytest.mark.parametrize("allowed_tools_key", ["allowed-tools", "allowed_tools"])
 def test_parse_skill_md_fallback(monkeypatch, tmp_path, allowed_tools_key: str) -> None:
     """The public parser and lite catalog share canonical metadata semantics."""
