@@ -683,12 +683,21 @@ async fn sidecar_heartbeat_keeps_runtime_responsive() {
             .await
             .expect("registry"),
     );
-    let entry = ServiceEntry::new("maya", "127.0.0.1", 55202).with_pid(std::process::id());
+    let entry = ServiceEntry::new("maya", "127.0.0.1", 55202)
+        .with_pid(std::process::id())
+        .with_host_pid(std::process::id());
     let key = entry.key();
-    registry.register_async(entry).await.expect("register");
+    registry
+        .register_async(entry.clone())
+        .await
+        .expect("register");
 
-    let hb_handle =
-        spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
+    let hb_handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        entry,
+        Duration::from_millis(10),
+    );
     let before = registry
         .get_async(key.clone())
         .await
@@ -720,10 +729,17 @@ async fn sidecar_heartbeat_keeps_registry_row_fresh() {
     let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
     let entry = ServiceEntry::new("3dsmax", "127.0.0.1", 55201).with_pid(std::process::id());
     let key = entry.key();
-    registry.register(entry).expect("register sidecar row");
+    registry
+        .register(entry.clone())
+        .expect("register sidecar row");
     let before = registry.get(&key).expect("registered row").last_heartbeat;
 
-    let handle = spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
+    let handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        entry.clone(),
+        Duration::from_millis(10),
+    );
     tokio::time::sleep(Duration::from_millis(40)).await;
     handle.abort();
 
@@ -732,6 +748,45 @@ async fn sidecar_heartbeat_keeps_registry_row_fresh() {
         after > before,
         "sidecar heartbeat must advance while the sidecar process is alive"
     );
+}
+
+#[tokio::test]
+async fn sidecar_heartbeat_restores_a_row_removed_by_gateway_restart() {
+    let registry_dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
+    let entry = ServiceEntry::new("maya", "127.0.0.1", 55202)
+        .with_pid(std::process::id())
+        .with_host_pid(std::process::id());
+    let key = entry.key();
+    registry
+        .register(entry.clone())
+        .expect("register sidecar row");
+
+    let handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        entry,
+        Duration::from_millis(10),
+    );
+    registry.deregister(&key).expect("simulate gateway rewrite");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if registry.get(&key).is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "sidecar heartbeat did not restore the missing registry row"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    handle.abort();
+
+    let restored = registry.get(&key).expect("restored sidecar row");
+    assert_eq!(restored.dcc_type, "maya");
+    assert_eq!(restored.port, 55202);
+    assert_eq!(restored.host_pid, Some(std::process::id()));
 }
 
 /// PPID-watch happy path: spawn a real child process, register a sidecar

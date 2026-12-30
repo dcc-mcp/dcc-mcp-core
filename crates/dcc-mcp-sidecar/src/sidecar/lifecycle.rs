@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dcc_mcp_transport::discovery::file_registry::FileRegistry;
-use dcc_mcp_transport::discovery::types::ServiceKey;
+use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceKey};
 use tokio::sync::watch;
 
 use crate::is_process_alive;
@@ -50,20 +50,36 @@ pub(crate) fn spawn_ppid_watcher(
 pub(crate) fn spawn_sidecar_heartbeat(
     registry: Arc<FileRegistry>,
     key: ServiceKey,
+    entry: ServiceEntry,
     interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut last_entry = entry;
         loop {
             tokio::time::sleep(interval).await;
+
+            // A gateway restart can rewrite services.json while this sidecar
+            // remains alive. Keep the most recent complete row so a missing
+            // registration can be restored with the same instance identity,
+            // endpoint and host binding before the next heartbeat.
+            if let Ok(Some(current)) = registry.get_async(key.clone()).await {
+                last_entry = current;
+            }
             match registry.heartbeat_async(key.clone()).await {
                 Ok(true) => {}
-                Ok(false) => {
-                    tracing::warn!(
+                Ok(false) => match registry.register_async(last_entry.clone()).await {
+                    Ok(()) => tracing::info!(
                         dcc = %key.dcc_type,
                         instance_id = %key.instance_id,
-                        "sidecar heartbeat skipped because registry row is missing"
-                    );
-                }
+                        "sidecar registry row restored after heartbeat miss"
+                    ),
+                    Err(err) => tracing::warn!(
+                        dcc = %key.dcc_type,
+                        instance_id = %key.instance_id,
+                        error = %err,
+                        "sidecar registry row restore failed after heartbeat miss"
+                    ),
+                },
                 Err(err) => {
                     tracing::warn!(
                         dcc = %key.dcc_type,

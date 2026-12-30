@@ -133,7 +133,7 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
     let key = entry.key();
 
     registry
-        .register_async(entry)
+        .register_async(entry.clone())
         .await
         .with_context(|| "registering sidecar in FileRegistry")?;
     tracing::info!(
@@ -250,8 +250,12 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
     #[cfg(not(feature = "gateway-daemon"))]
     let gateway_guardian_watchdog: Option<tokio::task::JoinHandle<()>> = None;
 
-    let heartbeat_handle =
-        spawn_sidecar_heartbeat(registry.clone(), key.clone(), SIDECAR_HEARTBEAT_INTERVAL);
+    let heartbeat_handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        entry.clone(),
+        SIDECAR_HEARTBEAT_INTERVAL,
+    );
     let metadata_feed_handle = args.metadata_file.clone().map(|path| {
         spawn_sidecar_metadata_feed(
             registry.clone(),
