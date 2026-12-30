@@ -25,6 +25,7 @@ from dcc_mcp_core.runtime.asset_provider import AssetScopeDeniedError
 from dcc_mcp_core.runtime.asset_provider import DisabledAssetProvider
 from dcc_mcp_core.runtime.asset_provider import LocalAssetManagerProvider
 from dcc_mcp_core.runtime.asset_provider import OpenAssetIOAdapter
+from dcc_mcp_core.runtime.asset_provider import _scope_channel_id
 from dcc_mcp_core.runtime.asset_provider import build_usd_asset_resource_spec
 from dcc_mcp_core.runtime.asset_provider import discover_asset_provider_factories
 from dcc_mcp_core.usd_resources import build_usd_project_resources
@@ -272,7 +273,7 @@ def test_candidate_publish_idempotency_conflict_and_backend_failure(tmp_path: Pa
     with pytest.raises(AssetProviderValidationError, match="idempotency_key"):
         manager.publish_candidate(bad_retry)
 
-    # Stale expected_head_revision raises AssetSyncConflictError.
+    # Stale expected_head_revision fails preflight honestly and raises AssetSyncConflictError on publish.
     stale_req = AssetCandidatePublishRequest(
         ref=ref,
         scope=publish_scope,
@@ -282,14 +283,129 @@ def test_candidate_publish_idempotency_conflict_and_backend_failure(tmp_path: Pa
         mime="model/vnd.usd.usda+text",
         idempotency_key="idem-stale",
     )
+    stale_preflight = manager.preflight_publish(stale_req)
+    assert stale_preflight.ok is False
+    assert stale_preflight.observed_head_revision == 1
+    assert stale_preflight.expected_head_revision == 0
+    assert stale_preflight.reason == "head is revision 1, expected 0"
     with pytest.raises(AssetSyncConflictError, match="head is revision 1, expected 0"):
         manager.publish_candidate(stale_req)
+
+    # Reusing the same idempotency_key with changed format, mime, or metadata fails explicitly.
+    for bad_kwargs in (
+        {"format": "usdc", "mime": "model/vnd.usd.usda+text", "metadata": {"dcc_name": "houdini"}},
+        {"format": "usda", "mime": "model/vnd.usd.usdc+binary", "metadata": {"dcc_name": "houdini"}},
+        {"format": "usda", "mime": "model/vnd.usd.usda+text", "metadata": {"dcc_name": "maya"}},
+    ):
+        changed_meta_retry = AssetCandidatePublishRequest(
+            ref=ref,
+            scope=publish_scope,
+            source_path=source,
+            expected_head_revision=0,
+            idempotency_key="idem-001",
+            **bad_kwargs,
+        )
+        with pytest.raises(AssetProviderValidationError, match="idempotency_key"):
+            manager.publish_candidate(changed_meta_retry)
 
     # Backend failures are reported honestly.
     manager.set_backend_error("connection refused")
     assert manager.health().status is AssetProviderStatus.DEGRADED
     with pytest.raises(AssetProviderUnavailableError, match="connection refused"):
         manager.resolve(ref, publish_scope, version="cand-r1")
+
+
+def test_scope_channel_id_collision_resistance_and_max_length(tmp_path: Path) -> None:
+    ch_a = _scope_channel_id("a__b", "c")
+    ch_b = _scope_channel_id("a", "b__c")
+    assert ch_a != ch_b
+    assert len(f"cand__{ch_a}") <= 128
+
+    asset_a = tmp_path / "a.usda"
+    asset_b = tmp_path / "b.usda"
+    asset_a.write_bytes(b'#usda 1.0\ndef Xform "A" {}\n')
+    asset_b.write_bytes(b'#usda 1.0\ndef Xform "B" {}\n')
+
+    manager = LocalAssetManagerProvider(tmp_path / "store")
+    ref_a = AssetReference("asset://shared/prop", project_id="a__b", account_id="c")
+    ref_b = AssetReference("asset://shared/prop", project_id="a", account_id="b__c")
+    scope_a = AssetAccessScope(
+        project_id="a__b",
+        account_id="c",
+        permissions=frozenset({ASSET_PERMISSION_READ, ASSET_PERMISSION_PUBLISH}),
+    )
+    scope_b = AssetAccessScope(
+        project_id="a",
+        account_id="b__c",
+        permissions=frozenset({ASSET_PERMISSION_READ, ASSET_PERMISSION_PUBLISH}),
+    )
+
+    rec_a = manager.publish_candidate(
+        AssetCandidatePublishRequest(
+            ref=ref_a,
+            scope=scope_a,
+            source_path=asset_a,
+            expected_head_revision=0,
+            format="usda",
+            mime="model/vnd.usd.usda+text",
+            idempotency_key="cand-a",
+        )
+    )
+    rec_b = manager.publish_candidate(
+        AssetCandidatePublishRequest(
+            ref=ref_b,
+            scope=scope_b,
+            source_path=asset_b,
+            expected_head_revision=0,
+            format="usda",
+            mime="model/vnd.usd.usda+text",
+            idempotency_key="cand-b",
+        )
+    )
+    assert rec_a.candidate_revision == 1
+    assert rec_b.candidate_revision == 1
+
+    # Maximum-length (128-char) project_id and account_id stay within FileAssetSyncStore limits.
+    long_project = "p" * 128
+    long_account = "a" * 128
+    long_ch = _scope_channel_id(long_project, long_account)
+    assert len(f"cand__{long_ch}") <= 128
+    long_ref = AssetReference("asset://long/prop", project_id=long_project, account_id=long_account)
+    long_scope = AssetAccessScope(
+        project_id=long_project,
+        account_id=long_account,
+        permissions=frozenset({ASSET_PERMISSION_READ, ASSET_PERMISSION_PUBLISH}),
+    )
+    long_rec = manager.publish_candidate(
+        AssetCandidatePublishRequest(
+            ref=long_ref,
+            scope=long_scope,
+            source_path=asset_a,
+            expected_head_revision=0,
+            format="usda",
+            mime="model/vnd.usd.usda+text",
+            idempotency_key="cand-long",
+        )
+    )
+    assert long_rec.candidate_revision == 1
+
+
+def test_resolve_strips_whitespace_around_mutable_alias(tmp_path: Path) -> None:
+    v1_file = tmp_path / "v1.usda"
+    v2_file = tmp_path / "v2.usda"
+    v1_file.write_bytes(b'#usda 1.0\ndef Xform "V1" {}\n')
+    v2_file.write_bytes(b'#usda 1.0\ndef Xform "V2" {}\n')
+
+    manager = LocalAssetManagerProvider(tmp_path / "store")
+    ref = AssetReference("asset://show/alias_prop", project_id="show", account_id="acct_a")
+    scope = AssetAccessScope(project_id="show", account_id="acct_a", permissions=frozenset({ASSET_PERMISSION_READ}))
+
+    manager.register_version(ref, v1_file, exact_version="v001", format="usda", mime="model/vnd.usd.usda+text")
+    manager.advance_latest(ref, v2_file, exact_version="v002", format="usda", mime="model/vnd.usd.usda+text")
+
+    assert manager.resolve(ref, scope, version="latest").exact_version == "v002"
+    assert manager.resolve(ref, scope, version=" latest ").exact_version == "v002"
+    assert manager.resolve(ref, scope, version="  HEAD  ").exact_version == "v002"
 
 
 def test_dual_client_read_publish_reread_with_openusd_route(tmp_path: Path) -> None:
