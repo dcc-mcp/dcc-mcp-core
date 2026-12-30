@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **ci:** gate catalog core_requirement bounds and cover prerelease cases ([#3172](https://github.com/dcc-mcp/dcc-mcp-core/issues/3172)) ([427418f](https://github.com/dcc-mcp/dcc-mcp-core/commit/427418f11efa3078afb6fce44379b4e83789e5ae))
 * **extensions:** add optional asset-management provider contract ([#3185](https://github.com/dcc-mcp/dcc-mcp-core/issues/3185)) ([1bb3b94](https://github.com/dcc-mcp/dcc-mcp-core/commit/1bb3b94f17eeaa61df0afe50a55979a988401129))
 * **verification:** add deterministic review gates and strict spec quality gate ([#3126](https://github.com/dcc-mcp/dcc-mcp-core/issues/3126)) ([05f1ce8](https://github.com/dcc-mcp/dcc-mcp-core/commit/05f1ce8a262cb5e441d4be893390dfe99b5e8c9f))
+* **transport:** add scoped lifecycle event bridge and receipt reconciliation ([#3187](https://github.com/dcc-mcp/dcc-mcp-core/issues/3187)) ([c48947d](https://github.com/dcc-mcp/dcc-mcp-core/commit/c48947d474f89d21bac919e30460715b5660280b))
 
 
 ### Bug Fixes
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **admin-ui:** disable ancestor PostCSS config lookup ([#3180](https://github.com/dcc-mcp/dcc-mcp-core/issues/3180)) ([d406499](https://github.com/dcc-mcp/dcc-mcp-core/commit/d406499c74badbfa2884d5a0ef6a1c26b7c99286))
 * **catalog:** align Python CoreVersion.parse with Rust fail-closed contract ([#3160](https://github.com/dcc-mcp/dcc-mcp-core/issues/3160)) ([36cf781](https://github.com/dcc-mcp/dcc-mcp-core/commit/36cf781ba162bccb505bbce80838d9cdfaf8e601))
 * **ci:** log in to GHCR before pulling python-3.7-builder in Linux docker run ([#3175](https://github.com/dcc-mcp/dcc-mcp-core/issues/3175)) ([26f3807](https://github.com/dcc-mcp/dcc-mcp-core/commit/26f380723e8a99197f5c3329748f109109b76772))
+* **ci:** require notes for the already-landed 0.22.8 squash title ([0594b3f](https://github.com/dcc-mcp/dcc-mcp-core/commit/0594b3f7e8ab735919333db94530b4da9b6d12f6))
 * **ci:** use Python module pip in py37 lite test ([#3167](https://github.com/dcc-mcp/dcc-mcp-core/issues/3167)) ([28add85](https://github.com/dcc-mcp/dcc-mcp-core/commit/28add850a1227f5f0058ddad0cb1c2aa2dfa8ad2))
 * **cua-cli:** reap timed-out bridge cleanly and make stop idempotent ([#3151](https://github.com/dcc-mcp/dcc-mcp-core/issues/3151)) ([a2ac79d](https://github.com/dcc-mcp/dcc-mcp-core/commit/a2ac79dfca2f3c5919bb21e919d1d48566c045c8))
 * **readiness:** negotiate Streamable HTTP and validate probe replies ([#3159](https://github.com/dcc-mcp/dcc-mcp-core/issues/3159)) ([d17323f](https://github.com/dcc-mcp/dcc-mcp-core/commit/d17323f9535298da4340f0ac7d72ba819f1db63e))
@@ -39,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **db:** remove internal issue keys from rustdoc comments ([#3152](https://github.com/dcc-mcp/dcc-mcp-core/issues/3152)) ([89088b5](https://github.com/dcc-mcp/dcc-mcp-core/commit/89088b5c6f8db70e30705291e0aa6ea23e0c21dc))
 * **gateway:** remove internal issue keys from rustdoc comments ([#3156](https://github.com/dcc-mcp/dcc-mcp-core/issues/3156)) ([2a04ee1](https://github.com/dcc-mcp/dcc-mcp-core/commit/2a04ee1af62ab6891aa0c28166e525e89735b589))
 * remove internal tracker IDs from gateway, marketplace, and telemetry comments ([509dc45](https://github.com/dcc-mcp/dcc-mcp-core/commit/509dc458bcced63f17da05a661d0fa8cf93fe9d8))
+* server and semantic extraction compatibility map and contract tests ([#3150](https://github.com/dcc-mcp/dcc-mcp-core/issues/3150)) ([c351dc7](https://github.com/dcc-mcp/dcc-mcp-core/commit/c351dc7b6b4a259eadb440c09d6a3280e94ccfc8))
 * **skills-bench:** remove internal issue keys from module rustdoc comments ([#3153](https://github.com/dcc-mcp/dcc-mcp-core/issues/3153)) ([216a2bc](https://github.com/dcc-mcp/dcc-mcp-core/commit/216a2bcab3dc9bc197c1d656a29b22830b528d4a))
 * **skills-bench:** remove internal issue keys from rustdoc comments ([#3154](https://github.com/dcc-mcp/dcc-mcp-core/issues/3154)) ([efadb91](https://github.com/dcc-mcp/dcc-mcp-core/commit/efadb91299a7786744ca5818149c20ac61eecd17))
 * **skills:** remove internal issue keys from rustdoc comments ([#3155](https://github.com/dcc-mcp/dcc-mcp-core/issues/3155)) ([4a71d6d](https://github.com/dcc-mcp/dcc-mcp-core/commit/4a71d6d81000ab186dba6600129e1319139e98af))
