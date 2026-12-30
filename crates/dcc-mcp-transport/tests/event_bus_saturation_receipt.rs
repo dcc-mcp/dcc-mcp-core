@@ -12,8 +12,7 @@
 //!   or unverifiable receipts remain indeterminate.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Barrier};
-use std::thread;
+use std::time::Duration;
 
 use ipckit::event_stream::SlowConsumerPolicy;
 use ipckit::{Event, EventBus, EventBusConfig, EventFilter, event_types};
@@ -136,49 +135,30 @@ fn ipckit_buffer_one_drop_oldest_drops_new_terminal_for_slow_subscriber() {
     let fast_sub = bus.subscribe(filter.clone());
     let slow_sub = bus.subscribe(filter.clone());
 
-    let fast_drained_progress = Arc::new(Barrier::new(2));
-    let slow_release = Arc::new(Barrier::new(2));
-
-    let fast_barrier = Arc::clone(&fast_drained_progress);
-    let fast_handle = thread::spawn(move || {
-        let first = fast_sub
-            .recv()
-            .expect("fast subscriber should receive progress");
-        assert_eq!(first.event_type, event_types::TASK_PROGRESS);
-        fast_barrier.wait();
-        let second = fast_sub
-            .recv()
-            .expect("fast subscriber should receive terminal");
-        vec![first, second]
-    });
-
-    let slow_barrier = Arc::clone(&slow_release);
-    let slow_handle = thread::spawn(move || {
-        // Hold the subscriber paused while its 1-slot buffer stays occupied.
-        slow_barrier.wait();
-        slow_sub.try_iter().collect::<Vec<_>>()
-    });
+    let timeout = Duration::from_secs(2);
 
     // 1. Publish one progress event, filling both 1-slot buffers.
     publisher.progress("render-job-1", 1, 2, "frame 1");
 
-    // 2. Wait until the fast subscriber has drained progress; slow subscriber
-    //    remains paused with a full buffer.
-    fast_drained_progress.wait();
+    // 2. Drain progress on the fast subscriber in this thread while keeping
+    //    the slow subscriber unread with its 1-slot buffer still full.
+    let fast_first = fast_sub
+        .recv_timeout(timeout)
+        .expect("fast subscriber should receive progress before timeout");
+    assert_eq!(fast_first.event_type, event_types::TASK_PROGRESS);
 
     // 3. Publish the terminal event.
     publisher.task_completed("render-job-1", serde_json::json!({ "frames": 2 }));
 
-    // 4. Release the slow subscriber to inspect what it actually received.
-    slow_release.wait();
-
-    let fast_events = fast_handle.join().expect("fast thread panicked");
-    let slow_events = slow_handle.join().expect("slow thread panicked");
+    // 4. Read the terminal event from the fast subscriber with a bound, then
+    //    inspect what the saturated slow subscriber actually received.
+    let fast_second = fast_sub
+        .recv_timeout(timeout)
+        .expect("fast subscriber should receive terminal before timeout");
+    let slow_events = slow_sub.try_iter().collect::<Vec<_>>();
 
     // Fast subscriber saw both events.
-    assert_eq!(fast_events.len(), 2);
-    assert_eq!(fast_events[0].event_type, event_types::TASK_PROGRESS);
-    assert_eq!(fast_events[1].event_type, event_types::TASK_COMPLETED);
+    assert_eq!(fast_second.event_type, event_types::TASK_COMPLETED);
 
     // Observed ipckit 0.1.14 quirk: DropOldest drops the NEW event when full.
     assert_eq!(slow_events.len(), 1);
@@ -190,8 +170,7 @@ fn ipckit_buffer_one_drop_oldest_drops_new_terminal_for_slow_subscriber() {
     assert_eq!(history[0].event_type, event_types::TASK_PROGRESS);
     assert_eq!(history[1].event_type, event_types::TASK_COMPLETED);
 
-    // Missed terminal hint can be reconciled from the authoritative receipt
-    // without re-running the operation.
+    // Missed terminal hint can be reconciled from the authoritative receipt.
     let key = OperationKey {
         instance_id: "blender-inst-a".to_string(),
         operation_id: "render-job-1".to_string(),
@@ -203,12 +182,10 @@ fn ipckit_buffer_one_drop_oldest_drops_new_terminal_for_slow_subscriber() {
         process_observed: false,
     };
     let mut reconciler = ReceiptReconciler::default();
-    let render_count = 1usize;
     assert_eq!(
         reconciler.reconcile(&key, Some(&receipt)),
         ReconciledOutcome::Terminal(ReceiptStatus::Completed)
     );
-    assert_eq!(render_count, 1, "reconciliation must not trigger rerender");
 }
 
 #[test]
