@@ -5,6 +5,44 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.8](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.7...v0.22.8) (2026-12-30)
+
+
+### Features
+
+* **admin-ui:** add skill filters and DCC icons ([#3169](https://github.com/dcc-mcp/dcc-mcp-core/issues/3169)) ([5104ad1](https://github.com/dcc-mcp/dcc-mcp-core/commit/5104ad1ca544fc1dbc62f722a0128400e4e7d9bc))
+* **admin-ui:** neutralize dark dashboard surfaces ([#3163](https://github.com/dcc-mcp/dcc-mcp-core/issues/3163)) ([4bcf2d1](https://github.com/dcc-mcp/dcc-mcp-core/commit/4bcf2d1e05226eeeade4c14f3587a0227b4d3186))
+* **catalog:** register experimental lightcraft and pdfcraft adapters ([#3145](https://github.com/dcc-mcp/dcc-mcp-core/issues/3145)) ([4c58acb](https://github.com/dcc-mcp/dcc-mcp-core/commit/4c58acb19212650400491e9c1e6a001075be3601))
+* **ci:** gate catalog core_requirement bounds and cover prerelease cases ([#3172](https://github.com/dcc-mcp/dcc-mcp-core/issues/3172)) ([427418f](https://github.com/dcc-mcp/dcc-mcp-core/commit/427418f11efa3078afb6fce44379b4e83789e5ae))
+* **extensions:** add optional asset-management provider contract ([#3185](https://github.com/dcc-mcp/dcc-mcp-core/issues/3185)) ([1bb3b94](https://github.com/dcc-mcp/dcc-mcp-core/commit/1bb3b94f17eeaa61df0afe50a55979a988401129))
+* **verification:** add deterministic review gates and strict spec quality gate ([#3126](https://github.com/dcc-mcp/dcc-mcp-core/issues/3126)) ([05f1ce8](https://github.com/dcc-mcp/dcc-mcp-core/commit/05f1ce8a262cb5e441d4be893390dfe99b5e8c9f))
+
+
+### Bug Fixes
+
+* **admin-ui:** disable ancestor PostCSS config lookup ([#3180](https://github.com/dcc-mcp/dcc-mcp-core/issues/3180)) ([d406499](https://github.com/dcc-mcp/dcc-mcp-core/commit/d406499c74badbfa2884d5a0ef6a1c26b7c99286))
+* **catalog:** align Python CoreVersion.parse with Rust fail-closed contract ([#3160](https://github.com/dcc-mcp/dcc-mcp-core/issues/3160)) ([36cf781](https://github.com/dcc-mcp/dcc-mcp-core/commit/36cf781ba162bccb505bbce80838d9cdfaf8e601))
+* **ci:** log in to GHCR before pulling python-3.7-builder in Linux docker run ([#3175](https://github.com/dcc-mcp/dcc-mcp-core/issues/3175)) ([26f3807](https://github.com/dcc-mcp/dcc-mcp-core/commit/26f380723e8a99197f5c3329748f109109b76772))
+* **ci:** use Python module pip in py37 lite test ([#3167](https://github.com/dcc-mcp/dcc-mcp-core/issues/3167)) ([28add85](https://github.com/dcc-mcp/dcc-mcp-core/commit/28add850a1227f5f0058ddad0cb1c2aa2dfa8ad2))
+* **cua-cli:** reap timed-out bridge cleanly and make stop idempotent ([#3151](https://github.com/dcc-mcp/dcc-mcp-core/issues/3151)) ([a2ac79d](https://github.com/dcc-mcp/dcc-mcp-core/commit/a2ac79dfca2f3c5919bb21e919d1d48566c045c8))
+* **readiness:** negotiate Streamable HTTP and validate probe replies ([#3159](https://github.com/dcc-mcp/dcc-mcp-core/issues/3159)) ([d17323f](https://github.com/dcc-mcp/dcc-mcp-core/commit/d17323f9535298da4340f0ac7d72ba819f1db63e))
+* **release:** pass GHCR package permission to wheels workflow ([#3170](https://github.com/dcc-mcp/dcc-mcp-core/issues/3170)) ([b782607](https://github.com/dcc-mcp/dcc-mcp-core/commit/b78260784f024411cde469364e4827cced99571f))
+* **release:** use declared GHCR pull secret ([#3168](https://github.com/dcc-mcp/dcc-mcp-core/issues/3168)) ([0d79b3e](https://github.com/dcc-mcp/dcc-mcp-core/commit/0d79b3e307655c8cf0d4b17a6ccfbb80d99b630a))
+* **sdk:** route local skill discovery calls to discovery endpoint ([#3181](https://github.com/dcc-mcp/dcc-mcp-core/issues/3181)) ([9ac0742](https://github.com/dcc-mcp/dcc-mcp-core/commit/9ac0742643efe71c803120e570ae1754a2293aaf))
+* secure Qt dispatcher and stabilize Python 3.7 CI ([#3166](https://github.com/dcc-mcp/dcc-mcp-core/issues/3166)) ([61823fe](https://github.com/dcc-mcp/dcc-mcp-core/commit/61823fef87e159d24b4dfec1bc2658e9d55c4ffc))
+
+
+### Documentation
+
+* **agents:** add CI resource planning and py37/abi3 Rust build policy ([#3135](https://github.com/dcc-mcp/dcc-mcp-core/issues/3135)) ([b527f0a](https://github.com/dcc-mcp/dcc-mcp-core/commit/b527f0af8958e3613fb95c04cb86a8bf477a1465))
+* **core:** remove internal issue keys from rustdoc comments ([#3157](https://github.com/dcc-mcp/dcc-mcp-core/issues/3157)) ([ac47513](https://github.com/dcc-mcp/dcc-mcp-core/commit/ac47513a6c2b9bf55d8ac6f5d4e0e578649592a2))
+* **db:** remove internal issue keys from rustdoc comments ([#3152](https://github.com/dcc-mcp/dcc-mcp-core/issues/3152)) ([89088b5](https://github.com/dcc-mcp/dcc-mcp-core/commit/89088b5c6f8db70e30705291e0aa6ea23e0c21dc))
+* **gateway:** remove internal issue keys from rustdoc comments ([#3156](https://github.com/dcc-mcp/dcc-mcp-core/issues/3156)) ([2a04ee1](https://github.com/dcc-mcp/dcc-mcp-core/commit/2a04ee1af62ab6891aa0c28166e525e89735b589))
+* remove internal tracker IDs from gateway, marketplace, and telemetry comments ([509dc45](https://github.com/dcc-mcp/dcc-mcp-core/commit/509dc458bcced63f17da05a661d0fa8cf93fe9d8))
+* **skills-bench:** remove internal issue keys from module rustdoc comments ([#3153](https://github.com/dcc-mcp/dcc-mcp-core/issues/3153)) ([216a2bc](https://github.com/dcc-mcp/dcc-mcp-core/commit/216a2bcab3dc9bc197c1d656a29b22830b528d4a))
+* **skills-bench:** remove internal issue keys from rustdoc comments ([#3154](https://github.com/dcc-mcp/dcc-mcp-core/issues/3154)) ([efadb91](https://github.com/dcc-mcp/dcc-mcp-core/commit/efadb91299a7786744ca5818149c20ac61eecd17))
+* **skills:** remove internal issue keys from rustdoc comments ([#3155](https://github.com/dcc-mcp/dcc-mcp-core/issues/3155)) ([4a71d6d](https://github.com/dcc-mcp/dcc-mcp-core/commit/4a71d6d81000ab186dba6600129e1319139e98af))
+
 ## [0.22.7](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.6...v0.22.7) (2026-12-24)
 
 
