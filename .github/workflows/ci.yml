@@ -87,7 +87,7 @@ jobs:
   adapter-core-requirement:
     name: Adapter core requirement
     needs: plan
-    if: fromJSON(needs.plan.outputs.checks).full
+    if: fromJSON(needs.plan.outputs.checks).full || fromJSON(needs.plan.outputs.checks).catalog
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -98,6 +98,51 @@ jobs:
         run: python -m pip install pyyaml
       - name: Validate core-bounds contract and catalog core requirements
         run: python scripts/ci/check_adapter_core_requirement.py --github
+
+  # ── Embedded catalog data and contract tests ────────────────────────────
+  # `dcc-mcp-catalog.yml` is embedded via `include_str!` in `dcc-mcp-catalog`
+  # tests and `dcc-mcp-gateway` feedback routing, so catalog-only pin syncs are
+  # runtime data changes rather than pure docs. Run those owning Rust suites on
+  # Linux instead of fanning out through `Cargo.lock` reverse edges into macOS
+  # and Windows smoke, wheels, and full integration matrices.
+  catalog-check:
+    name: Catalog data tests
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).catalog && !fromJSON(needs.plan.outputs.checks).full
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+          key: rust-catalog-${{ runner.os }}
+          shared-key: rust-${{ runner.os }}
+      - name: Install Python catalog test dependencies
+        run: python -m pip install pytest pyyaml jsonschema
+      - name: Test catalog workflow and core-bounds policy
+        run: >-
+          python -m pytest --noconftest -q
+          tests/test_adapter_catalog_workflow.py
+          tests/test_check_adapter_core_requirement.py
+      - name: Test embedded catalog data in dcc-mcp-catalog
+        run: cargo test --locked -p dcc-mcp-catalog
+      - name: Test bundled catalog routing in dcc-mcp-gateway
+        shell: bash
+        run: |
+          set -euo pipefail
+          output_file="$(mktemp)"
+          trap 'rm -f "$output_file"' EXIT
+          cargo test --locked -p dcc-mcp-gateway --lib gateway::handlers::feedback::tests:: -- --nocapture 2>&1 | tee "$output_file"
+          if ! grep -Eq 'running [1-9][0-9]* tests?' "$output_file"; then
+            echo "::error::gateway feedback catalog test filter ran zero tests"
+            exit 1
+          fi
 
   release-metadata:
     name: Release metadata

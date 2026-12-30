@@ -95,12 +95,53 @@ def test_local_python_and_binary_changes_keep_only_their_producers():
 def test_contract_doc_and_stub_route_to_owning_checks():
     pytest.importorskip("tomllib")
     matrix = routing.plan(["docs/guide/adapter-compatibility-matrix.md"])
-    assert {"docs", "rust"} <= matrix["checks"].keys()
-    assert {"dcc-mcp-catalog", "dcc-mcp-core"} <= set(matrix["packages"])
+    assert matrix == {"checks": {"docs": True, "catalog": True}, "features": [], "packages": [], "tests": []}
 
     stub = routing.plan(["python/dcc_mcp_core/_core.pyi"])
     assert {"python", "wheel", "suite", "py37", "eval", "rust", "stubs"} <= stub["checks"].keys()
     assert stub["packages"] == ["dcc-mcp-core"]
+
+
+def test_catalog_pin_sync_runs_catalog_and_docs_without_full_or_native_matrix(monkeypatch, tmp_path):
+    pytest.importorskip("tomllib")
+    # Exact file set from adapter catalog pin sync PRs (for example #3191).
+    pin_sync_paths = [
+        "dcc-mcp-catalog.yml",
+        "docs/adapter-coverage.json",
+        "docs/adapter-coverage.md",
+        "docs/guide/adapter-compatibility-matrix.md",
+    ]
+    assert routing.plan(pin_sync_paths) == {
+        "checks": {"catalog": True, "docs": True},
+        "features": [],
+        "packages": [],
+        "tests": [],
+    }
+    assert routing.plan(["dcc-mcp-catalog.yml"]) == {
+        "checks": {"catalog": True},
+        "features": [],
+        "packages": [],
+        "tests": [],
+    }
+
+    # Mixed changes union catalog checks with the affected Rust consumers.
+    mixed = routing.plan(["dcc-mcp-catalog.yml", "crates/dcc-mcp-tunnel-protocol/src/lib.rs"])
+    assert mixed["checks"] == {"catalog": True, "rust": True}
+    assert mixed["packages"] == ["dcc-mcp-tunnel-agent", "dcc-mcp-tunnel-protocol", "dcc-mcp-tunnel-relay"]
+
+    # Policy/build/lock inputs alongside catalog edits still force FULL.
+    assert set(routing.plan(["dcc-mcp-catalog.yml", "Cargo.lock"])["checks"]) == routing.FULL
+
+    # Catalog data is embedded runtime input, so docs-only must be false.
+    event_path = tmp_path / "event.json"
+    event_path.write_text("{}", encoding="utf-8")
+    output = tmp_path / "outputs"
+    for key, value in {"EVENT_PATH": event_path, "EVENT_NAME": "pull_request", "SHA": "tip", "OUTPUT": output}.items():
+        monkeypatch.setenv("GITHUB_" + key, str(value))
+    monkeypatch.setattr(routing, "changed_paths", lambda *_: pin_sync_paths)
+    routing.main()
+    values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert values["docs-only"] == "false"
 
 
 def test_test_only_runs_the_changed_module_and_its_dcc():
@@ -218,6 +259,15 @@ def test_protected_checks_are_emitted_and_planning_failures_block_lint():
     assert "scripts/ci/check_python_support.py" in lint_steps["Python support doc projections"]["run"]
     assert "always()" in jobs["python37-gate"]["if"]
     assert "needs.python37-native.result" in jobs["python37-gate"]["steps"][0]["run"]
+    assert "checks).catalog" in jobs["adapter-core-requirement"]["if"]
+    assert "checks).full" in jobs["adapter-core-requirement"]["if"]
+    catalog_job = jobs["catalog-check"]
+    assert catalog_job["runs-on"] == "ubuntu-latest"
+    assert "checks).catalog" in catalog_job["if"]
+    assert "!fromJSON(needs.plan.outputs.checks).full" in catalog_job["if"]
+    catalog_runs = "\n".join(step.get("run", "") for step in catalog_job["steps"])
+    assert "cargo test --locked -p dcc-mcp-catalog" in catalog_runs
+    assert "cargo test --locked -p dcc-mcp-gateway --lib gateway::handlers::feedback::tests::" in catalog_runs
 
 
 def test_companion_workflows_do_not_rebuild_on_every_push():

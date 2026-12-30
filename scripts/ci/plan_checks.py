@@ -34,6 +34,11 @@ AGENT_INSTRUCTION_FILES = {
     "OPENAI.md",
     "AI_AGENT_GUIDE.md",
 }
+# Root catalog data bundled into `dcc-mcp-catalog` tests and `dcc-mcp-gateway`
+# feedback routing via `include_str!`. Keep it in its own narrow Linux lane so
+# catalog-only pin syncs do not fan out through `Cargo.lock` reverse edges into
+# full cross-OS builds, wheels, and integration suites.
+CATALOG_DATA_FILES = {"dcc-mcp-catalog.yml"}
 FULL = (
     PYTHON
     | INTEGRATIONS
@@ -43,6 +48,7 @@ FULL = (
         "rust",
         "bundle",
         "admin",
+        "catalog",
         "docs",
         "agent_docs",
         "server",
@@ -162,11 +168,13 @@ def plan(paths):
             if path.startswith(("docs/.vitepress/", "docs/package")):
                 lanes.add("site")
             if path == "docs/guide/adapter-compatibility-matrix.md":
-                crates.add("dcc-mcp-catalog")
+                lanes.add("catalog")
             if path == "AGENTS.md":
                 crates.add("dcc-mcp-gateway")
             if path in AGENT_INSTRUCTION_FILES:
                 lanes.add("agent_docs")
+        elif path in CATALOG_DATA_FILES:
+            lanes.add("catalog")
         elif path.startswith("admin-ui/"):
             lanes.add("admin")
             if not path.startswith("admin-ui/tests/"):
