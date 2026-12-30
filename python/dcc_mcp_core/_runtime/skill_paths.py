@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from dcc_mcp_core._runtime.core_availability import is_core_extension_available
 from dcc_mcp_core.constants import ENV_DCC_SKILL_PATHS_TEMPLATE
 from dcc_mcp_core.constants import ENV_MARKETPLACE_INSTALL_ROOT
 from dcc_mcp_core.constants import ENV_SKILL_PATHS
+
+logger = logging.getLogger(__name__)
 
 
 def skill_env_slug(dcc_name: str) -> str:
@@ -52,7 +55,18 @@ def get_skills_dir() -> str | None:
     if is_core_extension_available():
         from dcc_mcp_core._core import get_skills_dir as _impl
 
-        return _impl()
+        try:
+            return _impl()
+        except OSError as exc:
+            # Platform known-folder lookup is optional for skill discovery.
+            # Callers can still use explicit or bundled roots when a host runs
+            # with an incomplete profile or isolated HOME/USERPROFILE.
+            logger.warning(
+                "Platform default skill directory unavailable; explicit skill paths remain usable: %s (%s)",
+                exc,
+                type(exc).__name__,
+            )
+            return None
     default = Path.home() / ".dcc-mcp" / "skills"
     return str(default)
 

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from dcc_mcp_core._runtime.skill_paths import get_marketplace_skill_paths
+from dcc_mcp_core._runtime.skill_paths import get_skills_dir
 from dcc_mcp_core._runtime.skill_paths import skill_env_slug
 from dcc_mcp_core._server.minimal_mode import MinimalModeConfig
 from dcc_mcp_core._server.minimal_mode import apply_minimal_mode
@@ -29,7 +30,6 @@ try:
     from dcc_mcp_core._core import get_app_skill_paths_from_env
     from dcc_mcp_core._core import get_local_skills_dir
     from dcc_mcp_core._core import get_skill_paths_from_env
-    from dcc_mcp_core._core import get_skills_dir
 except ImportError:
 
     def _split_skill_paths(raw: str) -> list[str]:
@@ -45,12 +45,6 @@ except ImportError:
     def get_skill_paths_from_env() -> list[str]:
         return _split_skill_paths(os.environ.get(ENV_SKILL_PATHS, ""))
 
-    def get_skills_dir(dcc_name: str | None = None) -> str:
-        base = Path.home() / ".dcc-mcp" / "skills"
-        if dcc_name:
-            return str(base / dcc_name.lower())
-        return str(base)
-
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +52,36 @@ logger = logging.getLogger(__name__)
 def _default_skill_paths_disabled() -> bool:
     value = os.environ.get(ENV_DISABLE_DEFAULT_SKILL_PATHS, "")
     return value == "1" or value.lower() == "true"
+
+
+def _resolve_platform_default_skill_path(dcc_name: str) -> str | None:
+    """Resolve the platform skill root without blocking explicit discovery.
+
+    A host can run with an incomplete profile, for example an isolated Houdini
+    process whose Windows known-folder lookup cannot resolve ``APPDATA``. The
+    platform root is an implicit convenience path. It must not prevent
+    explicit, bundled, or environment-provided skill roots from loading.
+    """
+    try:
+        default_dir = get_skills_dir()
+    except Exception as exc:
+        logger.warning(
+            "[%s] Platform default skill directory unavailable; continuing with "
+            "explicit and bundled skill paths: %s (%s)",
+            dcc_name,
+            exc,
+            type(exc).__name__,
+        )
+        return None
+
+    if not default_dir:
+        logger.warning(
+            "[%s] Platform default skill directory resolved to an empty path; "
+            "continuing with explicit and bundled skill paths",
+            dcc_name,
+        )
+        return None
+    return str(default_dir)
 
 
 class SkillDiscoveryController:
@@ -131,7 +155,7 @@ class SkillDiscoveryController:
                 logger.debug("[%s] Could not load bundled skill paths: %s", owner._dcc_name, exc)
 
         if not defaults_disabled:
-            default_dir = get_skills_dir()
+            default_dir = _resolve_platform_default_skill_path(owner._dcc_name)
             if default_dir and default_dir not in paths:
                 paths.append(default_dir)
 

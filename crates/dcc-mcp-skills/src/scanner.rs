@@ -244,16 +244,34 @@ impl SkillScanner {
             }
 
             // 5. Platform-specific skills directory.
-            if let Ok(platform_dir) = crate::paths::get_skills_dir(dcc_name)
-                && Path::new(&platform_dir).is_dir()
-            {
-                search_paths.push((platform_dir, SkillPathSource::Platform));
+            match crate::paths::get_skills_dir(dcc_name) {
+                Ok(platform_dir) if Path::new(&platform_dir).is_dir() => {
+                    search_paths.push((platform_dir, SkillPathSource::Platform));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        dcc = dcc_name.unwrap_or("unknown"),
+                        error = %error,
+                        "platform skill directory unavailable; continuing with explicit skill paths"
+                    );
+                }
             }
 
             // 6. Global (dcc-less) skills dir is also platform-installed.
             if dcc_name.is_some()
-                && let Ok(global_dir) = crate::paths::get_skills_dir(None)
-                && Path::new(&global_dir).is_dir()
+                && let Some(global_dir) = match crate::paths::get_skills_dir(None) {
+                    Ok(global_dir) if Path::new(&global_dir).is_dir() => Some(global_dir),
+                    Ok(_) => None,
+                    Err(error) => {
+                        tracing::warn!(
+                            dcc = dcc_name.unwrap_or("unknown"),
+                            error = %error,
+                            "global platform skill directory unavailable; continuing with explicit skill paths"
+                        );
+                        None
+                    }
+                }
             {
                 search_paths.push((global_dir, SkillPathSource::Platform));
             }
@@ -385,9 +403,36 @@ mod tests {
 
     #[test]
     fn test_scanner_empty() {
+        let _guard = dcc_mcp_test_utils::EnvVarGuard::set(
+            crate::constants::ENV_DISABLE_DEFAULT_SKILL_PATHS,
+            Some("1"),
+        );
         let mut scanner = SkillScanner::new();
         let result = scanner.scan(Some(&["/nonexistent".to_string()]), None, false);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_collect_search_paths_keeps_global_env_path_in_hermetic_mode() {
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let explicit = tmp.path().join("explicit");
+        fs::create_dir_all(&explicit).unwrap();
+        let explicit_string = path_to_string(&explicit);
+        let _guard = dcc_mcp_test_utils::EnvVarsGuard::set(&[
+            (crate::constants::ENV_DISABLE_DEFAULT_SKILL_PATHS, Some("1")),
+            (crate::constants::ENV_SKILL_PATHS, Some(&explicit_string)),
+        ]);
+
+        let paths = SkillScanner::collect_search_paths_with_sources(None, Some("houdini"));
+
+        assert!(
+            paths.iter().any(|(path, source)| {
+                path == &explicit_string && *source == SkillPathSource::EnvVar
+            }),
+            "explicit global env path must survive hermetic discovery: {paths:?}"
+        );
     }
 
     #[test]
