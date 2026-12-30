@@ -290,3 +290,85 @@ def test_validate_macos_dependencies() -> None:
     )
     with pytest.raises(NativeSdkError, match=r"@rpath/libdcc_mcp_ffi\.dylib"):
         validate_macos_dependencies(missing_rpath, label="c consumer", require_rpath_dep=True)
+
+
+def test_verify_rejects_extra_unlisted_file(tmp_path: Path) -> None:
+    result = _build_fake_windows_package(tmp_path)
+    archive = Path(result["archive_path"])
+    root = safe_extract_archive(archive, tmp_path / "extra_file")
+    (root / "bin" / "unlisted.dll").write_bytes(b"extra")
+    with pytest.raises(NativeSdkError, match=r"not listed in manifest\.json"):
+        verify_sdk_directory(root)
+
+
+def test_concurrent_checksums_manifest_preserves_both_entries(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    notices = tmp_path / "notices"
+    _make_fake_notices(notices)
+    out_dir = tmp_path / "dist"
+    checksums = out_dir / "SHA256SUMS.txt"
+
+    lib_x64 = tmp_path / "x64" / "libdcc_mcp_ffi.so"
+    lib_arm64 = tmp_path / "arm64" / "libdcc_mcp_ffi.so"
+    lib_x64.parent.mkdir()
+    lib_arm64.parent.mkdir()
+    lib_x64.write_bytes(b"fake-linux-x64")
+    lib_arm64.write_bytes(b"fake-linux-arm64")
+
+    def _pkg(spec: tuple[str, Path]) -> dict:
+        platform, lib = spec
+        return package_sdk(
+            platform=platform,
+            runtime_lib=lib,
+            out_dir=out_dir,
+            version="0.22.8",
+            notice_root=notices,
+            checksums_path=checksums,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                _pkg,
+                [("linux-x86_64", lib_x64), ("linux-aarch64", lib_arm64)],
+            )
+        )
+
+    manifest_lines = checksums.read_text(encoding="utf-8").splitlines()
+    assert len(manifest_lines) == 2
+    for res in results:
+        name = Path(res["archive_path"]).name
+        assert any(line.endswith(f"  {name}") for line in manifest_lines)
+
+
+def test_stripped_consumer_env_clears_posix_loader_vars(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from scripts.ci import smoke_native_sdk
+
+    monkeypatch.setattr(smoke_native_sdk.sys, "platform", "linux")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/some/other/old-sdk/lib")
+    monkeypatch.setenv("DYLD_LIBRARY_PATH", "/some/other/old-sdk/lib")
+    monkeypatch.setenv("DYLD_FALLBACK_LIBRARY_PATH", "/some/other/old-sdk/lib")
+    env = smoke_native_sdk._stripped_consumer_env(tmp_path)
+    assert "LD_LIBRARY_PATH" not in env
+    assert "DYLD_LIBRARY_PATH" not in env
+    assert "DYLD_FALLBACK_LIBRARY_PATH" not in env
+
+
+def test_cmake_config_uses_not_found_message_and_target_arch_signals() -> None:
+    tmpl = (REPO_ROOT / "templates" / "native-sdk-cmake" / "dcc_mcp_ffiConfig.cmake.in").read_text(encoding="utf-8")
+    assert "FATAL_ERROR" not in tmpl
+    assert "_NOT_FOUND_MESSAGE" in tmpl
+    assert "CMAKE_C_COMPILER_ARCHITECTURE_ID" in tmpl
+    assert "CMAKE_CXX_COMPILER_TARGET" in tmpl
+
+
+def test_consumers_assert_actual_callback_count_and_affinity_error() -> None:
+    c_src = (REPO_ROOT / "examples" / "native-sdk-consumer" / "c" / "main.c").read_text(encoding="utf-8")
+    assert "int actual_calls = ctx->calls;" in c_src
+    assert "calls=%d" in c_src
+
+    cpp_src = (REPO_ROOT / "examples" / "native-sdk-consumer" / "cpp" / "main.cpp").read_text(encoding="utf-8")
+    assert 'reject_err_text.find("THREAD_AFFINITY_VIOLATION")' in cpp_src
+    assert "const int actual_calls = state->calls.load" in cpp_src
+    assert '<< " calls=" << actual_calls' in cpp_src

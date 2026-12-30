@@ -11,8 +11,10 @@ Windows packages that contain an import `.lib` without the runtime `.dll`.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
@@ -20,6 +22,8 @@ import shutil
 import stat
 import sys
 import tarfile
+import tempfile
+from typing import Iterator
 from typing import Sequence
 from zipfile import ZIP_DEFLATED
 from zipfile import ZipFile
@@ -200,20 +204,65 @@ def _render_template(template_path: Path, substitutions: dict[str, str]) -> byte
     return text.encode("utf-8")
 
 
+@contextmanager
+def _checksums_lock(lock_path: Path) -> Iterator[None]:
+    """Acquire an advisory cross-platform exclusive lock for shared manifest updates."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            if handle.tell() == 0 and lock_path.stat().st_size == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _atomic_write_bytes(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp_path.replace(target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def _write_sidecar_and_manifest(archive_path: Path, checksums_path: Path | None) -> str:
     digest = sha256_file(archive_path)
     line = f"{digest}  {archive_path.name}\n"
     sidecar = archive_path.with_name(archive_path.name + ".sha256")
-    sidecar.write_bytes(line.encode("utf-8"))
+    _atomic_write_bytes(sidecar, line.encode("utf-8"))
     if checksums_path is not None:
-        checksums_path.parent.mkdir(parents=True, exist_ok=True)
-        existing: list[str] = []
-        if checksums_path.is_file():
-            for raw_line in checksums_path.read_bytes().decode("utf-8").splitlines():
-                if raw_line.strip() and not raw_line.endswith(f"  {archive_path.name}"):
-                    existing.append(raw_line)
-        existing.append(line.strip())
-        checksums_path.write_bytes(("\n".join(sorted(existing)) + "\n").encode("utf-8"))
+        lock_path = checksums_path.with_name(checksums_path.name + ".lock")
+        with _checksums_lock(lock_path):
+            existing: list[str] = []
+            if checksums_path.is_file():
+                for raw_line in checksums_path.read_bytes().decode("utf-8").splitlines():
+                    if raw_line.strip() and not raw_line.endswith(f"  {archive_path.name}"):
+                        existing.append(raw_line)
+            existing.append(line.strip())
+            _atomic_write_bytes(checksums_path, ("\n".join(sorted(existing)) + "\n").encode("utf-8"))
     return digest
 
 
@@ -370,10 +419,8 @@ def package_sdk(
 
     package_stem = f"dcc-mcp-ffi-{resolved_version}-{profile}-{platform}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    stage_parent = out_dir / ".staging"
+    stage_parent = Path(tempfile.mkdtemp(prefix=f".staging-{package_stem}-", dir=str(out_dir)))
     stage_dir = stage_parent / package_stem
-    if stage_dir.exists():
-        shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -620,6 +667,20 @@ def verify_sdk_directory(sdk_root: Path) -> dict[str, object]:
     missing_from_manifest = sorted(required_paths - set(recorded_paths))
     if missing_from_manifest:
         raise NativeSdkError(f"required files missing from manifest.json inventory: {missing_from_manifest}")
+
+    # Reject any extra files or symlinks present on disk but absent from manifest.json.
+    actual_files: set[str] = set()
+    for disk_path in sdk_root.rglob("*"):
+        if disk_path.is_symlink():
+            rel = disk_path.relative_to(sdk_root).as_posix()
+            raise NativeSdkError(f"unexpected symlink in SDK directory: {rel!r}")
+        if disk_path.is_file():
+            rel = disk_path.relative_to(sdk_root).as_posix()
+            if rel != "manifest.json":
+                actual_files.add(rel)
+    extra_files = sorted(actual_files - set(recorded_paths))
+    if extra_files:
+        raise NativeSdkError(f"unexpected files not listed in manifest.json: {extra_files}")
 
     return {
         "ok": True,

@@ -159,6 +159,19 @@ int main(int argc, char **argv) {
     dcc_mcp_runtime_destroy_v1(&rt);
     return 1;
   }
+  const std::string reject_err_text = reject_err.str();
+  if (reject_err_text.find("THREAD_AFFINITY_VIOLATION") == std::string::npos) {
+    std::cerr << "FAIL: expected THREAD_AFFINITY_VIOLATION error, got: " << reject_err_text << "\n";
+    dcc_mcp_runtime_destroy_v1(&rt);
+    return 1;
+  }
+
+  const int actual_calls = state->calls.load(std::memory_order_seq_cst);
+  if (actual_calls != 1) {
+    std::cerr << "FAIL: expected callback to be invoked exactly once, got " << actual_calls << "\n";
+    dcc_mcp_runtime_destroy_v1(&rt);
+    return 1;
+  }
 
   if (dcc_mcp_runtime_shutdown_v1(rt, &err.raw) != DCC_MCP_STATUS_OK) {
     std::cerr << "FAIL: dcc_mcp_runtime_shutdown_v1: " << err.str() << "\n";
@@ -174,6 +187,7 @@ int main(int argc, char **argv) {
   }
 
   std::cout << "CPP_CONSUMER_OK abi=" << ver.major << "." << ver.minor << "." << ver.patch
-            << " calls=1 destroyed=" << destroyed_count.load(std::memory_order_seq_cst) << "\n";
+            << " calls=" << actual_calls
+            << " destroyed=" << destroyed_count.load(std::memory_order_seq_cst) << "\n";
   return 0;
 }

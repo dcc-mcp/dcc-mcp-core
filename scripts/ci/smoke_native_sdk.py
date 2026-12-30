@@ -133,24 +133,10 @@ def _stripped_consumer_env(sdk_root: Path) -> dict[str, str]:
         env["PATH"] = system32
         return env
 
-    # On POSIX, strip LD_LIBRARY_PATH / DYLD_LIBRARY_PATH entries pointing at the SDK/target.
-    blocked = {str(sdk_root.resolve()), str((REPO_ROOT / "target").resolve())}
+    # On POSIX, clear dynamic loader search paths so the consumer can only load
+    # the packaged library resolved via its relocated RPATH/RUNPATH.
     for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
-        raw = env.get(key)
-        if not raw:
-            continue
-        kept = []
-        for entry in raw.split(os.pathsep):
-            if not entry:
-                continue
-            resolved = str(Path(entry).resolve())
-            if any(resolved.startswith(prefix) for prefix in blocked):
-                continue
-            kept.append(entry)
-        if kept:
-            env[key] = os.pathsep.join(kept)
-        else:
-            env.pop(key, None)
+        env.pop(key, None)
     return env
 
 

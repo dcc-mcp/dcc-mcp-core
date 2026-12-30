@@ -193,6 +193,12 @@ int main(int argc, char **argv) {
   }
   dcc_mcp_buffer_free_v1(&result);
 
+  int actual_calls = ctx->calls;
+  if (actual_calls != 1) {
+    dcc_mcp_runtime_destroy_v1(&rt);
+    return fail("expected callback to be invoked exactly once", NULL);
+  }
+
   if (dcc_mcp_runtime_shutdown_v1(rt, &err) != DCC_MCP_STATUS_OK) {
     int rc = fail("dcc_mcp_runtime_shutdown_v1 failed", &err);
     dcc_mcp_buffer_free_v1(&err);
@@ -207,10 +213,11 @@ int main(int argc, char **argv) {
     return fail("runtime destroy or user_data destructor check failed", NULL);
   }
 
-  printf("C_CONSUMER_OK abi=%u.%u.%u calls=1 destroyed=%d\n",
+  printf("C_CONSUMER_OK abi=%u.%u.%u calls=%d destroyed=%d\n",
          ver.major,
          ver.minor,
          ver.patch,
+         actual_calls,
          g_destroyed_count);
   return 0;
 }
