@@ -266,6 +266,7 @@ def test_protected_checks_are_emitted_and_planning_failures_block_lint():
     assert "checks).catalog" in catalog_job["if"]
     assert "!fromJSON(needs.plan.outputs.checks).full" in catalog_job["if"]
     catalog_runs = "\n".join(step.get("run", "") for step in catalog_job["steps"])
+    assert "tests/test_public_adapter_catalog.py" in catalog_runs
     assert "cargo test --locked -p dcc-mcp-catalog" in catalog_runs
     assert "cargo test --locked -p dcc-mcp-gateway --lib gateway::handlers::feedback::tests::" in catalog_runs
 
