@@ -74,6 +74,8 @@ def _resolve_platform_default_skill_path(dcc_name: str) -> str | None:
         )
         return None
 
+    if default_dir is None:
+        return None
     if not default_dir:
         logger.warning(
             "[%s] Platform default skill directory resolved to an empty path; "

@@ -1186,6 +1186,47 @@ class TestDccServerBase:
         assert "Platform default skill directory unavailable" in caplog.text
         assert "Cannot determine data directory" in caplog.text
 
+    def test_collect_skill_search_paths_does_not_warn_empty_on_none_default(self, tmp_path, monkeypatch, caplog):
+        """A handled ``None`` from runtime lookup must not emit a duplicate empty-path warning."""
+        monkeypatch.setenv("DCC_MCP_DISABLE_DEFAULT_SKILL_PATHS", "0")
+        server = self._make_server(tmp_path)
+        explicit = tmp_path / "explicit"
+        explicit.mkdir()
+
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_app_skill_paths_from_env",
+                    return_value=[],
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_skill_paths_from_env",
+                    return_value=[str(explicit)],
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_local_skills_dir",
+                    side_effect=OSError("Cannot determine home directory"),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_skills_dir",
+                    return_value=None,
+                )
+            )
+            with caplog.at_level(logging.WARNING, logger="dcc_mcp_core._server.skill_discovery"):
+                paths = server.collect_skill_search_paths(
+                    include_bundled=False,
+                    filter_existing=True,
+                )
+
+        assert str(explicit) in paths
+        assert "resolved to an empty path" not in caplog.text
+
     def test_collect_skill_search_paths_does_not_probe_default_when_disabled(self, tmp_path, monkeypatch):
         """Hermetic mode never touches a platform directory or user profile."""
         monkeypatch.delenv("HOME", raising=False)
