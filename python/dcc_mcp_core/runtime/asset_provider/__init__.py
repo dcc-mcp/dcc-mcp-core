@@ -44,12 +44,17 @@ from dcc_mcp_core.runtime.asset_provider.openassetio import OpenAssetIOAdapter
 from dcc_mcp_core.runtime.asset_provider.openassetio import build_usd_asset_resource_spec
 from dcc_mcp_core.runtime.asset_provider.openassetio import discover_asset_provider_factories
 from dcc_mcp_core.runtime.asset_provider.openassetio import is_openassetio_available
+from dcc_mcp_core.runtime.asset_provider.openassetio_manager import OPENASSETIO_MANAGER_IDENTIFIER
+from dcc_mcp_core.runtime.asset_provider.openassetio_manager import PersistentDisposableAssetManager
+from dcc_mcp_core.runtime.asset_provider.openassetio_manager import create_openassetio_manager
+from dcc_mcp_core.runtime.asset_provider.openassetio_manager import make_disposable_manager_plugin
 
 __all__ = [
     "ASSET_PERMISSION_PUBLISH",
     "ASSET_PERMISSION_READ",
     "ASSET_PERMISSION_RELATIONSHIP",
     "ASSET_PROVIDER_ENTRY_POINT_GROUP",
+    "OPENASSETIO_MANAGER_IDENTIFIER",
     "AssetAccessScope",
     "AssetAuthorizationError",
     "AssetCandidatePublishRequest",
@@ -71,9 +76,12 @@ __all__ = [
     "DisabledAssetProvider",
     "LocalAssetManagerProvider",
     "OpenAssetIOAdapter",
+    "PersistentDisposableAssetManager",
     "ResolvedAsset",
     "_scope_channel_id",
     "build_usd_asset_resource_spec",
+    "create_openassetio_manager",
     "discover_asset_provider_factories",
     "is_openassetio_available",
+    "make_disposable_manager_plugin",
 ]

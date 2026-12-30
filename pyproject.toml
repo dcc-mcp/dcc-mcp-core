@@ -98,6 +98,10 @@ semantic = [
     "dcc-mcp-core-semantic>=0.17.37",
     "fastembed>=0.3; python_version>='3.8'",
 ]
+# Optional OpenAssetIO SDK integration (Python 3.10+ only; preserves py37-py39 hosts).
+openassetio = [
+    "openassetio>=1.0.2,<2.0; python_version>='3.10'",
+]
 
 [project.urls]
 Homepage = "https://github.com/dcc-mcp/dcc-mcp-core"

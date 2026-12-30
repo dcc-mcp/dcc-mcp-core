@@ -81,14 +81,43 @@ never enables a provider or imports an optional SDK until requested.
 ## Optional OpenAssetIO evaluation
 
 `OpenAssetIOAdapter` provides a lazy import guard (`is_openassetio_available()`)
-without adding `openassetio` to Core dependencies. A separate provider
-repository should be created only after an optional Python or C++ OpenAssetIO
-manager plugin is validated against live hosts in addition to this local proof.
+and an optional SDK-backed manager bridge (`create_openassetio_manager`,
+`make_disposable_manager_plugin`, `OpenAssetIOAdapter.from_disposable_store`)
+without adding `openassetio` to mandatory Core dependencies.
+
+Install the optional extra only in an isolated Python 3.10+ environment:
+
+```bash
+pip install "dcc-mcp-core[openassetio]"
+```
+
+| Property | Value |
+| --- | --- |
+| Tested SDK version | `openassetio==1.0.2` (`>=1.0.2,<2.0`) |
+| Supported Python | `>=3.10` for `openassetio`; Core remains `>=3.7` |
+| Platforms (upstream wheels) | Windows, macOS, Linux |
+| Manager identifier | `org.dcc_mcp.asset_provider.local_disposable` |
+| Supported capabilities | `entityReferenceIdentification`, `managementPolicyQueries`, `entityTraitIntrospection`, `resolution`, `relationshipQueries`, `publishing` (disabled when `read_only=True`) |
+| Unsupported capabilities | `statefulContexts`, `customTerminology`, `existenceQueries`, `defaultEntityReferences` |
+
+When `openassetio` is absent, `OpenAssetIOAdapter.health()` returns
+`status="disabled"` and operations raise `AssetProviderUnavailableError`. When
+a manager is initialized with `read_only=True`, `hasCapability(kPublishing)`
+returns `False`, `health().probe_results["publish"]` is `"unsupported"`, and
+publish calls fail explicitly with `AssetProviderUnavailableError`.
 
 ## Current proof limits
 
-- `LocalAssetManagerProvider` is a disposable local test manager for contract
-  validation, not a production asset database.
-- `OpenAssetIOAdapter` probes availability and fails with an actionable error
-  when `openassetio` is absent; binding a live external OpenAssetIO manager
-  plugin and USD resolver binary remains outside this first slice.
+- `PersistentDisposableAssetManager` and the disposable OpenAssetIO manager
+  plugin persist state to a single atomic JSON index inside a temporary store
+  root for cross-process SDK verification. They are not a production asset
+  database or scheduler.
+- This slice proves official OpenAssetIO 1.0.2 SDK lifecycle, capability
+  discovery, cross-process immutable resolution after `latest` advances,
+  relationship queries, revoked/expired/read-only scope rejection, stale head
+  conflict detection, idempotent candidate registration, and readback.
+- Two actual native DCC consumers and Compute #115 editable native DCC
+  save/reopen with loss reporting remain outside this slice and are not yet
+  claimed.
+- Do not create a separate provider repository until the native consumer
+  boundary is verified.
