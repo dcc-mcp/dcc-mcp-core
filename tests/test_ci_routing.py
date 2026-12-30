@@ -312,9 +312,11 @@ def test_main_push_concurrency_does_not_cancel_prior_native_scope():
     concurrency = ci["concurrency"]
     assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
 
-    native_push = routing.plan(["crates/dcc-mcp-core/src/lib.rs"])
     catalog_push = routing.plan(["dcc-mcp-catalog.yml", "docs/guide/adapter-compatibility-matrix.md"])
-    assert native_push["checks"].get("rust") is True
     assert catalog_push["checks"].get("catalog") is True
     assert catalog_push["checks"].get("rust", False) is False
     assert catalog_push["packages"] == []
+
+    pytest.importorskip("tomllib")
+    native_push = routing.plan(["crates/dcc-mcp-core/src/lib.rs"])
+    assert native_push["checks"].get("rust") is True
