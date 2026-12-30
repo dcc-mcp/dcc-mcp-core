@@ -300,3 +300,21 @@ def test_ci_wheel_retention_does_not_change_release_defaults():
     for job, key, value in (("build-wheel", "retention-days", "1"), ("python37-native", "upload-wheel", "false")):
         build = next(s for s in jobs[job]["steps"] if s.get("uses") == "./.github/actions/build-wheel")
         assert build["with"][key] == value
+
+
+def test_main_push_concurrency_does_not_cancel_prior_native_scope():
+    """A follow-up catalog-only push must not cancel an earlier native main push.
+
+    `plan_checks.py` diffs only the single push event's `before..after` delta, so
+    a catalog-only push B does not cover a preceding native code push A.
+    """
+    ci = workflow("ci")
+    concurrency = ci["concurrency"]
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+
+    native_push = routing.plan(["crates/dcc-mcp-core/src/lib.rs"])
+    catalog_push = routing.plan(["dcc-mcp-catalog.yml", "docs/guide/adapter-compatibility-matrix.md"])
+    assert native_push["checks"].get("rust") is True
+    assert catalog_push["checks"].get("catalog") is True
+    assert catalog_push["checks"].get("rust", False) is False
+    assert catalog_push["packages"] == []
