@@ -467,6 +467,27 @@ def test_accepted_untyped_commit_is_version_scoped() -> None:
     assert checker.check_commits([other_commit], "", HIDDEN_TYPES, version="0.22.6").untyped == (other_commit,)
 
 
+@pytest.mark.parametrize(
+    ("version", "sha", "notes", "accepted"),
+    [
+        ("0.22.8", "c351dc7b6b4a259eadb440c09d6a3280e94ccfc8", "Documented c351dc7b.", True),
+        ("0.22.8", "c351dc7b6b4a259eadb440c09d6a3280e94ccfc8", "", False),
+        ("0.22.8", "c351dc7b6b4a259eadb440c09d6a3280e94ccfc8", "PR #3150 only.", False),
+        ("0.22.7", "c351dc7b6b4a259eadb440c09d6a3280e94ccfc8", "Documented c351dc7b.", False),
+        ("0.22.9", "c351dc7b6b4a259eadb440c09d6a3280e94ccfc8", "Documented c351dc7b.", False),
+        ("0.22.8", "c351dc7b6b4a259eadb440c09d6a3280e94ccfc9", "Documented c351dc7b.", False),
+        ("0.22.8", "c351dc7b6b4a259eadb440c09d6a3280e94ccfc8", "c351dc7b6b4a259eadb440c09d6a3280e94ccfc9", False),
+    ],
+)
+def test_documented_historical_untyped_commit_requires_exact_release(version, sha, notes, accepted) -> None:
+    checker = _load_checker_module()
+    commit = checker.Commit(sha=sha, subject="[WIP] DO NOT MERGE (#3150)")
+    report = checker.check_commits([commit], notes, HIDDEN_TYPES, version=version)
+    assert report.legacy_untyped == ((commit,) if accepted else ())
+    assert report.untyped == (() if accepted else (commit,))
+    assert report.failures == (() if accepted else (commit,))
+
+
 def test_undeclared_type_is_reported_as_mechanism_a() -> None:
     """A type release-please never declares is dropped, not merely missed.
 

@@ -118,16 +118,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-maya"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-maya/issues"
     tags: ["adapter", "maya", "official", "pip", "core"]
-    version: "0.9.53"
+    version: "0.9.54"
     min_core_version: "0.22.2"
     core_requirement: ">=0.22.2,<0.23.0"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-maya"
-      url: "https://files.pythonhosted.org/packages/c2/42/0f8928ab7a1b04fc25b15d99049e34ea38756948b7a4115b0630f5cecdda/dcc_mcp_maya-0.9.53-py3-none-any.whl"
-      sha256: "5d6cec8dba4c8bc0ffe7210a52caacceef21fd835acbd1810282c67a7109e42b"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/50f45be0284d15991490dc007578c8528e14ee02/install.md"
+      url: "https://files.pythonhosted.org/packages/77/35/44a4ccb6f8fa50a69aa6c200dd53b28cf7367b46adad9a3bc4010fb12cae/dcc_mcp_maya-0.9.54-py3-none-any.whl"
+      sha256: "91026d45a91ce1d7eea84bd76f9025e234ff10707deccf523765a24752a386e6"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/5687efd79a04e54080a2c58634fa06b1ca055f2e/install.md"
       sop_version: 1
       sop_schema_digest: "2b3a8a101384a5163c7569c4a2b0de6586c672c5ee291735f94334a33b7d37a0"
 

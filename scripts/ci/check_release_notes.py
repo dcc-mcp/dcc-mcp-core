@@ -538,6 +538,16 @@ def check_commits(
             if (version == "0.22.0" and commit.sha in LEGACY_UNTYPED_RELEASE_COMMITS) or commit.sha in accepted:
                 legacy_untyped.append(commit)
                 continue
+            # PR #3150 already landed on main with an untyped squash title.
+            # Preserve history: accept only this SHA in its 0.22.8 release
+            # window, and only after the notes explicitly document it.
+            if (
+                version == "0.22.8"
+                and commit.sha == "c351dc7b6b4a259eadb440c09d6a3280e94ccfc8"
+                and is_documented(commit.sha, notes)
+            ):
+                legacy_untyped.append(commit)
+                continue
             # Mechanism A: no type, so release-please never saw this commit.
             untyped.append(commit)
             continue
