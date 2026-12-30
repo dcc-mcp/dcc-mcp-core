@@ -155,6 +155,22 @@ class TestSkillPathsPy37Lite:
 
         assert get_skills_dir() is None
 
+    def test_get_skills_dir_forwards_dcc_name_to_core(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import sys
+        import types
+
+        fake_core = types.ModuleType("dcc_mcp_core._core")
+        fake_core.get_skills_dir = lambda dcc_name=None: f"/global/skills/{dcc_name}" if dcc_name else "/global/skills"
+        monkeypatch.setitem(sys.modules, "dcc_mcp_core._core", fake_core)
+        monkeypatch.setattr(
+            "dcc_mcp_core._runtime.skill_paths.is_core_extension_available",
+            lambda: True,
+        )
+        from dcc_mcp_core._runtime.skill_paths import get_skills_dir
+
+        assert get_skills_dir() == "/global/skills"
+        assert get_skills_dir("houdini") == "/global/skills/houdini"
+
 
 class TestSidecarSkillServerCoverage:
     def test_registry_property_returns_python_registry(self) -> None:

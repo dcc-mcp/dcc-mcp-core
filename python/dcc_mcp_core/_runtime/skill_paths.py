@@ -51,12 +51,12 @@ def get_local_skills_dir(dcc_name: str) -> str:
     return str(Path.home() / ".dcc-mcp" / slug / "skills")
 
 
-def get_skills_dir() -> str | None:
+def get_skills_dir(dcc_name: str | None = None) -> str | None:
     if is_core_extension_available():
         from dcc_mcp_core._core import get_skills_dir as _impl
 
         try:
-            return _impl()
+            return _impl() if dcc_name is None else _impl(dcc_name)
         except OSError as exc:
             # Platform known-folder lookup is optional for skill discovery.
             # Callers can still use explicit or bundled roots when a host runs
@@ -68,6 +68,8 @@ def get_skills_dir() -> str | None:
             )
             return None
     default = Path.home() / ".dcc-mcp" / "skills"
+    if dcc_name:
+        return str(default / dcc_name.lower())
     return str(default)
 
 
