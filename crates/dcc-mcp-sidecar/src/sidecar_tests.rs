@@ -853,6 +853,88 @@ async fn sidecar_heartbeat_stop_restores_prevents_restore_after_deregister() {
     );
 }
 
+#[tokio::test]
+async fn sidecar_heartbeat_does_not_revert_ready_entry_from_stale_read() {
+    let registry_dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
+    let mut entry = ServiceEntry::new("blender", "127.0.0.1", 55204)
+        .with_pid(std::process::id())
+        .with_host_pid(std::process::id());
+    entry.status = dcc_mcp_transport::discovery::types::ServiceStatus::Booting;
+    entry.metadata.insert(
+        DISPATCH_STATUS_METADATA_KEY.to_string(),
+        DISPATCH_STATUS_UNAVAILABLE.to_string(),
+    );
+    let key = entry.key();
+    registry
+        .register(entry.clone())
+        .expect("register booting sidecar row");
+
+    let hb_state = SidecarHeartbeatState::new(entry);
+    // Simulate the heartbeat capturing generation and reading the non-zero-port
+    // Booting/unavailable row right before host-rpc reconnect marks it ready.
+    let observed_gen = hb_state.entry_generation();
+    let stale_read = registry.get(&key).expect("stale booting row");
+
+    let ready = crate::sidecar::registry::mark_sidecar_dispatch_ready_async(&registry, &key)
+        .await
+        .expect("mark sidecar dispatch ready");
+    hb_state.update_entry(ready);
+
+    // The stale read finishes after update_entry(Available/ready) and must not
+    // revert the cached entry back to Booting/unavailable.
+    hb_state.update_entry_from_read(observed_gen, stale_read);
+    let cached = hb_state.snapshot_entry();
+    assert_eq!(
+        cached.status,
+        dcc_mcp_transport::discovery::types::ServiceStatus::Available
+    );
+    assert_eq!(
+        cached
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
+
+    // Simulate a gateway restart removing the row and verify the heartbeat
+    // restores the Available/ready entry rather than the stale Booting row.
+    registry.deregister(&key).expect("simulate gateway rewrite");
+    let handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        hb_state,
+        Duration::from_millis(10),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if registry.get(&key).is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "sidecar heartbeat did not restore the missing registry row"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    handle.abort();
+
+    let restored = registry.get(&key).expect("restored sidecar row");
+    assert_eq!(restored.dcc_type, "blender");
+    assert_eq!(restored.port, 55204);
+    assert_eq!(
+        restored.status,
+        dcc_mcp_transport::discovery::types::ServiceStatus::Available
+    );
+    assert_eq!(
+        restored
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
+}
+
 /// PPID-watch happy path: spawn a real child process, register a sidecar
 /// pinned to that child's PID, kill the child, assert the sidecar exits
 /// quickly and the FileRegistry row is gone.

@@ -52,19 +52,27 @@ struct RestoreGate {
     in_flight: Option<Arc<RegistrationCancelToken>>,
 }
 
+struct CachedEntry {
+    entry: ServiceEntry,
+    generation: u64,
+}
+
 /// Shared state between the sidecar lifecycle and its heartbeat task so
 /// startup endpoint/readiness updates are retained immediately and shutdown
 /// can cancel any in-flight restore before deregistering the row.
 #[derive(Clone)]
 pub(crate) struct SidecarHeartbeatState {
-    last_entry: Arc<Mutex<ServiceEntry>>,
+    last_entry: Arc<Mutex<CachedEntry>>,
     restore_gate: Arc<Mutex<RestoreGate>>,
 }
 
 impl SidecarHeartbeatState {
     pub(crate) fn new(entry: ServiceEntry) -> Self {
         Self {
-            last_entry: Arc::new(Mutex::new(entry)),
+            last_entry: Arc::new(Mutex::new(CachedEntry {
+                entry,
+                generation: 0,
+            })),
             restore_gate: Arc::new(Mutex::new(RestoreGate {
                 stopped: false,
                 in_flight: None,
@@ -73,22 +81,36 @@ impl SidecarHeartbeatState {
     }
 
     pub(crate) fn update_entry(&self, entry: ServiceEntry) {
-        *self.last_entry.lock().unwrap_or_else(|e| e.into_inner()) = entry;
+        let mut cached = self.last_entry.lock().unwrap_or_else(|e| e.into_inner());
+        cached.entry = entry;
+        cached.generation = cached.generation.wrapping_add(1);
     }
 
-    fn update_entry_from_read(&self, observed: ServiceEntry) {
-        let mut entry = self.last_entry.lock().unwrap_or_else(|e| e.into_inner());
-        // Avoid letting a stale pre-publication read overwrite a published endpoint.
-        if entry.port != 0 && observed.port == 0 {
-            return;
-        }
-        *entry = observed;
-    }
-
-    fn snapshot_entry(&self) -> ServiceEntry {
+    pub(crate) fn entry_generation(&self) -> u64 {
         self.last_entry
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    pub(crate) fn update_entry_from_read(&self, observed_generation: u64, observed: ServiceEntry) {
+        let mut cached = self.last_entry.lock().unwrap_or_else(|e| e.into_inner());
+        // Ignore stale registry reads if a newer lifecycle write landed in between.
+        if cached.generation != observed_generation {
+            return;
+        }
+        // Avoid letting a stale pre-publication read overwrite a published endpoint.
+        if cached.entry.port != 0 && observed.port == 0 {
+            return;
+        }
+        cached.entry = observed;
+    }
+
+    pub(crate) fn snapshot_entry(&self) -> ServiceEntry {
+        self.last_entry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry
             .clone()
     }
 
@@ -135,8 +157,9 @@ pub(crate) fn spawn_sidecar_heartbeat(
             // remains alive. Keep the most recent complete row so a missing
             // registration can be restored with the same instance identity,
             // endpoint and host binding before the next heartbeat.
+            let observed_generation = state.entry_generation();
             if let Ok(Some(current)) = registry.get_async(key.clone()).await {
-                state.update_entry_from_read(current);
+                state.update_entry_from_read(observed_generation, current);
             }
             match registry.heartbeat_async(key.clone()).await {
                 Ok(true) => {}
