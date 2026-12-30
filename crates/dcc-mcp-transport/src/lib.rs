@@ -61,7 +61,11 @@ pub use discovery::types::{
     dispatch_status_from_entry, instance_status_from_entry,
 };
 pub use error::{TransportError, TransportResult};
-pub use event_bridge::{EventBridge, EventBridgeService, NoopBridge};
+pub use event_bridge::{
+    AuthoritativeReceipt, EventBridge, EventBridgeService, LifecycleCapability, LifecycleState,
+    NoopBridge, OperationIdentity, ReconciledOutcome, ScopedEventBridge,
+    ScopedLifecycleSubscription, ScopedSubscriptionError,
+};
 pub use ipc::{IpcConfig, PlatformCapabilities, TransportAddress, TransportScheme};
 pub use listener::{IpcListener, ListenerHandle};
 
