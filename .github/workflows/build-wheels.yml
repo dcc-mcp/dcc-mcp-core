@@ -334,6 +334,9 @@ jobs:
       - name: Test py37-lite wheel
         env:
           CHECKOUT_REF: ${{ inputs.checkout-ref || github.ref }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: safe.directory
+          GIT_CONFIG_VALUE_0: ${{ github.workspace }}
         shell: bash
         run: |
           python .workflow-tools/scripts/ci/python37_wheel_smoke.py \
