@@ -1,0 +1,485 @@
+"""Tests for the optional OpenAssetIO manager plugin and SDK lifecycle proof."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import textwrap
+import time
+
+import pytest
+
+from dcc_mcp_core.asset_sync import AssetSyncConflictError
+from dcc_mcp_core.runtime.asset_provider import ASSET_PERMISSION_PUBLISH
+from dcc_mcp_core.runtime.asset_provider import ASSET_PERMISSION_READ
+from dcc_mcp_core.runtime.asset_provider import ASSET_PERMISSION_RELATIONSHIP
+from dcc_mcp_core.runtime.asset_provider import OPENASSETIO_MANAGER_IDENTIFIER
+from dcc_mcp_core.runtime.asset_provider import AssetAccessScope
+from dcc_mcp_core.runtime.asset_provider import AssetAuthorizationError
+from dcc_mcp_core.runtime.asset_provider import AssetCandidatePublishRequest
+from dcc_mcp_core.runtime.asset_provider import AssetPermissionDeniedError
+from dcc_mcp_core.runtime.asset_provider import AssetProviderCapability
+from dcc_mcp_core.runtime.asset_provider import AssetProviderStatus
+from dcc_mcp_core.runtime.asset_provider import AssetProviderUnavailableError
+from dcc_mcp_core.runtime.asset_provider import AssetProviderValidationError
+from dcc_mcp_core.runtime.asset_provider import AssetReference
+from dcc_mcp_core.runtime.asset_provider import AssetScopeDeniedError
+from dcc_mcp_core.runtime.asset_provider import OpenAssetIOAdapter
+from dcc_mcp_core.runtime.asset_provider import PersistentDisposableAssetManager
+from dcc_mcp_core.runtime.asset_provider import create_openassetio_manager
+from dcc_mcp_core.runtime.asset_provider import discover_asset_provider_factories
+from dcc_mcp_core.runtime.asset_provider import is_openassetio_available
+from dcc_mcp_core.runtime.asset_provider.openassetio_manager import OPENASSETIO_TRAIT_ASSET
+from dcc_mcp_core.runtime.asset_provider.openassetio_manager import OPENASSETIO_TRAIT_SCOPE
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return f"sha256:{hashlib.sha256(data).hexdigest()}"
+
+
+def _run_sdk_subprocess(script: str, repo_python_path: Path) -> dict[str, object]:
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{repo_python_path}{os.pathsep}{existing}" if existing else str(repo_python_path)
+    proc = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    lines = [line for line in proc.stdout.strip().splitlines() if line.strip()]
+    return json.loads(lines[-1])
+
+
+def test_adapter_reports_disabled_when_sdk_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "dcc_mcp_core.runtime.asset_provider.openassetio.is_openassetio_available",
+        lambda: False,
+    )
+    adapter = OpenAssetIOAdapter()
+    health = adapter.health()
+    assert health.status is AssetProviderStatus.DISABLED
+    assert health.capabilities == ()
+    assert health.probe_results == {"sdk": "missing"}
+
+    ref = AssetReference("openassetio://show/props/chair", project_id="show", account_id="acct_a")
+    scope = AssetAccessScope(project_id="show", account_id="acct_a")
+    with pytest.raises(AssetProviderUnavailableError, match="openassetio"):
+        adapter.resolve(ref, scope)
+
+
+def test_persistent_disposable_manager_round_trips_state_without_sdk(tmp_path: Path) -> None:
+    store_root = tmp_path / "store"
+    v1_file = tmp_path / "chair_v1.usda"
+    v1_bytes = b'#usda 1.0\ndef Xform "ChairV1" {}\n'
+    v1_file.write_bytes(v1_bytes)
+
+    ref = AssetReference("openassetio://show/props/chair", project_id="show", account_id="acct_a")
+    tex_ref = AssetReference("openassetio://show/textures/chair_albedo", project_id="show", account_id="acct_a")
+    writer = PersistentDisposableAssetManager(store_root)
+    seeded = writer.register_version(
+        ref,
+        v1_file,
+        exact_version="v001",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        metadata={"dcc_name": "maya"},
+    )
+    writer.add_relationship(
+        ref,
+        tex_ref,
+        source_version="v001",
+        relation_type="uses_texture",
+        target_version="v003",
+        target_digest=_sha256_bytes(b"albedo"),
+    )
+
+    reader = PersistentDisposableAssetManager(store_root)
+    scope = AssetAccessScope(
+        project_id="show",
+        account_id="acct_a",
+        permissions=frozenset({ASSET_PERMISSION_READ, ASSET_PERMISSION_RELATIONSHIP}),
+    )
+    resolved = reader.resolve(ref, scope, version="v001")
+    assert resolved.digest == seeded.digest
+    edges = reader.query_relationships(ref, scope, version="v001")
+    assert len(edges) == 1
+    assert edges[0].target_reference == tex_ref.reference
+
+
+@pytest.mark.skipif(not is_openassetio_available(), reason="optional openassetio SDK not installed")
+def test_openassetio_capabilities_and_read_only_unsupported(tmp_path: Path) -> None:
+    from openassetio.hostApi import Manager
+
+    store_root = tmp_path / "store"
+    rw_adapter = OpenAssetIOAdapter.from_disposable_store(store_root, read_only=False)
+    rw_health = rw_adapter.health()
+    assert rw_health.status is AssetProviderStatus.READY
+    assert rw_health.supports(AssetProviderCapability.READ)
+    assert rw_health.supports(AssetProviderCapability.RELATIONSHIP)
+    assert rw_health.supports(AssetProviderCapability.PUBLISH)
+    assert rw_health.probe_results["manager"] == OPENASSETIO_MANAGER_IDENTIFIER
+
+    ro_manager = create_openassetio_manager(store_root, read_only=True)
+    assert ro_manager.hasCapability(Manager.Capability.kResolution)
+    assert ro_manager.hasCapability(Manager.Capability.kRelationshipQueries)
+    assert not ro_manager.hasCapability(Manager.Capability.kPublishing)
+    assert not ro_manager.hasCapability(Manager.Capability.kExistenceQueries)
+
+    ro_adapter = OpenAssetIOAdapter.from_disposable_store(store_root, read_only=True)
+    ro_health = ro_adapter.health()
+    assert ro_health.status is AssetProviderStatus.READY
+    assert ro_health.supports(AssetProviderCapability.READ)
+    assert ro_health.supports(AssetProviderCapability.RELATIONSHIP)
+    assert not ro_health.supports(AssetProviderCapability.PUBLISH)
+    assert ro_health.probe_results["publish"] == "unsupported"
+
+    dummy_file = tmp_path / "cand.usda"
+    dummy_file.write_text("#usda 1.0\n", encoding="utf-8")
+    req = AssetCandidatePublishRequest(
+        ref=AssetReference("openassetio://show/props/chair", project_id="show", account_id="acct_a"),
+        scope=AssetAccessScope(
+            project_id="show",
+            account_id="acct_a",
+            permissions=frozenset({ASSET_PERMISSION_READ, ASSET_PERMISSION_PUBLISH}),
+        ),
+        source_path=dummy_file,
+        expected_head_revision=0,
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        idempotency_key="ro-reject-1",
+    )
+    with pytest.raises(AssetProviderUnavailableError, match="publish"):
+        ro_adapter.preflight_publish(req)
+    with pytest.raises(AssetProviderUnavailableError, match="publish"):
+        ro_adapter.publish_candidate(req)
+
+
+@pytest.mark.skipif(not is_openassetio_available(), reason="optional openassetio SDK not installed")
+def test_openassetio_sdk_scope_revocation_expiration_and_secret_rejection(tmp_path: Path) -> None:
+    store_root = tmp_path / "store"
+    v1_file = tmp_path / "chair_v1.usda"
+    v1_bytes = b'#usda 1.0\ndef Xform "ChairV1" {}\n'
+    v1_file.write_bytes(v1_bytes)
+
+    ref = AssetReference("openassetio://show/props/chair", project_id="show", account_id="acct_a")
+    seed = PersistentDisposableAssetManager(store_root)
+    seed.register_version(
+        ref,
+        v1_file,
+        exact_version="v001",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+    )
+
+    now = 1_700_000_000.0
+    adapter = OpenAssetIOAdapter.from_disposable_store(store_root, now_fn=lambda: now)
+
+    # Revoked scope fails with AssetAuthorizationError.
+    with pytest.raises(AssetAuthorizationError, match="revoked"):
+        adapter.resolve(ref, AssetAccessScope(project_id="show", account_id="acct_a", revoked=True))
+
+    # Expired scope fails with AssetAuthorizationError.
+    with pytest.raises(AssetAuthorizationError, match="expired"):
+        adapter.resolve(
+            ref,
+            AssetAccessScope(project_id="show", account_id="acct_a", expires_unix_secs=now - 10.0),
+        )
+
+    # Cross-project/cross-account scope fails with AssetScopeDeniedError.
+    with pytest.raises(AssetScopeDeniedError):
+        adapter.resolve(ref, AssetAccessScope(project_id="other", account_id="acct_a"))
+
+    # Read-only scope (no asset:publish) fails explicitly on publish.
+    cand_file = tmp_path / "cand.usda"
+    cand_file.write_bytes(b'#usda 1.0\ndef Xform "ChairCand" {}\n')
+    read_only_req = AssetCandidatePublishRequest(
+        ref=ref,
+        scope=AssetAccessScope(project_id="show", account_id="acct_a", permissions=frozenset({ASSET_PERMISSION_READ})),
+        source_path=cand_file,
+        expected_head_revision=0,
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        idempotency_key="ro-scope-1",
+    )
+    with pytest.raises(AssetPermissionDeniedError, match="asset:publish"):
+        adapter.publish_candidate(read_only_req)
+
+    # Raw credentials placed in OpenAssetIO context.locale are rejected.
+    from openassetio.access import ResolveAccess
+    from openassetio.trait import TraitsData
+
+    manager = create_openassetio_manager(store_root)
+    context = manager.createContext()
+    locale = TraitsData()
+    locale.addTrait(OPENASSETIO_TRAIT_SCOPE)
+    locale.setTraitProperty(OPENASSETIO_TRAIT_SCOPE, "project_id", "show")
+    locale.setTraitProperty(OPENASSETIO_TRAIT_SCOPE, "account_id", "acct_a")
+    locale.setTraitProperty(OPENASSETIO_TRAIT_SCOPE, "permissions", ASSET_PERMISSION_READ)
+    locale.setTraitProperty(OPENASSETIO_TRAIT_SCOPE, "api_token", "must-not-be-accepted")
+    context.locale = locale
+    errors: list[object] = []
+    manager.resolve(
+        [manager.createEntityReference(ref.reference)],
+        {OPENASSETIO_TRAIT_ASSET},
+        ResolveAccess.kRead,
+        context,
+        lambda _idx, _data: None,
+        lambda _idx, err: errors.append(err),
+    )
+    assert len(errors) == 1
+    assert "credential key" in str(errors[0].message).lower()
+
+
+@pytest.mark.skipif(not is_openassetio_available(), reason="optional openassetio SDK not installed")
+def test_openassetio_idempotent_publish_stale_head_and_readback(tmp_path: Path) -> None:
+    store_root = tmp_path / "store"
+    v1_file = tmp_path / "chair_v1.usda"
+    cand1_file = tmp_path / "chair_cand1.usda"
+    cand2_file = tmp_path / "chair_cand2.usda"
+    v1_file.write_bytes(b'#usda 1.0\ndef Xform "ChairV1" {}\n')
+    cand1_bytes = b'#usda 1.0\ndef Xform "ChairCand1" {}\n'
+    cand2_bytes = b'#usda 1.0\ndef Xform "ChairCand2" {}\n'
+    cand1_file.write_bytes(cand1_bytes)
+    cand2_file.write_bytes(cand2_bytes)
+
+    ref = AssetReference("openassetio://show/props/chair", project_id="show", account_id="acct_a")
+    seed = PersistentDisposableAssetManager(store_root)
+    seed.register_version(
+        ref,
+        v1_file,
+        exact_version="v001",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+    )
+
+    adapter = OpenAssetIOAdapter.from_disposable_store(store_root)
+    pub_scope = AssetAccessScope(
+        project_id="show",
+        account_id="acct_a",
+        permissions=frozenset({ASSET_PERMISSION_READ, ASSET_PERMISSION_PUBLISH}),
+        expires_unix_secs=time.time() + 3600.0,
+    )
+    req = AssetCandidatePublishRequest(
+        ref=ref,
+        scope=pub_scope,
+        source_path=cand1_file,
+        expected_head_revision=0,
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        idempotency_key="cand-key-001",
+        metadata={"dcc_name": "blender"},
+    )
+    preflight = adapter.preflight_publish(req)
+    assert preflight.ok is True
+
+    first = adapter.publish_candidate(req)
+    assert first.status == "candidate"
+    assert first.candidate_revision == 1
+    assert first.reused is False
+    assert first.digest == _sha256_bytes(cand1_bytes)
+
+    # Idempotent retry returns the same receipt with reused=True.
+    retry = adapter.publish_candidate(req)
+    assert retry.candidate_revision == first.candidate_revision
+    assert retry.digest == first.digest
+    assert retry.reused is True
+
+    # Conflicting payload with the same idempotency_key is rejected.
+    conflict_key_req = AssetCandidatePublishRequest(
+        ref=ref,
+        scope=pub_scope,
+        source_path=cand2_file,
+        expected_head_revision=0,
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        idempotency_key="cand-key-001",
+    )
+    with pytest.raises(AssetProviderValidationError, match="idempotency_key"):
+        adapter.publish_candidate(conflict_key_req)
+
+    # Stale head revision fails preflight and register.
+    stale_req = AssetCandidatePublishRequest(
+        ref=ref,
+        scope=pub_scope,
+        source_path=cand2_file,
+        expected_head_revision=0,
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        idempotency_key="cand-key-002",
+    )
+    stale_pre = adapter.preflight_publish(stale_req)
+    assert stale_pre.ok is False
+    with pytest.raises(AssetSyncConflictError):
+        adapter.publish_candidate(stale_req)
+
+    # Latest remains v001 while cand-r1 is readable independently.
+    read_scope = AssetAccessScope(project_id="show", account_id="acct_a")
+    assert adapter.resolve(ref, read_scope).exact_version == "v001"
+    cand_readback = adapter.resolve(ref, read_scope, version="cand-r1")
+    assert cand_readback.digest == _sha256_bytes(cand1_bytes)
+
+
+@pytest.mark.skipif(not is_openassetio_available(), reason="optional openassetio SDK not installed")
+def test_openassetio_two_independent_processes_pin_digest_and_readback_candidate(tmp_path: Path) -> None:
+    repo_python = Path(__file__).resolve().parent.parent / "python"
+    store_root = tmp_path / "store"
+    v1_file = tmp_path / "chair_v1.usda"
+    v2_file = tmp_path / "chair_v2.usda"
+    cand_file = tmp_path / "chair_cand1.usda"
+    v1_bytes = b'#usda 1.0\ndef Xform "ChairV1" {}\n'
+    v2_bytes = b'#usda 1.0\ndef Xform "ChairV2" {}\n'
+    cand_bytes = b'#usda 1.0\ndef Xform "ChairCand1" {}\n'
+    v1_file.write_bytes(v1_bytes)
+    v2_file.write_bytes(v2_bytes)
+    cand_file.write_bytes(cand_bytes)
+
+    ref = AssetReference("openassetio://show/props/chair", project_id="show", account_id="acct_a")
+    tex_ref = AssetReference("openassetio://show/textures/chair_albedo", project_id="show", account_id="acct_a")
+    seed = PersistentDisposableAssetManager(store_root)
+    seed.register_version(
+        ref,
+        v1_file,
+        exact_version="v001",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        metadata={"dcc_name": "maya"},
+    )
+    seed.add_relationship(
+        ref,
+        tex_ref,
+        source_version="v001",
+        relation_type="uses_texture",
+        target_version="v003",
+        target_digest=_sha256_bytes(b"albedo"),
+    )
+    # Advance `latest` to v002 before the two independent SDK processes run.
+    seed.advance_latest(
+        ref,
+        v2_file,
+        exact_version="v002",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+    )
+
+    reader_script = f"""
+    import json
+    from dcc_mcp_core.runtime.asset_provider import (
+        ASSET_PERMISSION_READ,
+        ASSET_PERMISSION_RELATIONSHIP,
+        AssetAccessScope,
+        AssetReference,
+        OpenAssetIOAdapter,
+    )
+    adapter = OpenAssetIOAdapter.from_disposable_store({str(store_root)!r})
+    ref = AssetReference({ref.reference!r}, project_id="show", account_id="acct_a")
+    scope = AssetAccessScope(
+        project_id="show",
+        account_id="acct_a",
+        permissions=frozenset({{ASSET_PERMISSION_READ, ASSET_PERMISSION_RELATIONSHIP}}),
+    )
+    pinned = adapter.resolve(ref, scope, version="v001")
+    edges = adapter.query_relationships(ref, scope, version="v001")
+    latest = adapter.resolve(ref, scope)
+    print(json.dumps({{
+        "pinned_version": pinned.exact_version,
+        "pinned_digest": pinned.digest,
+        "latest_version": latest.exact_version,
+        "relation_count": len(edges),
+    }}))
+    """
+    client_a = _run_sdk_subprocess(reader_script, repo_python)
+    client_b = _run_sdk_subprocess(reader_script, repo_python)
+    assert client_a == client_b
+    assert client_a["pinned_version"] == "v001"
+    assert client_a["pinned_digest"] == _sha256_bytes(v1_bytes)
+    assert client_a["latest_version"] == "v002"
+    assert client_a["relation_count"] == 1
+
+    # Process A publishes a candidate via the official SDK.
+    publisher_script = f"""
+    import json
+    from dcc_mcp_core.runtime.asset_provider import (
+        ASSET_PERMISSION_PUBLISH,
+        ASSET_PERMISSION_READ,
+        AssetAccessScope,
+        AssetCandidatePublishRequest,
+        AssetReference,
+        OpenAssetIOAdapter,
+    )
+    adapter = OpenAssetIOAdapter.from_disposable_store({str(store_root)!r})
+    ref = AssetReference({ref.reference!r}, project_id="show", account_id="acct_a")
+    scope = AssetAccessScope(
+        project_id="show",
+        account_id="acct_a",
+        permissions=frozenset({{ASSET_PERMISSION_READ, ASSET_PERMISSION_PUBLISH}}),
+    )
+    req = AssetCandidatePublishRequest(
+        ref=ref,
+        scope=scope,
+        source_path={str(cand_file)!r},
+        expected_head_revision=0,
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        idempotency_key="xproc-cand-1",
+    )
+    receipt = adapter.publish_candidate(req)
+    print(json.dumps({{
+        "candidate_revision": receipt.candidate_revision,
+        "digest": receipt.digest,
+        "status": receipt.status,
+        "reused": receipt.reused,
+    }}))
+    """
+    pub_out = _run_sdk_subprocess(publisher_script, repo_python)
+    assert pub_out["candidate_revision"] == 1
+    assert pub_out["digest"] == _sha256_bytes(cand_bytes)
+    assert pub_out["status"] == "candidate"
+    assert pub_out["reused"] is False
+
+    # Process B reads back cand-r1 and confirms `latest` is still v002.
+    readback_script = f"""
+    import json
+    from dcc_mcp_core.runtime.asset_provider import (
+        AssetAccessScope,
+        AssetReference,
+        OpenAssetIOAdapter,
+    )
+    adapter = OpenAssetIOAdapter.from_disposable_store({str(store_root)!r})
+    ref = AssetReference({ref.reference!r}, project_id="show", account_id="acct_a")
+    scope = AssetAccessScope(project_id="show", account_id="acct_a")
+    cand = adapter.resolve(ref, scope, version="cand-r1")
+    latest = adapter.resolve(ref, scope)
+    print(json.dumps({{
+        "cand_version": cand.exact_version,
+        "cand_digest": cand.digest,
+        "latest_version": latest.exact_version,
+    }}))
+    """
+    readback_out = _run_sdk_subprocess(readback_script, repo_python)
+    assert readback_out["cand_version"] == "cand-r1"
+    assert readback_out["cand_digest"] == _sha256_bytes(cand_bytes)
+    assert readback_out["latest_version"] == "v002"
+
+
+@pytest.mark.skipif(not is_openassetio_available(), reason="optional openassetio SDK not installed")
+def test_openassetio_entry_point_discovery_returns_ready_adapter(tmp_path: Path) -> None:
+    store_root = tmp_path / "store"
+
+    class _FakeEntryPoint:
+        name = "openassetio"
+
+        def load(self):
+            return lambda: OpenAssetIOAdapter.from_disposable_store(store_root)
+
+    factories = discover_asset_provider_factories(entry_points=lambda group: [_FakeEntryPoint()])
+    adapter = factories["openassetio"]()
+    health = adapter.health()
+    assert health.status is AssetProviderStatus.READY
+    assert health.provider == "openassetio"
