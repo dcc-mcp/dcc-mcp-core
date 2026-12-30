@@ -13,6 +13,8 @@ hosts (`core`, `maya`, `houdini`, `unreal`, `3dsmax`).
 ## Quick start
 
 ```python
+from pathlib import Path
+
 from dcc_mcp_core.runtime.asset_provider import (
     ASSET_PERMISSION_PUBLISH,
     ASSET_PERMISSION_READ,
@@ -26,6 +28,16 @@ from dcc_mcp_core.runtime.asset_provider import (
 
 provider = LocalAssetManagerProvider(".dcc-mcp/disposable-asset-store")
 ref = AssetReference("asset://show/hero_chair", project_id="show", account_id="acct-a")
+seed_file = Path(".dcc-mcp/hero_chair_v001.usda")
+seed_file.parent.mkdir(parents=True, exist_ok=True)
+seed_file.write_text('#usda 1.0\ndef Xform "HeroChair" {}\n', encoding="utf-8")
+provider.register_version(
+    ref,
+    seed_file,
+    exact_version="v001",
+    format="usda",
+    mime="model/vnd.usd.usda+text",
+)
 read_scope = AssetAccessScope(
     project_id="show",
     account_id="acct-a",

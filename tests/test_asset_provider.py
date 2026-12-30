@@ -484,3 +484,174 @@ def test_openassetio_adapter_and_entry_point_discovery_are_lazy() -> None:
     assert seen == [ASSET_PROVIDER_ENTRY_POINT_GROUP]
     assert factories["openassetio"]().health().status is AssetProviderStatus.DISABLED
     assert AssetManagementProvider.__name__ == "AssetManagementProvider"
+
+
+def test_metadata_snapshot_isolation_and_version_conflict_guards(tmp_path: Path) -> None:
+    source = tmp_path / "prop.usda"
+    source.write_bytes(b'#usda 1.0\ndef Xform "Prop" {}\n')
+    manager = LocalAssetManagerProvider(tmp_path / "store")
+    ref = AssetReference("asset://show/prop", project_id="show", account_id="acct_a")
+    read_scope = AssetAccessScope(
+        project_id="show", account_id="acct_a", permissions=frozenset({ASSET_PERMISSION_READ})
+    )
+
+    caller_meta = {"variant": {"label": "before"}, "tags": ["hero"]}
+    seeded = manager.register_version(
+        ref,
+        source,
+        exact_version="v001",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        metadata=caller_meta,
+    )
+    caller_meta["variant"]["label"] = "after-caller"
+    caller_meta["tags"].append("mutated")
+    seeded.metadata["variant"]["label"] = "after-receipt"
+
+    reread = manager.resolve(ref, read_scope, version="v001")
+    assert reread.metadata["variant"]["label"] == "before"
+    assert reread.metadata["tags"] == ["hero"]
+
+    # Identical bytes with a new logical version and metadata preserve the new metadata.
+    seeded_v2 = manager.register_version(
+        ref,
+        source,
+        exact_version="v002",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        metadata={"variant": {"label": "v2"}},
+    )
+    assert seeded_v2.exact_version == "v002"
+    assert seeded_v2.metadata["variant"]["label"] == "v2"
+    assert manager.resolve(ref, read_scope, version="v002").metadata["variant"]["label"] == "v2"
+
+    # Conflicting re-registration for an existing exact_version is rejected; identical re-registration is allowed.
+    with pytest.raises(AssetProviderValidationError, match="already registered"):
+        manager.register_version(
+            ref,
+            source,
+            exact_version="v001",
+            format="usda",
+            mime="model/vnd.usd.usda+text",
+            metadata={"variant": {"label": "conflict"}},
+        )
+    assert (
+        manager.register_version(
+            ref,
+            source,
+            exact_version="v001",
+            format="usda",
+            mime="model/vnd.usd.usda+text",
+            metadata={"variant": {"label": "before"}, "tags": ["hero"]},
+            set_as_latest=False,
+        ).exact_version
+        == "v001"
+    )
+
+    # Reserved candidate version labels cannot be seeded directly.
+    with pytest.raises(AssetProviderValidationError, match="reserved"):
+        manager.register_version(
+            ref,
+            source,
+            exact_version="cand-r1",
+            format="usda",
+            mime="model/vnd.usd.usda+text",
+        )
+
+
+def test_identical_byte_candidates_preserve_metadata_and_revisions(tmp_path: Path) -> None:
+    source = tmp_path / "same.usda"
+    source.write_bytes(b'#usda 1.0\ndef Xform "Same" {}\n')
+    manager = LocalAssetManagerProvider(tmp_path / "store")
+    ref = AssetReference("asset://show/same_bytes", project_id="show", account_id="acct_a")
+    scope = AssetAccessScope(
+        project_id="show",
+        account_id="acct_a",
+        permissions=frozenset({ASSET_PERMISSION_READ, ASSET_PERMISSION_PUBLISH}),
+    )
+
+    first = manager.publish_candidate(
+        AssetCandidatePublishRequest(
+            ref=ref,
+            scope=scope,
+            source_path=source,
+            expected_head_revision=0,
+            format="usda",
+            mime="model/vnd.usd.usda+text",
+            idempotency_key="same-1",
+            metadata={"note": "first"},
+        )
+    )
+    second = manager.publish_candidate(
+        AssetCandidatePublishRequest(
+            ref=ref,
+            scope=scope,
+            source_path=source,
+            expected_head_revision=1,
+            format="usda",
+            mime="model/vnd.usd.usda+text",
+            idempotency_key="same-2",
+            metadata={"note": "second"},
+        )
+    )
+    assert first.candidate_revision == 1
+    assert second.candidate_revision == 2
+    assert second.base_revision == 1
+    assert manager.resolve(ref, scope, version="cand-r1").metadata["note"] == "first"
+    assert manager.resolve(ref, scope, version="cand-r2").metadata["note"] == "second"
+
+
+def test_usd_asset_spec_preserves_identity_and_unique_uri(tmp_path: Path) -> None:
+    source = tmp_path / "hero.usda"
+    source.write_bytes(b'#usda 1.0\ndef Xform "Hero" {}\n')
+    manager = LocalAssetManagerProvider(tmp_path / "store")
+    ref_a = AssetReference("asset://show/hero_a", project_id="show", account_id="acct_a")
+    ref_b = AssetReference("asset://show/hero_b", project_id="show", account_id="acct_a")
+
+    res_a = manager.register_version(
+        ref_a,
+        source,
+        exact_version="v001",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+        metadata={
+            "managed_reference": "asset://spoofed/ref",
+            "project_id": "spoofed",
+            "account_id": "spoofed",
+            "exact_version": "v999",
+            "digest": "sha256:" + "0" * 64,
+            "dcc_name": "maya",
+        },
+    )
+    res_b = manager.register_version(
+        ref_b,
+        source,
+        exact_version="v001",
+        format="usda",
+        mime="model/vnd.usd.usda+text",
+    )
+
+    spec_a = build_usd_asset_resource_spec(res_a)
+    spec_b = build_usd_asset_resource_spec(res_b)
+    assert spec_a["uri"] != spec_b["uri"]
+    assert spec_a["metadata"]["managed_reference"] == ref_a.reference
+    assert spec_a["metadata"]["project_id"] == "show"
+    assert spec_a["metadata"]["account_id"] == "acct_a"
+    assert spec_a["metadata"]["exact_version"] == "v001"
+    assert spec_a["metadata"]["digest"] == res_a.digest
+    assert spec_a["metadata"]["dcc_name"] == "maya"
+
+
+def test_discover_asset_provider_factories_handles_missing_metadata_backport(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_import = __import__
+
+    def fake_import(name, *args, **kwargs):
+        if name in {"importlib.metadata", "importlib_metadata"} or (
+            name == "importlib" and args and len(args) >= 3 and args[2] and "metadata" in args[2]
+        ):
+            raise ImportError(f"missing {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", fake_import)
+    with pytest.raises(AssetProviderUnavailableError, match="importlib-metadata"):
+        discover_asset_provider_factories()

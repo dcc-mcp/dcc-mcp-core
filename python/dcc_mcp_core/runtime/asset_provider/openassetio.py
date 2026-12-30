@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from typing import Any
 from typing import Callable
@@ -19,6 +20,8 @@ from dcc_mcp_core.runtime.asset_provider.contracts import AssetReference
 from dcc_mcp_core.runtime.asset_provider.contracts import AssetRelationship
 from dcc_mcp_core.runtime.asset_provider.contracts import AssetTaskLock
 from dcc_mcp_core.runtime.asset_provider.contracts import ResolvedAsset
+from dcc_mcp_core.runtime.asset_provider.contracts import _scope_channel_id
+from dcc_mcp_core.runtime.asset_provider.contracts import _snapshot_portable_value
 
 
 def is_openassetio_available() -> bool:
@@ -103,18 +106,22 @@ def build_usd_asset_resource_spec(
     ``artefact://sha256/<hex>`` URI, opaque reference, and exact version
     without exposing local workstation paths.
     """
+    scope_key = _scope_channel_id(resolved.project_id, resolved.account_id)
+    ref_hash = hashlib.sha256(resolved.reference.encode("utf-8")).hexdigest()[:16]
+    version_slug = resolved.exact_version.replace("/", "_")
     return {
+        "uri": f"openusd://assets/{scope_key}/{ref_hash}/{version_slug}",
         "name": name or f"{resolved.exact_version}.{resolved.format}",
         "description": description or f"Managed asset {resolved.reference} ({resolved.exact_version})",
         "mimeType": resolved.mime,
-        "file_ref": dict(resolved.file_ref),
+        "file_ref": _snapshot_portable_value(resolved.file_ref),
         "metadata": {
+            **_snapshot_portable_value(resolved.metadata),
             "managed_reference": resolved.reference,
             "project_id": resolved.project_id,
             "account_id": resolved.account_id,
             "exact_version": resolved.exact_version,
             "digest": resolved.digest,
-            **dict(resolved.metadata),
         },
     }
 
@@ -129,8 +136,14 @@ def discover_asset_provider_factories(
     if entry_points is None:
         try:
             from importlib import metadata as importlib_metadata
-        except ImportError:  # pragma: no cover - Python 3.7 compatibility
-            import importlib_metadata  # type: ignore[import-not-found,no-redef]
+        except ImportError as exc:  # pragma: no cover - Python 3.7 compatibility
+            try:
+                import importlib_metadata  # type: ignore[import-not-found,no-redef]
+            except ImportError as backport_exc:
+                raise AssetProviderUnavailableError(
+                    "Default asset provider discovery on Python < 3.8 requires the optional "
+                    "'importlib-metadata' package."
+                ) from (backport_exc or exc)
         entry_points = importlib_metadata.entry_points
     try:
         candidates = entry_points(group=ASSET_PROVIDER_ENTRY_POINT_GROUP)

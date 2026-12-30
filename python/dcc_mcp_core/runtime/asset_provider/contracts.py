@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
@@ -71,6 +72,16 @@ def _looks_like_local_path(value: str) -> bool:
     return bool(_WINDOWS_PATH_RE.match(stripped))
 
 
+def _snapshot_portable_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(k): _snapshot_portable_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_snapshot_portable_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_snapshot_portable_value(item) for item in value]
+    return copy.deepcopy(value)
+
+
 def _sanitize_portable_metadata(metadata: Mapping[str, Any], field_name: str = "metadata") -> dict[str, Any]:
     _require_json_safe(metadata, field_name)
     cleaned: dict[str, Any] = {}
@@ -80,7 +91,7 @@ def _sanitize_portable_metadata(metadata: Mapping[str, Any], field_name: str = "
         if any(token in lowered_key for token in _SECRET_KEY_TOKENS):
             raise AssetProviderValidationError(f"{field_name} must not contain credential key {key!r}")
         _assert_no_local_path_value(raw_value, f"{field_name}.{key}")
-        cleaned[key] = raw_value
+        cleaned[key] = _snapshot_portable_value(raw_value)
     return cleaned
 
 
@@ -354,8 +365,8 @@ class ResolvedAsset:
             "size_bytes": self.size_bytes,
             "format": self.format,
             "mime": self.mime,
-            "file_ref": dict(self.file_ref),
-            "metadata": dict(self.metadata),
+            "file_ref": _snapshot_portable_value(self.file_ref),
+            "metadata": _snapshot_portable_value(self.metadata),
         }
         _require_json_safe(payload, "resolved_asset")
         return payload
@@ -478,13 +489,13 @@ class AssetPublishReceipt:
             "size_bytes": self.size_bytes,
             "format": self.format,
             "mime": self.mime,
-            "file_ref": dict(self.file_ref),
+            "file_ref": _snapshot_portable_value(self.file_ref),
             "status": self.status,
             "preflight_passed": self.preflight_passed,
             "idempotency_key": self.idempotency_key,
             "reused": self.reused,
             "created_at": self.created_at,
-            "metadata": dict(self.metadata),
+            "metadata": _snapshot_portable_value(self.metadata),
         }
         _require_json_safe(payload, "publish_receipt")
         return payload

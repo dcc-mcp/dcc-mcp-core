@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import re
 import time
 from typing import Any
 from typing import Callable
@@ -36,7 +37,10 @@ from dcc_mcp_core.runtime.asset_provider.contracts import ResolvedAsset
 from dcc_mcp_core.runtime.asset_provider.contracts import _sanitize_portable_metadata
 from dcc_mcp_core.runtime.asset_provider.contracts import _scope_channel_id
 from dcc_mcp_core.runtime.asset_provider.contracts import _sha256_file
+from dcc_mcp_core.runtime.asset_provider.contracts import _snapshot_portable_value
 from dcc_mcp_core.runtime.asset_provider.contracts import _validate_exact_version
+
+_CANDIDATE_VERSION_RE = re.compile(r"^cand-r[0-9]+$")
 
 
 @dataclass(frozen=True)
@@ -47,10 +51,18 @@ class _StoredAssetVersion:
     asset_id: str
     exact_version: str
     revision: AssetSyncRevision
+    format: str
+    mime: str
+    file_ref: Mapping[str, Any]
+    metadata: Mapping[str, Any]
+
+
+def _canonical_metadata_json(metadata: Mapping[str, Any]) -> str:
+    return json.dumps(metadata, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def _publish_fingerprint(request: AssetCandidatePublishRequest, digest: str) -> tuple[str, str, int, str, str, str]:
-    metadata_json = json.dumps(dict(request.metadata), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    metadata_json = _canonical_metadata_json(request.metadata)
     return (
         request.ref.reference,
         digest,
@@ -83,6 +95,7 @@ class LocalAssetManagerProvider:
         self._backend_error = backend_error
         self._versions: dict[tuple[str, str, str], dict[str, _StoredAssetVersion]] = {}
         self._latest: dict[tuple[str, str, str], str] = {}
+        self._candidate_revisions: dict[tuple[str, str, str], int] = {}
         self._relationships: dict[tuple[str, str, str, str], list[AssetRelationship]] = {}
         self._idempotency: dict[
             tuple[str, str, str],
@@ -120,32 +133,61 @@ class LocalAssetManagerProvider:
         """Seed one immutable managed asset version in the disposable manager."""
         self._require_backend()
         version = _validate_exact_version(exact_version)
+        if _CANDIDATE_VERSION_RE.match(version):
+            raise AssetProviderValidationError(f"exact_version {version!r} is reserved for candidate revisions")
+        source = Path(source_path).resolve(strict=True)
+        if not source.is_file():
+            raise AssetSyncValidationError("source_path must reference a regular file")
+        digest = f"sha256:{_sha256_file(source)}"
+        clean_meta = _sanitize_portable_metadata(metadata or {}, "metadata")
+        logical_metadata = {"exact_version": version, **_snapshot_portable_value(clean_meta)}
+        key = (ref.project_id, ref.account_id, ref.reference)
+        existing = self._versions.get(key, {}).get(version)
+        if existing is not None:
+            if (
+                existing.revision.digest != digest
+                or existing.format != format
+                or existing.mime != mime
+                or _canonical_metadata_json(existing.metadata) != _canonical_metadata_json(logical_metadata)
+            ):
+                raise AssetProviderValidationError(
+                    f"version {version!r} is already registered with different content or metadata"
+                )
+            if set_as_latest:
+                self._latest[key] = version
+            return self._to_resolved(existing)
+
         asset_id = self._asset_id_for(ref.reference)
         channel_id = _scope_channel_id(ref.project_id, ref.account_id)
         head = self._store.read_head(channel_id, asset_id)
         expected = head.revision if head is not None else 0
-        clean_meta = _sanitize_portable_metadata(metadata or {}, "metadata")
         revision = self._store.publish(
-            source_path,
+            source,
             channel_id=channel_id,
             asset_id=asset_id,
             format=format,
             mime=mime,
             expected_head_revision=expected,
-            metadata={"reference": ref.reference, "exact_version": version, **clean_meta},
+            metadata={"reference": ref.reference, **logical_metadata},
         )
-        key = (ref.project_id, ref.account_id, ref.reference)
-        self._versions.setdefault(key, {})[version] = _StoredAssetVersion(
+        canonical_file_ref = _snapshot_portable_value(revision.file_ref)
+        canonical_file_ref["mime"] = mime
+        stored = _StoredAssetVersion(
             reference=ref.reference,
             project_id=ref.project_id,
             account_id=ref.account_id,
             asset_id=asset_id,
             exact_version=version,
             revision=revision,
+            format=format,
+            mime=mime,
+            file_ref=canonical_file_ref,
+            metadata=logical_metadata,
         )
+        self._versions.setdefault(key, {})[version] = stored
         if set_as_latest or key not in self._latest:
             self._latest[key] = version
-        return self._to_resolved(self._versions[key][version])
+        return self._to_resolved(stored)
 
     def advance_latest(
         self,
@@ -283,7 +325,9 @@ class LocalAssetManagerProvider:
         candidate_channel = f"cand__{_scope_channel_id(request.ref.project_id, request.ref.account_id)}"
         asset_id = self._asset_id_for(request.ref.reference)
         head = self._store.read_head(candidate_channel, asset_id)
-        observed = head.revision if head is not None else 0
+        key = (request.ref.project_id, request.ref.account_id, request.ref.reference)
+        store_observed = head.revision if head is not None else 0
+        observed = max(store_observed, self._candidate_revisions.get(key, 0))
         ok = observed == request.expected_head_revision
         reason = None if ok else f"head is revision {observed}, expected {request.expected_head_revision}"
         return AssetPreflightResult(
@@ -325,13 +369,13 @@ class LocalAssetManagerProvider:
                 size_bytes=prior_receipt.size_bytes,
                 format=prior_receipt.format,
                 mime=prior_receipt.mime,
-                file_ref=dict(prior_receipt.file_ref),
+                file_ref=_snapshot_portable_value(prior_receipt.file_ref),
                 status="candidate",
                 preflight_passed=prior_receipt.preflight_passed,
                 idempotency_key=prior_receipt.idempotency_key,
                 reused=True,
                 created_at=prior_receipt.created_at,
-                metadata=dict(prior_receipt.metadata),
+                metadata=_snapshot_portable_value(prior_receipt.metadata),
             )
 
         preflight = self.preflight_publish(request)
@@ -340,43 +384,56 @@ class LocalAssetManagerProvider:
 
         candidate_channel = f"cand__{_scope_channel_id(request.ref.project_id, request.ref.account_id)}"
         asset_id = self._asset_id_for(request.ref.reference)
+        key = (request.ref.project_id, request.ref.account_id, request.ref.reference)
+        head = self._store.read_head(candidate_channel, asset_id)
+        store_expected = head.revision if head is not None else 0
+        canonical_meta = _snapshot_portable_value(request.metadata)
         revision = self._store.publish(
             source,
             channel_id=candidate_channel,
             asset_id=asset_id,
             format=request.format,
             mime=request.mime,
-            expected_head_revision=request.expected_head_revision,
+            expected_head_revision=store_expected,
             metadata={
                 "reference": request.ref.reference,
                 "status": "candidate",
                 "idempotency_key": request.idempotency_key,
-                **dict(request.metadata),
+                **canonical_meta,
             },
         )
+        candidate_revision = max(revision.revision, self._candidate_revisions.get(key, 0) + 1)
+        self._candidate_revisions[key] = candidate_revision
+        base_revision = preflight.observed_head_revision or None
+        canonical_file_ref = _snapshot_portable_value(revision.file_ref)
+        canonical_file_ref["mime"] = request.mime
+        stored_meta = {
+            "status": "candidate",
+            "idempotency_key": request.idempotency_key,
+            **canonical_meta,
+        }
         receipt = AssetPublishReceipt(
             reference=request.ref.reference,
             project_id=request.ref.project_id,
             account_id=request.ref.account_id,
-            candidate_revision=revision.revision,
-            base_revision=revision.base_revision,
+            candidate_revision=candidate_revision,
+            base_revision=base_revision,
             digest=revision.digest,
             size_bytes=revision.size_bytes,
-            format=revision.format,
-            mime=revision.mime,
-            file_ref=dict(revision.file_ref),
+            format=request.format,
+            mime=request.mime,
+            file_ref=canonical_file_ref,
             status="candidate",
             preflight_passed=True,
             idempotency_key=request.idempotency_key,
             reused=False,
             created_at=revision.created_at,
-            metadata=dict(request.metadata),
+            metadata=canonical_meta,
         )
         self._idempotency[idem_key] = (fingerprint, receipt)
         # Index the candidate revision under an immutable candidate version label
         # so an independent client can read it back without promoting `latest`.
-        version_label = f"cand-r{revision.revision}"
-        key = (request.ref.project_id, request.ref.account_id, request.ref.reference)
+        version_label = f"cand-r{candidate_revision}"
         self._versions.setdefault(key, {})[version_label] = _StoredAssetVersion(
             reference=request.ref.reference,
             project_id=request.ref.project_id,
@@ -384,6 +441,10 @@ class LocalAssetManagerProvider:
             asset_id=asset_id,
             exact_version=version_label,
             revision=revision,
+            format=request.format,
+            mime=request.mime,
+            file_ref=canonical_file_ref,
+            metadata=stored_meta,
         )
         return receipt
 
@@ -419,7 +480,6 @@ class LocalAssetManagerProvider:
     @staticmethod
     def _to_resolved(stored: _StoredAssetVersion) -> ResolvedAsset:
         rev = stored.revision
-        metadata = {k: v for k, v in rev.metadata.items() if k != "reference"}
         return ResolvedAsset(
             reference=stored.reference,
             project_id=stored.project_id,
@@ -427,8 +487,8 @@ class LocalAssetManagerProvider:
             exact_version=stored.exact_version,
             digest=rev.digest,
             size_bytes=rev.size_bytes,
-            format=rev.format,
-            mime=rev.mime,
-            file_ref=dict(rev.file_ref),
-            metadata=metadata,
+            format=stored.format,
+            mime=stored.mime,
+            file_ref=_snapshot_portable_value(stored.file_ref),
+            metadata=_snapshot_portable_value(stored.metadata),
         )
