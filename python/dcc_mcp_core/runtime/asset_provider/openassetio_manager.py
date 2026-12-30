@@ -13,7 +13,7 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
-import time
+import threading
 from typing import Any
 from typing import Callable
 from typing import Iterator
@@ -26,6 +26,7 @@ from urllib.parse import urlunsplit
 from dcc_mcp_core.asset_sync import AssetSyncConflictError
 from dcc_mcp_core.asset_sync import AssetSyncRevision
 from dcc_mcp_core.asset_sync import AssetSyncValidationError
+from dcc_mcp_core.asset_sync import _exclusive_file_lock
 from dcc_mcp_core.runtime.asset_provider.contracts import ASSET_PERMISSION_READ
 from dcc_mcp_core.runtime.asset_provider.contracts import AssetAccessScope
 from dcc_mcp_core.runtime.asset_provider.contracts import AssetAuthorizationError
@@ -97,25 +98,9 @@ def _is_valid_entity_ref_string(value: str) -> bool:
 
 @contextmanager
 def _file_lock(lock_path: Path, timeout_secs: float = 10.0) -> Iterator[None]:
-    """Best-effort cross-process exclusive lock file for disposable state."""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + timeout_secs
-    fd: int | None = None
-    while True:
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_RDWR)
-            break
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"timed out waiting for disposable manager lock: {lock_path.name}") from None
-            time.sleep(0.01)
-    try:
+    """Hold an OS-backed cross-process advisory lock that releases on process exit."""
+    with _exclusive_file_lock(lock_path, timeout_seconds=timeout_secs):
         yield
-    finally:
-        if fd is not None:
-            os.close(fd)
-        with suppress(OSError):
-            lock_path.unlink()
 
 
 def _serialize_revision(revision: AssetSyncRevision) -> dict[str, Any]:
@@ -168,6 +153,7 @@ class PersistentDisposableAssetManager(LocalAssetManagerProvider):
         self._store_root = Path(store_root)
         self._state_path = self._store_root / OPENASSETIO_STATE_FILENAME
         self._lock_path = self._store_root / OPENASSETIO_LOCK_FILENAME
+        self._thread_lock = threading.RLock()
         self._lock_depth = 0
         super().__init__(
             self._store_root,
@@ -175,24 +161,26 @@ class PersistentDisposableAssetManager(LocalAssetManagerProvider):
             now_fn=now_fn,
             backend_error=backend_error,
         )
-        self._reload_state()
+        with self._state_lock():
+            self._reload_state()
 
     @contextmanager
     def _state_lock(self) -> Iterator[None]:
-        """Re-entrant in-process wrapper over the cross-process lock file."""
-        if self._lock_depth > 0:
-            self._lock_depth += 1
-            try:
-                yield
-            finally:
-                self._lock_depth -= 1
-            return
-        with _file_lock(self._lock_path):
-            self._lock_depth = 1
-            try:
-                yield
-            finally:
-                self._lock_depth = 0
+        """Thread-safe, re-entrant wrapper over the OS-backed cross-process lock."""
+        with self._thread_lock:
+            if self._lock_depth > 0:
+                self._lock_depth += 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth -= 1
+                return
+            with _file_lock(self._lock_path):
+                self._lock_depth = 1
+                try:
+                    yield
+                finally:
+                    self._lock_depth = 0
 
     @staticmethod
     def _key_to_str(key: tuple[str, ...]) -> str:
@@ -332,9 +320,14 @@ class PersistentDisposableAssetManager(LocalAssetManagerProvider):
                 for key, (fingerprint, receipt) in self._idempotency.items()
             },
         }
-        tmp_path = self._state_path.with_suffix(f".tmp-{os.getpid()}")
-        tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        tmp_path.replace(self._state_path)
+        tmp_path = self._state_path.with_suffix(f".tmp-{os.getpid()}-{threading.get_ident()}")
+        try:
+            tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+            tmp_path.replace(self._state_path)
+        except BaseException:
+            with suppress(OSError):
+                tmp_path.unlink()
+            raise
 
     def register_version(self, *args: Any, **kwargs: Any) -> Any:
         with self._state_lock():
@@ -691,14 +684,21 @@ def make_disposable_manager_plugin(
                         if relation_filter and edge.relation_type != relation_filter:
                             continue
                         parts = urlsplit(edge.target_reference)
-                        query = urlencode(
+                        kept_query = [
+                            (k, v)
+                            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                            if k not in ("version", "relation_type", "digest")
+                        ]
+                        kept_query.extend(
                             [
                                 ("version", edge.exact_version),
                                 ("relation_type", edge.relation_type),
                                 ("digest", edge.digest),
                             ]
                         )
-                        target_uri = urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+                        target_uri = urlunsplit(
+                            (parts.scheme, parts.netloc, parts.path, urlencode(kept_query), parts.fragment)
+                        )
                         target_refs.append(self._createEntityReference(target_uri))
                     successCallback(idx, _StaticPager(target_refs, pageSize))
                 except Exception as exc:
