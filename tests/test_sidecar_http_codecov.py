@@ -134,6 +134,27 @@ class TestSkillPathsPy37Lite:
         assert get_local_skills_dir("blender") == "/local/blender"
         assert get_skills_dir() == "/global/skills"
 
+    def test_get_skills_dir_returns_none_when_core_data_dir_is_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import sys
+        import types
+
+        fake_core = types.ModuleType("dcc_mcp_core._core")
+
+        def _unavailable() -> str:
+            raise OSError("Cannot determine data directory")
+
+        fake_core.get_skills_dir = _unavailable
+        monkeypatch.setitem(sys.modules, "dcc_mcp_core._core", fake_core)
+        monkeypatch.setattr(
+            "dcc_mcp_core._runtime.skill_paths.is_core_extension_available",
+            lambda: True,
+        )
+        from dcc_mcp_core._runtime.skill_paths import get_skills_dir
+
+        assert get_skills_dir() is None
+
 
 class TestSidecarSkillServerCoverage:
     def test_registry_property_returns_python_registry(self) -> None:

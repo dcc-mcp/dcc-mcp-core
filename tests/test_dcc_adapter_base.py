@@ -1140,6 +1140,88 @@ class TestDccServerBase:
         assert str(env_root) in paths
         assert not {str(local), str(platform), str(marketplace), str(marketplace_any), str(admin)} & set(paths)
 
+    def test_collect_skill_search_paths_keeps_explicit_paths_when_default_is_unavailable(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """A broken platform profile must not block explicit skill roots."""
+        monkeypatch.delenv("HOME", raising=False)
+        monkeypatch.delenv("USERPROFILE", raising=False)
+        monkeypatch.setenv("DCC_MCP_DISABLE_DEFAULT_SKILL_PATHS", "0")
+        server = self._make_server(tmp_path)
+        explicit = tmp_path / "explicit"
+        explicit.mkdir()
+
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_app_skill_paths_from_env",
+                    return_value=[],
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_skill_paths_from_env",
+                    return_value=[str(explicit)],
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_local_skills_dir",
+                    side_effect=OSError("Cannot determine home directory"),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_skills_dir",
+                    side_effect=OSError("Cannot determine data directory"),
+                )
+            )
+            with caplog.at_level(logging.WARNING, logger="dcc_mcp_core._server.skill_discovery"):
+                paths = server.collect_skill_search_paths(
+                    include_bundled=False,
+                    filter_existing=True,
+                )
+
+        assert str(explicit) in paths
+        assert "Platform default skill directory unavailable" in caplog.text
+        assert "Cannot determine data directory" in caplog.text
+
+    def test_collect_skill_search_paths_does_not_probe_default_when_disabled(self, tmp_path, monkeypatch):
+        """Hermetic mode never touches a platform directory or user profile."""
+        monkeypatch.delenv("HOME", raising=False)
+        monkeypatch.delenv("USERPROFILE", raising=False)
+        monkeypatch.setenv("DCC_MCP_DISABLE_DEFAULT_SKILL_PATHS", "1")
+        server = self._make_server(tmp_path)
+        explicit = tmp_path / "explicit"
+        explicit.mkdir()
+
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_app_skill_paths_from_env",
+                    return_value=[],
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_skill_paths_from_env",
+                    return_value=[str(explicit)],
+                )
+            )
+            default_dir = stack.enter_context(
+                patch(
+                    "dcc_mcp_core._server.skill_discovery.get_skills_dir",
+                    side_effect=AssertionError("default skill directory must not be probed"),
+                )
+            )
+            paths = server.collect_skill_search_paths(
+                include_bundled=False,
+                filter_existing=True,
+            )
+
+        assert str(explicit) in paths
+        default_dir.assert_not_called()
+
     def test_enable_hot_reload_creates_reloader(self, tmp_path):
         server = self._make_server(tmp_path)
         with patch("dcc_mcp_core.hotreload.DccSkillHotReloader.enable", return_value=True):
