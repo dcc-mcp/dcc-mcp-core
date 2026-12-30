@@ -142,6 +142,40 @@ pub async fn run_host() -> anyhow::Result<()> {
 cargo build --release -p dcc-mcp-ffi
 ```
 
+### Package & Verify the Relocatable Native SDK
+
+After building once for the target triple, package the shared library (plus the
+Windows import library `dcc_mcp_ffi.dll.lib`), `include/dcc_mcp_abi.h`,
+relocatable CMake config (`templates/native-sdk-cmake/`), license notices, and a
+SHA-256 `manifest.json`:
+
+```bash
+# Windows (x86_64-pc-windows-msvc)
+python scripts/release/package_native_sdk.py package \
+  --platform windows-x86_64 \
+  --runtime-lib target/x86_64-pc-windows-msvc/release/dcc_mcp_ffi.dll \
+  --implib target/x86_64-pc-windows-msvc/release/dcc_mcp_ffi.dll.lib \
+  --out-dir dist/native-sdk \
+  --checksums-manifest dist/native-sdk/SHA256SUMS.txt
+
+# Verify the exact archive from a clean relocated prefix containing spaces
+python scripts/ci/smoke_native_sdk.py \
+  --archive dist/native-sdk/dcc-mcp-ffi-<version>-default-windows-x86_64.zip \
+  --arch x64
+```
+
+Optional Cargo features (`gateway-inproc`, `marketplace`) can be passed via
+`--features gateway-inproc` so `manifest.json` records the exact capability set
+and profile name. The artifact gate fails closed if the Windows import `.lib`
+is present without the runtime `.dll`, if any SHA-256 digest drifts, or if the
+CMake package metadata is missing.
+
+Downstream C/C++ projects consume the unpacked SDK out-of-tree via
+`find_package(dcc_mcp_ffi CONFIG REQUIRED)` and link
+`dcc_mcp_ffi::dcc_mcp_ffi` (see `examples/native-sdk-consumer/`). On Windows,
+the imported shared target sets both `IMPORTED_IMPLIB` and `IMPORTED_LOCATION`
+so consumers stage the runtime DLL with `$<TARGET_RUNTIME_DLLS:...>`.
+
 ### Key Safety & Memory Rules
 
 1. **Cross-CRT Heap Safety (`DccMcpBuffer`)**: Unreal Engine (`FMalloc`), Maya, and 3ds Max often link different C/C++ heaps than a plugin DLL on Windows. Inside `DccMcpToolCallbackV1`, always allocate `out_result_json` / `out_error` via `dcc_mcp_buffer_from_bytes_v1(...)`, and always release buffers returned by FFI calls via `dcc_mcp_buffer_free_v1(&buf)`.

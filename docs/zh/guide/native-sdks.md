@@ -107,6 +107,29 @@ pub async fn bootstrap_desktop() -> anyhow::Result<GatewaySession> {
 cargo build --release -p dcc-mcp-ffi
 ```
 
+### 打包与校验可重定位原生 SDK
+
+针对目标架构编译一次后，使用 `scripts/release/package_native_sdk.py` 将动态库（Windows 下同时包含 `dcc_mcp_ffi.dll.lib` 导入库）、`include/dcc_mcp_abi.h`、可重定位 CMake 配置（`templates/native-sdk-cmake/`）、许可证声明以及带 SHA-256 的 `manifest.json` 打包：
+
+```bash
+# Windows (x86_64-pc-windows-msvc)
+python scripts/release/package_native_sdk.py package \
+  --platform windows-x86_64 \
+  --runtime-lib target/x86_64-pc-windows-msvc/release/dcc_mcp_ffi.dll \
+  --implib target/x86_64-pc-windows-msvc/release/dcc_mcp_ffi.dll.lib \
+  --out-dir dist/native-sdk \
+  --checksums-manifest dist/native-sdk/SHA256SUMS.txt
+
+# 在含空格的干净临时前缀中对打包产物执行离线 C/C++ 冒烟验证
+python scripts/ci/smoke_native_sdk.py \
+  --archive dist/native-sdk/dcc-mcp-ffi-<version>-default-windows-x86_64.zip \
+  --arch x64
+```
+
+可选 Cargo feature（`gateway-inproc`、`marketplace`）通过 `--features` 传入并记录在 `manifest.json` 的能力清单与 profile 字段中。产物门禁采用 fail-closed 策略：若 Windows 包仅含导入库 `.lib` 而缺少运行时 `.dll`、任意文件 SHA-256 不一致或缺少 CMake 配置，校验将直接失败。
+
+下游 C/C++ 项目通过 `find_package(dcc_mcp_ffi CONFIG REQUIRED)` 链接 `dcc_mcp_ffi::dcc_mcp_ffi` 即可离线接入（参见 `examples/native-sdk-consumer/`）。Windows 下导入目标同时设置 `IMPORTED_IMPLIB` 与 `IMPORTED_LOCATION`，支持使用 `$<TARGET_RUNTIME_DLLS:...>` 自动拷贝运行时 DLL。
+
 ### 核心内存与线程安全规范
 
 1. **跨 CRT / 分配器安全（`DccMcpBuffer`）**：Windows 下 Unreal（`FMalloc`）、Maya、3ds Max 往往与插件 DLL 使用不同的运行时堆。在 C/C++ 工具回调内请始终通过 `dcc_mcp_buffer_from_bytes_v1(...)` 构造返回缓冲区，并通过 `dcc_mcp_buffer_free_v1(&buf)` 释放所有 FFI 返回的缓冲区。
