@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,98 @@ from scripts.release.package_native_sdk import safe_extract_archive  # noqa: E40
 from scripts.release.package_native_sdk import sha256_file  # noqa: E402
 from scripts.release.package_native_sdk import verify_sdk_archive  # noqa: E402
 from scripts.release.package_native_sdk import verify_sdk_directory  # noqa: E402
+
+EXPECTED_MACOS_INSTALL_NAME = "@rpath/libdcc_mcp_ffi.dylib"
+_OTOOL_COMPAT_RE = re.compile(r"\s+\(compatibility version.*$")
+_BUILD_TREE_TARGET_RE = re.compile(r"(?:^|/)target/")
+
+
+def parse_otool_install_names(output: str) -> list[str]:
+    """Parse install name entries emitted by `otool -D`."""
+    names = []
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line or line.endswith(":"):
+            continue
+        names.append(line)
+    return names
+
+
+def parse_otool_dependencies(output: str) -> list[str]:
+    """Parse load-command library paths emitted by `otool -L`."""
+    deps = []
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line or line.endswith(":"):
+            continue
+        dep = _OTOOL_COMPAT_RE.sub("", line).strip()
+        if dep:
+            deps.append(dep)
+    return deps
+
+
+def validate_macos_dylib_install_name(output: str, label: str = "libdcc_mcp_ffi.dylib") -> list[str]:
+    """Assert `otool -D` reports only the relocatable @rpath install_name."""
+    names = parse_otool_install_names(output)
+    if not names:
+        raise NativeSdkError(f"macOS install_name check failed for {label}: otool -D returned no entries")
+    bad = [name for name in names if name != EXPECTED_MACOS_INSTALL_NAME]
+    if bad:
+        raise NativeSdkError(
+            f"macOS install_name check failed for {label}: expected {EXPECTED_MACOS_INSTALL_NAME!r}, got {names!r}"
+        )
+    return names
+
+
+def validate_macos_dependencies(
+    output: str,
+    *,
+    label: str,
+    require_rpath_dep: bool,
+    blocked_target_dir: str | None = None,
+) -> list[str]:
+    """Assert `otool -L` does not reference a Cargo target tree and links via @rpath."""
+    deps = parse_otool_dependencies(output)
+    if not deps:
+        raise NativeSdkError(f"macOS dependency check failed for {label}: otool -L returned no entries")
+    for dep in deps:
+        normalized = dep.replace("\\", "/")
+        if blocked_target_dir and blocked_target_dir.replace("\\", "/") in normalized:
+            raise NativeSdkError(f"macOS dependency check failed for {label}: references build tree {dep!r}")
+        if _BUILD_TREE_TARGET_RE.search(normalized):
+            raise NativeSdkError(f"macOS dependency check failed for {label}: references target/ path {dep!r}")
+    if require_rpath_dep and EXPECTED_MACOS_INSTALL_NAME not in deps:
+        raise NativeSdkError(
+            f"macOS dependency check failed for {label}: "
+            f"expected {EXPECTED_MACOS_INSTALL_NAME!r} in otool -L output, got {deps!r}"
+        )
+    return deps
+
+
+def _verify_macos_relocatable_dylib(dylib_path: Path) -> None:
+    """Verify the packaged macOS dylib has a relocatable @rpath install_name."""
+    blocked_target = str((REPO_ROOT / "target").resolve())
+    id_proc = _run_cmd(["otool", "-D", str(dylib_path)], label="otool -D (sdk dylib)")
+    validate_macos_dylib_install_name(id_proc.stdout, label=str(dylib_path.name))
+    deps_proc = _run_cmd(["otool", "-L", str(dylib_path)], label="otool -L (sdk dylib)")
+    validate_macos_dependencies(
+        deps_proc.stdout,
+        label=str(dylib_path.name),
+        require_rpath_dep=False,
+        blocked_target_dir=blocked_target,
+    )
+
+
+def _verify_macos_consumer_binary(exe_path: Path, *, kind: str) -> None:
+    """Verify a macOS consumer executable links @rpath/libdcc_mcp_ffi.dylib without target/."""
+    blocked_target = str((REPO_ROOT / "target").resolve())
+    deps_proc = _run_cmd(["otool", "-L", str(exe_path)], label=f"otool -L ({kind} consumer)")
+    validate_macos_dependencies(
+        deps_proc.stdout,
+        label=f"{kind} consumer ({exe_path.name})",
+        require_rpath_dep=True,
+        blocked_target_dir=blocked_target,
+    )
 
 
 def _stripped_consumer_env(sdk_root: Path) -> dict[str, str]:
@@ -131,6 +224,8 @@ def _run_consumer(
                 f"{kind} consumer did not stage runtime DLL via TARGET_RUNTIME_DLLS: expected {dll_path}"
             )
         staged_dll = dll_path.name
+    elif sys.platform == "darwin":
+        _verify_macos_consumer_binary(exe, kind=kind)
 
     consumer_env = _stripped_consumer_env(sdk_root)
     t_run_start = time.monotonic()
@@ -175,6 +270,8 @@ def run_relocated_smoke(
         extract_base = tmp_root / "clean prefix with spaces"
         sdk_root = safe_extract_archive(archive_path, extract_base)
         dir_ver = verify_sdk_directory(sdk_root)
+        if sys.platform == "darwin":
+            _verify_macos_relocatable_dylib(sdk_root / str(dir_ver["runtime_library"]))
         reg_c = tmp_root / "registry c"
         reg_cpp = tmp_root / "registry cpp"
         reg_c.mkdir(parents=True, exist_ok=True)

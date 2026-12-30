@@ -14,6 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.ci.smoke_native_sdk import validate_macos_dependencies  # noqa: E402
+from scripts.ci.smoke_native_sdk import validate_macos_dylib_install_name  # noqa: E402
 from scripts.release.package_native_sdk import HEADER_SOURCE  # noqa: E402
 from scripts.release.package_native_sdk import NativeSdkError  # noqa: E402
 from scripts.release.package_native_sdk import normalize_features  # noqa: E402
@@ -224,3 +226,67 @@ def test_consumer_templates_stage_runtime_dlls() -> None:
         assert "find_package(dcc_mcp_ffi CONFIG REQUIRED)" in text
         assert "dcc_mcp_ffi::dcc_mcp_ffi" in text
         assert "TARGET_RUNTIME_DLLS" in text
+
+
+def test_macos_build_rs_sets_rpath_install_name() -> None:
+    build_rs = (REPO_ROOT / "crates" / "dcc-mcp-ffi" / "build.rs").read_text(encoding="utf-8")
+    assert "CARGO_CFG_TARGET_OS" in build_rs
+    assert '"macos"' in build_rs
+    assert "cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/libdcc_mcp_ffi.dylib" in build_rs
+
+
+def test_cmake_version_template_has_no_undefined_major_branch() -> None:
+    tmpl = (REPO_ROOT / "templates" / "native-sdk-cmake" / "dcc_mcp_ffiConfigVersion.cmake.in").read_text(
+        encoding="utf-8"
+    )
+    assert "PACKAGE_VERSION_MAJOR" not in tmpl
+    assert "PACKAGE_FIND_VERSION_MAJOR" not in tmpl
+
+
+def test_validate_macos_dylib_install_name() -> None:
+    good = "/tmp/clean prefix with spaces/lib/libdcc_mcp_ffi.dylib:\n@rpath/libdcc_mcp_ffi.dylib\n"
+    assert validate_macos_dylib_install_name(good) == ["@rpath/libdcc_mcp_ffi.dylib"]
+
+    universal_good = (
+        "/tmp/libdcc_mcp_ffi.dylib (architecture x86_64):\n"
+        "@rpath/libdcc_mcp_ffi.dylib\n"
+        "/tmp/libdcc_mcp_ffi.dylib (architecture arm64):\n"
+        "@rpath/libdcc_mcp_ffi.dylib\n"
+    )
+    assert validate_macos_dylib_install_name(universal_good) == [
+        "@rpath/libdcc_mcp_ffi.dylib",
+        "@rpath/libdcc_mcp_ffi.dylib",
+    ]
+
+    bad_build_tree = (
+        "/Users/runner/work/dcc-mcp-core/target/x86_64-apple-darwin/release/deps/libdcc_mcp_ffi.dylib:\n"
+        "/Users/runner/work/dcc-mcp-core/target/x86_64-apple-darwin/release/deps/libdcc_mcp_ffi.dylib\n"
+    )
+    with pytest.raises(NativeSdkError, match=r"@rpath/libdcc_mcp_ffi\.dylib"):
+        validate_macos_dylib_install_name(bad_build_tree)
+
+
+def test_validate_macos_dependencies() -> None:
+    good_consumer = (
+        "/tmp/build c consumer/dcc_mcp_ffi_c_consumer:\n"
+        "\t@rpath/libdcc_mcp_ffi.dylib (compatibility version 0.0.0, current version 0.0.0)\n"
+        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\n"
+    )
+    deps = validate_macos_dependencies(good_consumer, label="c consumer", require_rpath_dep=True)
+    assert "@rpath/libdcc_mcp_ffi.dylib" in deps
+
+    bad_target_ref = (
+        "/tmp/build c consumer/dcc_mcp_ffi_c_consumer:\n"
+        "\t/Users/runner/work/dcc-mcp-core/target/x86_64-apple-darwin/release/deps/libdcc_mcp_ffi.dylib "
+        "(compatibility version 0.0.0, current version 0.0.0)\n"
+        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\n"
+    )
+    with pytest.raises(NativeSdkError, match="target/"):
+        validate_macos_dependencies(bad_target_ref, label="c consumer", require_rpath_dep=True)
+
+    missing_rpath = (
+        "/tmp/build c consumer/dcc_mcp_ffi_c_consumer:\n"
+        "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1336.0.0)\n"
+    )
+    with pytest.raises(NativeSdkError, match=r"@rpath/libdcc_mcp_ffi\.dylib"):
+        validate_macos_dependencies(missing_rpath, label="c consumer", require_rpath_dep=True)
