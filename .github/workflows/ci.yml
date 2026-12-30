@@ -1696,3 +1696,93 @@ jobs:
             ${{ runner.temp }}/media-audio-evidence/native/*.out
             ${{ runner.temp }}/media-audio-evidence/native/*.err
 
+  # ── Optional OpenAssetIO SDK lifecycle regression gate (Python >=3.10) ──
+  # Keeps the default no-SDK lanes and Python 3.7 matrix untouched while
+  # proving the optional `openassetio` extra actually installs and executes
+  # the real SDK lifecycle tests rather than skipping them.
+  openassetio-sdk:
+    name: OpenAssetIO SDK lifecycle (ubuntu-latest, py3.12)
+    needs: [plan, build-wheel]
+    if: fromJSON(needs.plan.outputs.checks).python
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Download wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: wheel-ubuntu-latest
+          path: dist/
+      - name: Install candidate wheel, pytest, and openassetio extra
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install dist/*.whl pytest
+          python - <<'PY' > "$RUNNER_TEMP/openassetio-reqs.txt"
+          from pathlib import Path
+          import tomllib
+
+          doc = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          deps = doc["project"]["optional-dependencies"]["openassetio"]
+          if not deps:
+              raise SystemExit("pyproject.toml [project.optional-dependencies].openassetio is empty")
+          for dep in deps:
+              print(dep)
+          PY
+          python -m pip install -r "$RUNNER_TEMP/openassetio-reqs.txt"
+          python -c "import openassetio; from dcc_mcp_core.runtime.asset_provider import is_openassetio_available; assert is_openassetio_available(), 'openassetio SDK unavailable after install'; print('openassetio:', openassetio.__file__)"
+      - name: Run OpenAssetIO SDK lifecycle tests (no skips allowed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          junit_xml="$RUNNER_TEMP/openassetio-junit.xml"
+          output_file="$RUNNER_TEMP/openassetio-pytest.log"
+          set +e
+          python -m pytest tests/test_openassetio_manager.py -v --tb=short --junitxml="$junit_xml" 2>&1 | tee "$output_file"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            echo "::error::OpenAssetIO SDK lifecycle gate failed (exit $status)"
+            exit 1
+          fi
+          python - "$junit_xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          expected_sdk_tests = {
+              "test_openassetio_capabilities_and_read_only_unsupported",
+              "test_openassetio_sdk_scope_revocation_expiration_and_secret_rejection",
+              "test_openassetio_idempotent_publish_stale_head_and_readback",
+              "test_openassetio_two_independent_processes_pin_digest_and_readback_candidate",
+              "test_openassetio_entry_point_discovery_returns_ready_adapter",
+              "test_openassetio_relationship_identity_and_versioned_publish_readback",
+              "test_openassetio_publish_only_manager_rejected_before_register",
+          }
+          root = ET.parse(sys.argv[1]).getroot()
+          cases = list(root.iter("testcase"))
+          skipped = [c.attrib.get("name", "<unknown>") for c in cases if c.find("skipped") is not None]
+          failed = [
+              c.attrib.get("name", "<unknown>")
+              for c in cases
+              if c.find("failure") is not None or c.find("error") is not None
+          ]
+          passed = {
+              c.attrib.get("name", "")
+              for c in cases
+              if c.find("skipped") is None and c.find("failure") is None and c.find("error") is None
+          }
+          if skipped:
+              raise SystemExit(f"OpenAssetIO SDK lifecycle gate skipped tests: {sorted(skipped)}")
+          if failed:
+              raise SystemExit(f"OpenAssetIO SDK lifecycle gate had failures/errors: {sorted(failed)}")
+          missing = sorted(expected_sdk_tests - passed)
+          if missing:
+              raise SystemExit(f"OpenAssetIO SDK lifecycle gate did not pass expected SDK tests: {missing}")
+          print(f"Verified {len(passed)} passed ({len(expected_sdk_tests)} real SDK tests), 0 skipped")
+          PY
+
