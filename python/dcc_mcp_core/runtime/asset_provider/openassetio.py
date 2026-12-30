@@ -6,13 +6,17 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import time
 from typing import Any
 from typing import Callable
 from urllib.parse import parse_qsl
+from urllib.parse import urlencode
 from urllib.parse import urlsplit
+from urllib.parse import urlunsplit
 
 from dcc_mcp_core.asset_sync import AssetSyncConflictError
+from dcc_mcp_core.asset_sync import AssetSyncValidationError
 from dcc_mcp_core.runtime.asset_provider.contracts import ASSET_PERMISSION_PUBLISH
 from dcc_mcp_core.runtime.asset_provider.contracts import ASSET_PERMISSION_READ
 from dcc_mcp_core.runtime.asset_provider.contracts import ASSET_PERMISSION_RELATIONSHIP
@@ -58,6 +62,14 @@ def _parse_candidate_revision(exact_version: str) -> int:
         if suffix.isdigit():
             return int(suffix)
     raise AssetProviderValidationError(f"unexpected candidate version format: {exact_version!r}")
+
+
+def _parse_observed_head_revision(message: str) -> int | None:
+    """Extract observed head revision from a preflight conflict message when present."""
+    match = re.search(r"\bhead is revision (\d+)\b", message)
+    if match is None:
+        return None
+    return int(match.group(1))
 
 
 class OpenAssetIOAdapter:
@@ -195,7 +207,9 @@ class OpenAssetIOAdapter:
         cap_enum = Manager.Capability
         caps: list[AssetProviderCapability] = []
         probes: dict[str, str] = {"sdk": "present", "manager": str(self._manager.identifier())}
-        if self._manager.hasCapability(cap_enum.kResolution):
+        has_resolution = bool(self._manager.hasCapability(cap_enum.kResolution))
+        has_publishing = bool(self._manager.hasCapability(cap_enum.kPublishing))
+        if has_resolution:
             caps.append(AssetProviderCapability.READ)
             probes["read"] = "pass"
         else:
@@ -205,9 +219,11 @@ class OpenAssetIOAdapter:
             probes["relationship"] = "pass"
         else:
             probes["relationship"] = "unsupported"
-        if self._manager.hasCapability(cap_enum.kPublishing):
+        if has_publishing and has_resolution:
             caps.append(AssetProviderCapability.PUBLISH)
             probes["publish"] = "pass"
+        elif has_publishing:
+            probes["publish"] = "requires_resolution"
         else:
             probes["publish"] = "unsupported"
 
@@ -309,8 +325,12 @@ class OpenAssetIOAdapter:
             while True:
                 for target_ref in pager.get():
                     parts = urlsplit(target_ref.toString())
-                    params = dict(parse_qsl(parts.query, keep_blank_values=False))
-                    base_target = f"{parts.scheme}://{parts.netloc}{parts.path}"
+                    query_items = parse_qsl(parts.query, keep_blank_values=True)
+                    params = dict(query_items)
+                    kept_query = [(k, v) for k, v in query_items if k not in ("version", "relation_type", "digest")]
+                    base_target = urlunsplit(
+                        (parts.scheme, parts.netloc, parts.path, urlencode(kept_query), parts.fragment)
+                    )
                     edges.append(
                         AssetRelationship(
                             source_reference=ref.reference,
@@ -357,7 +377,10 @@ class OpenAssetIOAdapter:
         entity_ref = manager.createEntityReference(request.ref.reference)
         context = self._build_context(request.scope)
         traits = self._build_publish_traits(request)
-        digest = f"sha256:{_sha256_file(Path(request.source_path).resolve(strict=True))}"
+        source_path = Path(request.source_path).resolve(strict=True)
+        if not source_path.is_file():
+            raise AssetSyncValidationError(f"source_path must reference a regular file: {source_path}")
+        digest = f"sha256:{_sha256_file(source_path)}"
 
         successes: list[Any] = []
         errors: list[Any] = []
@@ -374,15 +397,21 @@ class OpenAssetIOAdapter:
 
             err = errors[0]
             if err.code == BatchElementError.ErrorCode.kInvalidPreflightHint:
+                reason = str(err.message)
+                observed = _parse_observed_head_revision(reason)
+                if observed is None and self._receipt_store is not None:
+                    observed = self._receipt_store.preflight_publish(request).observed_head_revision
+                if observed is None:
+                    observed = request.expected_head_revision
                 return AssetPreflightResult(
                     ok=False,
                     reference=request.ref.reference,
                     project_id=request.ref.project_id,
                     account_id=request.ref.account_id,
                     expected_head_revision=request.expected_head_revision,
-                    observed_head_revision=request.expected_head_revision,
+                    observed_head_revision=observed,
                     digest=digest,
-                    reason=str(err.message),
+                    reason=reason,
                 )
             self._raise_batch_error(err)
 
@@ -403,6 +432,8 @@ class OpenAssetIOAdapter:
         from openassetio.hostApi import Manager
 
         manager = self._require_capability(Manager.Capability.kPublishing, ASSET_PERMISSION_PUBLISH)
+        # publish_candidate verifies the registered candidate via resolve(), so require both up front.
+        self._require_capability(Manager.Capability.kResolution, ASSET_PERMISSION_READ)
         request.scope.require_matches(request.ref.project_id, request.ref.account_id, now_unix_secs=self._now_fn())
         entity_ref = manager.createEntityReference(request.ref.reference)
         context = self._build_context(request.scope)
@@ -438,7 +469,7 @@ class OpenAssetIOAdapter:
         if not exact_version:
             raise AssetProviderUnavailableError("OpenAssetIO manager did not return an immutable candidate version")
 
-        # Read back the registered candidate through the official SDK to verify digest and metadata.
+        # Read back the exact registered candidate reference through the official SDK.
         read_scope = AssetAccessScope(
             project_id=request.ref.project_id,
             account_id=request.ref.account_id,
@@ -446,7 +477,18 @@ class OpenAssetIOAdapter:
             expires_unix_secs=request.scope.expires_unix_secs,
             revoked=request.scope.revoked,
         )
-        resolved = self.resolve(request.ref, read_scope, version=exact_version)
+        readback_ref = AssetReference(
+            candidate_uri,
+            project_id=request.ref.project_id,
+            account_id=request.ref.account_id,
+        )
+        resolved = self.resolve(readback_ref, read_scope, version=exact_version)
+        if resolved.exact_version != exact_version:
+            raise AssetProviderUnavailableError(
+                f"OpenAssetIO readback version mismatch: expected {exact_version!r}, got {resolved.exact_version!r}"
+            )
+        if resolved.project_id != request.ref.project_id or resolved.account_id != request.ref.account_id:
+            raise AssetProviderUnavailableError("OpenAssetIO readback scope mismatch for registered candidate")
 
         if self._receipt_store is not None:
             stored_receipt = self._receipt_store.lookup_receipt_by_idempotency_key(*idem_key)
