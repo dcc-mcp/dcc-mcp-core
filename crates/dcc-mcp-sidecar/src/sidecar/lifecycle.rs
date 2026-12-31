@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dcc_mcp_transport::discovery::file_registry::{FileRegistry, RegistrationCancelToken};
-use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceKey, ServiceStatus};
+use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceKey};
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
@@ -13,8 +13,8 @@ use super::native_metadata::NativeMetadataFeed;
 #[cfg(feature = "gateway-daemon")]
 use super::registry::publish_guardian_status_async;
 use super::registry::{
-    DISPATCH_STATUS_METADATA_KEY, DISPATCH_STATUS_READY, apply_mcp_listener_values,
-    apply_sidecar_dispatch_ready, mark_sidecar_dispatch_ready_async, republish_mcp_listener_values,
+    apply_mcp_listener_values, apply_sidecar_dispatch_ready, has_dispatch_ready_metadata,
+    mark_sidecar_dispatch_ready_async, republish_mcp_listener_values,
 };
 use super::{ExitReason, SidecarArgs};
 
@@ -111,6 +111,20 @@ impl SidecarHeartbeatState {
         cached.generation = cached.generation.wrapping_add(1);
     }
 
+    pub(crate) fn update_entry_if_generation(
+        &self,
+        observed_generation: u64,
+        entry: ServiceEntry,
+    ) -> bool {
+        let mut cached = self.last_entry.lock();
+        if cached.generation != observed_generation {
+            return false;
+        }
+        cached.entry = entry;
+        cached.generation = cached.generation.wrapping_add(1);
+        true
+    }
+
     /// Record the bound MCP listener endpoint in the cached row so heartbeat
     /// restoration and retries retain it even if the initial registry patch
     /// failed because the row was temporarily missing.
@@ -174,7 +188,10 @@ impl SidecarHeartbeatState {
                 );
             }
         }
-        if cached.dispatch_ready && !is_entry_dispatch_ready(&observed) {
+        // Once `dispatch_status=ready` is present, preserve newer statuses
+        // such as `Booting`, `Unreachable`, or `Busy` written by gateway health
+        // probes or pool leases.
+        if cached.dispatch_ready && !has_dispatch_ready_metadata(&observed) {
             apply_sidecar_dispatch_ready(&mut observed);
         }
         cached.entry = observed;
@@ -194,7 +211,7 @@ impl SidecarHeartbeatState {
                 });
             }
         }
-        if cached.dispatch_ready && !is_entry_dispatch_ready(observed) {
+        if cached.dispatch_ready && !has_dispatch_ready_metadata(observed) {
             return Some(PendingSync::DispatchReady);
         }
         None
@@ -234,15 +251,6 @@ impl SidecarHeartbeatState {
     fn finish_restore(&self) {
         self.restore_gate.lock().in_flight = None;
     }
-}
-
-fn is_entry_dispatch_ready(entry: &ServiceEntry) -> bool {
-    entry.status == ServiceStatus::Available
-        && entry
-            .metadata
-            .get(DISPATCH_STATUS_METADATA_KEY)
-            .map(String::as_str)
-            == Some(DISPATCH_STATUS_READY)
 }
 
 pub(crate) fn spawn_sidecar_heartbeat(
@@ -297,7 +305,9 @@ pub(crate) fn spawn_sidecar_heartbeat(
                         }
                     };
                     match sync_result {
-                        Ok(updated) => state.update_entry(updated),
+                        Ok(updated) => {
+                            let _ = state.update_entry_if_generation(observed_generation, updated);
+                        }
                         Err(err) => tracing::debug!(
                             dcc = %key.dcc_type,
                             instance_id = %key.instance_id,

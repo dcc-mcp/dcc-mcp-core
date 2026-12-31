@@ -393,3 +393,268 @@ async fn sidecar_heartbeat_retries_pending_readiness_after_stale_restore() {
         Some(DISPATCH_STATUS_READY)
     );
 }
+
+#[tokio::test]
+async fn sidecar_heartbeat_preserves_gateway_and_lease_statuses_after_ready() {
+    for (dcc, status) in [
+        ("maya", ServiceStatus::Booting),
+        ("houdini", ServiceStatus::Unreachable),
+        ("photoshop", ServiceStatus::Busy),
+    ] {
+        let registry_dir = TempDir::new().expect("tempdir");
+        let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
+        let mut entry = ServiceEntry::new(dcc, "127.0.0.1", 0)
+            .with_pid(std::process::id())
+            .with_host_pid(std::process::id());
+        entry.status = ServiceStatus::Booting;
+        let key = entry.key();
+        registry.register(entry.clone()).expect("register row");
+
+        let hb_state = SidecarHeartbeatState::new(entry);
+        let addr: std::net::SocketAddr = "127.0.0.1:55207".parse().expect("socket addr");
+        let url = format!("http://{addr}/mcp");
+        hb_state.record_listener_published(addr, url.clone(), true);
+        hb_state.record_dispatch_ready();
+        let published = republish_mcp_listener_values(&registry, &key, addr, url.clone(), true)
+            .expect("publish live listener");
+        hb_state.update_entry(published);
+
+        // Simulate gateway health probe or pool lease changing status while
+        // keeping `dispatch_status=ready`.
+        let patched = registry
+            .patch_entry(&key, |row| {
+                row.status = status;
+                true
+            })
+            .expect("patch status");
+        assert!(patched, "row should exist for status update");
+
+        let handle = spawn_sidecar_heartbeat(
+            registry.clone(),
+            key.clone(),
+            hb_state.clone(),
+            Duration::from_millis(10),
+        );
+        let refresh_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            if hb_state.snapshot_entry().status == status {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < refresh_deadline,
+                "cached snapshot should preserve {status:?} for {dcc}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Allow additional ticks to verify the heartbeat does not overwrite it.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        handle.abort();
+
+        let current = registry.get(&key).expect("row after heartbeat");
+        assert_eq!(
+            current.status, status,
+            "heartbeat must not overwrite {status:?} written by gateway/lease for {dcc}"
+        );
+        assert_eq!(
+            current
+                .metadata
+                .get(DISPATCH_STATUS_METADATA_KEY)
+                .map(String::as_str),
+            Some(DISPATCH_STATUS_READY)
+        );
+        assert_eq!(
+            hb_state.snapshot_entry().status,
+            status,
+            "cached snapshot should preserve {status:?} for {dcc}"
+        );
+
+        // Verify a missing-row restore after status update keeps the same status.
+        registry.deregister(&key).expect("simulate row removal");
+        let handle = spawn_sidecar_heartbeat(
+            registry.clone(),
+            key.clone(),
+            hb_state,
+            Duration::from_millis(10),
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            if registry.get(&key).is_some() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "sidecar heartbeat did not restore missing row for {dcc}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        handle.abort();
+
+        let restored = registry.get(&key).expect("restored row");
+        assert_eq!(restored.status, status);
+        assert_eq!(
+            restored
+                .metadata
+                .get(DISPATCH_STATUS_METADATA_KEY)
+                .map(String::as_str),
+            Some(DISPATCH_STATUS_READY)
+        );
+    }
+}
+
+#[tokio::test]
+async fn sidecar_listener_retry_does_not_revert_concurrent_dispatch_ready() {
+    let registry_dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
+    let mut entry = ServiceEntry::new("blender", "127.0.0.1", 0)
+        .with_pid(std::process::id())
+        .with_host_pid(std::process::id());
+    entry.status = ServiceStatus::Booting;
+    entry.metadata.insert(
+        DISPATCH_STATUS_METADATA_KEY.to_string(),
+        DISPATCH_STATUS_UNAVAILABLE.to_string(),
+    );
+    let key = entry.key();
+    registry.register(entry.clone()).expect("register row");
+
+    let hb_state = SidecarHeartbeatState::new(entry);
+    let addr: std::net::SocketAddr = "127.0.0.1:55208".parse().expect("socket addr");
+    let url = format!("http://{addr}/mcp");
+    hb_state.record_listener_published(addr, url.clone(), false);
+
+    // Heartbeat captures generation before host-rpc reconnect completes.
+    let observed_gen = hb_state.entry_generation();
+    let stale_listener_write =
+        republish_mcp_listener_values(&registry, &key, addr, url.clone(), false)
+            .expect("stale listener write");
+    assert_eq!(stale_listener_write.status, ServiceStatus::Booting);
+
+    // HostRpc reconnect marks the sidecar ready in the meantime.
+    hb_state.record_dispatch_ready();
+    let ready = mark_sidecar_dispatch_ready_async(&registry, &key)
+        .await
+        .expect("mark dispatch ready");
+    hb_state.update_entry(ready);
+
+    // The earlier listener retry result must be rejected by generation check.
+    assert!(
+        !hb_state.update_entry_if_generation(observed_gen, stale_listener_write),
+        "stale listener retry must not overwrite newer generation"
+    );
+    let cached = hb_state.snapshot_entry();
+    assert_eq!(cached.status, ServiceStatus::Available);
+    assert_eq!(
+        cached
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
+
+    // Even if a stale `dispatch_ready=false` listener republish hits the
+    // registry after readiness is published, it must not downgrade the row.
+    let after = republish_mcp_listener_values(&registry, &key, addr, url.clone(), false)
+        .expect("listener republish after ready");
+    assert_eq!(after.status, ServiceStatus::Available);
+    assert_eq!(
+        after
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
+    assert_eq!(after.port, 55208);
+    assert_eq!(
+        after.metadata.get("mcp_url").map(String::as_str),
+        Some(url.as_str())
+    );
+}
+
+#[tokio::test]
+async fn sidecar_heartbeat_restores_row_after_services_json_rewrite() {
+    let registry_dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
+    let mut entry = ServiceEntry::new("maya", "127.0.0.1", 0)
+        .with_pid(std::process::id())
+        .with_host_pid(std::process::id());
+    entry.status = ServiceStatus::Booting;
+    let instance_id = entry.instance_id;
+    let key = entry.key();
+    registry.register(entry.clone()).expect("register row");
+
+    let hb_state = SidecarHeartbeatState::new(entry);
+    let addr: std::net::SocketAddr = "127.0.0.1:55209".parse().expect("socket addr");
+    let url = format!("http://{addr}/mcp");
+    hb_state.record_listener_published(addr, url.clone(), true);
+    hb_state.record_dispatch_ready();
+    let published = republish_mcp_listener_values(&registry, &key, addr, url.clone(), true)
+        .expect("publish live listener");
+    hb_state.update_entry(published);
+
+    // Simulate a gateway restart rewriting services.json with an empty map.
+    // Use a fresh FileRegistry handle to observe the disk state without
+    // pre-reloading the sidecar's in-memory cache.
+    let services_json = registry_dir.path().join("services.json");
+    std::fs::write(&services_json, "{}").expect("rewrite services.json");
+    assert!(
+        FileRegistry::new(registry_dir.path())
+            .expect("fresh reader")
+            .get(&key)
+            .is_none(),
+        "row should be absent on disk immediately after services.json rewrite"
+    );
+
+    let handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        hb_state.clone(),
+        Duration::from_millis(10),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if FileRegistry::new(registry_dir.path())
+            .expect("fresh reader")
+            .get(&key)
+            .is_some()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "sidecar heartbeat did not restore row after services.json rewrite"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let restored = FileRegistry::new(registry_dir.path())
+        .expect("fresh reader")
+        .get(&key)
+        .expect("restored row");
+    assert_eq!(restored.instance_id, instance_id);
+    assert_eq!(restored.port, 55209);
+    assert_eq!(
+        restored.metadata.get("mcp_url").map(String::as_str),
+        Some(url.as_str())
+    );
+    assert_eq!(restored.status, ServiceStatus::Available);
+    assert_eq!(
+        restored
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
+
+    // Stop restores and confirm a subsequent rewrite does not resurrect the row.
+    hb_state.stop_restores();
+    std::fs::write(&services_json, "{}").expect("rewrite services.json on shutdown");
+    let _ = tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("heartbeat task should exit after stop_restores");
+    assert!(
+        FileRegistry::new(registry_dir.path())
+            .expect("fresh reader")
+            .get(&key)
+            .is_none(),
+        "stopped heartbeat must not resurrect row after shutdown rewrite"
+    );
+}

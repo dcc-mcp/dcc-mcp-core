@@ -168,6 +168,14 @@ pub(crate) async fn mark_sidecar_dispatch_ready_async(
         .map_err(|err| anyhow::anyhow!("mark_sidecar_dispatch_ready task failed: {err}"))?
 }
 
+pub(crate) fn has_dispatch_ready_metadata(entry: &ServiceEntry) -> bool {
+    entry
+        .metadata
+        .get(DISPATCH_STATUS_METADATA_KEY)
+        .map(String::as_str)
+        == Some(DISPATCH_STATUS_READY)
+}
+
 /// Re-write the FileRegistry row with the live MCP URL once the listener is
 /// bound. The original `register()` call happens before the listener exists so
 /// the row carries a placeholder `127.0.0.1:0` until this step runs.
@@ -190,8 +198,10 @@ pub(crate) fn apply_mcp_listener_values(
         .metadata
         .insert("mcp_url".to_string(), mcp_url.to_string());
     if dispatch_ready {
-        apply_sidecar_dispatch_ready(entry);
-    } else {
+        if !has_dispatch_ready_metadata(entry) {
+            apply_sidecar_dispatch_ready(entry);
+        }
+    } else if !has_dispatch_ready_metadata(entry) {
         entry.status = ServiceStatus::Booting;
         entry.metadata.insert(
             DISPATCH_STATUS_METADATA_KEY.to_string(),
