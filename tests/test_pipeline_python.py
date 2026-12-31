@@ -586,7 +586,7 @@ class TestToolDispatcherEdgeCases:
             assert result["validation_skipped"] is False
             assert result["output"] == pytest.approx(1.5)
         else:
-            with pytest.raises((ValueError, RuntimeError)):
+            with pytest.raises(ValueError, match="validation failed"):
                 dispatcher.dispatch("sphere", payload)
 
 

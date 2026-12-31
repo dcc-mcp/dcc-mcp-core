@@ -318,7 +318,9 @@ if _HAS_HYPOTHESIS:
 
     @given(
         payload=st.dictionaries(
-            st.text(alphabet="abcdefghijklmnopqrstuvwxyz_", min_size=1, max_size=10),
+            st.text(alphabet="abcdefghijklmnopqrstuvwxyz_", min_size=1, max_size=10).filter(
+                lambda key: key != "event_name"
+            ),
             st.one_of(st.none(), st.booleans(), st.integers(-100, 100), st.text(max_size=16)),
             max_size=6,
         )
