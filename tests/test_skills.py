@@ -6,9 +6,14 @@ from __future__ import annotations
 # Import built-in modules
 from pathlib import Path
 
+# Import third-party modules
+import pytest
+
 # Import local modules
 from conftest import create_skill_dir
 import dcc_mcp_core
+
+_EXAMPLES_SKILLS_DIR = str(Path(__file__).parent.parent / "examples" / "skills")
 
 
 class TestSkillMetadata:
@@ -318,3 +323,63 @@ class TestSkillMetadataDepends:
         sm = dcc_mcp_core.SkillMetadata(name="dep-skill", depends=["base"])
         # repr should at minimum contain the skill name
         assert "dep-skill" in repr(sm)
+
+    def test_equality_and_inequality(self) -> None:
+        m1 = dcc_mcp_core.SkillMetadata(name="skill-a", dcc="maya")
+        m2 = dcc_mcp_core.SkillMetadata(name="skill-a", dcc="maya")
+        m3 = dcc_mcp_core.SkillMetadata(name="skill-b", dcc="maya")
+        assert m1 == m2
+        assert m1 != m3
+
+
+class TestParseSkillMdExamples:
+    """Consolidated real example skill metadata and scan_and_load tests."""
+
+    @pytest.mark.parametrize(
+        ("skill_name", "expected_dcc", "expected_tag", "min_scripts"),
+        [
+            ("hello-world", "python", "example", 1),
+            ("maya-geometry", "maya", "geometry", 4),
+            ("usd-tools", "python", "usd", 1),
+        ],
+    )
+    def test_parse_example_skills(
+        self,
+        skill_name: str,
+        expected_dcc: str,
+        expected_tag: str,
+        min_scripts: int,
+    ) -> None:
+        skill_dir = str(Path(_EXAMPLES_SKILLS_DIR) / skill_name)
+        meta = dcc_mcp_core.parse_skill_md(skill_dir)
+        assert meta is not None
+        assert isinstance(meta, dcc_mcp_core.SkillMetadata)
+        assert meta.name == skill_name
+        assert meta.dcc == expected_dcc
+        assert expected_tag in meta.tags
+        assert len(meta.scripts) >= min_scripts
+        assert len(meta.version) > 0
+        assert len(meta.skill_path) > 0
+        assert isinstance(meta.metadata_files, list)
+
+    @pytest.mark.parametrize("bad_path", ["/nonexistent/path/to/skill", ""])
+    def test_parse_missing_path_raises(self, bad_path: str) -> None:
+        with pytest.raises(FileNotFoundError):
+            dcc_mcp_core.parse_skill_md(bad_path)
+
+    def test_scan_and_load_examples_returns_tuple_with_scripts(self) -> None:
+        result = dcc_mcp_core.scan_and_load(extra_paths=[_EXAMPLES_SKILLS_DIR])
+        assert isinstance(result, tuple)
+        assert len(result) == 2
+        skills, skipped = result
+        assert isinstance(skills, list)
+        assert isinstance(skipped, list)
+        by_name = {s.name: s for s in skills}
+        assert "hello-world" in by_name
+        assert len(by_name["hello-world"].scripts) >= 1
+        assert "maya-geometry" in by_name
+        assert len(by_name["maya-geometry"].scripts) == 4
+        assert all(len(s.skill_path) > 0 for s in skills)
+
+        maya_skills, _ = dcc_mcp_core.scan_and_load(extra_paths=[_EXAMPLES_SKILLS_DIR], dcc_name="maya")
+        assert any(s.name == "maya-geometry" and s.dcc == "maya" for s in maya_skills)
