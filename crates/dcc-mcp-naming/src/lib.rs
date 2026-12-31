@@ -408,4 +408,71 @@ mod tests {
         assert!(ACTION_ID_RE.starts_with('^'));
         assert!(ACTION_ID_RE.ends_with('$'));
     }
+
+    // ── rstest + proptest three-path pilot ──────────────────────────────────
+
+    use proptest::prelude::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case("create_sphere", Ok(()))]
+    #[case("hello-world_greet", Ok(()))]
+    #[case("", Err(NamingError::Empty))]
+    #[case("bad.name", Err(NamingError::BadChar { ch: '.', offset: 3 }))]
+    #[case("bad/name", Err(NamingError::BadChar { ch: '/', offset: 3 }))]
+    #[case("tôol", Err(NamingError::NonAscii { ch: 'ô', offset: 1 }))]
+    fn tool_name_table_driven_cases(
+        #[case] input: &str,
+        #[case] expected: Result<(), NamingError>,
+    ) {
+        assert_eq!(validate_tool_name(input), expected);
+    }
+
+    #[rstest]
+    #[case("scene", Ok(()))]
+    #[case("maya.geometry.create_sphere", Ok(()))]
+    #[case("", Err(NamingError::Empty))]
+    #[case(".scene", Err(NamingError::EmptySegment))]
+    #[case("scene..get", Err(NamingError::EmptySegment))]
+    #[case("1scene.get", Err(NamingError::BadLeadingChar { ch: '1' }))]
+    #[case("scene-get", Err(NamingError::BadChar { ch: '-', offset: 5 }))]
+    #[case("scene.fü", Err(NamingError::NonAscii { ch: 'ü', offset: 7 }))]
+    fn action_id_table_driven_cases(
+        #[case] input: &str,
+        #[case] expected: Result<(), NamingError>,
+    ) {
+        assert_eq!(validate_action_id(input), expected);
+    }
+
+    proptest! {
+        #[test]
+        fn valid_tool_names_always_pass(s in "[A-Za-z0-9_-]{1,64}") {
+            prop_assert!(validate_tool_name(&s).is_ok());
+        }
+
+        #[test]
+        fn overlong_tool_names_always_report_too_long(s in "[A-Za-z0-9_-]{65,96}") {
+            let len = s.len();
+            prop_assert_eq!(
+                validate_tool_name(&s),
+                Err(NamingError::TooLong { actual: len, max: MAX_TOOL_NAME_LEN })
+            );
+        }
+
+        #[test]
+        fn valid_action_ids_always_pass(
+            s in "[a-z][a-z0-9_]{0,12}(\\.[a-z][a-z0-9_]{0,12}){0,4}"
+        ) {
+            prop_assert!(validate_action_id(&s).is_ok());
+        }
+
+        #[test]
+        fn action_ids_with_empty_segment_always_fail(
+            left in "[a-z][a-z0-9_]{0,8}",
+            right in "[a-z][a-z0-9_]{0,8}"
+        ) {
+            let doubled = format!("{left}..{right}");
+            prop_assert_eq!(validate_action_id(&doubled), Err(NamingError::EmptySegment));
+        }
+    }
 }

@@ -214,6 +214,22 @@ jobs:
       - name: Check workflow expressions against their golden tests
         run: python scripts/ci/check_workflow_expression_sync.py --format github
 
+  actionlint:
+    name: actionlint
+    needs: plan
+    if: fromJSON(needs.plan.outputs.checks).full
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: actionlint
+      - name: Lint GitHub Actions workflows
+        run: actionlint -color
+
   admin-ui-bundle:
     name: Admin UI bundle
     needs: plan
