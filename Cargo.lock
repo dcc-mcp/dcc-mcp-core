@@ -1991,6 +1991,7 @@ dependencies = [
  "dcc-mcp-transport",
  "futures-util",
  "libc",
+ "parking_lot 0.12.5",
  "reqwest 0.13.4",
  "serde",
  "serde_json",
