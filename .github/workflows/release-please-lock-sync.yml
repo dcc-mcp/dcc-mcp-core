@@ -100,7 +100,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache-key-prefix: "vx-tools-v0.9.40"

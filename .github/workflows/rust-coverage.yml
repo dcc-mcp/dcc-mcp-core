@@ -41,7 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"

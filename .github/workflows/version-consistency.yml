@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         if: fromJSON(steps.route.outputs.checks).full
         with:
           version: "0.9.40"
