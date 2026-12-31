@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveDccIcon } from '../../admin-ui-core';
-import { normalizeSkillRow } from '../../admin-types';
+import { resolveHostIcon } from '../../admin-ui-core';
+import { normalizeSkillRow, type SkillRow } from '../../admin-types';
 import { ResolvedThemeContext, type ResolvedTheme } from '../../theme';
 import { createTranslator } from '../../i18n';
 import { SkillInventoryList } from './SkillInventoryList';
@@ -11,20 +11,38 @@ afterEach(cleanup);
 const t = createTranslator('en');
 
 describe('SkillInventoryList', () => {
+  it('labels visible groups with counts and omits empty groups after filtering', () => {
+    const partial = normalizeSkillRow({ name: 'shared', load_state: 'partial' });
+    const inactive = normalizeSkillRow({ name: 'offline', load_state: 'unloaded' });
+    const view = (skills: SkillRow[]) => (
+      <SkillInventoryList skills={skills} selected={null} onOpen={vi.fn()} t={t} />
+    );
+    const { rerender } = render(view([partial, inactive]));
+    const [activeList, inactiveList] = screen.getAllByRole('list');
+    expect(activeList).toHaveAccessibleName('Loaded');
+    expect(activeList).toHaveTextContent('shared');
+    expect(inactiveList).toHaveAccessibleName('Not loaded');
+    expect(inactiveList).toHaveTextContent('offline');
+    expect(screen.getByRole('heading', { name: 'Loaded 1' })).toBeVisible();
+    rerender(view([inactive]));
+    expect(screen.queryByRole('list', { name: 'Loaded' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Not loaded 1' })).toBeVisible();
+  });
+
   it('keeps failed logos on the current theme icon and tries a replacement URL', () => {
     const logo = '/logos/modeling.svg';
     const view = (theme: ResolvedTheme, logoUrl = logo) => (
       <ResolvedThemeContext.Provider value={theme}>
         <SkillInventoryList
-          skills={[normalizeSkillRow({ name: 'modeling', dcc_type: 'maya', branding: { logo_url: logoUrl } })]}
+          skills={[normalizeSkillRow({ name: 'modeling', dcc_type: 'unity', branding: { logo_url: logoUrl } })]}
           selected={null} onOpen={vi.fn()} t={t}
         />
       </ResolvedThemeContext.Provider>
     );
     const { container, rerender } = render(view('light'));
     const avatar = () => container.querySelector('.skill-inventory-avatar img')!;
-    const light = resolveDccIcon('maya', 'light');
-    const dark = resolveDccIcon('maya', 'dark');
+    const light = resolveHostIcon('unity', 'light');
+    const dark = resolveHostIcon('unity', 'dark');
     expect(light).not.toBe(dark);
     expect(avatar()).toHaveAttribute('src', logo);
     fireEvent.error(avatar());

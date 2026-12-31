@@ -3,11 +3,11 @@ import { useContext, useState } from 'react';
 import { skillStateLabel } from './skill-load-state';
 import { RiArrowDownSLine, RiArrowRightLine } from '@remixicon/react';
 import { type InterpolationValues, type MessageKey } from '../../i18n';
-import { formatTraceDate, resolveDccIcon } from '../../admin-ui-core';
+import { formatTraceDate, resolveHostIcon } from '../../admin-ui-core';
 import { type SkillInstanceRef, type SkillRow } from '../../admin-types';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
-import { skillDccTypes } from './skillInventoryFilters';
+import { isSkillLoaded, skillDccTypes } from './skillInventoryFilters';
 import './SkillInventoryList.css';
 
 type Translator = (key: MessageKey, values?: InterpolationValues) => string;
@@ -20,9 +20,33 @@ export type SkillInventoryListProps = {
 };
 
 /// Keep identity and state scannable; expand a row for tool and instance details.
-export function SkillInventoryList({ skills, selected, onOpen, t }: SkillInventoryListProps) {
+export function SkillInventoryList({ skills, ...props }: SkillInventoryListProps) {
+  const loaded: SkillRow[] = [];
+  const unloaded: SkillRow[] = [];
+  for (const skill of skills) {
+    (isSkillLoaded(skill) ? loaded : unloaded).push(skill);
+  }
+
+  const groups = [
+    { id: 'loaded', label: props.t('skillPaths.filters.loaded'), rows: loaded },
+    { id: 'unloaded', label: props.t('skillPaths.filters.unloaded'), rows: unloaded },
+  ];
+
   return (
-    <div className="skill-inventory-list" role="list">
+    <div className="skill-inventory-list">
+      {groups.map(({ id, label, rows }) => rows.length > 0 && (
+        <section key={id} className="skill-inventory-group">
+          <h4>{label} <span>{rows.length}</span></h4>
+          <SkillInventoryRows {...props} skills={rows} label={label} />
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function SkillInventoryRows({ skills, selected, onOpen, t, label }: SkillInventoryListProps & { label: string }) {
+  return (
+    <div role="list" aria-label={label}>
       {skills.map((skill) => {
         const selectedRow = selected?.name === skill.name && selected?.dcc_type === skill.dcc_type;
         return (
@@ -127,7 +151,7 @@ function SkillIdentityCell({
   const logo = logoUrl && logoUrl !== failedLogo ? logoUrl : undefined;
   const theme = useContext(ResolvedThemeContext);
   const dccTypes = skillDccTypes(skill);
-  const dccIcon = resolveDccIcon(dccTypes[0] ?? '', theme);
+  const dccIcon = resolveHostIcon(dccTypes[0] ?? '', theme);
 
   return (
     <div className="skill-inventory-skill-cell">
@@ -140,7 +164,7 @@ function SkillIdentityCell({
       {dccTypes.length > 1 ? (
         <div className="skill-inventory-dcc-icons" aria-label={dccTypes.join(', ')}>
           {dccTypes.slice(0, 4).map((type) => (
-            <img key={type} src={resolveDccIcon(type, theme)} alt="" title={type} />
+            <img key={type} src={resolveHostIcon(type, theme)} alt="" title={type} />
           ))}
           {dccTypes.length > 4 ? <span aria-hidden="true">+{dccTypes.length - 4}</span> : null}
         </div>

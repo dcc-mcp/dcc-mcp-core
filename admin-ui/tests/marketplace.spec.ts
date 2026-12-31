@@ -162,8 +162,10 @@ test.describe('Marketplace Panel', () => {
     await expect(page.getByRole('tab', { name: /Sources\\d/ })).toHaveCount(0);
     const crossDccCard = panel.locator('.marketplace-card[data-name="cross-dcc-utils"]');
     await expect(crossDccCard.locator('.marketplace-card-media.is-fallback')).toBeVisible();
-    await expect(crossDccCard.locator('.marketplace-card-icon')).toHaveCount(0);
-    await expect(crossDccCard.locator('.marketplace-card-icon-fallback')).toHaveText('C');
+    await expect(crossDccCard.locator('.marketplace-card-media-icon img')).toHaveCount(3);
+    await expect(crossDccCard.locator('.marketplace-card-icon img')).toHaveCount(3);
+    await expect(crossDccCard.locator('.marketplace-card-dcc-list img')).toHaveCount(3);
+    await expect(panel.locator('.marketplace-dcc-filter img')).toHaveCount(3);
   });
 
   test('shows a localized gateway diagnostic when catalog returns HTML', async ({ page }) => {
@@ -723,6 +725,9 @@ test.describe('Marketplace Panel', () => {
     await expect(row).toContainText('builtin');
 
     await expect(row.locator('.marketplace-installed-action.is-primary')).toContainText('Update');
+    await expect(row.locator('.marketplace-installed-dcc img')).toBeVisible();
+    await row.locator('.marketplace-installed-title').click();
+    await expect(page.locator('.marketplace-installed-detail-modal .marketplace-installed-dcc img')).toBeVisible();
   });
 
   test('shows reload triggered notice after install', async ({ page }) => {

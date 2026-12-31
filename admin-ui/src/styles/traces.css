@@ -158,7 +158,7 @@
   .trace-step-chevron { grid-column: 4; grid-row: 1; }
   .trace-step-content { padding: 0 16px 16px; }
   .trace-metrics { gap: 8px 16px; }
-  .trace-extra-metrics { margin-left: 0; }
+  .trace-extra-metrics { flex-basis: 100%; margin-left: 0; min-width: 0; overflow-wrap: anywhere; }
   .trace-extra-metrics dl { position: static; width: 100%; margin-top: 8px; box-shadow: none; }
   .trace-timing-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 56px; gap: 8px; }
 }

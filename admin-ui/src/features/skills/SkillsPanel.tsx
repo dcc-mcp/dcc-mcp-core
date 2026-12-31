@@ -101,9 +101,7 @@ export type SkillsPanelProps = {
 ///
 /// Owns the three feature hooks (inventory, paths, detail), reacts to
 /// `active` to refresh on first show, and composes the marketplace
-/// inventory list with the search-paths management section. All visual
-/// pieces (`SkillInventoryList`, `SkillsSummaryGrid`, `SkillSearchPathsTable`,
-/// `SkillDetailPanel`) are kept dumb — they receive plain props.
+/// inventory list with the search-paths management section.
 export function SkillsPanel({
   active,
   search,
@@ -249,6 +247,16 @@ export function SkillsPanel({
         }
       />
       <StatusLine text={updatedAt} error={error} />
+      <SkillSearchPathsTable
+        paths={pathStore.paths}
+        filtered={filteredPaths}
+        input={pathStore.input}
+        busy={pathStore.busy}
+        onInputChange={pathStore.setInput}
+        onAdd={() => void pathStore.addPath()}
+        onDelete={(id) => void pathStore.deletePath(id)}
+        t={t}
+      />
       <p className="skill-panel-description">{t('skillPaths.description')}</p>
       <SkillsSummaryGrid totals={inventory.totals} pathCount={pathStore.paths.length} t={t} />
       <div className="skill-insight-strip" aria-label={t('skillPaths.insight.title')}>
@@ -308,16 +316,6 @@ export function SkillsPanel({
           ) : null}
         </DetailDialog>
       </div>
-      <SkillSearchPathsTable
-        paths={pathStore.paths}
-        filtered={filteredPaths}
-        input={pathStore.input}
-        busy={pathStore.busy}
-        onInputChange={pathStore.setInput}
-        onAdd={() => void pathStore.addPath()}
-        onDelete={(id) => void pathStore.deletePath(id)}
-        t={t}
-      />
     </section>
   );
 }

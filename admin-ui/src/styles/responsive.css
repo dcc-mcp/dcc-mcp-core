@@ -15,16 +15,38 @@
   .workspace-bar {
     padding-inline: 20px;
   }
+}
 
+/* Measure the space left by the collapsible rail and workspace padding. */
+@container instances (width < 58rem) {
   .instance-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   }
 
   .instance-row-actions {
     border-left: 0;
     border-top: 1px solid var(--border);
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto;
     padding-left: 0;
     padding-top: 12px;
+  }
+
+  .instance-link-groups {
+    align-self: start;
+  }
+}
+
+@container instances (width < 49rem) {
+  .instance-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container instances (width < 38rem) {
+  .instance-row-actions {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -180,6 +202,127 @@
 
 }
 
+/* Eight workflow metrics stay in complete rows even with the rail open. */
+@container workflows (width >= 82rem) {
+  .workflows-panel .metric-grid.compact {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+
+@container workflows (width < 42rem) {
+  .workflow-detail-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workflows-panel .metric-grid.compact {
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workflows-panel .metric-tile {
+    min-height: 0;
+    padding: 10px 12px;
+  }
+
+  .workflows-panel .metric-value {
+    font-size: 18px;
+  }
+}
+
+@container workflows (width < 30rem) {
+  .workflow-status {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .workflow-detail-head button {
+    justify-self: start;
+  }
+
+  .workflow-card-actions button {
+    flex: 1 1 auto;
+    min-height: 32px;
+  }
+}
+
+/* Use the same translated column labels in narrow record views. */
+@container (width < 56rem) {
+  .record-table {
+    display: block;
+  }
+
+  .record-table thead {
+    clip-path: inset(50%);
+    height: 1px;
+    overflow: hidden;
+    position: absolute;
+    width: 1px;
+  }
+
+  .record-table tbody,
+  .record-table tbody tr {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .record-table tbody tr {
+    align-items: start;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 14px;
+  }
+
+  .record-table tbody tr > td,
+  .record-table tbody .latency-row > td {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 0;
+    word-break: normal;
+  }
+
+  .record-table .latency-slow {
+    border-inline-start: 3px solid var(--info);
+  }
+
+  .record-table .latency-critical {
+    border-inline-start: 3px solid var(--warn);
+  }
+
+  .record-table td[data-label]::before {
+    color: var(--muted-foreground);
+    content: attr(data-label);
+    display: block;
+    font: 500 12px/1.5 var(--font-sans);
+    margin-bottom: 3px;
+  }
+
+  .record-table td[colspan],
+  .record-table td:has(.table-actions) {
+    grid-column: 1 / -1;
+  }
+
+  .record-table td button {
+    max-width: 100%;
+    min-height: 32px;
+    white-space: normal;
+  }
+}
+
+@container (width < 36rem) {
+  .record-table tbody tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 12px;
+  }
+}
+
 /* Very small / phone — drop to single-column metric and detail grids. */
 @media (max-width: 520px) {
   .metric-grid,
@@ -215,7 +358,7 @@
   }
 
   .instance-row-details {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .instance-link-groups {

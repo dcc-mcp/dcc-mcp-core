@@ -1,26 +1,10 @@
-.task-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 24px;
-  margin: 20px 0 24px;
+.tasks-panel {
+  container: tasks / inline-size;
 }
 
-.task-summary > div {
-  align-items: baseline;
-  display: flex;
-  gap: 8px;
-}
-
-.task-summary dt,
 .task-meta {
   color: var(--muted-foreground);
   font-size: 12px;
-}
-
-.task-summary dd {
-  color: var(--foreground);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
 }
 
 .task-board {
@@ -93,6 +77,7 @@
 .task-detail {
   display: grid;
   gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
   padding: 20px;
 }
 
@@ -128,7 +113,7 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 600px) {
+@container tasks (width < 38rem) {
   .task-title-row {
     gap: 8px;
     grid-template-columns: minmax(0, 1fr) 16px;
@@ -151,5 +136,14 @@
 
   .task-detail {
     padding: 16px 12px;
+  }
+
+  .task-side {
+    gap: 8px;
+  }
+
+  .task-side button {
+    flex: 1 1 auto;
+    white-space: normal;
   }
 }

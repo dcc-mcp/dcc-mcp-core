@@ -272,6 +272,7 @@ export function SessionsPanel({
       <div className="sessions-filter-bar">
         <Select value={dccFilter} onValueChange={setDccFilter}>
           <SelectTrigger className="admin-select-trigger" aria-label={t('sessions.filter.dccType')}>
+            <span className="session-filter-label">{t('sessions.label.dccType')}</span>
             <SelectValue placeholder={t('sessions.filter.dccType')} />
           </SelectTrigger>
           <SelectContent className="admin-select-content">
@@ -286,6 +287,7 @@ export function SessionsPanel({
 
         <Select value={statusFilter} onValueChange={setStatusFilter}>
           <SelectTrigger className="admin-select-trigger" aria-label={t('sessions.filter.status')}>
+            <span className="session-filter-label">{t('sessions.label.status')}</span>
             <SelectValue placeholder={t('sessions.filter.status')} />
           </SelectTrigger>
           <SelectContent className="admin-select-content">

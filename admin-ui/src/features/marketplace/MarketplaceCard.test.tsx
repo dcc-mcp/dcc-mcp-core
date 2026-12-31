@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { MarketplaceCard } from './MarketplaceCard';
 import type { InstalledMarketplacePackage, MarketplaceEntry } from '../../admin-types';
 import type { InterpolationValues, MessageKey } from '../../i18n';
+import { resolveHostIcon } from '../../platform';
 
 afterEach(cleanup);
 
@@ -39,6 +40,31 @@ function installed(dcc: string): InstalledMarketplacePackage {
     installed_at_ms: 1,
   };
 }
+
+it('prefers publisher artwork and restores host marks on a failed cover or icon', () => {
+  const { container } = render(
+    <MarketplaceCard
+      entry={{ ...entry(['Unity']), icon: '/icon.png', showcase: '/showcase.png' }}
+      installedDccs={new Map()}
+      installingKey={null}
+      onInstall={vi.fn()}
+      onUninstall={vi.fn()}
+      onOpenDetail={vi.fn()}
+      t={t}
+    />,
+  );
+  const cover = container.querySelector('.marketplace-card-showcase')!;
+  const icon = container.querySelector('.marketplace-card-icon')!;
+  expect(cover.getAttribute('src')).toBe('/showcase.png');
+  expect(icon.getAttribute('src')).toBe('/icon.png');
+  fireEvent.error(cover);
+  const mediaIcon = container.querySelector('.marketplace-card-media-icon')!;
+  expect(mediaIcon.getAttribute('src')).toBe('/icon.png');
+  fireEvent.error(mediaIcon);
+  fireEvent.error(icon);
+  expect(mediaIcon.getAttribute('src')).toBe(resolveHostIcon('unity', 'dark'));
+  expect(icon.getAttribute('src')).toBe(resolveHostIcon('unity', 'light'));
+});
 
 it('shows a shared badge and covers every declared host without redundant Install buttons', () => {
   const onInstall = vi.fn();
@@ -284,8 +310,8 @@ it('prefers an exact-cased host record when both casings exist', () => {
   expect(onUninstall).toHaveBeenCalledWith(upper);
 });
 
-it('shows the shared badge for an entry with no declared hosts', () => {
-  render(
+it('shows the shared badge and monogram for an entry with no declared hosts', () => {
+  const { container } = render(
     <MarketplaceCard
       entry={entry([])}
       installedDccs={new Map([['any', installed('any')]])}
@@ -298,6 +324,7 @@ it('shows the shared badge for an entry with no declared hosts', () => {
   );
 
   expect(screen.getByText('Installed (shared)')).toBeTruthy();
+  expect(container.querySelector('.marketplace-card-icon-fallback')?.textContent).toBe('D');
 });
 
 it('shows Installing... on host buttons while a shared install is pending', () => {

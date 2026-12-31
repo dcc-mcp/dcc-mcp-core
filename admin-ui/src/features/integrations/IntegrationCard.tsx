@@ -1,12 +1,9 @@
-import {
-  RiErrorWarningLine,
-  RiPencilLine,
-  RiPulseLine,
-  RiWechatLine,
-  RiWebhookLine,
-} from '@remixicon/react';
+import { RiPencilLine, RiPulseLine } from '@remixicon/react';
 import type { InterpolationValues, MessageKey } from '../../i18n';
 import type { IntegrationEntry, IntegrationKind } from '../../admin-types';
+import openTelemetryIcon from '../../assets/integration-icons/opentelemetry.svg';
+import sentryIcon from '../../assets/integration-icons/sentry.svg';
+import webhookIcon from '../../assets/integration-icons/webhook.svg';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 
@@ -19,13 +16,10 @@ export type IntegrationCardProps = {
   t: Translator;
 };
 
-type IntegrationIcon = typeof RiErrorWarningLine;
-
-const KIND_ICONS: Record<IntegrationKind, IntegrationIcon> = {
-  sentry: RiErrorWarningLine,
-  webhooks: RiWebhookLine,
-  wecom: RiWechatLine,
-  otlp: RiPulseLine,
+const KIND_ICONS: Partial<Record<IntegrationKind, string>> = {
+  sentry: sentryIcon,
+  webhooks: webhookIcon,
+  otlp: openTelemetryIcon,
 };
 
 type ConfigPreviewRow = {
@@ -52,12 +46,12 @@ function sentryStatusTone(status: string): string {
   }
 }
 
-/// A list row representing one integration (Sentry, Webhooks, or OTLP).
+/// A list row representing one integration.
 ///
 /// Shows the integration icon, name, description, status badge, and an edit
 /// button. For inactive integrations the edit button opens an empty-state form.
 export function IntegrationCard({ entry, active = false, onEdit, t }: IntegrationCardProps) {
-  const Icon = KIND_ICONS[entry.kind] ?? RiPulseLine;
+  const icon = KIND_ICONS[entry.kind];
   const configRows = getConfigRows(entry, t);
 
   const nameKey = `integrations.card.${entry.kind}Name` as MessageKey;
@@ -73,7 +67,11 @@ export function IntegrationCard({ entry, active = false, onEdit, t }: Integratio
       <div className="integration-card-body">
         <div className="integration-card-head">
           <span className="integration-card-icon-wrap" aria-hidden="true">
-            <Icon className="integration-card-icon" />
+            {icon ? (
+              <img className="integration-card-icon" src={icon} alt="" />
+            ) : (
+              <RiPulseLine className="integration-card-icon" />
+            )}
           </span>
           <div>
             <h3 className="integration-card-name">{t(nameKey)}</h3>

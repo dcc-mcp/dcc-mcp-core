@@ -50,6 +50,7 @@ import {
   lanGatewayMcpUrl,
   openApiSpecFilename,
   resolveDccIcon,
+  resolveHostIcon,
   tomlString,
   urlHost,
 } from './platform';
@@ -89,6 +90,7 @@ export {
   lanGatewayMcpUrl,
   openApiSpecFilename,
   resolveDccIcon,
+  resolveHostIcon,
   tomlString,
   urlHost,
 };

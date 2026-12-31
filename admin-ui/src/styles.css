@@ -94,16 +94,9 @@
   --skill-brand-strong: #34d399;
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
 .dcc-icon {
-  border-radius: 5px;
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
   object-fit: contain;
   vertical-align: middle;
   margin-right: 4px;
@@ -465,6 +458,7 @@ h2 {
 .panel-header {
   align-items: flex-start;
   display: flex;
+  flex-wrap: wrap;
   gap: 1rem;
   justify-content: space-between;
   margin-bottom: 1rem;
@@ -473,6 +467,7 @@ h2 {
 .panel-meta {
   color: var(--muted-foreground);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .panel-actions,
@@ -818,6 +813,8 @@ h2 {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   min-height: 5.25rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 0.9rem 1rem;
 }
 
@@ -1207,6 +1204,52 @@ h2 {
   min-height: 5px;
 }
 
+.table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.calls-group > h3 {
+  left: 0;
+  position: sticky;
+  width: fit-content;
+}
+
+.table-scroll table {
+  margin-bottom: 0;
+}
+
+.table-scroll td {
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.governance-panel {
+  container-type: inline-size;
+}
+
+@container traces-panel (width >= 56rem) {
+  .calls-group table {
+    min-width: 88rem;
+  }
+
+  .calls-group td {
+    max-width: 16rem;
+  }
+
+  .calls-group .table-actions {
+    min-width: 9rem;
+  }
+
+  .calls-group tr > :last-child {
+    background: var(--card);
+    box-shadow: -1px 0 var(--border);
+    position: sticky;
+    right: 0;
+    width: 11rem;
+  }
+}
+
 table {
   border-collapse: collapse;
   font-family: var(--font-sans);
@@ -1286,6 +1329,14 @@ tbody tr:hover td {
   border-color: rgba(16, 185, 129, 0.45);
 }
 
+.workflows-panel {
+  container: workflows / inline-size;
+}
+
+.workflows-panel .metric-grid.compact {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .workflow-board {
   display: grid;
   gap: 0.9rem;
@@ -1299,6 +1350,7 @@ tbody tr:hover td {
   display: grid;
   gap: 0.8rem;
   min-width: 0;
+  overflow-wrap: anywhere;
   padding: 0.95rem;
 }
 
@@ -1466,6 +1518,7 @@ tbody tr:hover td {
   display: grid;
   gap: 1rem;
   margin-bottom: 1rem;
+  overflow-wrap: anywhere;
   padding: 1rem;
 }
 
@@ -1488,7 +1541,7 @@ tbody tr:hover td {
   align-items: start;
   display: grid;
   gap: 1rem;
-  grid-template-columns: minmax(18rem, 1.1fr) minmax(18rem, 0.9fr);
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
 }
 
 .workflow-graph-rail,
@@ -1605,6 +1658,7 @@ tbody tr:hover td {
 }
 
 .openapi-inspector {
+  container: openapi / inline-size;
   display: grid;
   gap: 1rem;
 }
@@ -1614,6 +1668,16 @@ tbody tr:hover td {
   display: grid;
   gap: 1rem;
   grid-template-columns: minmax(20rem, 1fr) minmax(18rem, 0.72fr);
+}
+
+@container openapi (width < 39rem) {
+  .openapi-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .openapi-layout .openapi-spec-card {
+    position: static;
+  }
 }
 
 .openapi-operation-list {
@@ -2014,8 +2078,10 @@ tbody tr:hover td {
 }
 
 .instance-groups {
+  container: instances / inline-size;
   display: grid;
   gap: 1.1rem;
+  overflow-wrap: anywhere;
 }
 
 .instance-group {
@@ -2062,7 +2128,7 @@ tbody tr:hover td {
   box-shadow: inset 3px 0 0 var(--instance-accent);
   display: grid;
   gap: 0.8rem;
-  grid-template-columns: minmax(18rem, 0.92fr) minmax(24rem, 1.28fr) minmax(17rem, 0.82fr);
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.28fr) minmax(0, 0.9fr);
   line-height: 1.45;
   min-width: 0;
   padding: 0.75rem 0.95rem;
@@ -2179,8 +2245,10 @@ tbody tr:hover td {
   color: var(--err);
 }
 
-.instance-state-failure span {
-  overflow-wrap: anywhere;
+.instance-state-strip .badge {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .instance-row-details {
@@ -2202,7 +2270,7 @@ tbody tr:hover td {
 }
 
 .instance-detail-item.wide {
-  grid-column: span 3;
+  grid-column: 1 / -1;
 }
 
 .instance-detail-item strong {
@@ -2214,6 +2282,10 @@ tbody tr:hover td {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.instance-detail-item.wide strong {
+  white-space: normal;
 }
 
 .instance-row-actions {
@@ -2266,15 +2338,23 @@ tbody tr:hover td {
 .instance-update-head {
   align-items: center;
   display: flex;
+  flex-wrap: wrap;
   gap: 0.55rem;
-  justify-content: space-between;
+  justify-content: flex-end;
   min-width: 0;
   width: 100%;
 }
 
+.instance-update-heading {
+  margin-inline-end: auto;
+}
+
 .instance-update-button {
+  height: auto;
+  min-height: 2rem;
   max-width: 100%;
-  min-width: max-content;
+  padding: 0.35rem 0.65rem;
+  white-space: normal;
   box-shadow: none;
 }
 
@@ -2297,10 +2377,7 @@ tbody tr:hover td {
   display: inline-flex;
   justify-self: start;
   max-width: 100%;
-  overflow: hidden;
   padding: 0.24rem 0.55rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .instance-update-result {
@@ -2687,9 +2764,17 @@ pre.empty {
   margin: 0;
 }
 
+@media (width > 760px) {
+  /* Keep the active underline on the divider and clear the search focus ring. */
+  .discover-toolbar .discover-tab {
+    min-height: 60px;
+  }
+}
+
 .discover-toolbar .list-search-wrap {
   background: transparent;
   border: 0;
+  box-shadow: none;
   display: block;
   margin: 0;
   max-width: 22rem;

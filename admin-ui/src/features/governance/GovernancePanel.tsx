@@ -55,6 +55,15 @@ export function GovernancePanel({
   onTabChange,
   t,
 }: GovernancePanelProps) {
+  const decisionLabels = {
+    request: t('common.table.request'),
+    outcome: t('governance.table.outcome'),
+    agentSession: t('governance.table.agentSession'),
+    tool: t('common.table.tool'),
+    capture: t('governance.table.capture'),
+    redaction: t('governance.table.redaction'),
+  };
+
   return (
     <section className="panel active governance-panel" data-panel="reliability">
       <PanelHeader
@@ -131,17 +140,12 @@ export function GovernancePanel({
             )}
           </div>
         </section>
-        <section className="governance-section wide">
+        <section className="governance-section wide table-scroll" aria-label={t('governance.section.recentRequestDecisions')} tabIndex={0}>
           <h3 className="section-kicker">{t('governance.section.recentRequestDecisions')}</h3>
-          <table>
+          <table className="record-table">
             <thead>
               <tr>
-                <th>{t('common.table.request')}</th>
-                <th>{t('governance.table.outcome')}</th>
-                <th>{t('governance.table.agentSession')}</th>
-                <th>{t('common.table.tool')}</th>
-                <th>{t('governance.table.capture')}</th>
-                <th>{t('governance.table.redaction')}</th>
+                {Object.entries(decisionLabels).map(([key, label]) => <th key={key}>{label}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -152,11 +156,11 @@ export function GovernancePanel({
               ) : (
                 filteredGovernanceDecisions.map((row, index) => (
                   <tr key={`${row.request_id ?? row.trace_id ?? 'decision'}-${index}`}>
-                    <td>
+                    <td data-label={decisionLabels.request}>
                       <span className="mono-path">{compactId(row.request_id)}</span>
                       <div className="muted">{formatTraceDate(row.timestamp)}</div>
                     </td>
-                    <td>
+                    <td data-label={decisionLabels.outcome}>
                       <Badge
                         variant={row.outcome === 'allowed' ? 'default' : row.outcome === 'throttled' || row.outcome === 'denied' ? 'destructive' : 'secondary'}
                         className={row.outcome === 'allowed' ? 'badge-ok' : row.outcome === 'throttled' || row.outcome === 'denied' ? 'badge-err' : 'badge-muted'}
@@ -165,19 +169,19 @@ export function GovernancePanel({
                       </Badge>
                       {row.reason ? <div className="muted">{row.policy?.reason ?? row.reason}</div> : null}
                     </td>
-                    <td>
+                    <td data-label={decisionLabels.agentSession}>
                       {agentLabel(row)}
                       <div className="muted">{compactId(row.session_id)}</div>
                     </td>
-                    <td>
+                    <td data-label={decisionLabels.tool}>
                       <span className="mono-path">{row.tool ?? '-'}</span>
                       <div className="muted">{row.dcc_type ?? '-'}</div>
                     </td>
-                    <td>
+                    <td data-label={decisionLabels.capture}>
                       {(row.traffic_capture?.captured ?? 0) > 0 ? t('governance.capture.captured') : t('governance.capture.skipped')}
                       <div className="muted">{compactList(row.traffic_capture?.reasons, t('governance.capture.noReason'))}</div>
                     </td>
-                    <td className="mono-path">{compactList(row.privacy?.redacted_paths, t('governance.privacy.none'))}</td>
+                    <td data-label={decisionLabels.redaction} className="mono-path">{compactList(row.privacy?.redacted_paths, t('governance.privacy.none'))}</td>
                   </tr>
                 ))
               )}

@@ -2,7 +2,7 @@ import { ResolvedThemeContext } from '../../theme';
 import { useContext } from 'react';
 import { skillStateLabel } from './skill-load-state';
 import { type InterpolationValues, type MessageKey } from '../../i18n';
-import { resolveDccIcon } from '../../admin-ui-core';
+import { resolveHostIcon } from '../../admin-ui-core';
 import { type SkillRow } from '../../admin-types';
 import { Badge } from '../../components/ui/badge';
 import { deriveAccentColor, deriveBrandingInitial } from './branding';
@@ -21,7 +21,7 @@ export function SkillBrandingHeader({ skill, t }: { skill: SkillRow; t: Translat
   const accent = branding?.accent_color || deriveAccentColor(skill.dcc_type, skill.name);
   const initial = deriveBrandingInitial(skill.name);
   const theme = useContext(ResolvedThemeContext);
-  const dccIcon = resolveDccIcon(skill.dcc_type || skill.dcc_types[0] || '', theme);
+  const dccIcon = resolveHostIcon(skill.dcc_type || skill.dcc_types[0] || '', theme);
   const dccLabel = skill.dcc_types.join(', ') || skill.dcc_type || t('common.status.unknown');
   const avatar = branding?.logo_url ? (
     <img src={branding.logo_url} alt="" />

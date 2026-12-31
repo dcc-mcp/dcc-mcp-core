@@ -7,6 +7,7 @@ import {
   adminJsonResponse,
   adminOkResponse,
   resolveDccIcon,
+  resolveHostIcon,
 } from './index';
 
 const originalHref = window.location.href;
@@ -63,6 +64,54 @@ describe('resolveDccIcon', () => {
 
   it.each(['', 'notmaya', 'custom-host'])('uses the fallback for %s', (dcc) => {
     expect(resolveDccIcon(dcc)).toBe(DCC_ICON_FALLBACK);
+  });
+});
+
+describe('resolveHostIcon', () => {
+  it.each([
+    ['3ds Max', '3dsmax'],
+    ['Blender', 'blender'],
+    ['Houdini FX', 'houdini'],
+    ['Autodesk Maya', 'maya'],
+    ['PS', 'photoshop'],
+    ['Unity', 'unity'],
+    ['UE5', 'unreal'],
+    ['Cinema 4D', 'c4d'],
+    ['Substance Painter', 'substance3d_painter'],
+    ['MotionBuilder', 'mobu'],
+    ['Python', 'python'],
+  ])('uses a local application icon for %s', (alias, canonical) => {
+    const icon = resolveHostIcon(alias);
+    expect(icon).toBe(resolveHostIcon(canonical));
+    expect(icon).not.toBe(resolveDccIcon(canonical));
+    expect(icon).not.toMatch(/^https?:/);
+  });
+
+  it('switches monochrome variants and keeps full-color marks across themes', () => {
+    expect(resolveHostIcon('Unreal Engine', 'dark')).not.toBe(resolveHostIcon('unreal', 'light'));
+    expect(resolveHostIcon('maya', 'dark')).toBe(resolveHostIcon('maya', 'light'));
+  });
+
+  it.each([
+    ['Mari', 'mari'],
+    ['Substance', 'substance3d_painter'],
+  ])('uses themed Studio workflow artwork for %s', (name, studioId) => {
+    for (const theme of ['light', 'dark'] as const) {
+      const icon = resolveHostIcon(name, theme);
+      expect(icon).toBe(resolveDccIcon(studioId, theme));
+      expect(icon).not.toBe(DCC_ICON_FALLBACK);
+    }
+  });
+
+  it('distinguishes the shared Substance host from the two named applications', () => {
+    const ids = ['substance', 'substance3d_designer', 'substance3d_painter'];
+    expect(new Set(ids.map(id => resolveHostIcon(id))).size).toBe(ids.length);
+  });
+
+  it('falls back to themed Studio artwork, then the generic icon for unknown hosts', () => {
+    expect(resolveHostIcon('gaea', 'dark')).toBe(resolveDccIcon('gaea', 'dark'));
+    expect(resolveHostIcon('gaea', 'dark')).not.toBe(DCC_ICON_FALLBACK);
+    expect(resolveHostIcon('custom-host')).toBe(DCC_ICON_FALLBACK);
   });
 });
 

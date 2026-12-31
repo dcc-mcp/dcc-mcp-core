@@ -28,7 +28,8 @@ const aliases = new Map([
   ['max', '3dsmax'], ['threedsmax', '3dsmax'], ['cinema4d', 'c4d'], ['ps', 'photoshop'],
   ['ue', 'unreal'], ['ue5', 'unreal'], ['unrealengine', 'unreal'], ['robloxstudio', 'roblox'],
   ['substancepainter', 'substance3d_painter'], ['substancedesigner', 'substance3d_designer'],
-  ['epicgames', 'epic'],
+  ['epicgames', 'epic'], ['ue4', 'unreal'], ['motionbuilder', 'mobu'], ['premierepro', 'premiere'],
+  ['autodeskmaya', 'maya'], ['autodesk3dsmax', '3dsmax'], ['houdinifx', 'houdini'], ['obsstudio', 'obs'],
 ]);
 
 function buildIconMap(theme: 'light' | 'dark'): Record<string, string> {
@@ -41,6 +42,8 @@ function buildIconMap(theme: 'light' | 'dark'): Record<string, string> {
   }
   // Preserve public lookup keys, including hosts without a Studio equivalent.
   icons.substance_painter = icons.substance3d_painter;
+  // Studio has no family-level mark. Use its painting workflow for shared packages.
+  icons.substance = icons.substance3d_painter;
   icons.figma = DCC_ICON_FALLBACK;
   icons.inkscape = DCC_ICON_FALLBACK;
   return icons;
@@ -56,6 +59,22 @@ export function resolveDccIcon(dccType: string, theme: 'light' | 'dark' = 'light
   const key = aliases.get(normalizeHost(dccType));
   const icons = theme === 'dark' ? darkIcons : DCC_ICON_MAP;
   return key ? icons[key] ?? DCC_ICON_FALLBACK : DCC_ICON_FALLBACK;
+}
+
+// Shared host marks for Skills, Instances and Marketplace. Explicit author
+// artwork takes precedence in the skill and package components.
+const hostAssets = import.meta.glob<string>('../assets/host-icons/*.{svg,webp,png}', { eager: true, import: 'default' });
+const hostIcons = new Map<string, string>();
+for (const [file, url] of Object.entries(hostAssets)) {
+  const id = file.slice(file.lastIndexOf('/') + 1, file.lastIndexOf('.'));
+  hostIcons.set(id, url.startsWith('data:') ? `${url}#${id}` : url);
+}
+
+export function resolveHostIcon(dccType: string, theme: 'light' | 'dark' = 'light'): string {
+  const normalized = normalizeHost(dccType);
+  const host = aliases.get(normalized) ?? normalized;
+  const variant = theme === 'dark' ? hostIcons.get(`${host}-dark`) : undefined;
+  return variant ?? hostIcons.get(host) ?? resolveDccIcon(dccType, theme);
 }
 
 // ── API base ──────────────────────────────────────────────────────────────────

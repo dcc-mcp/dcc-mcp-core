@@ -1,4 +1,9 @@
+.memory-panel {
+  container: memory / inline-size;
+}
+
 .memory-actions {
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
@@ -9,22 +14,21 @@
   align-items: center;
   display: grid;
   gap: 0.65rem;
-  grid-template-columns: 9rem minmax(7rem, 10rem) minmax(10rem, 14rem) minmax(9rem, 14rem) minmax(12rem, 1fr);
+  grid-template-columns: minmax(9rem, 1fr) minmax(0, 0.8fr) repeat(2, minmax(0, 1fr)) minmax(0, 1.35fr);
   margin: 1rem 0;
 }
 
-.memory-filter-input,
-.memory-filter-search {
-  min-height: 2rem;
+.memory-filter-bar > * {
+  background: var(--input-background);
+  border-color: var(--input);
+  border-radius: var(--radius-md);
+  height: 2.25rem;
+  min-width: 0;
+  width: 100%;
 }
 
 .memory-metrics {
   margin-bottom: 1rem;
-}
-
-.memory-table-wrap {
-  max-width: 100%;
-  overflow-x: auto;
 }
 
 .memory-table th,
@@ -34,7 +38,7 @@
 
 .memory-table code {
   display: inline-block;
-  max-width: 22rem;
+  max-width: 14rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -68,12 +72,55 @@
   font-weight: 700;
 }
 
-@media (max-width: 900px) {
+@container memory (width < 47rem) {
   .memory-filter-bar {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .memory-filter-search {
+    grid-column: 1 / -1;
+  }
+
+  .memory-panel .metric-grid.memory-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .memory-actions {
     justify-content: flex-start;
+  }
+}
+
+@container memory (width < 56rem) {
+  .memory-table td:nth-child(3),
+  .memory-table td:nth-child(7) {
+    grid-column: span 2;
+  }
+
+  .memory-table code,
+  .memory-table .memory-payload {
+    max-width: 100%;
+    min-width: 0;
+    white-space: pre-wrap;
+  }
+}
+
+@container memory (36rem <= width < 56rem) {
+  .memory-table td:nth-child(5) {
+    grid-column: span 2;
+  }
+
+  .memory-table td:nth-child(7) {
+    grid-column: span 3;
+  }
+
+  .memory-table td:last-child {
+    align-self: center;
+    justify-self: end;
+  }
+}
+
+@container memory (width < 21rem) {
+  .memory-filter-bar {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
