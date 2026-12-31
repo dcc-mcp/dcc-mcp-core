@@ -76,7 +76,9 @@ def test_valid_generated_tool_names_match_validator_and_regex(name: str) -> None
     assert _TOOL_NAME_RX.fullmatch(name) is not None
 
 
-@hypothesis.given(name=st.text(alphabet=_VALID_TOOL_CHARS, min_size=MAX_TOOL_NAME_LEN + 1, max_size=MAX_TOOL_NAME_LEN + 16))
+@hypothesis.given(
+    name=st.text(alphabet=_VALID_TOOL_CHARS, min_size=MAX_TOOL_NAME_LEN + 1, max_size=MAX_TOOL_NAME_LEN + 16)
+)
 @hypothesis.settings(max_examples=50, deadline=None)
 def test_overlong_generated_tool_names_raise_value_error(name: str) -> None:
     assert _TOOL_NAME_RX.fullmatch(name) is None
