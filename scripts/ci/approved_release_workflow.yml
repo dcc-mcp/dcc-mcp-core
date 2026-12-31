@@ -58,7 +58,32 @@ jobs:
       tag_name: ${{ steps.decide.outputs.tag_name }}
       version: ${{ steps.decide.outputs.version }}
       source_ref: ${{ steps.decide.outputs.source_ref }}
+      server_publisher: ${{ steps.publishers.outputs.server }}
+      semantic_publisher: ${{ steps.publishers.outputs.semantic }}
     steps:
+      - name: Resolve PyPI publishers from the workflow revision
+        id: publishers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$GITHUB_REPOSITORY/contents/config/pypi-publishers.json?ref=$WORKFLOW_SHA" \
+            > "$RUNNER_TEMP/publishers.json"
+          python - "$RUNNER_TEMP/publishers.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              owners = json.load(handle)
+          for key, project in (("server", "dcc-mcp-server"), ("semantic", "dcc-mcp-core-semantic")):
+              owner = owners[project]
+              if owner not in ("dcc-mcp/dcc-mcp-core", "dcc-mcp/" + project):
+                  raise SystemExit("Unknown PyPI publisher for " + project)
+              print(f"{key}={owner}")
+          PY
+
       # `push` is retained below so the step keeps working if the push trigger
       # is ever restored. Neither condition matches the dispatch entry point
       # above, so on a release window both steps are skipped and release-please
@@ -1207,6 +1232,7 @@ jobs:
   publish-server-pypi:
     needs: [release-please, validate-release-version, build-binaries, validate-release-notices]
     if: |
+      needs.release-please.outputs.server_publisher == 'dcc-mcp/dcc-mcp-core' &&
       needs.release-please.outputs.release_created == 'true' &&
       needs.validate-release-version.result == 'success' &&
       needs.build-binaries.result == 'success' &&
@@ -1273,6 +1299,7 @@ jobs:
   publish-semantic-pypi:
     needs: [release-please, validate-release-version, build-semantic-wheels, validate-release-notices]
     if: |
+      needs.release-please.outputs.semantic_publisher == 'dcc-mcp/dcc-mcp-core' &&
       needs.release-please.outputs.release_created == 'true' &&
       needs.validate-release-version.result == 'success' &&
       needs.build-semantic-wheels.result == 'success' &&
@@ -1518,6 +1545,8 @@ jobs:
     steps:
       - name: Summarize publication
         env:
+          SERVER_PUBLISHER: ${{ needs.release-please.outputs.server_publisher }}
+          SEMANTIC_PUBLISHER: ${{ needs.release-please.outputs.semantic_publisher }}
           RESULT_CORE_PYPI: ${{ needs.publish-core-pypi.result }}
           RESULT_SERVER_PYPI: ${{ needs.publish-server-pypi.result }}
           RESULT_SEMANTIC_PYPI: ${{ needs.publish-semantic-pypi.result }}
@@ -1556,10 +1585,19 @@ jobs:
             # the other three are skipped by design here, so name them and give the
             # command that republishes them.
             if [ "$failed" -eq 0 ]; then
-              echo "::warning::Core-only backfill published dcc-mcp-core only; dcc-mcp-server, dcc-mcp-core-semantic were NOT republished and stay at their previous version. Re-run with the same release_tag and backfill_assets=true to publish all Core routes."
+              echo "::warning::Core-only backfill published dcc-mcp-core only; dcc-mcp-server, dcc-mcp-core-semantic were NOT republished and stay at their previous version. The publisher map controls which projects a full backfill may upload."
             fi
           else
-            if [ "$core" != "success" ] || [ "$server" != "success" ] || [ "$semantic" != "success" ]; then
+            expected_server=success
+            expected_semantic=success
+            if [ "$SERVER_PUBLISHER" = "dcc-mcp/dcc-mcp-server" ]; then
+              expected_server=skipped
+            fi
+            if [ "$SEMANTIC_PUBLISHER" = "dcc-mcp/dcc-mcp-core-semantic" ]; then
+              expected_semantic=skipped
+            fi
+            echo "Server publisher: $SERVER_PUBLISHER, Semantic publisher: $SEMANTIC_PUBLISHER"
+            if [ "$core" != "success" ] || [ "$server" != "$expected_server" ] || [ "$semantic" != "$expected_semantic" ]; then
               echo "::error::PyPI upload failed (core=${core} server=${server} semantic=${semantic})."
               failed=1
             fi
