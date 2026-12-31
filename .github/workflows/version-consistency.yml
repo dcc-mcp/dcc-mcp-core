@@ -52,4 +52,4 @@ jobs:
         # on a release PR and on the push to `main` that PR produces, so a
         # green release PR cannot turn red at merge.
         run: |
-          python scripts/ci/check_lock_versions.py
+          python scripts/ci/check_lock_versions.py --query-pypi

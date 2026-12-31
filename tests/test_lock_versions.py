@@ -352,16 +352,55 @@ def test_main_warns_and_passes_inside_the_release_bump_window(tmp_path: Path, ca
     assert "::error::" not in stderr
 
 
-def test_main_succeeds_on_clean_repository() -> None:
-    checker = _load_checker_module()
+def test_main_succeeds_on_clean_repository(tmp_path: Path) -> None:
+    import json
 
-    assert checker.main([str(REPO_ROOT)]) == 0
+    checker = _load_checker_module()
+    # Pin the verified official PyPI releases available as of this snapshot so
+    # the test stays offline and deterministic on both main and an open
+    # release-please PR whose pyproject.toml is ahead of PyPI publication.
+    verified_pypi = {
+        "dcc-mcp-server": {
+            "latest_version": "0.22.6",
+            "available_versions": ["0.22.0", "0.22.1", "0.22.2", "0.22.3", "0.22.4", "0.22.5", "0.22.6"],
+        },
+        "dcc-mcp-core-semantic": {
+            "latest_version": "0.22.7",
+            "available_versions": [
+                "0.22.0",
+                "0.22.1",
+                "0.22.2",
+                "0.22.3",
+                "0.22.4",
+                "0.22.5",
+                "0.22.6",
+                "0.22.7",
+            ],
+        },
+    }
+    locked = checker._locked_versions(checker._load_toml(REPO_ROOT / "uv.lock"))
+    packages = {}
+    for _, name, declared, _ in checker._iter_locked_uv_packages(REPO_ROOT, locked):
+        assert name in verified_pypi, f"missing verified PyPI snapshot entry for {name!r}"
+        packages[name] = {
+            "registry_url": f"https://pypi.org/pypi/{name}/json",
+            "latest_version": verified_pypi[name]["latest_version"],
+            "available_versions": verified_pypi[name]["available_versions"],
+            "declared_version": declared,
+        }
+    evidence_path = tmp_path / "registry_evidence.json"
+    evidence_path.write_text(
+        json.dumps({"schema_version": 1, "source": "pypi-json", "packages": packages}),
+        encoding="utf-8",
+    )
+
+    assert checker.main([str(REPO_ROOT), "--registry-evidence", str(evidence_path)]) == 0
 
 
 def test_version_workflow_runs_the_lock_version_gate() -> None:
     workflow = VERSION_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "scripts/ci/check_lock_versions.py" in workflow
+    assert "scripts/ci/check_lock_versions.py --query-pypi" in workflow
 
 
 def _make_evidence(packages: dict, *, schema_version: int = 1, source: str = "pypi-json") -> dict:
@@ -602,6 +641,31 @@ def test_uv_lock_rejects_candidate_declared_version_mismatch(tmp_path: Path) -> 
     assert len(errors) == 1
     assert "0.22.8" in errors[0]
     assert "0.22.9" in errors[0]
+
+
+@pytest.mark.parametrize("declared_value", [None, ""])
+def test_uv_lock_rejects_missing_or_empty_declared_version(tmp_path: Path, declared_value: str | None) -> None:
+    checker = _load_checker_module()
+    _write_changelog(tmp_path, ["0.22.9", "0.22.8"])
+    _write_uv_pkg(
+        tmp_path,
+        pkg_dir="dcc-mcp-server-bin",
+        name="dcc-mcp-server",
+        declared="0.22.9",
+        lock_version="0.22.6",
+    )
+    entry = _pkg_evidence("dcc-mcp-server", latest="0.22.6", available=["0.22.6"], declared=declared_value)
+    if declared_value == "":
+        entry["declared_version"] = ""
+
+    errors = checker.check_uv_lock_published_versions(
+        tmp_path,
+        registry_evidence=_make_evidence({"dcc-mcp-server": entry}),
+        require_registry_evidence=True,
+    )
+
+    assert len(errors) == 1
+    assert "non-empty declared_version" in errors[0]
 
 
 def test_uv_lock_rejects_manufactured_pin_absent_from_pypi(tmp_path: Path) -> None:

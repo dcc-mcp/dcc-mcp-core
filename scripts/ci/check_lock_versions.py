@@ -232,7 +232,12 @@ def _validate_package_evidence(
         return None, f"registry evidence for {name!r} has unexpected provenance URL {registry_url!r} (expected {expected_url!r})"
 
     evidence_declared = entry.get("declared_version")
-    if evidence_declared is not None and evidence_declared != declared:
+    if not isinstance(evidence_declared, str) or not evidence_declared:
+        return None, (
+            f"registry evidence for {name!r} must include a non-empty declared_version "
+            f"matching candidate pyproject.toml version {declared!r}"
+        )
+    if evidence_declared != declared:
         return None, (
             f"registry evidence for {name!r} targets declared version {evidence_declared!r}, "
             f"which does not match candidate pyproject.toml version {declared!r}"
