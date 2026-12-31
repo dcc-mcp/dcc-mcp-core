@@ -255,3 +255,141 @@ async fn sidecar_heartbeat_does_not_revert_ready_entry_from_stale_read() {
         Some(DISPATCH_STATUS_READY)
     );
 }
+
+#[tokio::test]
+async fn sidecar_heartbeat_restores_pending_listener_and_readiness_after_missed_publish() {
+    let registry_dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
+    let mut entry = ServiceEntry::new("unreal", "127.0.0.1", 0)
+        .with_pid(std::process::id())
+        .with_host_pid(std::process::id());
+    entry.status = ServiceStatus::Booting;
+    entry.metadata.insert(
+        DISPATCH_STATUS_METADATA_KEY.to_string(),
+        DISPATCH_STATUS_UNAVAILABLE.to_string(),
+    );
+    let key = entry.key();
+    registry
+        .register(entry.clone())
+        .expect("register booting sidecar row");
+
+    let hb_state = SidecarHeartbeatState::new(entry);
+    // Simulate gateway removal before listener publication succeeds.
+    registry.deregister(&key).expect("simulate gateway rewrite");
+
+    let addr: std::net::SocketAddr = "127.0.0.1:55205".parse().expect("socket addr");
+    let url = format!("http://{addr}/mcp");
+    hb_state.record_listener_published(addr, url.clone(), false);
+    assert!(
+        republish_mcp_listener_values(&registry, &key, addr, url.clone(), false).is_err(),
+        "initial listener publish should fail when row is missing"
+    );
+
+    // Simulate HostRpc reconnect succeeding while the row is still missing.
+    hb_state.record_dispatch_ready();
+    assert!(
+        mark_sidecar_dispatch_ready_async(&registry, &key)
+            .await
+            .is_err(),
+        "initial dispatch-ready publish should fail when row is missing"
+    );
+
+    let handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        hb_state,
+        Duration::from_millis(10),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if registry.get(&key).is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "sidecar heartbeat did not restore missing row with pending endpoint and readiness"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    handle.abort();
+
+    let restored = registry.get(&key).expect("restored sidecar row");
+    assert_eq!(restored.dcc_type, "unreal");
+    assert_eq!(restored.port, 55205);
+    assert_eq!(
+        restored.metadata.get("mcp_url").map(String::as_str),
+        Some(url.as_str())
+    );
+    assert_eq!(restored.status, ServiceStatus::Available);
+    assert_eq!(
+        restored
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
+}
+
+#[tokio::test]
+async fn sidecar_heartbeat_retries_pending_readiness_after_stale_restore() {
+    let registry_dir = TempDir::new().expect("tempdir");
+    let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
+    let mut entry = ServiceEntry::new("godot", "127.0.0.1", 0)
+        .with_pid(std::process::id())
+        .with_host_pid(std::process::id());
+    entry.status = ServiceStatus::Booting;
+    entry.metadata.insert(
+        DISPATCH_STATUS_METADATA_KEY.to_string(),
+        DISPATCH_STATUS_UNAVAILABLE.to_string(),
+    );
+    let key = entry.key();
+    // Leave the older port-0 Booting/unavailable snapshot in the registry to
+    // simulate an in-flight restore committing after publication succeeded.
+    registry
+        .register(entry.clone())
+        .expect("register stale restored row");
+
+    let hb_state = SidecarHeartbeatState::new(entry);
+    let addr: std::net::SocketAddr = "127.0.0.1:55206".parse().expect("socket addr");
+    let url = format!("http://{addr}/mcp");
+    hb_state.record_listener_published(addr, url.clone(), false);
+    hb_state.record_dispatch_ready();
+
+    let handle = spawn_sidecar_heartbeat(
+        registry.clone(),
+        key.clone(),
+        hb_state,
+        Duration::from_millis(10),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        if let Some(current) = registry.get(&key)
+            && current.port == 55206
+            && current.status == ServiceStatus::Available
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "sidecar heartbeat did not re-publish pending endpoint and readiness over stale row"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    handle.abort();
+
+    let healed = registry.get(&key).expect("healed sidecar row");
+    assert_eq!(healed.dcc_type, "godot");
+    assert_eq!(healed.port, 55206);
+    assert_eq!(
+        healed.metadata.get("mcp_url").map(String::as_str),
+        Some(url.as_str())
+    );
+    assert_eq!(healed.status, ServiceStatus::Available);
+    assert_eq!(
+        healed
+            .metadata
+            .get(DISPATCH_STATUS_METADATA_KEY)
+            .map(String::as_str),
+        Some(DISPATCH_STATUS_READY)
+    );
+}

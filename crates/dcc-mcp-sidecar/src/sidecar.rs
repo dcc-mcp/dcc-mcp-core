@@ -405,12 +405,17 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
                 dispatch_ready,
                 "sidecar MCP listener up"
             );
+            heartbeat_state.record_listener_published(
+                handle.bind_addr,
+                handle.mcp_url.clone(),
+                dispatch_ready,
+            );
             match republish_mcp_listener_async(&registry, &key, &handle, dispatch_ready).await {
                 Ok(updated) => heartbeat_state.update_entry(updated),
                 Err(err) => {
                     tracing::warn!(
                         error = %err,
-                        "FileRegistry republish with mcp_url failed; gateway will route via stub"
+                        "FileRegistry republish with mcp_url failed; heartbeat will retry"
                     );
                 }
             }

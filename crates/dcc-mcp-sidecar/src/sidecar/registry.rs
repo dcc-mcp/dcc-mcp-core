@@ -178,6 +178,48 @@ pub(crate) async fn mark_sidecar_dispatch_ready_async(
 ///
 /// Uses [`FileRegistry::patch_entry`] so concurrent `gateway_guardian_*`
 /// metadata updates and the owning sentinel lock are preserved atomically.
+pub(crate) fn apply_mcp_listener_values(
+    entry: &mut ServiceEntry,
+    bind_addr: std::net::SocketAddr,
+    mcp_url: &str,
+    dispatch_ready: bool,
+) {
+    entry.host = bind_addr.ip().to_string();
+    entry.port = bind_addr.port();
+    entry
+        .metadata
+        .insert("mcp_url".to_string(), mcp_url.to_string());
+    if dispatch_ready {
+        apply_sidecar_dispatch_ready(entry);
+    } else {
+        entry.status = ServiceStatus::Booting;
+        entry.metadata.insert(
+            DISPATCH_STATUS_METADATA_KEY.to_string(),
+            DISPATCH_STATUS_UNAVAILABLE.to_string(),
+        );
+        entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
+    }
+}
+
+pub(crate) fn apply_sidecar_dispatch_ready(entry: &mut ServiceEntry) {
+    entry.status = ServiceStatus::Available;
+    entry.metadata.insert(
+        DISPATCH_STATUS_METADATA_KEY.to_string(),
+        DISPATCH_STATUS_READY.to_string(),
+    );
+    entry.metadata.insert(
+        DISPATCH_READY_AT_UNIX_METADATA_KEY.to_string(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .to_string(),
+    );
+    entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
+    entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
+    entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
+}
+
 pub(crate) fn republish_mcp_listener_values(
     registry: &Arc<FileRegistry>,
     key: &ServiceKey,
@@ -187,34 +229,7 @@ pub(crate) fn republish_mcp_listener_values(
 ) -> anyhow::Result<ServiceEntry> {
     let mut updated_entry = None;
     let found = registry.patch_entry(key, |entry| {
-        entry.host = bind_addr.ip().to_string();
-        entry.port = bind_addr.port();
-        entry.metadata.insert("mcp_url".to_string(), mcp_url);
-        if dispatch_ready {
-            entry.status = ServiceStatus::Available;
-            entry.metadata.insert(
-                DISPATCH_STATUS_METADATA_KEY.to_string(),
-                DISPATCH_STATUS_READY.to_string(),
-            );
-            entry.metadata.insert(
-                DISPATCH_READY_AT_UNIX_METADATA_KEY.to_string(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs()
-                    .to_string(),
-            );
-            entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
-            entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
-            entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
-        } else {
-            entry.status = ServiceStatus::Booting;
-            entry.metadata.insert(
-                DISPATCH_STATUS_METADATA_KEY.to_string(),
-                DISPATCH_STATUS_UNAVAILABLE.to_string(),
-            );
-            entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
-        }
+        apply_mcp_listener_values(entry, bind_addr, &mcp_url, dispatch_ready);
         updated_entry = Some(entry.clone());
         true
     })?;
@@ -265,22 +280,7 @@ pub(crate) fn mark_sidecar_dispatch_ready(
 ) -> anyhow::Result<ServiceEntry> {
     let mut updated_entry = None;
     let found = registry.patch_entry(key, |entry| {
-        entry.status = ServiceStatus::Available;
-        entry.metadata.insert(
-            DISPATCH_STATUS_METADATA_KEY.to_string(),
-            DISPATCH_STATUS_READY.to_string(),
-        );
-        entry.metadata.insert(
-            DISPATCH_READY_AT_UNIX_METADATA_KEY.to_string(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                .to_string(),
-        );
-        entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
-        entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
-        entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
+        apply_sidecar_dispatch_ready(entry);
         updated_entry = Some(entry.clone());
         true
     })?;
