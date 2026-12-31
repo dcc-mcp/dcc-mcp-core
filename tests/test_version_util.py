@@ -1,7 +1,14 @@
 """Tests for shared Python version helpers."""
 
-import types
+from __future__ import annotations
 
+import importlib
+import sys
+import types
+from unittest.mock import patch
+
+import dcc_mcp_core
+from dcc_mcp_core import _version_check
 import dcc_mcp_core._version_util as version_util
 from dcc_mcp_core._version_util import package_version
 from dcc_mcp_core._version_util import parse_semver
@@ -65,3 +72,35 @@ def test_package_version_preserves_explicit_fallback(monkeypatch):
     monkeypatch.setattr(version_util.importlib, "import_module", lambda _name: metadata)
 
     assert package_version(fallback="0.0.0-dev") == "0.0.0-dev"
+
+
+def test_python37_reads_core_metadata_before_native_import(tmp_path, monkeypatch):
+    """Standalone components can be newer than Core in the same site-packages."""
+    for package, version in (
+        ("dcc_mcp_server", "0.25.1"),
+        ("dcc_mcp_core_semantic", "0.26.2"),
+        ("dcc_mcp_core", "0.22.7"),
+    ):
+        info = tmp_path / f"{package}-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Name: {package}\nVersion: {version}\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    monkeypatch.delattr(importlib, "metadata", raising=False)
+    for name in ("importlib.metadata", "importlib_metadata"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "dcc_mcp_core._core", raising=False)
+    assert _version_check.distribution_version() == "0.22.7"
+    with patch.dict(dcc_mcp_core.__dict__) as exports:
+        exports.pop("__version__", None)
+        assert dcc_mcp_core.__version__ == "0.22.7"
+    assert package_version(fallback="unknown") == "0.22.7"
+    assert "dcc_mcp_core._core" not in sys.modules
+
+
+def test_python37_uninstalled_core_keeps_explicit_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    monkeypatch.delattr(importlib, "metadata", raising=False)
+    for name in ("importlib.metadata", "importlib_metadata"):
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, "dcc_mcp_core._core", raising=False)
+    assert package_version(fallback="uninstalled") == "uninstalled"
