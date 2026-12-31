@@ -64,6 +64,8 @@ test = [
     # Qt UI inspector live-Qt tests (issue #1332); skipped on Py<3.9 / when missing
     "pytest-qt>=4.4; python_version>='3.9'",
     "PySide6-Essentials>=6.5; python_version>='3.9'",
+    # Property-based testing pilot; skipped on Python 3.7 to preserve the LTS gate.
+    "hypothesis>=6.100,<7; python_version>='3.8'",
 ]
 dev = [
     "dcc-mcp-core[test]",

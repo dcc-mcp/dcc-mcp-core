@@ -198,6 +198,10 @@ sidecarkit = "0.3"
 pyo3-stub-gen = "0.23"
 pyo3-stub-gen-derive = "0.23"
 
+# Dev-only testing frameworks (never pulled into runtime dependency graphs).
+rstest = "0.29.1"
+proptest = "1.12.0"
+
 [workspace.lints.clippy]
 # Warn when a Result / error value can be silently dropped (issue #844).
 must_use_candidate = "warn"
