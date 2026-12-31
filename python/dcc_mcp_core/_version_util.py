@@ -26,7 +26,11 @@ def package_version(*, fallback: str, load_core: bool = False) -> str:
         try:
             importlib_metadata = importlib.import_module("importlib_metadata")
         except ImportError:
-            return str(fallback)
+            # Embedded Python 3.7 has no stdlib metadata API. Reuse the
+            # distribution scan without importing the native extension.
+            from dcc_mcp_core._version_check import distribution_version
+
+            return distribution_version() or str(fallback)
 
     try:
         return str(importlib_metadata.version("dcc-mcp-core"))

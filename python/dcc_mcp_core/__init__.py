@@ -25,13 +25,13 @@ from dcc_mcp_core._windows_dll_search import prepare_embedded_python_dll_search
 prepare_embedded_python_dll_search()
 
 
-def _metadata_value(name: str, default: str) -> str:
+def _package_author(default: str) -> str:
     """Return package metadata without importing the native extension."""
     import sys
 
     core = sys.modules.get(f"{__name__}._core")
     if core is not None:
-        return str(getattr(core, name, default))
+        return str(getattr(core, "__author__", default))
 
     try:
         from importlib import metadata as importlib_metadata
@@ -42,16 +42,12 @@ def _metadata_value(name: str, default: str) -> str:
             return default
 
     try:
-        if name == "__version__":
-            return importlib_metadata.version("dcc-mcp-core")
-        if name == "__author__":
-            meta = importlib_metadata.metadata("dcc-mcp-core")
-            author = meta.get("Author") or "unknown"
-            email = meta.get("Author-email")
-            return f"{author} <{email}>" if email else author
+        meta = importlib_metadata.metadata("dcc-mcp-core")
+        author = meta.get("Author") or default
+        email = meta.get("Author-email")
+        return f"{author} <{email}>" if email else author
     except importlib_metadata.PackageNotFoundError:
         return default
-    return default
 
 
 def __getattr__(name: str) -> object:
@@ -68,12 +64,20 @@ def __getattr__(name: str) -> object:
         return mod
 
     if name == "__version__":
-        value = _metadata_value(name, "0.0.0-dev")
+        import sys
+
+        core = sys.modules.get(f"{__name__}._core")
+        if core is not None:
+            value = str(getattr(core, "__version__", "0.0.0-dev"))
+        else:
+            from dcc_mcp_core._version_util import package_version
+
+            value = package_version(fallback="0.0.0-dev")
         globals()[name] = value
         return value
 
     if name == "__author__":
-        value = _metadata_value(name, "unknown")
+        value = _package_author("unknown")
         globals()[name] = value
         return value
 
