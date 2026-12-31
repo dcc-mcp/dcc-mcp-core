@@ -88,7 +88,7 @@ def test_ci_workflow_does_not_trigger_on_label_events() -> None:
     # GitHub adds opened/synchronize/reopened for pull_request when types is omitted;
     # adding labeled would rerun the entire workflow for every unrelated PR label.
     assert "labeled" not in workflow[True].get("pull_request", {}).get("types", [])
-    assert workflow["concurrency"]["cancel-in-progress"] is True
+    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
 
 
 @pytest.mark.parametrize(
