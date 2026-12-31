@@ -352,19 +352,42 @@ def test_main_warns_and_passes_inside_the_release_bump_window(tmp_path: Path, ca
     assert "::error::" not in stderr
 
 
-def test_main_succeeds_on_clean_repository(tmp_path: Path) -> None:
+def test_main_succeeds_on_clean_repository() -> None:
+    checker = _load_checker_module()
+
+    assert checker.main([str(REPO_ROOT)]) == 0
+
+
+def test_main_succeeds_with_frozen_registry_evidence_fixture(tmp_path: Path) -> None:
     import json
 
     checker = _load_checker_module()
-    # Pin the verified official PyPI releases available as of this snapshot so
-    # the test stays offline and deterministic on both main and an open
-    # release-please PR whose pyproject.toml is ahead of PyPI publication.
-    verified_pypi = {
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_changelog(repo, ["0.22.8", "0.22.7", "0.22.6"])
+    _write_uv_pkg(
+        repo,
+        pkg_dir="dcc-mcp-server-bin",
+        name="dcc-mcp-server",
+        declared="0.22.8",
+        lock_version="0.22.6",
+    )
+    _write_uv_pkg(
+        repo,
+        pkg_dir="dcc-mcp-core-semantic",
+        name="dcc-mcp-core-semantic",
+        declared="0.22.8",
+        lock_version="0.22.7",
+    )
+    packages = {
         "dcc-mcp-server": {
+            "registry_url": "https://pypi.org/pypi/dcc-mcp-server/json",
             "latest_version": "0.22.6",
             "available_versions": ["0.22.0", "0.22.1", "0.22.2", "0.22.3", "0.22.4", "0.22.5", "0.22.6"],
+            "declared_version": "0.22.8",
         },
         "dcc-mcp-core-semantic": {
+            "registry_url": "https://pypi.org/pypi/dcc-mcp-core-semantic/json",
             "latest_version": "0.22.7",
             "available_versions": [
                 "0.22.0",
@@ -376,25 +399,16 @@ def test_main_succeeds_on_clean_repository(tmp_path: Path) -> None:
                 "0.22.6",
                 "0.22.7",
             ],
+            "declared_version": "0.22.8",
         },
     }
-    locked = checker._locked_versions(checker._load_toml(REPO_ROOT / "uv.lock"))
-    packages = {}
-    for _, name, declared, _ in checker._iter_locked_uv_packages(REPO_ROOT, locked):
-        assert name in verified_pypi, f"missing verified PyPI snapshot entry for {name!r}"
-        packages[name] = {
-            "registry_url": f"https://pypi.org/pypi/{name}/json",
-            "latest_version": verified_pypi[name]["latest_version"],
-            "available_versions": verified_pypi[name]["available_versions"],
-            "declared_version": declared,
-        }
     evidence_path = tmp_path / "registry_evidence.json"
     evidence_path.write_text(
         json.dumps({"schema_version": 1, "source": "pypi-json", "packages": packages}),
         encoding="utf-8",
     )
 
-    assert checker.main([str(REPO_ROOT), "--registry-evidence", str(evidence_path)]) == 0
+    assert checker.main([str(repo), "--registry-evidence", str(evidence_path)]) == 0
 
 
 def test_version_workflow_runs_the_lock_version_gate() -> None:
@@ -747,3 +761,65 @@ def test_main_registry_evidence_cli_missing_file_fails_closed(tmp_path: Path, ca
 
     assert rc == 1
     assert "::error::" in capsys.readouterr().err
+
+
+def test_registry_evidence_checks_every_locked_pin_not_just_newest(tmp_path: Path) -> None:
+    checker = _load_checker_module()
+    _write_changelog(tmp_path, ["0.22.8", "0.22.7"])
+    pkg_dir = tmp_path / "pkg" / "dcc-mcp-server-bin"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "pyproject.toml").write_text(
+        '[project]\nname = "dcc-mcp-server"\nversion = "0.22.8"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "uv.lock").write_text(
+        '[[package]]\nname = "dcc-mcp-server"\nversion = "0.22.4"\n\n'
+        '[[package]]\nname = "dcc-mcp-server"\nversion = "0.22.7"\n',
+        encoding="utf-8",
+    )
+    evidence = _make_evidence(
+        {
+            "dcc-mcp-server": {
+                "registry_url": "https://pypi.org/pypi/dcc-mcp-server/json",
+                "latest_version": "0.22.7",
+                "available_versions": ["0.22.7"],
+                "declared_version": "0.22.8",
+            }
+        }
+    )
+
+    errors = checker.check_uv_lock_published_versions(
+        tmp_path, registry_evidence=evidence, require_registry_evidence=True
+    )
+
+    assert len(errors) == 1
+    assert "'0.22.4'" in errors[0]
+    assert "not present in verified PyPI releases" in errors[0]
+
+
+def test_registry_evidence_allows_verified_pin_above_floor_without_older_releases(tmp_path: Path) -> None:
+    checker = _load_checker_module()
+    _write_changelog(tmp_path, ["0.22.8"])
+    _write_uv_pkg(
+        tmp_path,
+        pkg_dir="dcc-mcp-new-pkg",
+        name="dcc-mcp-new-pkg",
+        declared="0.22.9",
+        lock_version="0.22.9",
+    )
+    evidence = _make_evidence(
+        {
+            "dcc-mcp-new-pkg": {
+                "registry_url": "https://pypi.org/pypi/dcc-mcp-new-pkg/json",
+                "latest_version": "0.22.9",
+                "available_versions": ["0.22.9"],
+                "declared_version": "0.22.9",
+            }
+        }
+    )
+
+    errors = checker.check_uv_lock_published_versions(
+        tmp_path, registry_evidence=evidence, require_registry_evidence=True
+    )
+
+    assert errors == []

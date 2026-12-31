@@ -356,14 +356,16 @@ def check_uv_lock_published_versions(
             latest = entry["latest_version"]
             registry_url = entry["registry_url"]
 
-            if newest not in available:
-                errors.append(
-                    f"uv.lock {name} version {newest!r} is not present in verified PyPI releases at "
-                    f"{registry_url} (latest={latest!r}); refusing unverified or manufactured pin"
-                )
+            unavailable = sorted((v for v in versions if v not in available), key=_version_key)
+            if unavailable:
+                for version in unavailable:
+                    errors.append(
+                        f"uv.lock {name} version {version!r} is not present in verified PyPI releases at "
+                        f"{registry_url} (latest={latest!r}); refusing unverified or manufactured pin"
+                    )
                 continue
 
-            if floor is None:
+            if floor is None or _version_key(newest) >= _version_key(floor):
                 continue
 
             available_up_to_floor = [
