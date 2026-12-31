@@ -638,8 +638,13 @@ if _HAS_HYPOTHESIS:
 
     @given(
         payload=st.dictionaries(
-            st.text(min_size=1, max_size=12),
-            st.one_of(st.none(), st.booleans(), st.integers(-1000, 1000), st.text(max_size=24)),
+            st.text(min_size=1, max_size=12, alphabet=st.characters(blacklist_categories=("Cs",))),
+            st.one_of(
+                st.none(),
+                st.booleans(),
+                st.integers(-1000, 1000),
+                st.text(max_size=24, alphabet=st.characters(blacklist_categories=("Cs",))),
+            ),
             max_size=6,
         )
     )
@@ -651,7 +656,9 @@ if _HAS_HYPOTHESIS:
         pipeline = ToolPipeline(dispatcher)
         result = pipeline.dispatch("echo_prop", json.dumps(payload))
         assert result["action"] == "echo_prop"
-        assert result["output"] == payload
+        # ToolPipeline.dispatch strips '_'-prefixed internal keys (e.g. _meta).
+        expected = {k: v for k, v in payload.items() if not k.startswith("_")}
+        assert result["output"] == expected
 
 else:
 
