@@ -144,15 +144,10 @@ jobs:
             tag_name="$RP_TAG_NAME"
             version="$RP_VERSION"
           fi
-          # Normal releases and core-only backfills build from the immutable
-          # release tag. An explicit asset backfill must use the current
-          # workflow source so it can repair packaging defects merged after
-          # the tag without rewriting the tag itself.
-          if [ -n "$BACKFILL_TAG" ] && [ "$BACKFILL_ASSETS" = "true" ]; then
-            source_ref="$GITHUB_SHA"
-          else
-            source_ref="$tag_name"
-          fi
+          # Every packaged source tree is bound to the immutable release tag;
+          # workflow/tooling SHA is recorded separately via github.workflow_sha
+          # for sparse .workflow-tools checkouts only.
+          source_ref="$tag_name"
           {
             echo "release_created=$release_created"
             echo "tag_name=$tag_name"
@@ -170,7 +165,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.release-please.outputs.source_ref }}
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - uses: vx-org/vx@v0.9.40
         with:
@@ -264,7 +259,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.release-please.outputs.source_ref }}
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@master
@@ -571,7 +566,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.release-please.outputs.source_ref }}
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - name: Setup Rust for license metadata
         uses: dtolnay/rust-toolchain@master
@@ -774,7 +769,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.release-please.outputs.source_ref }}
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - uses: actions/setup-python@v6
         with:
@@ -835,10 +830,10 @@ jobs:
     if: needs.release-please.outputs.release_created == 'true'
     uses: ./.github/workflows/build-wheels.yml
     with:
-      checkout-ref: ${{ needs.release-please.outputs.source_ref }}
+      checkout-ref: ${{ needs.release-please.outputs.tag_name }}
       # Keep the explicit backfill tag available inside the reusable workflow.
-      # The release-please output is used for normal release windows, while a
-      # manual asset backfill must never depend on an output that was skipped.
+      # The release tag is authoritative even for a manual asset backfill;
+      # the executing workflow SHA never becomes the packaged source tree.
       release-tag-name: ${{ inputs.release_tag || needs.release-please.outputs.tag_name }}
       reuse-release-assets: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.backfill_assets != true }}
       overwrite-release-assets: ${{ github.event_name == 'workflow_dispatch' && inputs.backfill_assets == true }}
