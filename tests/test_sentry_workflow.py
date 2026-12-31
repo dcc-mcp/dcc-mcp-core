@@ -2,30 +2,24 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 
-from conftest import REPO_ROOT
+import yaml
 
-CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+CI_WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml"
 
 
-def _sentry_e2e_job() -> str:
-    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-    match = re.search(r"(?ms)^  sentry-e2e:\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", workflow)
-    assert match is not None
-    return match.group(1)
+def _sentry_e2e_job() -> dict:
+    return yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["sentry-e2e"]
 
 
 def _sentry_e2e_command() -> str:
-    job = _sentry_e2e_job()
-    command_match = re.search(r"(?ms)^      - name: Run Sentry real-ingest E2E\n(.*?)(?=^      - |\Z)", job)
-    assert command_match is not None
-    return command_match.group(1)
+    return next(s for s in _sentry_e2e_job()["steps"] if s.get("name") == "Run Sentry real-ingest E2E")["run"]
 
 
 def test_sentry_real_ingest_job_has_bounded_process_and_job_deadlines() -> None:
-    job = _sentry_e2e_job()
-    assert "timeout-minutes: 20" in job
+    assert _sentry_e2e_job()["timeout-minutes"] == 20
     command = _sentry_e2e_command()
     assert "timeout --signal=TERM --kill-after=60s 15m" in command
     assert "sentry_real_ingest_e2e" in command
