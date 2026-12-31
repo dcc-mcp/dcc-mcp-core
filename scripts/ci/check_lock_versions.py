@@ -41,7 +41,8 @@ import re
 import sys
 from typing import Callable
 from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
+from urllib.request import urlopen
 
 try:
     import tomllib
@@ -177,7 +178,9 @@ def fetch_pypi_registry_evidence(
             with http_open(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except (OSError, URLError, ValueError, json.JSONDecodeError) as exc:
-            raise RegistryEvidenceError(f"failed to fetch PyPI registry evidence for {name!r} from {url}: {exc}") from exc
+            raise RegistryEvidenceError(
+                f"failed to fetch PyPI registry evidence for {name!r} from {url}: {exc}"
+            ) from exc
 
         if not isinstance(payload, dict):
             raise RegistryEvidenceError(f"PyPI response for {name!r} at {url} must be a JSON object")
@@ -229,7 +232,9 @@ def _validate_package_evidence(
     registry_url = entry.get("registry_url")
     expected_url = _expected_pypi_url(name)
     if registry_url != expected_url:
-        return None, f"registry evidence for {name!r} has unexpected provenance URL {registry_url!r} (expected {expected_url!r})"
+        return None, (
+            f"registry evidence for {name!r} has unexpected provenance URL {registry_url!r} (expected {expected_url!r})"
+        )
 
     evidence_declared = entry.get("declared_version")
     if not isinstance(evidence_declared, str) or not evidence_declared:
