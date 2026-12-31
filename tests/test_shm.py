@@ -8,11 +8,21 @@ environment required.
 # Import future modules
 from __future__ import annotations
 
+# Import built-in modules
+import json
+
 # Import third-party modules
 import pytest
 
 # Import local modules
 import dcc_mcp_core
+
+try:
+    import hypothesis
+    from hypothesis import strategies as st
+except ImportError:
+    hypothesis = None  # type: ignore[assignment]
+    st = None  # type: ignore[assignment]
 
 # ── PySharedBuffer ────────────────────────────────────────────────────────────
 
@@ -296,3 +306,114 @@ class TestPySharedSceneBuffer:
         recovered = ssb.read()
         assert recovered == data
         assert ssb.total_bytes == len(data)
+
+
+# ── Consolidated PySharedSceneBuffer metadata, compression, error paths ──────
+
+
+class TestPySharedSceneBufferConsolidated:
+    """Kind/source metadata, LZ4 compression invariants, and corruption handling."""
+
+    @pytest.mark.parametrize(
+        ("kind_attr", "expected_kind"),
+        [
+            ("Geometry", "geometry"),
+            ("Screenshot", "screenshot"),
+            ("AnimationCache", "animation_cache"),
+            ("Arbitrary", "arbitrary"),
+        ],
+    )
+    def test_kind_descriptor_mapping_and_roundtrip(self, kind_attr: str, expected_kind: str) -> None:
+        kind = getattr(dcc_mcp_core.PySceneDataKind, kind_attr)
+        payload = b"scene payload"
+        buf = dcc_mcp_core.PySharedSceneBuffer.write(payload, kind=kind)
+        dj = json.loads(buf.descriptor_json())
+        assert dj["meta"]["kind"] == expected_kind
+        assert dj["meta"]["id"] == buf.id
+        assert dj["meta"]["total_bytes"] == len(payload)
+        assert "created_at" in dj["meta"]
+        assert "id" in dj["storage"]
+        assert "name" in dj["storage"]
+        assert "capacity" in dj["storage"]
+        assert buf.read() == payload
+
+    def test_default_kind_and_source_dcc(self) -> None:
+        buf = dcc_mcp_core.PySharedSceneBuffer.write(b"default")
+        dj = json.loads(buf.descriptor_json())
+        assert dj["meta"]["kind"] == "arbitrary"
+        assert dj["meta"]["source_dcc"] is None
+
+    @pytest.mark.parametrize("source_dcc", ["maya", "blender", "houdini"])
+    def test_source_dcc_preserved_in_descriptor(self, source_dcc: str) -> None:
+        buf = dcc_mcp_core.PySharedSceneBuffer.write(b"data", source_dcc=source_dcc)
+        dj = json.loads(buf.descriptor_json())
+        assert dj["meta"]["source_dcc"] == source_dcc
+        assert buf.read() == b"data"
+
+    def test_unique_ids_and_unicode_roundtrip(self) -> None:
+        payload = "こんにちは".encode()
+        b1 = dcc_mcp_core.PySharedSceneBuffer.write(payload, use_compression=False)
+        b2 = dcc_mcp_core.PySharedSceneBuffer.write(payload, use_compression=True)
+        assert b1.id != b2.id
+        assert b1.read() == payload
+        assert b2.read() == payload
+
+    def test_compressed_flag_and_descriptor_consistency(self) -> None:
+        compressible = bytes(range(32)) * 32
+        buf_comp = dcc_mcp_core.PySharedSceneBuffer.write(compressible, source_dcc="Maya", use_compression=True)
+        assert buf_comp.compressed is True
+        assert json.loads(buf_comp.descriptor_json())["meta"]["compressed"] is True
+
+        buf_empty = dcc_mcp_core.PySharedSceneBuffer.write(b"", use_compression=True)
+        assert buf_empty.compressed is False
+        assert json.loads(buf_empty.descriptor_json())["meta"]["compressed"] is False
+
+        buf_uncomp = dcc_mcp_core.PySharedSceneBuffer.write(compressible, use_compression=False)
+        assert buf_uncomp.compressed is False
+        assert json.loads(buf_uncomp.descriptor_json())["meta"]["compressed"] is False
+
+    def test_uncompressed_precompressed_lz4_returned_verbatim(self) -> None:
+        from dcc_mcp_core import _core
+
+        precompressed = _core.lz4_compress(b"A" * 1024)
+        buf = dcc_mcp_core.PySharedSceneBuffer.write(precompressed, use_compression=False)
+        assert buf.compressed is False
+        assert buf.read() == precompressed
+
+    def test_corrupt_and_oversized_lz4_in_backing_buffer_raises(self) -> None:
+        from dcc_mcp_core import _core
+
+        payload = bytes(range(32)) * 32
+        buf = dcc_mcp_core.PySharedSceneBuffer.write(payload, use_compression=True)
+        assert buf.compressed is True
+
+        dj = json.loads(buf.descriptor_json())
+        backing = dcc_mcp_core.PySharedBuffer.open(dj["storage"]["name"], dj["storage"]["id"])
+
+        backing.write(b"not-valid-lz4")
+        with pytest.raises(RuntimeError):
+            buf.read()
+
+        bomb = _core.lz4_compress(b"\x00" * (buf.total_bytes + 4096))
+        assert len(bomb) <= dj["storage"]["capacity"]
+        backing.write(bomb)
+        with pytest.raises(RuntimeError):
+            buf.read()
+
+
+if hypothesis is not None and st is not None:
+
+    @hypothesis.given(
+        payload=st.binary(min_size=0, max_size=4096),
+        use_compression=st.booleans(),
+    )
+    @hypothesis.settings(max_examples=30, deadline=None)
+    def test_shared_scene_buffer_roundtrip_property(payload: bytes, use_compression: bool) -> None:
+        buf = dcc_mcp_core.PySharedSceneBuffer.write(payload, use_compression=use_compression)
+        assert buf.total_bytes == len(payload)
+        assert buf.read() == payload
+else:
+
+    @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")
+    def test_shm_property_based_checks() -> None:
+        """Placeholder visible in pytest output when hypothesis is unavailable."""

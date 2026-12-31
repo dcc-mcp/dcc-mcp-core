@@ -678,6 +678,116 @@ class TestSdfPathEdgeCases:
         assert isinstance(dcc_mcp_core.SdfPath("/").name, str)
 
 
+# ── Consolidated UsdStage & UsdPrim metadata and attributes ──────────────────
+
+
+class TestUsdStageAndPrimConsolidated:
+    """Stage metadata properties, multi-type attributes, JSON roundtrip, and USDA export."""
+
+    @pytest.mark.parametrize("fps", [24.0, 25.0, 30.0, 60.0, 120.0, 23.976])
+    def test_fps_set_overwrite_reset_and_json_roundtrip(self, fps: float) -> None:
+        stage = dcc_mcp_core.UsdStage("fps_stage")
+        assert stage.fps is None
+        stage.fps = fps
+        assert stage.fps is not None
+        assert abs(stage.fps - fps) < 1e-3
+
+        restored = dcc_mcp_core.UsdStage.from_json(stage.to_json())
+        assert restored.fps is not None
+        assert abs(restored.fps - fps) < 1e-2
+
+        stage.fps = None
+        assert stage.fps is None
+
+    def test_stage_up_axis_mpu_time_codes_and_default_prim(self) -> None:
+        s1 = dcc_mcp_core.UsdStage("a")
+        s2 = dcc_mcp_core.UsdStage("b")
+        assert s1.up_axis == "Y"
+        assert s1.start_time_code is None
+        assert s1.end_time_code is None
+        assert s1.default_prim is None
+
+        s1.up_axis = "Z"
+        s1.set_meters_per_unit(0.001)
+        s1.start_time_code = 1.0
+        s1.end_time_code = 240.0
+        s1.define_prim("/World", "Xform")
+        s1.set_default_prim("/World")
+
+        assert s2.up_axis == "Y"
+        assert s1.default_prim == "/World"
+        assert abs(s1.start_time_code - 1.0) < 1e-9
+        assert abs(s1.end_time_code - 240.0) < 1e-9
+
+        restored = dcc_mcp_core.UsdStage.from_json(s1.to_json())
+        assert restored.up_axis == "Z"
+        assert abs(restored.meters_per_unit - 0.001) < 1e-6
+
+        s1.start_time_code = None
+        s1.end_time_code = None
+        assert s1.start_time_code is None
+        assert s1.end_time_code is None
+
+    @pytest.mark.parametrize(
+        ("attr_name", "vt_factory", "expected_type", "expected_value"),
+        [
+            ("visible", lambda: dcc_mcp_core.VtValue.from_bool(True), "bool", True),
+            ("hidden", lambda: dcc_mcp_core.VtValue.from_bool(False), "bool", False),
+            ("level", lambda: dcc_mcp_core.VtValue.from_int(-10), "int", -10),
+            ("radius", lambda: dcc_mcp_core.VtValue.from_float(2.5), "float", 2.5),
+            ("label", lambda: dcc_mcp_core.VtValue.from_string("MyCube"), "string", "MyCube"),
+            ("scheme", lambda: dcc_mcp_core.VtValue.from_token("catmullClark"), "token", "catmullClark"),
+        ],
+    )
+    def test_stage_and_prim_attribute_roundtrip(
+        self, attr_name: str, vt_factory: object, expected_type: str, expected_value: object
+    ) -> None:
+        assert callable(vt_factory)
+        stage = dcc_mcp_core.UsdStage("attr_stage")
+        prim = stage.define_prim("/Cube", "Mesh")
+        stage.set_attribute("/Cube", attr_name, vt_factory())
+        attr = stage.get_attribute("/Cube", attr_name)
+        assert attr is not None
+        assert attr.type_name == expected_type
+        if expected_type == "float":
+            assert isinstance(expected_value, float)
+            assert abs(attr.to_python() - expected_value) < 1e-5
+        else:
+            assert attr.to_python() == expected_value
+
+        prim.set_attribute("dup", dcc_mcp_core.VtValue.from_int(1))
+        prim.set_attribute("dup", dcc_mcp_core.VtValue.from_int(99))
+        assert prim.get_attribute("dup").to_python() == 99
+        assert prim.attribute_names().count("dup") <= 1
+        assert prim.get_attribute("no_such_attr") is None
+        summary = prim.attributes_summary()
+        assert all(isinstance(v, str) for v in summary.values())
+
+    def test_complex_stage_json_roundtrip_and_usda_export(self) -> None:
+        stage = dcc_mcp_core.UsdStage("complex_scene")
+        stage.fps = 24.0
+        stage.up_axis = "Z"
+        stage.set_meters_per_unit(0.01)
+        stage.define_prim("/World", "Xform")
+        stage.define_prim("/World/Camera", "Camera")
+        stage.define_prim("/World/Mesh", "Mesh")
+        stage.set_attribute("/World/Mesh", "faces", dcc_mcp_core.VtValue.from_int(512))
+        stage.set_attribute("/World/Mesh", "label", dcc_mcp_core.VtValue.from_string("TestMesh"))
+
+        restored = dcc_mcp_core.UsdStage.from_json(stage.to_json())
+        assert restored.name == "complex_scene"
+        assert restored.prim_count() == stage.prim_count()
+        assert restored.has_prim("/World/Camera") is True
+        assert restored.get_attribute("/World/Mesh", "faces").to_python() == 512
+        assert restored.get_attribute("/World/Mesh", "label").to_python() == "TestMesh"
+
+        assert len(stage.traverse()) == 3
+        assert len(stage.prims_of_type("Mesh")) == 1
+        assert len(stage.prims_of_type("Camera")) == 1
+        usda = stage.export_usda()
+        assert "Mesh" in usda or "World" in usda
+
+
 if hypothesis is not None and st is not None:
     _SAFE_PATH_SEGMENT = st.from_regex(r"[A-Za-z][A-Za-z0-9_]{0,15}", fullmatch=True)
 
@@ -705,6 +815,23 @@ if hypothesis is not None and st is not None:
         assert child.name == child_seg
         assert child.parent() == root
         assert hash(child) == hash(dcc_mcp_core.SdfPath(str(child)))
+
+    @hypothesis.given(
+        fps=st.floats(min_value=1.0, max_value=240.0, allow_nan=False, allow_infinity=False),
+        up_axis=st.sampled_from(["Y", "Z"]),
+        mpu=st.sampled_from([0.001, 0.01, 0.1, 1.0]),
+    )
+    @hypothesis.settings(max_examples=25, deadline=None)
+    def test_usd_stage_metadata_json_roundtrip_property(fps: float, up_axis: str, mpu: float) -> None:
+        stage = dcc_mcp_core.UsdStage("prop_stage")
+        stage.fps = fps
+        stage.up_axis = up_axis
+        stage.set_meters_per_unit(mpu)
+        restored = dcc_mcp_core.UsdStage.from_json(stage.to_json())
+        assert restored.fps is not None
+        assert abs(restored.fps - fps) <= max(1e-2, abs(fps) * 1e-4)
+        assert restored.up_axis == up_axis
+        assert abs(restored.meters_per_unit - mpu) <= 1e-6
 else:
 
     @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")

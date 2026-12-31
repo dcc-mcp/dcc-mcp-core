@@ -13,6 +13,13 @@ import pytest
 # Import local modules
 import dcc_mcp_core
 
+try:
+    import hypothesis
+    from hypothesis import strategies as st
+except ImportError:
+    hypothesis = None  # type: ignore[assignment]
+    st = None  # type: ignore[assignment]
+
 # ── Capturer construction ─────────────────────────────────────────────────────
 
 
@@ -341,3 +348,59 @@ class TestCaptureBackendKindVariants:
 
     def test_inequality(self) -> None:
         assert dcc_mcp_core.CaptureBackendKind.Mock != dcc_mcp_core.CaptureBackendKind.WindowsGraphicsCapture
+
+
+# ── Consolidated Capturer stats & isolation ───────────────────────────────────
+
+
+class TestCapturerStatsConsolidated:
+    """Stats tuple contract, monotonicity, and per-instance isolation."""
+
+    def test_stats_tuple_and_byte_monotonicity(self) -> None:
+        capturer = dcc_mcp_core.Capturer.new_mock(width=64, height=48)
+        initial = capturer.stats()
+        assert len(initial) == 3
+        assert initial == (0, 0, 0)
+
+        f1 = capturer.capture()
+        c1, b1, e1 = capturer.stats()
+        f2 = capturer.capture()
+        c2, b2, e2 = capturer.stats()
+
+        assert f1 is not None and f2 is not None
+        assert (c1, e1) == (1, 0)
+        assert (c2, e2) == (2, 0)
+        assert b1 > 0
+        assert b2 >= b1
+
+    def test_stats_per_instance_independent(self) -> None:
+        c1 = dcc_mcp_core.Capturer.new_mock(width=16, height=16)
+        c2 = dcc_mcp_core.Capturer.new_mock(width=16, height=16)
+        for _ in range(3):
+            c1.capture()
+        assert c1.stats()[0] == 3
+        assert c2.stats() == (0, 0, 0)
+
+
+if hypothesis is not None and st is not None:
+
+    @hypothesis.given(
+        width=st.integers(min_value=1, max_value=128),
+        height=st.integers(min_value=1, max_value=128),
+    )
+    @hypothesis.settings(max_examples=20, deadline=None)
+    def test_capturer_mock_raw_bgra_size_property(width: int, height: int) -> None:
+        capturer = dcc_mcp_core.Capturer.new_mock(width=width, height=height)
+        frame = capturer.capture(format="raw_bgra")
+        assert frame.width == width
+        assert frame.height == height
+        assert frame.byte_len() == width * height * 4
+        count, total_bytes, errors = capturer.stats()
+        assert count == 1
+        assert total_bytes == frame.byte_len()
+        assert errors == 0
+else:
+
+    @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")
+    def test_capturer_property_based_checks() -> None:
+        """Placeholder visible in pytest output when hypothesis is unavailable."""

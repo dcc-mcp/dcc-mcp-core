@@ -14,6 +14,13 @@ import pytest
 # Import local modules
 import dcc_mcp_core
 
+try:
+    import hypothesis
+    from hypothesis import strategies as st
+except ImportError:
+    hypothesis = None  # type: ignore[assignment]
+    st = None  # type: ignore[assignment]
+
 # ── ScriptLanguage ──
 
 
@@ -766,3 +773,142 @@ class TestSceneStatisticsRepr:
         stats = dcc_mcp_core.SceneStatistics(vertex_count=10_000_000, polygon_count=5_000_000)
         assert stats.vertex_count == 10_000_000
         assert stats.polygon_count == 5_000_000
+
+
+# ── ServiceStatus ──
+
+
+class TestServiceStatus:
+    """ServiceStatus enum variants, distinctness, and repr."""
+
+    @pytest.mark.parametrize(
+        "variant",
+        ["AVAILABLE", "BUSY", "UNREACHABLE", "SHUTTING_DOWN"],
+    )
+    def test_variant_exists_and_repr_nonempty(self, variant: str) -> None:
+        status = getattr(dcc_mcp_core.ServiceStatus, variant)
+        assert status is not None
+        assert len(repr(status)) > 0
+
+    def test_all_statuses_distinct(self) -> None:
+        statuses = [
+            dcc_mcp_core.ServiceStatus.AVAILABLE,
+            dcc_mcp_core.ServiceStatus.BUSY,
+            dcc_mcp_core.ServiceStatus.UNREACHABLE,
+            dcc_mcp_core.ServiceStatus.SHUTTING_DOWN,
+        ]
+        assert len({str(s) for s in statuses}) == 4
+        assert dcc_mcp_core.ServiceStatus.AVAILABLE != dcc_mcp_core.ServiceStatus.BUSY
+
+
+# ── Consolidated DccInfo / DccError / SceneInfo / DccCapabilities ──
+
+
+class TestAdaptersConsolidated:
+    """Parametrized cross-DCC coverage for DccInfo, DccError, SceneInfo, DccCapabilities."""
+
+    @pytest.mark.parametrize(
+        ("dcc_type", "version", "platform", "pid"),
+        [
+            ("maya", "2024.2", "windows", 12345),
+            ("blender", "4.1.0", "linux", 5000),
+            ("houdini", "20.0", "macos", 3000),
+            ("3dsmax", "2024.0", "windows", 7000),
+        ],
+    )
+    def test_dcc_info_to_dict_multi_dcc(self, dcc_type: str, version: str, platform: str, pid: int) -> None:
+        info = dcc_mcp_core.DccInfo(dcc_type=dcc_type, version=version, platform=platform, pid=pid)
+        d = info.to_dict()
+        assert d["dcc_type"] == dcc_type
+        assert d["version"] == version
+        assert d["platform"] == platform
+        assert d["pid"] == pid
+        assert d["python_version"] is None
+        assert d["metadata"] == {}
+
+    @pytest.mark.parametrize(
+        ("code_name", "expected_recoverable"),
+        [
+            ("TIMEOUT", True),
+            ("CONNECTION_FAILED", False),
+            ("NOT_RESPONDING", True),
+            ("INVALID_INPUT", False),
+            ("PERMISSION_DENIED", False),
+            ("SCRIPT_ERROR", False),
+        ],
+    )
+    def test_dcc_error_recoverable_by_code(self, code_name: str, expected_recoverable: bool) -> None:
+        code = getattr(dcc_mcp_core.DccErrorCode, code_name)
+        err = dcc_mcp_core.DccError(
+            code=code,
+            message="error message",
+            details="detail text",
+            recoverable=expected_recoverable,
+        )
+        assert err.code == code
+        assert err.details == "detail text"
+        assert err.recoverable is expected_recoverable
+
+    def test_scene_info_nested_statistics_and_frame_range_coercion(self) -> None:
+        stats = dcc_mcp_core.SceneStatistics(object_count=5, polygon_count=1000, camera_count=2)
+        scene = dcc_mcp_core.SceneInfo(
+            name="forest_env",
+            file_path="/proj/forest.blend",
+            format="blender",
+            fps=25.0,
+            current_frame=100.0,
+            frame_range=(1, 500),
+            units="m",
+            up_axis="Z",
+            modified=True,
+            metadata={"dcc": "blender", "version": "4.1"},
+            statistics=stats,
+        )
+        assert scene.frame_range == (1.0, 500.0)
+        assert scene.statistics.object_count == 5
+        assert scene.statistics.polygon_count == 1000
+        assert scene.statistics.camera_count == 2
+        assert scene.metadata["dcc"] == "blender"
+
+    def test_dcc_capabilities_defaults_and_extensions(self) -> None:
+        default_caps = dcc_mcp_core.DccCapabilities()
+        assert default_caps.scene_info is False
+        assert default_caps.snapshot is False
+        assert default_caps.undo_redo is False
+        assert default_caps.file_operations is False
+        assert default_caps.selection is False
+        assert default_caps.progress_reporting is False
+        assert default_caps.extensions == {}
+
+        caps = dcc_mcp_core.DccCapabilities(
+            script_languages=[dcc_mcp_core.ScriptLanguage.PYTHON, dcc_mcp_core.ScriptLanguage.MEL],
+            scene_info=True,
+            snapshot=True,
+            extensions={"usd": True, "alembic": False},
+        )
+        assert len(caps.script_languages) == 2
+        assert caps.extensions == {"usd": True, "alembic": False}
+
+
+if hypothesis is not None and st is not None:
+
+    @hypothesis.given(
+        obj_count=st.integers(min_value=0, max_value=100_000),
+        poly_count=st.integers(min_value=0, max_value=10_000_000),
+        vert_count=st.integers(min_value=0, max_value=30_000_000),
+    )
+    @hypothesis.settings(max_examples=30, deadline=None)
+    def test_scene_statistics_roundtrip_property(obj_count: int, poly_count: int, vert_count: int) -> None:
+        stats = dcc_mcp_core.SceneStatistics(
+            object_count=obj_count,
+            polygon_count=poly_count,
+            vertex_count=vert_count,
+        )
+        assert stats.object_count == obj_count
+        assert stats.polygon_count == poly_count
+        assert stats.vertex_count == vert_count
+else:
+
+    @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")
+    def test_adapters_property_based_checks() -> None:
+        """Placeholder visible in pytest output when hypothesis is unavailable."""
