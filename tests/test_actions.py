@@ -1,4 +1,4 @@
-"""Tests for ToolRegistry and EventBus."""
+"""Tests for ToolRegistry, EventBus, ToolRecorder, and ToolResult."""
 
 # Import future modules
 from __future__ import annotations
@@ -7,6 +7,21 @@ import pytest
 
 # Import local modules
 import dcc_mcp_core
+from dcc_mcp_core import RecordingGuard
+from dcc_mcp_core import ToolMetrics
+from dcc_mcp_core import ToolRecorder
+from dcc_mcp_core import ToolResult
+from dcc_mcp_core import error_result
+from dcc_mcp_core import from_exception
+from dcc_mcp_core import success_result
+from dcc_mcp_core import validate_action_result
+
+try:
+    import hypothesis
+    from hypothesis import strategies as st
+except ImportError:
+    hypothesis = None  # type: ignore[assignment]
+    st = None  # type: ignore[assignment]
 
 
 class TestToolRegistry:
@@ -651,57 +666,218 @@ class TestListActionsDict:
         item = reg.list_actions()[0]
         assert item["version"] == "3.2.1"
 
-    def test_subscribe_and_publish(self) -> None:
-        bus = dcc_mcp_core.EventBus()
-        results = []
-        sub_id = bus.subscribe("test_event", lambda: results.append("called"))
-        assert isinstance(sub_id, int)
-        assert sub_id > 0
-        bus.publish("test_event")
-        assert results == ["called"]
 
-    def test_subscribe_multiple(self) -> None:
-        bus = dcc_mcp_core.EventBus()
-        results = []
-        bus.subscribe("evt", lambda: results.append("a"))
-        bus.subscribe("evt", lambda: results.append("b"))
-        bus.publish("evt")
-        assert sorted(results) == ["a", "b"]
+class TestToolRecorderAndMetrics:
+    """Consolidated tests for ToolRecorder, RecordingGuard, and ToolMetrics."""
 
-    def test_publish_with_kwargs(self) -> None:
-        bus = dcc_mcp_core.EventBus()
-        results = []
-        bus.subscribe("evt", lambda **kw: results.append(kw))
-        bus.publish("evt", x=1, y="hello")
-        assert results[0] == {"x": 1, "y": "hello"}
+    @pytest.mark.parametrize(
+        "outcomes,expected_rate",
+        [
+            ([True], 1.0),
+            ([False], 0.0),
+            ([True, True, True, True], 1.0),
+            ([False, False, False], 0.0),
+            ([True, True, True, False], 0.75),
+            ([True, True, True, True, True, False], 5.0 / 6.0),
+        ],
+    )
+    def test_guard_finish_counts_durations_and_rate(self, outcomes: list[bool], expected_rate: float) -> None:
+        rec = ToolRecorder("test-scope")
+        for ok in outcomes:
+            guard = rec.start("op", "maya")
+            guard.finish(success=ok)
+        m = rec.metrics("op")
+        assert isinstance(m, ToolMetrics)
+        assert m.action_name == "op"
+        assert m.invocation_count == len(outcomes)
+        assert m.success_count == sum(outcomes)
+        assert m.failure_count == len(outcomes) - sum(outcomes)
+        assert m.avg_duration_ms >= 0.0
+        assert m.p95_duration_ms >= 0.0
+        assert m.p99_duration_ms >= m.p95_duration_ms
+        assert m.success_rate() == pytest.approx(expected_rate)
 
-    def test_publish_no_subscribers(self) -> None:
-        bus = dcc_mcp_core.EventBus()
-        bus.publish("nonexistent")  # should not error
+    def test_context_manager_success_exception_and_explicit_finish(self) -> None:
+        rec = ToolRecorder("ctx-scope")
+        with rec.start("task", "maya") as guard:
+            assert isinstance(guard, RecordingGuard)
+        with pytest.raises(ValueError, match="disk full"), rec.start("task", "maya"):
+            raise ValueError("disk full")
+        with pytest.raises(RuntimeError, match="crashed"), rec.start("task", "maya"):
+            raise RuntimeError("crashed")
+        explicit = rec.start("task", "maya")
+        explicit.__enter__()
+        explicit.finish(success=True)
 
-    def test_unsubscribe(self) -> None:
-        bus = dcc_mcp_core.EventBus()
-        results = []
-        sub_id = bus.subscribe("evt", lambda: results.append("x"))
-        removed = bus.unsubscribe("evt", sub_id)
-        assert removed is True
-        bus.publish("evt")
-        assert results == []
+        m = rec.metrics("task")
+        assert m is not None
+        assert m.invocation_count == 4
+        assert m.success_count == 2
+        assert m.failure_count == 2
 
-    def test_unsubscribe_nonexistent_id(self) -> None:
-        bus = dcc_mcp_core.EventBus()
-        bus.subscribe("evt", lambda: None)
-        removed = bus.unsubscribe("evt", 9999)
-        assert removed is False
+    def test_all_metrics_reset_multi_dcc_and_isolation(self) -> None:
+        rec_a = ToolRecorder("scope-a")
+        rec_b = ToolRecorder("scope-b")
+        assert rec_a.all_metrics() == []
+        assert rec_a.metrics("nonexistent") is None
 
-    def test_unsubscribe_nonexistent_event(self) -> None:
-        bus = dcc_mcp_core.EventBus()
-        removed = bus.unsubscribe("nonexistent", 1)
-        assert removed is False
+        for name, dcc in [("a", "maya"), ("b", "maya"), ("c", "blender"), ("a", "blender")]:
+            g = rec_a.start(name, dcc)
+            g.finish(success=True)
 
-    def test_subscribe_returns_unique_ids(self) -> None:
-        bus = dcc_mcp_core.EventBus()
-        id1 = bus.subscribe("a", lambda: None)
-        id2 = bus.subscribe("b", lambda: None)
-        id3 = bus.subscribe("a", lambda: None)
-        assert len({id1, id2, id3}) == 3
+        all_m = rec_a.all_metrics()
+        assert len(all_m) == 3
+        assert all(isinstance(m, ToolMetrics) for m in all_m)
+        assert rec_a.metrics("a").invocation_count == 2
+        assert rec_b.metrics("a") is None
+
+        rec_a.reset()
+        assert rec_a.all_metrics() == []
+        assert rec_a.metrics("a") is None
+
+
+class TestToolResultAndValidation:
+    """Consolidated tests for ToolResult factories, immutability, and validate_action_result."""
+
+    def test_success_error_and_exception_factories(self) -> None:
+        ok = success_result("created", prompt="Save scene", object_name="Cube", count=5, rate=1.0, dcc="maya")
+        assert isinstance(ok, ToolResult)
+        assert ok.success is True
+        assert ok.message == "created"
+        assert ok.error is None
+        assert ok.prompt == "Save scene"
+        assert ok.context["object_name"] == "Cube"
+        assert ok.context["count"] == 5
+        assert ok.context["rate"] == pytest.approx(1.0)
+        assert ok.context["dcc"] == "maya"
+        assert success_result("ok").context == {}
+        assert success_result("ok").prompt is None
+
+        err = error_result(
+            "failed to export",
+            error="missing file",
+            prompt="Check path",
+            possible_solutions=["Check path", "Restore backup"],
+            file_path="/missing.usd",
+        )
+        assert isinstance(err, ToolResult)
+        assert err.success is False
+        assert err.message == "failed to export"
+        assert err.error == "missing file"
+        assert err.prompt == "Check path"
+        assert err.context.get("file_path") == "/missing.usd"
+        assert error_result("fail", error="e").prompt is None
+        assert isinstance(err.to_dict(), dict)
+
+        exc = from_exception(
+            "ValueError occurred",
+            message="Action failed due to internal error",
+            prompt="Check log",
+            include_traceback=False,
+            dcc_name="maya",
+            action="create_sphere",
+        )
+        assert isinstance(exc, ToolResult)
+        assert exc.success is False
+        assert exc.error is not None
+        assert len(exc.error) > 0
+        assert exc.message == "Action failed due to internal error"
+        assert exc.prompt == "Check log"
+        assert exc.context.get("dcc_name") == "maya"
+        assert exc.context.get("action") == "create_sphere"
+        assert isinstance(from_exception("err").message, str)
+
+    def test_immutability_to_dict_and_misc(self) -> None:
+        base = success_result("original", existing="value", count=42)
+        with_err = base.with_error("disk full")
+        assert with_err is not base
+        assert base.success is True
+        assert with_err.success is False
+        assert with_err.error == "disk full"
+        assert with_err.message == "original"
+        assert with_err.context.get("count") == 42
+
+        with_ctx = base.with_context(new_key="new_value", a=1, c=3.0)
+        assert with_ctx is not base
+        assert "new_key" not in base.context
+        assert with_ctx.success is True
+        assert with_ctx.context["existing"] == "value"
+        assert with_ctx.context["new_key"] == "new_value"
+        assert with_ctx.context["a"] == 1
+        assert with_ctx.context["c"] == pytest.approx(3.0)
+
+        d = base.to_dict()
+        assert d["success"] is True
+        assert d["message"] == "original"
+        assert d.get("error") is None
+        assert d.get("context", {}).get("count") == 42
+
+        err_d = error_result("fail", error="reason").to_dict()
+        assert err_d["success"] is False
+        assert err_d["error"] == "reason"
+
+        r1 = ToolResult(success=True, message="direct", prompt="hint", error=None, context={"key": "value"})
+        r2 = ToolResult(success=True, message="direct", prompt="hint", error=None, context={"key": "value"})
+        r3 = ToolResult(success=False, message="direct")
+        assert r1 == r2
+        assert r1 != r3
+        assert "ToolResult" in repr(r1) or "success" in repr(r1).lower()
+        assert len(str(r1)) > 0
+
+    @pytest.mark.parametrize(
+        "value,expected_success",
+        [
+            (success_result("ok"), True),
+            ({"success": True, "message": "ok", "context": {"label": "example"}}, True),
+            ({"success": False, "message": "fail", "error": "oops"}, False),
+            (None, None),
+            ("all good", None),
+        ],
+    )
+    def test_validate_action_result_normalizes_inputs(self, value: object, expected_success: bool | None) -> None:
+        validated = validate_action_result(value)
+        assert isinstance(validated, ToolResult)
+        assert isinstance(validated.success, bool)
+        assert isinstance(validated.message, str)
+        if expected_success is not None:
+            assert validated.success is expected_success
+        if isinstance(value, dict) and "context" in value:
+            assert validated.context["label"] == "example"
+            assert "context" not in validated.context
+
+
+if hypothesis is not None and st is not None:
+
+    @hypothesis.given(outcomes=st.lists(st.booleans(), min_size=1, max_size=25))
+    @hypothesis.settings(max_examples=50, deadline=None)
+    def test_recorder_outcomes_property(outcomes: list[bool]) -> None:
+        rec = ToolRecorder("prop-scope")
+        for ok in outcomes:
+            rec.start("prop_op", "maya").finish(success=ok)
+        m = rec.metrics("prop_op")
+        assert m is not None
+        assert m.invocation_count == len(outcomes)
+        assert m.success_count == sum(outcomes)
+        assert m.failure_count == len(outcomes) - sum(outcomes)
+        assert m.success_rate() == pytest.approx(sum(outcomes) / len(outcomes))
+        assert m.p99_duration_ms >= m.p95_duration_ms >= 0.0
+
+    @hypothesis.given(
+        message=st.text(min_size=0, max_size=64),
+        key=st.text(alphabet="abcdefghijklmnopqrstuvwxyz_", min_size=1, max_size=16),
+        val=st.integers(min_value=-1000, max_value=1000),
+    )
+    @hypothesis.settings(max_examples=50, deadline=None)
+    def test_tool_result_roundtrip_immutability_property(message: str, key: str, val: int) -> None:
+        base = success_result(message)
+        updated = base.with_context(**{key: val})
+        assert key not in base.context
+        d = updated.to_dict()
+        assert d["success"] is True
+        assert d["message"] == message
+        assert d["context"][key] == val
+else:
+
+    @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")
+    def test_actions_property_based_checks() -> None:
+        """Placeholder visible in pytest output when hypothesis is unavailable."""
