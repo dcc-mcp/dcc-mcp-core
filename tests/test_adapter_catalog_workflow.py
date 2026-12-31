@@ -24,26 +24,40 @@ def _step(steps: list[dict], name: str) -> dict:
     return next(step for step in steps if step.get("name") == name)
 
 
+def _find_text_paths(node: object, needle: str, path: tuple = ()) -> list[tuple]:
+    if isinstance(node, dict):
+        hits: list[tuple] = []
+        for k, v in node.items():
+            if k == "steps" and isinstance(v, list):
+                for i, step in enumerate(v):
+                    label = step.get("name", f"[{i}]") if isinstance(step, dict) else f"[{i}]"
+                    hits.extend(_find_text_paths(step, needle, (*path, k, label)))
+            else:
+                hits.extend(_find_text_paths(v, needle, (*path, k)))
+        return hits
+    if isinstance(node, list):
+        return [hit for i, item in enumerate(node) for hit in _find_text_paths(item, needle, (*path, i))]
+    return [path] if isinstance(node, str) and needle in node else []
+
+
 def test_workflow_is_main_bound_and_opens_one_review_pr_without_auto_merge():
     workflow = _workflow()
-    assert workflow["jobs"]["refresh"]["if"] == (
-        "github.repository == 'dcc-mcp/dcc-mcp-core' && github.ref == 'refs/heads/main'"
-    )
-    steps = workflow["jobs"]["refresh"]["steps"]
-    all_runs = "\n".join(s.get("run", "") for s in steps)
-    run = _step(steps, "Reconcile one review PR")["run"]
+    refresh = workflow["jobs"]["refresh"]
+    assert refresh["if"] == "github.repository == 'dcc-mcp/dcc-mcp-core' && github.ref == 'refs/heads/main'"
+    all_runs = "\n".join(s.get("run", "") for job in workflow["jobs"].values() for s in job.get("steps", []))
+    run = _step(refresh["steps"], "Reconcile one review PR")["run"]
     assert all(s in run for s in ('branch="automation/adapter-catalog-pins"', "gh pr create", "gh pr edit"))
     assert all(s not in all_runs for s in ("--auto", "gh pr merge", "gh api"))
 
 
 def test_workflow_fixes_both_git_identities_and_keeps_pr_token_out_of_artifacts():
-    steps = _steps()
-    env = _step(steps, "Reconcile one review PR")["env"]
+    workflow = _workflow()
+    env = _step(workflow["jobs"]["refresh"]["steps"], "Reconcile one review PR")["env"]
     assert (env["GIT_AUTHOR_NAME"], env["GIT_AUTHOR_EMAIL"]) == ("loonghao", "hal.long@outlook.com")
     assert (env["GIT_COMMITTER_NAME"], env["GIT_COMMITTER_EMAIL"]) == ("loonghao", "hal.long@outlook.com")
-    refs = [(s["name"], k, v) for s in steps for k, v in s.get("env", {}).items() if "PERSONAL_ACCESS_TOKEN" in str(v)]
-    assert refs == [("Reconcile one review PR", "GH_TOKEN", "${{ secrets.PERSONAL_ACCESS_TOKEN }}")]
-    assert all("PERSONAL_ACCESS_TOKEN" not in s.get("run", "") for s in steps)
+    assert _find_text_paths(workflow, "PERSONAL_ACCESS_TOKEN") == [
+        ("jobs", "refresh", "steps", "Reconcile one review PR", "env", "GH_TOKEN")
+    ]
 
 
 def test_workflow_limits_credentials_and_pins_artifact_actions():
