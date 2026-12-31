@@ -249,15 +249,15 @@ def test_discovery_decision_fixtures_match_curated_instructions() -> None:
     [
         (
             "photoshop",
-            "0.1.50",
+            "0.1.51",
             "0.22.2",
             {
                 "type": "pip",
                 "pip_package": "dcc-mcp-photoshop",
-                "url": "https://files.pythonhosted.org/packages/07/78/7817a114df930bb525503195bec75d2a93f8bbcd4a44d7090dd35f73b5b1/dcc_mcp_photoshop-0.1.50-py3-none-any.whl",
-                "sha256": "a792289582be8e4d5b2fb73bd8eb7c27930b2e376793013a65cba4c8a76dc14f",
+                "url": "https://files.pythonhosted.org/packages/93/b3/c3b79f4600a48812199ae72add32eeee5149898668908448a629a9de12ae/dcc_mcp_photoshop-0.1.51-py3-none-any.whl",
+                "sha256": "102585dbd4da486993a785ace50a45b487659eab7ab988831b904f7589c47006",
                 "entry_point": "dcc_mcp_photoshop.cli:main",
-                "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/2a03c116971e8a58d514b912c5d1c9d469f0c5d3/install.md",
+                "instructions_url": "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/1a18f6ee97b3aade2e287c213915839fc3184944/install.md",
             },
         ),
         (

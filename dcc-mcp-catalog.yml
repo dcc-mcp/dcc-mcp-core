@@ -138,15 +138,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-blender"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-blender/issues"
     tags: ["adapter", "blender", "official", "pip", "addon", "core"]
-    version: "0.2.35"
+    version: "0.2.36"
     min_core_version: "0.22.6"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-blender"
-      url: "https://files.pythonhosted.org/packages/70/4f/40a416d5b1fb377de9753844dab63dd3976015575d2a358929d317f79107/dcc_mcp_blender-0.2.35-py3-none-any.whl"
-      sha256: "685712bcf3850daa93c7b562254121d02558fcc724a14f51c5c07b0a4ff455db"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-blender/f4321fd9d0174adcbc05eaf6822b606e6a70d5af/install.md"
+      url: "https://files.pythonhosted.org/packages/45/fe/a3a9be50c214a3069afe6fb12aeaea7efe060605e3e990c2069ba92c4e54/dcc_mcp_blender-0.2.36-py3-none-any.whl"
+      sha256: "b2dea475bf83fcb8fd928998ee812d44b52cb53bd38595ade6137066756e42ed"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-blender/d91bd363a49749cc7b46f433b64245bd499fc2af/install.md"
 
   - name: "dcc-mcp-houdini"
     description: "Core Houdini adapter for DCC-MCP — Houdini tools exposed through MCP"
@@ -191,16 +191,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-photoshop"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-photoshop/issues"
     tags: ["adapter", "photoshop", "official", "pip", "uxp", "core", "setup"]
-    version: "0.1.50"
+    version: "0.1.51"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-photoshop"
-      url: "https://files.pythonhosted.org/packages/07/78/7817a114df930bb525503195bec75d2a93f8bbcd4a44d7090dd35f73b5b1/dcc_mcp_photoshop-0.1.50-py3-none-any.whl"
-      sha256: "a792289582be8e4d5b2fb73bd8eb7c27930b2e376793013a65cba4c8a76dc14f"
+      url: "https://files.pythonhosted.org/packages/93/b3/c3b79f4600a48812199ae72add32eeee5149898668908448a629a9de12ae/dcc_mcp_photoshop-0.1.51-py3-none-any.whl"
+      sha256: "102585dbd4da486993a785ace50a45b487659eab7ab988831b904f7589c47006"
       entry_point: "dcc_mcp_photoshop.cli:main"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/2a03c116971e8a58d514b912c5d1c9d469f0c5d3/install.md"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-photoshop/1a18f6ee97b3aade2e287c213915839fc3184944/install.md"
 
   - name: "dcc-mcp-nuke"
     core_requirement: ">=0.22.2,<0.23.0"

@@ -80,7 +80,7 @@
         "blender"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-blender",
-      "version": "0.2.35",
+      "version": "0.2.36",
       "pip_package": "dcc-mcp-blender",
       "pointer": true,
       "registry": "pending",
@@ -119,7 +119,7 @@
         "photoshop"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-photoshop",
-      "version": "0.1.50",
+      "version": "0.1.51",
       "pip_package": "dcc-mcp-photoshop",
       "pointer": true,
       "registry": "pending",
