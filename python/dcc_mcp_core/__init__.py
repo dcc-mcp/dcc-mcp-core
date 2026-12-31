@@ -64,9 +64,15 @@ def __getattr__(name: str) -> object:
         return mod
 
     if name == "__version__":
-        from dcc_mcp_core._version_util import package_version
+        import sys
 
-        value = package_version(fallback="0.0.0-dev")
+        core = sys.modules.get(f"{__name__}._core")
+        if core is not None:
+            value = str(getattr(core, "__version__", "0.0.0-dev"))
+        else:
+            from dcc_mcp_core._version_util import package_version
+
+            value = package_version(fallback="0.0.0-dev")
         globals()[name] = value
         return value
 
