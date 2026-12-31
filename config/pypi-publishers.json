@@ -1,0 +1,4 @@
+{
+  "dcc-mcp-server": "dcc-mcp/dcc-mcp-core",
+  "dcc-mcp-core-semantic": "dcc-mcp/dcc-mcp-core"
+}

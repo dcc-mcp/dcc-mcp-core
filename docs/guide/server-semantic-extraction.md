@@ -1,10 +1,48 @@
 # Server and Semantic Extraction Compatibility Contract
 
-> **Status:** Draft compatibility map and non-destructive baseline (Stage 1).
-> Legacy workspace crates (`crates/dcc-mcp-server`, `crates/dcc-mcp-semantic`),
-> package directories (`pkg/dcc-mcp-server-bin`, `pkg/dcc-mcp-core-semantic`),
-> and release jobs remain intact until Stage 2 cross-repo acceptance passes and
-> a single-publisher cutover is approved.
+> **Status** — The independent repositories build preview distributions.
+> Core retains publishing authority until each project passes the checks
+> below and its PyPI Trusted Publisher is transferred. Keep the legacy
+> crates, package directories and release jobs available for rollback.
+
+## PyPI handoff
+
+The release decision reads [the publisher map](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/config/pypi-publishers.json)
+from the workflow commit, including for backfills. Each project accepts only
+its own standalone repository or `dcc-mcp/dcc-mcp-core`. An unknown owner
+stops the release. The summary accepts a skipped PyPI job only for a
+transferred project or a Core-only backfill. Automatic MCP Registry submission
+depends on the Core Server upload and stops with it. GitHub archive builds
+remain in Core during the transition.
+
+Before switching a project, verify a successful full preview on protected
+`main`. Review the source, lockfile, license texts, receipts, mixed-version
+tests and clean host evidence. Keep existing tags and distribution files
+immutable. Reserve all versions through 0.22.8 because some artifacts were
+already attached to Core releases despite incomplete PyPI uploads. Choose
+a new version above subsequent releases and verify project storage headroom.
+
+1. Freeze releases and backfills for the project. Drain in-flight runs,
+   including reruns of older workflow revisions. Check both release systems.
+2. Merge a reviewed change to the one publisher map entry. Verify Core
+   skips that project's PyPI upload. Keep the standalone upload disabled.
+3. In the project's PyPI Publishing settings, remove the Core publisher
+   (`dcc-mcp/dcc-mcp-core`, `release.yml`, `pypi`) before adding the
+   matching standalone repository (`publish.yml`, environment `pypi`).
+   Verify that only one publisher is active.
+4. Approve the protected environment and enable the standalone publication
+   only after the new source and tag have passed review. The standalone
+   workflow must use a pinned revision of
+   [the staging checker](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/scripts/ci/stage_extracted_wheels.py)
+   and the current publisher map. It stages only the three Server or five
+   Semantic wheels from one successful preview. Check file digests on PyPI
+   and repeat the clean installation, runtime and rollback checks.
+5. Verify the separate MCP Registry submission and update pointers before
+   retiring any legacy release path. For rollback, freeze both workflows,
+   remove standalone access, revert the map entry, restore only the Core
+   publisher and use a fresh patch version. Never overwrite a release.
+
+## Extraction baseline
 
 This document maps the verified Cargo and Python dependency graph at Core
 baseline `a84ea09a6ed7f01ba38499345ad9a7cf1ba829f0` (`0.22.7`, 53 workspace
