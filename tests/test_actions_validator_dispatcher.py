@@ -416,10 +416,40 @@ class TestToolValidator:
                 False,
                 "radius",
             ),
+            (
+                {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]},
+                {"n": 5.5},
+                False,
+                "integer",
+            ),
+            (
+                {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]},
+                {"n": "five"},
+                False,
+                "integer",
+            ),
+            (
+                {"type": "object", "properties": {"tags": {"type": "array"}}, "required": ["tags"]},
+                {"tags": "not_array"},
+                False,
+                "array",
+            ),
+            (
+                {"type": "object", "properties": {"x": {"type": "number"}}, "required": ["x"]},
+                {"x": None},
+                False,
+                "x",
+            ),
+            (
+                {"type": "object", "properties": {"x": {"type": "number"}}},
+                [],
+                False,
+                None,
+            ),
         ],
     )
     def test_validate_schema_types_and_boundaries(
-        self, validator_cls, schema: dict, payload: dict, expected_ok: bool, expected_field: str | None
+        self, validator_cls, schema: dict, payload: object, expected_ok: bool, expected_field: str | None
     ) -> None:
         v = validator_cls.from_schema_json(json.dumps(schema))
         result = v.validate(json.dumps(payload))
@@ -543,6 +573,22 @@ class TestToolDispatcher:
         d, _ = empty_dispatcher
         d.skip_empty_schema_validation = False
         assert d.skip_empty_schema_validation is False
+
+    def test_skip_empty_schema_false_enforces_required(self, dispatcher_cls, registry_cls):
+        reg = registry_cls()
+        schema = json.dumps(
+            {
+                "type": "object",
+                "required": ["radius"],
+                "properties": {"radius": {"type": "number", "minimum": 0}},
+            }
+        )
+        reg.register("sphere", input_schema=schema)
+        d = dispatcher_cls(reg)
+        d.skip_empty_schema_validation = False
+        d.register_handler("sphere", lambda p: {"r": p.get("radius")})
+        with pytest.raises((ValueError, RuntimeError)):
+            d.dispatch("sphere", "{}")
 
     # ── dispatch ─────────────────────────────────────────────────────────────
 

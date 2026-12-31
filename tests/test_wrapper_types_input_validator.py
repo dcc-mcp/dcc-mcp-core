@@ -504,3 +504,31 @@ class TestInputValidatorValidateReturn:
         iv = InputValidator()
         with pytest.raises(RuntimeError):
             iv.validate("not valid json {{{")
+
+
+class TestInputValidatorTypeAndRepr:
+    """Repr, missing-field, and wrong-type validation checks."""
+
+    def test_repr_contains_class_name(self):
+        iv = InputValidator()
+        assert "InputValidator" in repr(iv)
+
+    @pytest.mark.parametrize(
+        "rule,payload",
+        [
+            (("string", "name", 100, 1), "{}"),
+            (("string", "name", 100, 0), json.dumps({"name": 42})),
+            (("number", "count", 0.0, 100.0), "{}"),
+            (("number", "count", 0.0, 100.0), json.dumps({"count": "five"})),
+        ],
+    )
+    def test_missing_or_wrong_type_fails(self, rule, payload):
+        iv = InputValidator()
+        kind, field, a, b = rule
+        if kind == "string":
+            iv.require_string(field, max_length=a, min_length=b)
+        else:
+            iv.require_number(field, min_value=a, max_value=b)
+        ok, err = iv.validate(payload)
+        assert ok is False
+        assert err is not None

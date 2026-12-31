@@ -16,6 +16,13 @@ import pytest
 # Import local modules
 import dcc_mcp_core
 
+try:
+    import hypothesis
+    from hypothesis import strategies as st
+except ImportError:
+    hypothesis = None  # type: ignore[assignment]
+    st = None  # type: ignore[assignment]
+
 # ── SdfPath ───────────────────────────────────────────────────────────────────
 
 
@@ -386,6 +393,31 @@ class TestUsdStage:
         parsed = json.loads(stage.to_json())
         assert parsed.get("name") == "my_unique_scene"
 
+    def test_metrics_and_from_json_roundtrip(self) -> None:
+        stage = dcc_mcp_core.UsdStage("metrics_scene")
+        empty_metrics = stage.metrics()
+        assert empty_metrics["prim_count"] == 0
+        assert empty_metrics.get("camera_count", 0) == 0
+        assert empty_metrics.get("light_count", 0) == 0
+        assert empty_metrics.get("material_count", 0) == 0
+
+        stage.define_prim("/Root", "Xform")
+        stage.define_prim("/Root/Mesh1", "Mesh")
+        stage.define_prim("/Root/Mesh2", "Mesh")
+        stage.define_prim("/Root/Sphere1", "Sphere")
+        metrics = stage.metrics()
+        assert metrics["prim_count"] == 4
+        assert metrics["xform_count"] == 1
+        assert metrics["mesh_count"] == 2
+
+        restored = dcc_mcp_core.UsdStage.from_json(stage.to_json())
+        assert restored.name == "metrics_scene"
+        assert restored.prim_count() == 4
+        assert len(restored.prims_of_type("Sphere")) == 1
+
+        with pytest.raises((ValueError, RuntimeError, TypeError)):
+            dcc_mcp_core.UsdStage.from_json("not_valid_json")
+
 
 # ── UsdPrim ───────────────────────────────────────────────────────────────────
 
@@ -641,3 +673,40 @@ class TestSdfPathEdgeCases:
         assert hash(p1) == hash(p2)
         d = {p1: "value"}
         assert d[p2] == "value"
+
+    def test_root_name_is_str(self) -> None:
+        assert isinstance(dcc_mcp_core.SdfPath("/").name, str)
+
+
+if hypothesis is not None and st is not None:
+    _SAFE_PATH_SEGMENT = st.from_regex(r"[A-Za-z][A-Za-z0-9_]{0,15}", fullmatch=True)
+
+    @hypothesis.given(
+        int_val=st.integers(min_value=-(2**31), max_value=2**31 - 1),
+        float_val=st.floats(min_value=-1e6, max_value=1e6, allow_nan=False, allow_infinity=False),
+        str_val=st.text(min_size=0, max_size=32),
+        bool_val=st.booleans(),
+    )
+    @hypothesis.settings(max_examples=40, deadline=None)
+    def test_vtvalue_roundtrip_property(int_val: int, float_val: float, str_val: str, bool_val: bool) -> None:
+        assert dcc_mcp_core.VtValue.from_int(int_val).to_python() == int_val
+        assert abs(dcc_mcp_core.VtValue.from_float(float_val).to_python() - float_val) <= max(
+            1e-4, abs(float_val) * 1e-5
+        )
+        assert dcc_mcp_core.VtValue.from_string(str_val).to_python() == str_val
+        assert dcc_mcp_core.VtValue.from_bool(bool_val).to_python() is bool_val
+
+    @hypothesis.given(parent_seg=_SAFE_PATH_SEGMENT, child_seg=_SAFE_PATH_SEGMENT)
+    @hypothesis.settings(max_examples=40, deadline=None)
+    def test_sdfpath_child_parent_roundtrip_property(parent_seg: str, child_seg: str) -> None:
+        root = dcc_mcp_core.SdfPath("/" + parent_seg)
+        child = root.child(child_seg)
+        assert child.is_absolute is True
+        assert child.name == child_seg
+        assert child.parent() == root
+        assert hash(child) == hash(dcc_mcp_core.SdfPath(str(child)))
+else:
+
+    @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")
+    def test_usd_property_based_checks() -> None:
+        """Placeholder visible in pytest output when hypothesis is unavailable."""

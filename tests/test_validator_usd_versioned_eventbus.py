@@ -954,3 +954,15 @@ class TestEventBusKwargsPublish:
         bus.publish("b", y=2)
         assert ("a", {"x": 1}) in log
         assert ("b", {"y": 2}) in log
+
+    def test_repr_and_str_track_subscription_count(self) -> None:
+        bus = EventBus()
+        assert "subscriptions=0" in repr(bus)
+        assert "0" in str(bus)
+        t1 = bus.subscribe("ev_a", lambda **kw: None)
+        assert "subscriptions=1" in repr(bus)
+        t2 = bus.subscribe("ev_b", lambda **kw: None)
+        assert "subscriptions=2" in repr(bus)
+        bus.unsubscribe("ev_a", t1)
+        bus.unsubscribe("ev_b", t2)
+        assert "subscriptions=0" in repr(bus)
