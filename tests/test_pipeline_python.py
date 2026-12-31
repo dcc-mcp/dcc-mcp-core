@@ -15,8 +15,17 @@ Tests:
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
+
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 from dcc_mcp_core import AuditMiddleware
 from dcc_mcp_core import LoggingMiddleware
@@ -533,3 +542,118 @@ class TestToolDispatcherEdgeCases:
         assert dispatcher.handler_count() == 5
         dispatcher.remove_handler("action_0")
         assert dispatcher.handler_count() == 4
+
+    @pytest.mark.parametrize(
+        ("action_name", "value"),
+        [
+            ("out_dict", {"x": 1}),
+            ("out_str", "hello"),
+            ("out_list", [1, 2, 3]),
+            ("out_none", None),
+        ],
+    )
+    def test_dispatch_output_types_and_empty_schema_skip(self, action_name, value):
+        reg = ToolRegistry()
+        reg.register(action_name, input_schema="")
+        dispatcher = ToolDispatcher(reg)
+        dispatcher.register_handler(action_name, lambda p, v=value: v)
+        result = dispatcher.dispatch(action_name, "{}")
+        assert result["action"] == action_name
+        assert result["output"] == value
+        assert result["validation_skipped"] is True
+
+    @pytest.mark.parametrize(
+        ("payload", "should_pass"),
+        [
+            ('{"radius": 1.5}', True),
+            ("{}", False),
+        ],
+    )
+    def test_dispatch_schema_validation_paths(self, payload, should_pass):
+        schema = json.dumps(
+            {
+                "type": "object",
+                "required": ["radius"],
+                "properties": {"radius": {"type": "number", "minimum": 0.0}},
+            }
+        )
+        reg = ToolRegistry()
+        reg.register("sphere", input_schema=schema)
+        dispatcher = ToolDispatcher(reg)
+        dispatcher.register_handler("sphere", lambda p: p["radius"])
+        if should_pass:
+            result = dispatcher.dispatch("sphere", payload)
+            assert result["validation_skipped"] is False
+            assert result["output"] == pytest.approx(1.5)
+        else:
+            with pytest.raises((ValueError, RuntimeError)):
+                dispatcher.dispatch("sphere", payload)
+
+
+# ── TestPipelineMiddlewareEdgeCases ───────────────────────────────────────────
+
+
+class TestPipelineMiddlewareEdgeCases:
+    """Edge cases consolidated from deep middleware/pipeline suites."""
+
+    def test_rate_limit_zero_max_calls_always_fails(self):
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        pipeline.add_rate_limit(max_calls=0, window_ms=60_000)
+        with pytest.raises(RuntimeError):
+            pipeline.dispatch("ping", "{}")
+
+    def test_timing_last_elapsed_ms_fixed_while_idle(self):
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        timing = pipeline.add_timing()
+        pipeline.dispatch("ping", "{}")
+        completed = timing.last_elapsed_ms("ping")
+        assert isinstance(completed, int)
+        assert completed >= 0
+        time.sleep(0.02)
+        assert timing.last_elapsed_ms("ping") == completed
+
+    def test_combined_rate_limit_rejection_preserves_timing_and_audit(self):
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        timing = pipeline.add_timing()
+        audit = pipeline.add_audit()
+        rl = pipeline.add_rate_limit(max_calls=2, window_ms=60_000)
+
+        pipeline.dispatch("ping", "{}")
+        pipeline.dispatch("ping", "{}")
+        elapsed_before = timing.last_elapsed_ms("ping")
+        assert elapsed_before is not None
+        assert rl.call_count("ping") == 2
+
+        with pytest.raises(RuntimeError):
+            pipeline.dispatch("ping", "{}")
+
+        assert timing.last_elapsed_ms("ping") == elapsed_before
+        assert audit.record_count() == 2
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        payload=st.dictionaries(
+            st.text(min_size=1, max_size=12),
+            st.one_of(st.none(), st.booleans(), st.integers(-1000, 1000), st.text(max_size=24)),
+            max_size=6,
+        )
+    )
+    def test_pipeline_dispatch_json_roundtrip_property(payload):
+        reg = ToolRegistry()
+        reg.register("echo_prop", dcc="mock")
+        dispatcher = ToolDispatcher(reg)
+        dispatcher.register_handler("echo_prop", lambda p: p)
+        pipeline = ToolPipeline(dispatcher)
+        result = pipeline.dispatch("echo_prop", json.dumps(payload))
+        assert result["action"] == "echo_prop"
+        assert result["output"] == payload
+
+else:
+
+    def test_pipeline_dispatch_json_roundtrip_property():
+        pytest.skip("hypothesis not installed")

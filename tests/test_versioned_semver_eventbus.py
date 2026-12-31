@@ -10,6 +10,14 @@ from __future__ import annotations
 # Import third-party modules
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 # Import local modules
 import dcc_mcp_core
 
@@ -246,3 +254,83 @@ class TestEventBus:
     def test_repr_contains_eventbus(self) -> None:
         eb = dcc_mcp_core.EventBus()
         assert "EventBus" in repr(eb)
+
+    @pytest.mark.parametrize(("event_name", "sub_id"), [("evt", 99999), ("never_subscribed_event", 1)])
+    def test_unsubscribe_missing_is_noop(self, event_name: str, sub_id: int) -> None:
+        eb = dcc_mcp_core.EventBus()
+        eb.unsubscribe(event_name, sub_id)
+
+    def test_unsubscribe_one_resubscribe_and_clear_all(self) -> None:
+        eb = dcc_mcp_core.EventBus()
+        a_calls: list = []
+        b_calls: list = []
+        sid_a = eb.subscribe("evt", lambda **kw: a_calls.append("a"))
+        sid_b = eb.subscribe("evt", lambda **kw: b_calls.append("b"))
+        eb.publish("evt")
+        eb.unsubscribe("evt", sid_a)
+        eb.publish("evt")
+        assert a_calls == ["a"]
+        assert b_calls == ["b", "b"]
+
+        eb.unsubscribe("evt", sid_b)
+        eb.publish("evt")
+        assert b_calls == ["b", "b"]
+
+        resub: list = []
+        eb.subscribe("evt", lambda **kw: resub.append("new"))
+        eb.publish("evt")
+        assert resub == ["new"]
+
+    def test_independent_instances_same_event_name(self) -> None:
+        bus_a = dcc_mcp_core.EventBus()
+        bus_b = dcc_mcp_core.EventBus()
+        a_received: list = []
+        b_received: list = []
+        bus_a.subscribe("shared", lambda **kw: a_received.append(kw))
+        bus_b.subscribe("shared", lambda **kw: b_received.append(kw))
+        bus_a.publish("shared", from_bus="a")
+        assert len(a_received) == 1
+        assert len(b_received) == 0
+        bus_b.publish("shared", from_bus="b")
+        assert len(a_received) == 1
+        assert len(b_received) == 1
+
+    def test_callback_error_does_not_crash_publisher(self) -> None:
+        eb = dcc_mcp_core.EventBus()
+
+        def bad_callback(**kw) -> None:
+            raise ValueError("intentional test error")
+
+        eb.subscribe("evt", bad_callback)
+        eb.subscribe("evt", lambda **kw: None)
+        eb.publish("evt", val=1)
+
+    def test_publish_many_kwargs_and_shared_state(self) -> None:
+        eb = dcc_mcp_core.EventBus()
+        received: list = []
+        eb.subscribe("rich_evt", lambda **kw: received.append(kw))
+        kwargs = {f"key_{i}": i for i in range(20)}
+        eb.publish("rich_evt", **kwargs)
+        assert received == [kwargs]
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        payload=st.dictionaries(
+            st.text(alphabet="abcdefghijklmnopqrstuvwxyz_", min_size=1, max_size=10),
+            st.one_of(st.none(), st.booleans(), st.integers(-100, 100), st.text(max_size=16)),
+            max_size=6,
+        )
+    )
+    def test_eventbus_kwargs_roundtrip_property(payload: dict) -> None:
+        eb = dcc_mcp_core.EventBus()
+        received: list = []
+        eb.subscribe("prop_evt", lambda **kw: received.append(kw))
+        eb.publish("prop_evt", **payload)
+        assert received == [payload]
+
+else:
+
+    def test_eventbus_kwargs_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")
