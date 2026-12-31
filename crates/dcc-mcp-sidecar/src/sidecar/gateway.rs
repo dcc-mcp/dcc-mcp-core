@@ -15,6 +15,7 @@ const MIN_AUTOLAUNCH_GATEWAY_IDLE_TIMEOUT_SECS: u64 =
 pub(crate) fn build_gateway_daemon_options(
     args: &SidecarArgs,
     registry_dir: PathBuf,
+    server_version: &str,
 ) -> crate::gateway_daemon::EnsureGatewayOptions {
     let gateway_host = args
         .gateway_host
@@ -31,7 +32,7 @@ pub(crate) fn build_gateway_daemon_options(
         registry_dir,
         remote_host: args.gateway_remote_host.clone(),
         remote_port: args.gateway_remote_port,
-        crate_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        crate_version: Some(server_version.to_owned()),
         adapter_version: args.adapter_version.clone(),
         adapter_dcc: Some(args.dcc.clone()),
         gateway_idle_timeout_secs: resolve_sidecar_gateway_idle_timeout_secs(),

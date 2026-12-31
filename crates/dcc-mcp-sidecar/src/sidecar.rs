@@ -111,6 +111,11 @@ const HOST_RPC_RECONNECT_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Run the sidecar lifecycle until the parent DCC dies or a signal arrives.
 pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
+    run_with_version(args, env!("CARGO_PKG_VERSION")).await
+}
+
+/// Run a sidecar using the calling executable's version for registry and MCP identity.
+pub async fn run_with_version(args: SidecarArgs, server_version: &str) -> anyhow::Result<()> {
     tracing::info!(
         dcc = %args.dcc,
         host_rpc = %args.host_rpc,
@@ -130,7 +135,7 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
             .with_context(|| format!("opening FileRegistry at {}", registry_dir.display()))?,
     );
 
-    let entry = build_service_entry(&args, &registry_dir);
+    let entry = build_service_entry(&args, &registry_dir, server_version);
     let key = entry.key();
 
     registry
@@ -146,7 +151,11 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
 
     #[cfg(feature = "gateway-daemon")]
     let gateway_daemon_options = if should_use_gateway_daemon(&args) {
-        Some(build_gateway_daemon_options(&args, registry_dir.clone()))
+        Some(build_gateway_daemon_options(
+            &args,
+            registry_dir.clone(),
+            server_version,
+        ))
     } else {
         None
     };
@@ -394,9 +403,8 @@ pub async fn run(args: SidecarArgs) -> anyhow::Result<()> {
         gateway_host,
         args.gateway_port,
     );
-    let state =
-        crate::sidecar_mcp::SidecarMcpState::new(host_rpc_client, env!("CARGO_PKG_VERSION"))
-            .with_feedback(feedback);
+    let state = crate::sidecar_mcp::SidecarMcpState::new(host_rpc_client, server_version)
+        .with_feedback(feedback);
     let reconnect_state = state.clone();
     let mcp_handle = match crate::sidecar_mcp::spawn_listener(state, "127.0.0.1", 0).await {
         Ok(handle) => {

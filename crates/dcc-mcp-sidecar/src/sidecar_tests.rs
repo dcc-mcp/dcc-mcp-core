@@ -19,6 +19,8 @@ use std::time::Instant;
 use tempfile::TempDir;
 use uuid::Uuid;
 
+const TEST_SERVER_VERSION: &str = "0.51.2";
+
 fn guardian_test_args() -> SidecarArgs {
     SidecarArgs {
         dcc: "maya".to_string(),
@@ -114,7 +116,7 @@ fn sidecar_projects_the_host_version_from_the_cli_or_environment() {
         )
         .unwrap()
         .args;
-        let entry = build_service_entry(&args, &registry_dir);
+        let entry = build_service_entry(&args, &registry_dir, TEST_SERVER_VERSION);
         assert_eq!(entry.version.as_deref(), expected);
         assert_eq!(entry.adapter_version.as_deref(), Some("0.2.19"));
     }
@@ -147,7 +149,7 @@ fn sidecar_service_entry_preserves_discovery_endpoint_metadata() {
         gateway_remote_port: 59765,
     };
 
-    let entry = build_service_entry(&args, &registry_dir);
+    let entry = build_service_entry(&args, &registry_dir, TEST_SERVER_VERSION);
 
     assert_eq!(
         entry.host_pid,
@@ -167,7 +169,7 @@ fn sidecar_service_entry_preserves_discovery_endpoint_metadata() {
             .metadata
             .get(SERVER_BINARY_VERSION_METADATA_KEY)
             .map(String::as_str),
-        Some(env!("CARGO_PKG_VERSION"))
+        Some(TEST_SERVER_VERSION)
     );
     assert_eq!(
         entry
@@ -220,7 +222,7 @@ fn gateway_daemon_guardian_runs_only_in_daemon_backed_mode() {
 fn sidecar_service_entry_reports_gateway_guardian_metadata() {
     fn assert_mode(args: SidecarArgs, mode: &str, enabled: bool, recovery_driver: &str) {
         let registry_dir = PathBuf::from("/tmp/dcc-mcp-registry-test");
-        let entry = build_service_entry(&args, &registry_dir);
+        let entry = build_service_entry(&args, &registry_dir, TEST_SERVER_VERSION);
         let expected_gateway_port = args.gateway_port.to_string();
         let expected_gateway_health_url = format!("http://127.0.0.1:{}/health", args.gateway_port);
         let expected_gateway_remote_port = args.gateway_remote_port.to_string();
@@ -384,7 +386,11 @@ fn sidecar_service_entry_reports_gateway_guardian_metadata() {
 fn gateway_daemon_options_clamp_tiny_nonzero_idle_timeout() {
     let _guard = EnvVarGuard::set("DCC_MCP_GATEWAY_IDLE_TIMEOUT_SECS", Some("1"));
 
-    let opts = build_gateway_daemon_options(&guardian_test_args(), PathBuf::from("registry"));
+    let opts = build_gateway_daemon_options(
+        &guardian_test_args(),
+        PathBuf::from("registry"),
+        TEST_SERVER_VERSION,
+    );
 
     assert_eq!(
         opts.gateway_idle_timeout_secs, 30,
@@ -397,7 +403,11 @@ fn gateway_daemon_options_clamp_tiny_nonzero_idle_timeout() {
 fn gateway_daemon_options_preserve_zero_idle_timeout_as_persist() {
     let _guard = EnvVarGuard::set("DCC_MCP_GATEWAY_IDLE_TIMEOUT_SECS", Some("0"));
 
-    let opts = build_gateway_daemon_options(&guardian_test_args(), PathBuf::from("registry"));
+    let opts = build_gateway_daemon_options(
+        &guardian_test_args(),
+        PathBuf::from("registry"),
+        TEST_SERVER_VERSION,
+    );
 
     assert_eq!(
         opts.gateway_idle_timeout_secs, 0,
@@ -413,7 +423,8 @@ fn gateway_daemon_options_preserve_host_name_and_registry() {
     args.gateway_name = Some("studio-gateway".to_string());
     let registry_dir = PathBuf::from("/tmp/dcc-mcp-registry-test");
 
-    let opts = build_gateway_daemon_options(&args, registry_dir.clone());
+    let opts = build_gateway_daemon_options(&args, registry_dir.clone(), TEST_SERVER_VERSION);
+    assert_eq!(opts.crate_version.as_deref(), Some(TEST_SERVER_VERSION));
     assert_eq!(opts.host, "0.0.0.0");
     assert_eq!(opts.name.as_deref(), Some("studio-gateway"));
     assert_eq!(opts.registry_dir, registry_dir);
@@ -422,7 +433,11 @@ fn gateway_daemon_options_preserve_host_name_and_registry() {
 
     let mut display_name_args = guardian_test_args();
     display_name_args.display_name = Some("Blender-Lookdev".to_string());
-    let opts = build_gateway_daemon_options(&display_name_args, PathBuf::from("registry"));
+    let opts = build_gateway_daemon_options(
+        &display_name_args,
+        PathBuf::from("registry"),
+        TEST_SERVER_VERSION,
+    );
     assert_eq!(opts.host, "127.0.0.1");
     assert_eq!(opts.name.as_deref(), Some("gateway-for-Blender-Lookdev"));
 }
@@ -432,7 +447,11 @@ fn gateway_daemon_options_preserve_host_name_and_registry() {
 fn gateway_daemon_options_default_idle_timeout_covers_startup_race() {
     let _guard = EnvVarGuard::set("DCC_MCP_GATEWAY_IDLE_TIMEOUT_SECS", None);
 
-    let opts = build_gateway_daemon_options(&guardian_test_args(), PathBuf::from("registry"));
+    let opts = build_gateway_daemon_options(
+        &guardian_test_args(),
+        PathBuf::from("registry"),
+        TEST_SERVER_VERSION,
+    );
 
     assert_eq!(
         opts.gateway_idle_timeout_secs, SIDECAR_GATEWAY_IDLE_TIMEOUT_SECS,
@@ -445,7 +464,11 @@ fn gateway_daemon_options_default_idle_timeout_covers_startup_race() {
 fn gateway_daemon_options_honour_idle_timeout_env_override() {
     let _guard = EnvVarGuard::set("DCC_MCP_GATEWAY_IDLE_TIMEOUT_SECS", Some("45"));
 
-    let opts = build_gateway_daemon_options(&guardian_test_args(), PathBuf::from("registry"));
+    let opts = build_gateway_daemon_options(
+        &guardian_test_args(),
+        PathBuf::from("registry"),
+        TEST_SERVER_VERSION,
+    );
 
     assert_eq!(opts.gateway_idle_timeout_secs, 45);
 }
@@ -983,7 +1006,8 @@ async fn commandport_connects_to_fake_server() {
         gateway_remote_port: 59765,
     };
 
-    let sidecar_handle = tokio::spawn(async move { run(args).await });
+    let sidecar_handle =
+        tokio::spawn(async move { run_with_version(args, TEST_SERVER_VERSION).await });
 
     // Confirm the sidecar's CommandPortClient actually connected
     // — this proves the URI router picked the right impl AND
@@ -1021,7 +1045,31 @@ async fn commandport_connects_to_fake_server() {
             .map(String::as_str),
         Some("commandport")
     );
-    assert!(ready_row.metadata.contains_key("mcp_url"));
+    assert_eq!(
+        ready_row.metadata[SERVER_BINARY_VERSION_METADATA_KEY],
+        TEST_SERVER_VERSION
+    );
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(&ready_row.metadata["mcp_url"])
+        .timeout(Duration::from_secs(3))
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0", "id": 17, "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                       "clientInfo": {"name": "version-probe", "version": "1.0"}}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["id"], 17);
+    assert_eq!(
+        response["result"]["serverInfo"]["version"],
+        TEST_SERVER_VERSION
+    );
     assert!(
         ready_row
             .metadata
@@ -1625,7 +1673,7 @@ fn republish_mcp_listener_and_dispatch_ready_preserve_guardian_metadata_and_sent
     let dir = TempDir::new().expect("tempdir");
     let registry = Arc::new(FileRegistry::new(dir.path()).expect("registry"));
     let args = guardian_test_args();
-    let entry = build_service_entry(&args, dir.path());
+    let entry = build_service_entry(&args, dir.path(), TEST_SERVER_VERSION);
     let key = entry.key();
     registry.register(entry).expect("register boot row");
     assert!(registry.owns_sentinel(&key));
