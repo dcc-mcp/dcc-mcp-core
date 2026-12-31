@@ -668,7 +668,14 @@ class TestSandboxConsolidatedEdgeCases:
         policy = dcc_mcp_core.SandboxPolicy()
         policy.set_max_actions(0)
         policy.deny_actions([])
-        assert policy.is_read_only is False
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        assert ctx.is_allowed("any_action") is True
+        with pytest.raises(RuntimeError, match="exceeded maximum action count"):
+            ctx.execute_json("any_action", "{}")
+        assert ctx.action_count == 0
+        denials = ctx.audit_log.denials()
+        assert len(denials) == 1
+        assert denials[0].action == "any_action"
 
     def test_execute_json_returns_parseable_json_and_matches_denial(self) -> None:
         policy = dcc_mcp_core.SandboxPolicy()
