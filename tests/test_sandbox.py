@@ -12,6 +12,14 @@ import json
 # Import third-party modules
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 # Import local modules
 import dcc_mcp_core
 
@@ -622,3 +630,135 @@ class TestSandboxContextConcurrencyAndReentrancy:
         assert len(entries) == 4096
         assert json.loads(entries[0].params_json)["seq"] == 204
         assert json.loads(entries[-1].params_json)["seq"] == 4299
+
+
+# ── Consolidated edge cases & property tests ─────────────────────────────────
+
+
+class TestSandboxConsolidatedEdgeCases:
+    @pytest.mark.parametrize(
+        ("allow", "deny", "action", "expected"),
+        [
+            (None, [], "any_action", True),
+            ([], [], "any_action", False),
+            (["create", "move", "rename"], [], "move", True),
+            (["create", "move"], [], "delete", False),
+            (["create", "delete"], ["delete"], "delete", False),
+            (["create", "delete"], ["delete"], "create", True),
+            (None, ["wipe"], "wipe", False),
+            (None, ["wipe"], "inspect", True),
+            ([], ["wipe"], "inspect", False),
+        ],
+    )
+    def test_is_allowed_policy_matrix(
+        self,
+        allow: list[str] | None,
+        deny: list[str],
+        action: str,
+        expected: bool,
+    ) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        if allow is not None:
+            policy.allow_actions(allow)
+        policy.deny_actions(deny)
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        assert ctx.is_allowed(action) is expected
+
+    def test_policy_zero_max_actions_and_empty_deny_list(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.set_max_actions(0)
+        policy.deny_actions([])
+        assert policy.is_read_only is False
+
+    def test_execute_json_returns_parseable_json_and_matches_denial(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["create"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        result = ctx.execute_json("create", json.dumps({"name": "sphere"}))
+        assert isinstance(result, str)
+        parsed = json.loads(result)
+        assert parsed is None or isinstance(parsed, dict)
+        with pytest.raises(RuntimeError, match="not allowed"):
+            ctx.execute_json("delete", json.dumps({"path": "/scene.mb"}))
+        assert ctx.action_count == 1
+
+    def test_audit_log_mixed_counts_empty_filter_and_json_length(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["move", "create", "render"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        ctx.set_actor("pipeline_agent")
+        ctx.execute_json("move", json.dumps({"src": "/a", "dst": "/b"}))
+        ctx.execute_json("create", json.dumps({"name": "cube"}))
+        ctx.execute_json("render", "{}")
+        with pytest.raises(RuntimeError, match="not allowed"):
+            ctx.execute_json("delete", "{}")
+
+        log = ctx.audit_log
+        assert len(log.entries()) == 4
+        assert len(log.successes()) == 3
+        assert [e.action for e in log.denials()] == ["delete"]
+        assert log.entries_for_action("nonexistent_action") == []
+        assert all(e.actor == "pipeline_agent" for e in log.entries())
+        parsed = json.loads(log.to_json())
+        assert isinstance(parsed, list)
+        assert len(parsed) == 4
+
+    def test_input_validator_forbid_substring_scope_and_number_boundary(self) -> None:
+        validator = dcc_mcp_core.InputValidator()
+        validator.forbid_substrings("name", ["--", "drop"])
+        ok, err = validator.validate(json.dumps({"name": "sphere --inject"}))
+        assert ok is False
+        assert err is not None and "--" in err
+        ok_other, err_other = validator.validate(json.dumps({"other_field": "sphere --inject"}))
+        assert (ok_other, err_other) == (True, None)
+
+        num_validator = dcc_mcp_core.InputValidator()
+        num_validator.require_number("val", 0.0, 100.0)
+        result = num_validator.validate(json.dumps({"val": 100.0}))
+        assert isinstance(result, tuple) and result == (True, None)
+
+    def test_sandbox_and_tool_recorder_integration(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["create_sphere", "move"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        recorder = dcc_mcp_core.ToolRecorder("sandbox-integration")
+
+        for action in ("create_sphere", "move", "create_sphere"):
+            with recorder.start(action, "maya"):
+                ctx.execute_json(action, "{}")
+
+        guard = recorder.start("unsafe", "maya")
+        succeeded = True
+        try:
+            ctx.execute_json("unsafe", "{}")
+        except RuntimeError:
+            succeeded = False
+        guard.finish(succeeded)
+
+        assert ctx.action_count == 3
+        assert recorder.metrics("create_sphere").invocation_count == 2
+        assert recorder.metrics("move").invocation_count == 1
+        assert recorder.metrics("unsafe").failure_count == 1
+        assert len(ctx.audit_log.denials()) == 1
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        allow=st.one_of(st.none(), st.lists(st.text(min_size=1, max_size=12, alphabet="abcxyz_"), max_size=5)),
+        deny=st.lists(st.text(min_size=1, max_size=12, alphabet="abcxyz_"), max_size=5),
+        probe=st.text(min_size=1, max_size=12, alphabet="abcxyz_"),
+    )
+    def test_sandbox_is_allowed_invariant_property(allow: list[str] | None, deny: list[str], probe: str) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        if allow is not None:
+            policy.allow_actions(allow)
+        policy.deny_actions(deny)
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        expected = (probe not in deny) and (allow is None or probe in allow)
+        assert ctx.is_allowed(probe) is expected
+
+else:
+
+    def test_sandbox_is_allowed_invariant_property() -> None:
+        pytest.skip("hypothesis not installed")

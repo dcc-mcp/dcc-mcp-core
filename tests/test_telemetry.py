@@ -10,6 +10,14 @@ from __future__ import annotations
 # Import third-party modules
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 # Import local modules
 import dcc_mcp_core
 
@@ -387,3 +395,82 @@ class TestToolRecorderStress:
             assert m.invocation_count == m.success_count + m.failure_count
             assert 0.0 <= m.success_rate() <= 1.0
             assert 0.0 <= m.p95_duration_ms <= m.p99_duration_ms
+
+
+# ── Consolidated edge cases & property tests ─────────────────────────────────
+
+
+class TestTelemetryConsolidatedEdgeCases:
+    @pytest.mark.parametrize(
+        ("exporter", "expected_token"),
+        [
+            (None, "stdout"),
+            ("stdout", "stdout"),
+            ("noop", "noop"),
+        ],
+    )
+    def test_telemetry_config_exporter_repr(self, exporter: str | None, expected_token: str) -> None:
+        cfg = dcc_mcp_core.TelemetryConfig("svc")
+        if exporter == "stdout":
+            cfg = cfg.with_stdout_exporter()
+        elif exporter == "noop":
+            cfg = cfg.with_noop_exporter()
+        assert expected_token in repr(cfg).lower()
+
+    def test_telemetry_config_toggle_and_full_builder_chain(self) -> None:
+        cfg = (
+            dcc_mcp_core.TelemetryConfig("dcc-mcp")
+            .with_noop_exporter()
+            .with_json_logs()
+            .with_attribute("env", "test")
+            .with_service_version("0.1.0")
+            .set_enable_metrics(False)
+            .set_enable_metrics(True)
+            .set_enable_metrics(False)
+            .set_enable_tracing(False)
+            .set_enable_tracing(True)
+        )
+        assert cfg.service_name == "dcc-mcp"
+        assert cfg.enable_metrics is False
+        assert cfg.enable_tracing is True
+
+    def test_recording_guard_repr_transitions_and_reset_rerecord(self) -> None:
+        recorder = dcc_mcp_core.ToolRecorder("guard-transition")
+        guard = recorder.start("create_sphere", "houdini")
+        active_repr = repr(guard).lower()
+        assert "create_sphere" in active_repr
+        assert "houdini" in active_repr
+        assert "active" in active_repr
+
+        guard.finish(True)
+        assert "false" in repr(guard).lower()
+
+        recorder.reset()
+        assert recorder.all_metrics() == []
+        recorder.start("create_sphere", "houdini").finish(False)
+        metrics = recorder.metrics("create_sphere")
+        assert metrics is not None
+        assert metrics.invocation_count == 1
+        assert metrics.failure_count == 1
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(outcomes=st.lists(st.booleans(), min_size=1, max_size=25))
+    def test_tool_recorder_counts_and_rate_property(outcomes: list[bool]) -> None:
+        recorder = dcc_mcp_core.ToolRecorder("prop-scope")
+        for ok in outcomes:
+            recorder.start("op", "maya").finish(ok)
+        metrics = recorder.metrics("op")
+        assert metrics is not None
+        expected_ok = sum(1 for ok in outcomes if ok)
+        expected_fail = len(outcomes) - expected_ok
+        assert metrics.invocation_count == len(outcomes)
+        assert metrics.success_count == expected_ok
+        assert metrics.failure_count == expected_fail
+        assert metrics.success_rate() == pytest.approx(expected_ok / len(outcomes))
+
+else:
+
+    def test_tool_recorder_counts_and_rate_property() -> None:
+        pytest.skip("hypothesis not installed")

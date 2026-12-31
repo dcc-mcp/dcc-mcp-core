@@ -14,6 +14,14 @@ import os
 # Import third-party modules
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 # Import local modules
 from _support.watcher import wait_for_event
 import dcc_mcp_core
@@ -493,3 +501,92 @@ class TestPyProcessWatcher:
             assert "True" in r or "running" in r.lower() or "1" in r
         finally:
             watcher.stop()
+
+
+# ── Consolidated edge cases & property tests ─────────────────────────────────
+
+
+class TestProcessConsolidatedEdgeCases:
+    def test_monitor_untrack_retrack_and_nonexistent(self) -> None:
+        mon = dcc_mcp_core.PyProcessMonitor()
+        pid = os.getpid()
+        assert mon.list_all() == []
+        mon.refresh()
+        mon.untrack(9999999)
+        assert mon.is_alive(9999999) is False
+        assert mon.query(9999999) is None
+
+        mon.track(pid, "self")
+        mon.refresh()
+        info = mon.query(pid)
+        assert info is not None
+        assert info["memory_bytes"] > 0
+
+        mon.untrack(pid)
+        assert mon.tracked_count() == 0
+        assert mon.list_all() == []
+        assert isinstance(mon.is_alive(pid), bool)
+
+        mon.track(pid, "self_again")
+        assert mon.tracked_count() == 1
+
+    def test_monitor_multi_pid_partial_untrack(self) -> None:
+        pid = os.getpid()
+        ppid = os.getppid() if hasattr(os, "getppid") else None
+        if ppid is None or ppid == pid:
+            pytest.skip("parent PID not available or same as self")
+        mon = dcc_mcp_core.PyProcessMonitor()
+        mon.track(pid, "self")
+        mon.track(ppid, "parent")
+        assert {e["pid"] for e in mon.list_all()} == {pid, ppid}
+
+        mon.untrack(pid)
+        remaining = {e["pid"] for e in mon.list_all()}
+        assert pid not in remaining
+        assert ppid in remaining
+        mon.untrack(ppid)
+        assert mon.tracked_count() == 0
+
+    def test_watcher_duplicate_pid_empty_poll_and_heartbeat_metrics(self) -> None:
+        pid = os.getpid()
+        watcher = dcc_mcp_core.PyProcessWatcher(poll_interval_ms=50)
+        watcher.add_watch(pid, "self")
+        watcher.add_watch(pid, "self_again")
+        assert watcher.watch_count() == 1
+        watcher.remove_watch(pid)
+        assert watcher.watch_count() == 0
+
+        watcher.start()
+        try:
+            assert watcher.poll_events() == []
+            watcher.track(pid, "self")
+            events = wait_for_event(watcher, "heartbeat")
+        finally:
+            watcher.stop()
+
+        heartbeats = [e for e in events if e.get("type") == "heartbeat"]
+        assert heartbeats
+        hb = heartbeats[0]
+        assert "cpu_usage_percent" in hb
+        assert "memory_bytes" in hb
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(label=st.text(min_size=1, max_size=24))
+    def test_monitor_track_label_roundtrip_property(label: str) -> None:
+        pid = os.getpid()
+        mon = dcc_mcp_core.PyProcessMonitor()
+        mon.track(pid, label)
+        mon.refresh()
+        info = mon.query(pid)
+        assert info is not None
+        assert info["pid"] == pid
+        assert info["name"] == label
+        mon.untrack(pid)
+        assert mon.tracked_count() == 0
+
+else:
+
+    def test_monitor_track_label_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")
