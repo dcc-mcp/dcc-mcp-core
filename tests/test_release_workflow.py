@@ -8,6 +8,10 @@ from dcc_mcp_core import yaml_loads
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 PYPI_ACTION = "pypa/gh-action-pypi-publish"
 GITHUB_RELEASE_ACTION = "softprops/action-gh-release@v3"
+# The workflow SHA is reserved for sparse `.workflow-tools` checkouts; every
+# packaged source tree must come from the immutable release tag.
+IMMUTABLE_SOURCE_REF = "${{ needs.release-please.outputs.tag_name }}"
+TOOLING_SOURCE_REF = "${{ github.workflow_sha }}"
 CORE_BACKFILL_EXPRESSION = "github.event_name == 'workflow_dispatch' && inputs.release_tag != ''"
 ASSETS_BACKFILL_GUARD = " && inputs.backfill_assets != true"
 # The default GITHUB_TOKEN is refused on the release-update call that precedes
@@ -124,22 +128,54 @@ def test_release_workflow_manual_backfill_reuses_core_release_assets() -> None:
     }
 
 
-def test_asset_backfill_builds_from_current_workflow_source() -> None:
+def test_release_checkouts_are_bound_to_the_immutable_tag() -> None:
+    """Every source tree, metadata check and built artefact must come from the tag.
+
+    A dispatch on `main` after a tag exists can otherwise build a newer workflow
+    SHA while publishing it under the older tag. The workflow SHA may run the
+    release CI, but the packaged source tree and every version/notes check are
+    separately bound to the immutable release tag/commit.
+    """
+    jobs = _release_jobs()
+    for job_id in (
+        "build-admin-ui",
+        "build-binaries",
+        "build-semantic-wheels",
+        "validate-release-notices",
+        "validate-release-version",
+        "document-release-notes-addendum",
+    ):
+        checkout = next(step for step in jobs[job_id]["steps"] if step.get("uses") == "actions/checkout@v6")
+        assert checkout["with"]["ref"] == IMMUTABLE_SOURCE_REF
+
+    assert jobs["build-wheels"]["with"]["checkout-ref"] == IMMUTABLE_SOURCE_REF
+
+
+def test_asset_backfill_uses_current_workflow_only_for_tooling() -> None:
+    """Tooling may run from the workflow SHA, but never the packaged source.
+
+    The `github.workflow_sha` checkouts are sparse `.workflow-tools` trees used
+    to run verifier scripts; they must not check out the product source.
+    """
     jobs = _release_jobs()
     release_please = jobs["release-please"]
     assert release_please["outputs"]["source_ref"] == "${{ steps.decide.outputs.source_ref }}"
 
     decide = next(step for step in release_please["steps"] if step.get("name") == "Decide release outputs")
-    assert decide["env"]["BACKFILL_ASSETS"] == "${{ inputs.backfill_assets }}"
     assert decide["env"]["GITHUB_SHA"] == "${{ github.sha }}"
-    assert 'source_ref="$GITHUB_SHA"' in decide["run"]
     assert 'source_ref="$tag_name"' in decide["run"]
+    assert 'source_ref="$GITHUB_SHA"' not in decide["run"]
 
-    for job_id in ("build-admin-ui", "build-binaries", "build-semantic-wheels", "validate-release-notices"):
-        checkout = next(step for step in jobs[job_id]["steps"] if step.get("uses") == "actions/checkout@v6")
-        assert checkout["with"]["ref"] == "${{ needs.release-please.outputs.source_ref }}"
-
-    assert jobs["build-wheels"]["with"]["checkout-ref"] == "${{ needs.release-please.outputs.source_ref }}"
+    tool_checkouts = [
+        (job_id, step)
+        for job_id, job in jobs.items()
+        for step in job.get("steps", [])
+        if step.get("uses") == "actions/checkout@v6" and step.get("with", {}).get("ref") == TOOLING_SOURCE_REF
+    ]
+    assert tool_checkouts
+    for job_id, step in tool_checkouts:
+        assert step["with"].get("path") == ".workflow-tools", job_id
+        assert step["with"].get("persist-credentials") is False, job_id
 
 
 def test_manual_backfill_is_explicitly_core_only() -> None:

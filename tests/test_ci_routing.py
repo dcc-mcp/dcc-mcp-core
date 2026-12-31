@@ -144,6 +144,41 @@ def test_catalog_pin_sync_runs_catalog_and_docs_without_full_or_native_matrix(mo
     assert values["docs-only"] == "false"
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/workflows/release.yml",
+        ".github/workflows/build-wheels.yml",
+        "scripts/ci/plan_checks.py",
+        "scripts/ci/release_push_preflight.py",
+        "scripts/ci/check_release_assets.py",
+        "scripts/ci/check_release_distribution_set.py",
+        "pyproject.toml",
+    ],
+)
+def test_release_gate_and_build_inputs_keep_full_native_and_py37_checks(monkeypatch, tmp_path, path):
+    """A change to release/provenance gates or build inputs must never narrow CI.
+
+    The catalog-only lane added for pin syncs must not swallow edits to the
+    release workflow or its verifiers, and docs-only must remain false so
+    native release checks stay scheduled.
+    """
+    result = routing.plan([path])
+    assert set(result["checks"]) == routing.FULL
+    assert "full" in result["checks"]
+    assert result["tests"] == []
+
+    event_path = tmp_path / "event.json"
+    event_path.write_text("{}", encoding="utf-8")
+    output = tmp_path / "outputs"
+    for key, value in {"EVENT_PATH": event_path, "EVENT_NAME": "pull_request", "SHA": "tip", "OUTPUT": output}.items():
+        monkeypatch.setenv("GITHUB_" + key, str(value))
+    monkeypatch.setattr(routing, "changed_paths", lambda *_: [path])
+    routing.main()
+    values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert values["docs-only"] == "false"
+
+
 def test_test_only_runs_the_changed_module_and_its_dcc():
     module = "tests/test_integration_dcc_godot.py"
     result = routing.plan([module, "README.md"])

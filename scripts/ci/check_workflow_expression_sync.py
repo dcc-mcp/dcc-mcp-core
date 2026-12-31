@@ -106,6 +106,61 @@ _PATH_SEGMENT = re.compile(r"^([^\[\]]+)((\[\d+\])*)$")
 # literal that asserts it. The literal itself lives in the test file; only its
 # location is recorded here.
 BINDINGS: tuple[Binding, ...] = (
+    # --- release.yml: immutable source tree / workflow tooling separation ---
+    # The workflow SHA runs CI and verifier tooling from a sparse checkout; the
+    # packaged source tree must always be the immutable release tag. A match on
+    # only one checkout would not catch a divergent source_ref binding.
+    # Every source checkout here is the first step of its job, before any
+    # `.workflow-tools` sparse checkout is added.
+    Binding(
+        workflow=".github/workflows/release.yml",
+        path="jobs.build-wheels.with.checkout-ref",
+        test_file="tests/test_release_workflow.py",
+        test_name="IMMUTABLE_SOURCE_REF",
+    ),
+    Binding(
+        workflow=".github/workflows/release.yml",
+        path="jobs.build-admin-ui.steps[0].with.ref",
+        test_file="tests/test_release_workflow.py",
+        test_name="IMMUTABLE_SOURCE_REF",
+    ),
+    Binding(
+        workflow=".github/workflows/release.yml",
+        path="jobs.build-binaries.steps[0].with.ref",
+        test_file="tests/test_release_workflow.py",
+        test_name="IMMUTABLE_SOURCE_REF",
+    ),
+    Binding(
+        workflow=".github/workflows/release.yml",
+        path="jobs.build-semantic-wheels.steps[0].with.ref",
+        test_file="tests/test_release_workflow.py",
+        test_name="IMMUTABLE_SOURCE_REF",
+    ),
+    Binding(
+        workflow=".github/workflows/release.yml",
+        path="jobs.validate-release-notices.steps[0].with.ref",
+        test_file="tests/test_release_workflow.py",
+        test_name="IMMUTABLE_SOURCE_REF",
+    ),
+    Binding(
+        workflow=".github/workflows/release.yml",
+        path="jobs.validate-release-version.steps[0].with.ref",
+        test_file="tests/test_release_workflow.py",
+        test_name="IMMUTABLE_SOURCE_REF",
+    ),
+    Binding(
+        workflow=".github/workflows/release.yml",
+        path="jobs.document-release-notes-addendum.steps[0].with.ref",
+        test_file="tests/test_release_workflow.py",
+        test_name="IMMUTABLE_SOURCE_REF",
+    ),
+    Binding(
+        workflow=".github/workflows/release.yml",
+        path="jobs.verify-release-assets.steps.with.ref",
+        test_file="tests/test_release_workflow.py",
+        test_name="TOOLING_SOURCE_REF",
+        uses="actions/checkout@v6",
+    ),
     # --- release.yml: the backfill / asset-overwrite contract ---------------
     Binding(
         workflow=".github/workflows/release.yml",

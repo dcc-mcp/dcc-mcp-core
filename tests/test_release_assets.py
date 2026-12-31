@@ -83,6 +83,47 @@ def test_missing_attestation_bundle_is_rejected() -> None:
         verify_release_assets(_asset_payload(names), VERSION)
 
 
+def test_actual_partial_v0_22_8_release_is_rejected() -> None:
+    """The real 2026-12-30 16-asset partial Release must fail, not pass as complete."""
+    names = [
+        "dcc-mcp-server-0.22.8-linux-x86_64.zip",
+        "dcc-mcp-server-0.22.8-macos-universal2.zip",
+        "dcc-mcp-server-0.22.8-windows-x86_64.zip",
+        "dcc-mcp-server-linux-x86_64",
+        "dcc-mcp-server-macos-universal2",
+        "dcc-mcp-server-windows-x86_64.exe",
+        "dcc-mcp-update-manifest-linux-x86_64.json",
+        "dcc-mcp-update-manifest-macos-universal2.json",
+        "dcc-mcp-update-manifest-windows-x86_64.json",
+        "dcc_mcp_core_semantic-0.22.8-cp37-cp37m-win_amd64.whl",
+        "dcc_mcp_core_semantic-0.22.8-cp38-abi3-macosx_11_0_arm64.whl",
+        "dcc_mcp_core_semantic-0.22.8-cp38-abi3-manylinux_2_28_x86_64.whl",
+        "dcc_mcp_core_semantic-0.22.8-cp38-abi3-win_amd64.whl",
+        "dcc_mcp_server-0.22.8-py3-none-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl",
+        "dcc_mcp_server-0.22.8-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        "dcc_mcp_server-0.22.8-py3-none-win_amd64.whl",
+    ]
+    payload = {"tag_name": "v0.22.8", "assets": [{"name": name} for name in names]}
+
+    with pytest.raises(ReleaseAssetError) as excinfo:
+        verify_release_assets(payload, "0.22.8")
+
+    message = str(excinfo.value)
+    assert "16 assets" in message
+    assert "core-py37-manylinux" in message
+    assert "core-sdist" in message
+    assert "semantic-py37" in message
+    assert "update-manifest-attestation" in message
+
+
+def test_wrong_version_assets_for_a_tag_are_rejected() -> None:
+    """Assets from a different version must never satisfy a release tag."""
+    payload = _asset_payload([name.replace(VERSION, "0.20.35") for name in _baseline_names()])
+
+    with pytest.raises(ReleaseAssetError, match="core-py37-manylinux"):
+        verify_release_assets(payload, VERSION)
+
+
 def test_extra_assets_are_reported_but_accepted() -> None:
     names = [*_baseline_names(), "unexpected-hotfix.whl"]
 
