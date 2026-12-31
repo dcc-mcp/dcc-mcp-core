@@ -7,7 +7,7 @@
 
 ## PyPI handoff
 
-The release decision reads [the publisher map](../../config/pypi-publishers.json)
+The release decision reads [the publisher map](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/config/pypi-publishers.json)
 from the workflow commit, including for backfills. Each project accepts only
 its own standalone repository or `dcc-mcp/dcc-mcp-core`. An unknown owner
 stops the release. The summary accepts a skipped PyPI job only for a
@@ -33,7 +33,7 @@ a new version above subsequent releases and verify project storage headroom.
 4. Approve the protected environment and enable the standalone publication
    only after the new source and tag have passed review. The standalone
    workflow must use a pinned revision of
-   [the staging checker](../../scripts/ci/stage_extracted_wheels.py)
+   [the staging checker](https://github.com/dcc-mcp/dcc-mcp-core/blob/main/scripts/ci/stage_extracted_wheels.py)
    and the current publisher map. It stages only the three Server or five
    Semantic wheels from one successful preview. Check file digests on PyPI
    and repeat the clean installation, runtime and rollback checks.
