@@ -8,7 +8,9 @@
 
 use dcc_mcp_gateway::{ElectionOutcome, GatewayConfig, GatewayHandle, GatewayRunner};
 use dcc_mcp_transport::discovery::file_registry::FileRegistry;
-use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceKey};
+use dcc_mcp_transport::discovery::types::{
+    SERVER_BINARY_VERSION_METADATA_KEY, ServiceEntry, ServiceKey,
+};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -184,7 +186,7 @@ pub async fn start_sidecar_gateway(
         return Ok(None);
     }
 
-    let gateway_cfg = build_gateway_config(args);
+    let gateway_cfg = build_gateway_config(args, &entry);
     let runner =
         GatewayRunner::new(gateway_cfg).map_err(|e| anyhow::anyhow!("GatewayRunner::new: {e}"))?;
     let gateway_handle = runner
@@ -233,7 +235,7 @@ pub async fn start_sidecar_gateway(
     }))
 }
 
-fn build_gateway_config(args: &SidecarArgs) -> GatewayConfig {
+fn build_gateway_config(args: &SidecarArgs, entry: &ServiceEntry) -> GatewayConfig {
     let gateway_host = args
         .gateway_host
         .clone()
@@ -247,7 +249,11 @@ fn build_gateway_config(args: &SidecarArgs) -> GatewayConfig {
         registry_dir: args.registry_dir.clone(),
         server_name: format!("dcc-mcp-gateway-{}", args.dcc),
         gateway_name: Some(resolve_sidecar_gateway_name(args)),
-        server_version: env!("CARGO_PKG_VERSION").to_string(),
+        server_version: entry
+            .metadata
+            .get(SERVER_BINARY_VERSION_METADATA_KEY)
+            .cloned()
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned()),
         adapter_version: args.adapter_version.clone(),
         adapter_dcc: Some(args.dcc.clone()),
         ..GatewayConfig::default()

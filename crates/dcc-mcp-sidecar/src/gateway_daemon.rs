@@ -432,6 +432,14 @@ impl GatewayArgs {
 /// Returns an error if no live process is found (use `gateway --daemon`
 /// to start fresh).
 pub async fn restart_gateway(args: &GatewayArgs) -> anyhow::Result<()> {
+    restart_gateway_with_version(args, env!("CARGO_PKG_VERSION")).await
+}
+
+/// Restart the current executable and report its version independently of the SDK.
+pub async fn restart_gateway_with_version(
+    args: &GatewayArgs,
+    server_version: &str,
+) -> anyhow::Result<()> {
     let pidfile = args
         .pidfile
         .as_deref()
@@ -458,7 +466,7 @@ pub async fn restart_gateway(args: &GatewayArgs) -> anyhow::Result<()> {
         );
         let _ = std::fs::remove_file(pidfile);
         // Fall through to fresh start.
-        return restart_spawn_new(args).await;
+        return restart_spawn_new(args, server_version).await;
     }
 
     eprintln!("Stopping gateway daemon (pid {old_pid})...");
@@ -478,11 +486,11 @@ pub async fn restart_gateway(args: &GatewayArgs) -> anyhow::Result<()> {
     }
 
     // ── 3. Spawn new detached gateway ───────────────────────────────
-    restart_spawn_new(args).await
+    restart_spawn_new(args, server_version).await
 }
 
 /// Spawn the new detached gateway process and wait for it to become ready.
-async fn restart_spawn_new(args: &GatewayArgs) -> anyhow::Result<()> {
+async fn restart_spawn_new(args: &GatewayArgs, version: &str) -> anyhow::Result<()> {
     let exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("cannot resolve current executable: {e}"))?;
 
@@ -512,7 +520,6 @@ async fn restart_spawn_new(args: &GatewayArgs) -> anyhow::Result<()> {
     let new_pid = dcc_mcp_gateway_ensure::read_pid_from_pidfile(Some(pidfile_path))
         .ok_or_else(|| anyhow::anyhow!("could not read new PID from pidfile"))?;
 
-    let version = env!("CARGO_PKG_VERSION");
     let log_dir = args
         .registry_dir
         .clone()
@@ -613,6 +620,14 @@ fn push_arg(args: &mut Vec<std::ffi::OsString>, flag: &str, value: &str) {
 /// Extracted so the regression test can construct the exact same
 /// runtime configuration without invoking the blocking `run` loop.
 pub fn build_gateway_config(args: &GatewayArgs, gateway_name: &str) -> GatewayConfig {
+    build_gateway_config_with_version(args, gateway_name, env!("CARGO_PKG_VERSION"))
+}
+
+fn build_gateway_config_with_version(
+    args: &GatewayArgs,
+    gateway_name: &str,
+    server_version: &str,
+) -> GatewayConfig {
     let admin_retention = std::env::var("DCC_MCP_GATEWAY_ADMIN_RETENTION_DAYS")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
@@ -626,7 +641,7 @@ pub fn build_gateway_config(args: &GatewayArgs, gateway_name: &str) -> GatewayCo
         stale_timeout_secs: args.stale_timeout_secs,
         server_name: "dcc-mcp-gateway".to_string(),
         gateway_name: Some(gateway_name.to_string()),
-        server_version: env!("CARGO_PKG_VERSION").to_string(),
+        server_version: server_version.to_owned(),
         registry_dir: args.registry_dir.clone(),
         adapter_dcc: Some(STANDALONE_GATEWAY_DCC.to_string()),
         #[cfg(feature = "mdns")]
@@ -653,6 +668,11 @@ pub fn build_gateway_config(args: &GatewayArgs, gateway_name: &str) -> GatewayCo
 /// Run the standalone gateway until a shutdown signal arrives (or the
 /// idle-timeout fires when no backends remain).
 pub async fn run(args: GatewayArgs) -> anyhow::Result<()> {
+    run_with_version(args, env!("CARGO_PKG_VERSION")).await
+}
+
+/// Advertise the version of the hosting executable in gateway discovery and MCP.
+pub async fn run_with_version(args: GatewayArgs, server_version: &str) -> anyhow::Result<()> {
     // ── Daemonize if requested ────────────────────────────────────────────
     let _pidfile = if args.daemon || args.pidfile.is_some() {
         daemonize_gateway(&args)?
@@ -661,7 +681,7 @@ pub async fn run(args: GatewayArgs) -> anyhow::Result<()> {
     };
 
     let gateway_name = args.name.clone().unwrap_or_else(default_gateway_name);
-    let cfg = build_gateway_config(&args, &gateway_name);
+    let cfg = build_gateway_config_with_version(&args, &gateway_name, server_version);
     let runner =
         GatewayRunner::new(cfg).map_err(|err| anyhow::anyhow!("creating GatewayRunner: {err}"))?;
     let mut outcome = runner
@@ -850,6 +870,15 @@ mod tests {
     use clap::Parser as _;
     use dcc_mcp_transport::discovery::types::{ServiceEntry, ServiceStatus};
     use serde_json::json;
+
+    #[test]
+    fn gateway_reports_the_binary_version_and_preserves_the_legacy_default() {
+        let args = GatewayArgs::default();
+        let legacy = build_gateway_config(&args, "embedded");
+        assert_eq!(legacy.server_version, env!("CARGO_PKG_VERSION"));
+        let standalone = build_gateway_config_with_version(&args, "standalone", "0.51.2");
+        assert_eq!(standalone.server_version, "0.51.2");
+    }
 
     #[test]
     fn relay_source_arg_maps_into_gateway_config() {

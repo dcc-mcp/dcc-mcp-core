@@ -300,7 +300,11 @@ pub(crate) fn mark_sidecar_dispatch_ready(
     updated_entry.ok_or_else(|| anyhow::anyhow!("registry row missing after dispatch-ready update"))
 }
 
-pub(crate) fn build_service_entry(args: &SidecarArgs, registry_dir: &Path) -> ServiceEntry {
+pub(crate) fn build_service_entry(
+    args: &SidecarArgs,
+    registry_dir: &Path,
+    server_version: &str,
+) -> ServiceEntry {
     // The sidecar starts as Booting with a placeholder port. Once the MCP
     // listener binds, `republish_mcp_listener` swaps in the real endpoint. If
     // the HostRpc connection fails, the row still gets a diagnostic MCP URL but
@@ -336,7 +340,7 @@ pub(crate) fn build_service_entry(args: &SidecarArgs, registry_dir: &Path) -> Se
     );
     entry.metadata.insert(
         SERVER_BINARY_VERSION_METADATA_KEY.to_string(),
-        env!("CARGO_PKG_VERSION").to_string(),
+        server_version.to_owned(),
     );
     entry
         .metadata

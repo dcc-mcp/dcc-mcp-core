@@ -16,7 +16,7 @@ pub mod sidecar_gateway;
 pub mod sidecar_mcp;
 
 #[cfg(feature = "gateway-auto")]
-pub use sidecar::{ExitReason, SidecarArgs, run};
+pub use sidecar::{ExitReason, SidecarArgs, run, run_with_version};
 
 #[cfg(feature = "gateway-auto")]
 pub(crate) use dcc_mcp_gateway_ensure::is_process_alive;
