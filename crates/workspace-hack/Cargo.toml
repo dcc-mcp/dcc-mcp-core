@@ -19,8 +19,6 @@ aho-corasick = { version = "1.1.4" }
 aws-lc-rs = { version = "1.17.0", features = ["prebuilt-nasm"] }
 axum = { version = "0.8.9", features = ["ws"] }
 axum-core = { version = "0.5.6", default-features = false, features = ["tracing"] }
-bit-set = { version = "0.8.0" }
-bit-vec = { version = "0.8.0" }
 bytemuck = { version = "1.25.0", default-features = false, features = ["derive", "extern_crate_alloc", "min_const_generics"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.1", features = ["derive", "env"] }
@@ -37,12 +35,14 @@ futures-channel = { version = "0.3.32", features = ["sink"] }
 futures-core = { version = "0.3.32" }
 futures-executor = { version = "0.3.32" }
 futures-sink = { version = "0.3.32" }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.32", features = ["channel", "io", "sink"] }
 generic-array = { version = "0.14.9", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2.17", default-features = false, features = ["std"] }
 half = { version = "2.7.1" }
 hashbrown = { version = "0.16.1", features = ["serde"] }
+http = { version = "1.4.1" }
 httparse = { version = "1.10.1" }
 hyper = { version = "1.10.1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1.20", features = ["client-legacy", "server-auto", "service"] }
@@ -67,17 +67,14 @@ once_cell = { version = "1.21.4" }
 percent-encoding = { version = "2.3.2" }
 phf = { version = "0.11.3", features = ["macros"] }
 phf_shared = { version = "0.11.3" }
-ppv-lite86 = { version = "0.2.21", default-features = false, features = ["simd", "std"] }
 rand-274715c4dabd11b0 = { package = "rand", version = "0.9.4" }
 rand-93f6ce9d446188ac = { package = "rand", version = "0.10.1", features = ["chacha"] }
 rand-c38e5c1d305a1b54 = { package = "rand", version = "0.8.6", features = ["small_rng"] }
-rand_chacha = { version = "0.9.0", default-features = false, features = ["std"] }
 rand_core = { version = "0.6.4", default-features = false, features = ["std"] }
 regex = { version = "1.12.3" }
 regex-automata = { version = "0.4.14", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8.10" }
 reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "form", "json", "rustls", "stream"] }
-ring = { version = "0.17.14" }
 rustls-pki-types = { version = "1.14.1", features = ["std"] }
 rustls-webpki = { version = "0.103.13", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 semver = { version = "1.0.28", features = ["serde"] }
@@ -104,6 +101,7 @@ tracing = { version = "0.1.44", features = ["log"] }
 tracing-core = { version = "0.1.36" }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 typenum = { version = "1.20.1", default-features = false, features = ["const-generics"] }
+ureq = { version = "3.3.0", features = ["json", "socks-proxy"] }
 url = { version = "2.5.8", features = ["serde"] }
 windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 winnow = { version = "1.0.3" }
@@ -115,8 +113,6 @@ aho-corasick = { version = "1.1.4" }
 aws-lc-rs = { version = "1.17.0", features = ["prebuilt-nasm"] }
 axum = { version = "0.8.9", features = ["ws"] }
 axum-core = { version = "0.5.6", default-features = false, features = ["tracing"] }
-bit-set = { version = "0.8.0" }
-bit-vec = { version = "0.8.0" }
 bytemuck = { version = "1.25.0", default-features = false, features = ["derive", "extern_crate_alloc", "min_const_generics"] }
 cc = { version = "1.2.63", default-features = false, features = ["parallel"] }
 chrono = { version = "0.4.45", features = ["serde"] }
@@ -134,12 +130,14 @@ futures-channel = { version = "0.3.32", features = ["sink"] }
 futures-core = { version = "0.3.32" }
 futures-executor = { version = "0.3.32" }
 futures-sink = { version = "0.3.32" }
+futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.32", features = ["channel", "io", "sink"] }
 generic-array = { version = "0.14.9", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2.17", default-features = false, features = ["std"] }
 half = { version = "2.7.1" }
 hashbrown = { version = "0.16.1", features = ["serde"] }
+http = { version = "1.4.1" }
 httparse = { version = "1.10.1" }
 hyper = { version = "1.10.1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1.20", features = ["client-legacy", "server-auto", "service"] }
@@ -164,19 +162,16 @@ once_cell = { version = "1.21.4" }
 percent-encoding = { version = "2.3.2" }
 phf = { version = "0.11.3", features = ["macros"] }
 phf_shared = { version = "0.11.3" }
-ppv-lite86 = { version = "0.2.21", default-features = false, features = ["simd", "std"] }
 proc-macro2 = { version = "1.0.106" }
 quote = { version = "1.0.45" }
 rand-274715c4dabd11b0 = { package = "rand", version = "0.9.4" }
 rand-93f6ce9d446188ac = { package = "rand", version = "0.10.1", features = ["chacha"] }
 rand-c38e5c1d305a1b54 = { package = "rand", version = "0.8.6", features = ["small_rng"] }
-rand_chacha = { version = "0.9.0", default-features = false, features = ["std"] }
 rand_core = { version = "0.6.4", default-features = false, features = ["std"] }
 regex = { version = "1.12.3" }
 regex-automata = { version = "0.4.14", default-features = false, features = ["dfa", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8.10" }
 reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "form", "json", "rustls", "stream"] }
-ring = { version = "0.17.14" }
 rustls-pki-types = { version = "1.14.1", features = ["std"] }
 rustls-webpki = { version = "0.103.13", default-features = false, features = ["aws-lc-rs", "ring", "std"] }
 semver = { version = "1.0.28", features = ["serde"] }
@@ -190,7 +185,8 @@ slab = { version = "0.4.12" }
 smallvec = { version = "1.16.6", default-features = false, features = ["const_new"] }
 spin = { version = "0.9.8" }
 subtle = { version = "2.6.1" }
-syn = { version = "2.0.117", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+syn-7b89eefb6aaa9bf3 = { package = "syn", version = "3.0.10", features = ["extra-traits", "full", "visit", "visit-mut"] }
+syn-f595c2ba2a3f28df = { package = "syn", version = "2.0.117", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
 sync_wrapper = { version = "1.0.2", default-features = false, features = ["futures"] }
 time = { version = "0.3.47", features = ["formatting", "local-offset", "macros", "parsing"] }
 time-macros = { version = "0.2.27", default-features = false, features = ["formatting", "parsing"] }
@@ -205,6 +201,7 @@ tracing = { version = "0.1.44", features = ["log"] }
 tracing-core = { version = "0.1.36" }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 typenum = { version = "1.20.1", default-features = false, features = ["const-generics"] }
+ureq = { version = "3.3.0", features = ["json", "socks-proxy"] }
 url = { version = "2.5.8", features = ["serde"] }
 windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 winnow = { version = "1.0.3" }
@@ -213,7 +210,6 @@ zeroize = { version = "1.8.2", features = ["derive"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
@@ -223,7 +219,6 @@ tower-http = { version = "0.6.11", default-features = false, features = ["follow
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
@@ -233,7 +228,6 @@ tower-http = { version = "0.6.11", default-features = false, features = ["follow
 
 [target.aarch64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
@@ -243,7 +237,6 @@ tower-http = { version = "0.6.11", default-features = false, features = ["follow
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
@@ -254,7 +247,6 @@ tower-http = { version = "0.6.11", default-features = false, features = ["follow
 [target.x86_64-apple-darwin.dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 errno = { version = "0.3.14" }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
@@ -265,7 +257,6 @@ tower-http = { version = "0.6.11", default-features = false, features = ["follow
 [target.x86_64-apple-darwin.build-dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 errno = { version = "0.3.14" }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
@@ -276,7 +267,6 @@ tower-http = { version = "0.6.11", default-features = false, features = ["follow
 [target.aarch64-apple-darwin.dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 errno = { version = "0.3.14" }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
@@ -287,7 +277,6 @@ tower-http = { version = "0.6.11", default-features = false, features = ["follow
 [target.aarch64-apple-darwin.build-dependencies]
 bitflags = { version = "2.13.0", default-features = false, features = ["std"] }
 errno = { version = "0.3.14" }
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 libc = { version = "0.2.191", features = ["extra_traits"] }
@@ -296,7 +285,6 @@ tower = { version = "0.5.3", default-features = false, features = ["retry", "tim
 tower-http = { version = "0.6.11", default-features = false, features = ["follow-redirect"] }
 
 [target.x86_64-pc-windows-msvc.dependencies]
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
@@ -309,7 +297,6 @@ windows-sys-4db8c43aad08e7ae = { package = "windows-sys", version = "0.60.2", fe
 windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61.2", default-features = false, features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.x86_64-pc-windows-msvc.build-dependencies]
-futures-task = { version = "0.3.32", default-features = false, features = ["std"] }
 getrandom-9fbad63c4bcf4a8f = { package = "getrandom", version = "0.4.2", default-features = false, features = ["std", "sys_rng"] }
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy"] }
 rustls = { version = "0.23.40", default-features = false, features = ["aws-lc-rs", "aws_lc_rs", "logging", "ring", "std", "tls12"] }
