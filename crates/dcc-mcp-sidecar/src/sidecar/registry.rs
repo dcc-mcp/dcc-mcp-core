@@ -131,7 +131,7 @@ pub(crate) async fn republish_mcp_listener_async(
     key: &ServiceKey,
     handle: &crate::sidecar_mcp::SidecarMcpListenerHandle,
     dispatch_ready: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ServiceEntry> {
     let reg = Arc::clone(registry);
     let key = key.clone();
     let bind_addr = handle.bind_addr;
@@ -160,12 +160,20 @@ pub(crate) async fn mark_sidecar_boot_failure_async(
 pub(crate) async fn mark_sidecar_dispatch_ready_async(
     registry: &Arc<FileRegistry>,
     key: &ServiceKey,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ServiceEntry> {
     let reg = Arc::clone(registry);
     let key = key.clone();
     tokio::task::spawn_blocking(move || mark_sidecar_dispatch_ready(&reg, &key))
         .await
         .map_err(|err| anyhow::anyhow!("mark_sidecar_dispatch_ready task failed: {err}"))?
+}
+
+pub(crate) fn has_dispatch_ready_metadata(entry: &ServiceEntry) -> bool {
+    entry
+        .metadata
+        .get(DISPATCH_STATUS_METADATA_KEY)
+        .map(String::as_str)
+        == Some(DISPATCH_STATUS_READY)
 }
 
 /// Re-write the FileRegistry row with the live MCP URL once the listener is
@@ -178,48 +186,67 @@ pub(crate) async fn mark_sidecar_dispatch_ready_async(
 ///
 /// Uses [`FileRegistry::patch_entry`] so concurrent `gateway_guardian_*`
 /// metadata updates and the owning sentinel lock are preserved atomically.
+pub(crate) fn apply_mcp_listener_values(
+    entry: &mut ServiceEntry,
+    bind_addr: std::net::SocketAddr,
+    mcp_url: &str,
+    dispatch_ready: bool,
+) {
+    entry.host = bind_addr.ip().to_string();
+    entry.port = bind_addr.port();
+    entry
+        .metadata
+        .insert("mcp_url".to_string(), mcp_url.to_string());
+    if dispatch_ready {
+        if !has_dispatch_ready_metadata(entry) {
+            apply_sidecar_dispatch_ready(entry);
+        }
+    } else if !has_dispatch_ready_metadata(entry) {
+        entry.status = ServiceStatus::Booting;
+        entry.metadata.insert(
+            DISPATCH_STATUS_METADATA_KEY.to_string(),
+            DISPATCH_STATUS_UNAVAILABLE.to_string(),
+        );
+        entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
+    }
+}
+
+pub(crate) fn apply_sidecar_dispatch_ready(entry: &mut ServiceEntry) {
+    entry.status = ServiceStatus::Available;
+    entry.metadata.insert(
+        DISPATCH_STATUS_METADATA_KEY.to_string(),
+        DISPATCH_STATUS_READY.to_string(),
+    );
+    entry.metadata.insert(
+        DISPATCH_READY_AT_UNIX_METADATA_KEY.to_string(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .to_string(),
+    );
+    entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
+    entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
+    entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
+}
+
 pub(crate) fn republish_mcp_listener_values(
     registry: &Arc<FileRegistry>,
     key: &ServiceKey,
     bind_addr: std::net::SocketAddr,
     mcp_url: String,
     dispatch_ready: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ServiceEntry> {
+    let mut updated_entry = None;
     let found = registry.patch_entry(key, |entry| {
-        entry.host = bind_addr.ip().to_string();
-        entry.port = bind_addr.port();
-        entry.metadata.insert("mcp_url".to_string(), mcp_url);
-        if dispatch_ready {
-            entry.status = ServiceStatus::Available;
-            entry.metadata.insert(
-                DISPATCH_STATUS_METADATA_KEY.to_string(),
-                DISPATCH_STATUS_READY.to_string(),
-            );
-            entry.metadata.insert(
-                DISPATCH_READY_AT_UNIX_METADATA_KEY.to_string(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs()
-                    .to_string(),
-            );
-            entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
-            entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
-            entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
-        } else {
-            entry.status = ServiceStatus::Booting;
-            entry.metadata.insert(
-                DISPATCH_STATUS_METADATA_KEY.to_string(),
-                DISPATCH_STATUS_UNAVAILABLE.to_string(),
-            );
-            entry.metadata.remove(DISPATCH_READY_AT_UNIX_METADATA_KEY);
-        }
+        apply_mcp_listener_values(entry, bind_addr, &mcp_url, dispatch_ready);
+        updated_entry = Some(entry.clone());
         true
     })?;
     if !found {
         anyhow::bail!("registry row vanished before mcp_url republish");
     }
-    Ok(())
+    updated_entry.ok_or_else(|| anyhow::anyhow!("registry row missing after mcp_url republish"))
 }
 
 pub(crate) fn mark_sidecar_boot_failure(
@@ -260,30 +287,17 @@ pub(crate) fn mark_sidecar_boot_failure(
 pub(crate) fn mark_sidecar_dispatch_ready(
     registry: &Arc<FileRegistry>,
     key: &ServiceKey,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ServiceEntry> {
+    let mut updated_entry = None;
     let found = registry.patch_entry(key, |entry| {
-        entry.status = ServiceStatus::Available;
-        entry.metadata.insert(
-            DISPATCH_STATUS_METADATA_KEY.to_string(),
-            DISPATCH_STATUS_READY.to_string(),
-        );
-        entry.metadata.insert(
-            DISPATCH_READY_AT_UNIX_METADATA_KEY.to_string(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                .to_string(),
-        );
-        entry.metadata.remove(FAILURE_REASON_METADATA_KEY);
-        entry.metadata.remove(FAILURE_STAGE_METADATA_KEY);
-        entry.metadata.remove(FAILURE_AT_UNIX_METADATA_KEY);
+        apply_sidecar_dispatch_ready(entry);
+        updated_entry = Some(entry.clone());
         true
     })?;
     if !found {
         anyhow::bail!("registry row vanished before sidecar dispatch-ready update");
     }
-    Ok(())
+    updated_entry.ok_or_else(|| anyhow::anyhow!("registry row missing after dispatch-ready update"))
 }
 
 pub(crate) fn build_service_entry(args: &SidecarArgs, registry_dir: &Path) -> ServiceEntry {

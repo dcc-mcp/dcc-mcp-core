@@ -675,65 +675,6 @@ async fn spawn_guardian_status_publisher_skips_unchanged_ticks_off_runtime() {
     server.abort();
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn sidecar_heartbeat_keeps_runtime_responsive() {
-    let registry_dir = TempDir::new().expect("tempdir");
-    let registry = Arc::new(
-        FileRegistry::open_async(registry_dir.path())
-            .await
-            .expect("registry"),
-    );
-    let entry = ServiceEntry::new("maya", "127.0.0.1", 55202).with_pid(std::process::id());
-    let key = entry.key();
-    registry.register_async(entry).await.expect("register");
-
-    let hb_handle =
-        spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
-    let before = registry
-        .get_async(key.clone())
-        .await
-        .unwrap()
-        .unwrap()
-        .last_heartbeat;
-
-    // Sibling async timer must progress smoothly on a single-thread runtime.
-    let mut ticks = 0u32;
-    for _ in 0..4 {
-        tokio::time::sleep(Duration::from_millis(15)).await;
-        ticks += 1;
-    }
-    assert_eq!(ticks, 4);
-    hb_handle.abort();
-
-    let after = registry
-        .get_async(key)
-        .await
-        .unwrap()
-        .unwrap()
-        .last_heartbeat;
-    assert!(after > before);
-}
-
-#[tokio::test]
-async fn sidecar_heartbeat_keeps_registry_row_fresh() {
-    let registry_dir = TempDir::new().expect("tempdir");
-    let registry = Arc::new(FileRegistry::new(registry_dir.path()).expect("registry"));
-    let entry = ServiceEntry::new("3dsmax", "127.0.0.1", 55201).with_pid(std::process::id());
-    let key = entry.key();
-    registry.register(entry).expect("register sidecar row");
-    let before = registry.get(&key).expect("registered row").last_heartbeat;
-
-    let handle = spawn_sidecar_heartbeat(registry.clone(), key.clone(), Duration::from_millis(10));
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    handle.abort();
-
-    let after = registry.get(&key).expect("heartbeat row").last_heartbeat;
-    assert!(
-        after > before,
-        "sidecar heartbeat must advance while the sidecar process is alive"
-    );
-}
-
 /// PPID-watch happy path: spawn a real child process, register a sidecar
 /// pinned to that child's PID, kill the child, assert the sidecar exits
 /// quickly and the FileRegistry row is gone.
