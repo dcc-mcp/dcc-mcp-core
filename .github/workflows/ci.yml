@@ -1023,9 +1023,9 @@ jobs:
           # requires >=3.8) and the newest release elsewhere, so one line
           # covers the whole 3.7-3.14 matrix.
           if [[ "${{ matrix.os }}" == "ubuntu-latest" && "${{ matrix.python-version }}" == "3.14" ]]; then
-            pip install pytest pytest-cov jsonschema pyyaml
+            pip install pytest pytest-cov jsonschema pyyaml "hypothesis>=6.100,<7; python_version>='3.8'"
           else
-            pip install pytest pytest-xdist jsonschema pyyaml
+            pip install pytest pytest-xdist jsonschema pyyaml "hypothesis>=6.100,<7; python_version>='3.8'"
           fi
         shell: bash
       - name: Run changed test modules
