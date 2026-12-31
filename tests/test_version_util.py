@@ -90,8 +90,8 @@ def test_python37_reads_core_metadata_before_native_import(tmp_path, monkeypatch
         monkeypatch.setitem(sys.modules, name, None)
     monkeypatch.delitem(sys.modules, "dcc_mcp_core._core", raising=False)
     assert _version_check.distribution_version() == "0.22.7"
-    with patch.dict(dcc_mcp_core.__dict__) as exports:
-        exports.pop("__version__", None)
+    with patch.dict(dcc_mcp_core.__dict__):
+        dcc_mcp_core.__dict__.pop("__version__", None)
         assert dcc_mcp_core.__version__ == "0.22.7"
     assert package_version(fallback="unknown") == "0.22.7"
     assert "dcc_mcp_core._core" not in sys.modules
