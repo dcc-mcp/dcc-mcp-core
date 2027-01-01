@@ -479,6 +479,13 @@ def collect_wheel_action_errors(root: Path) -> list[str]:
     ):
         if fragment not in text:
             errors.append(f"{relative}: wheel validation missing {fragment!r}")
+    if "uses: ./.github/actions/setup-macos-python37" not in text:
+        errors.append(f"{relative}: macOS Python 3.7 builds must use ./.github/actions/setup-macos-python37")
+    text = _active_config_text(text)
+    if "arch -x86_64" in text:
+        errors.append(f"{relative}: native Intel macOS Python 3.7 must not rely on Rosetta arch -x86_64")
+    if 'assert platform.machine() == "x86_64"' not in text:
+        errors.append(f"{relative}: macOS Python 3.7 venv must verify native x86_64 architecture")
     return errors
 
 

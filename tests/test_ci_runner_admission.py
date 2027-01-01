@@ -1,0 +1,132 @@
+"""Regression tests for classifying hosted runner admission vs executed failures."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+from scripts.ci.classify_ci_runner_admission import EXECUTED_FAILURE
+from scripts.ci.classify_ci_runner_admission import RUNNER_UNASSIGNED
+from scripts.ci.classify_ci_runner_admission import UNKNOWN
+from scripts.ci.classify_ci_runner_admission import classify_job
+from scripts.ci.classify_ci_runner_admission import classify_run
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _job(**overrides):
+    job = {
+        "id": 164572438209,
+        "name": "Python 3.7 native (macos-x86_64)",
+        "conclusion": "cancelled",
+        "created_at": "2027-01-01T13:31:23Z",
+        "started_at": "2027-01-01T13:31:23Z",
+        "completed_at": "2027-01-01T13:46:25Z",
+        "runner_id": 0,
+        "runner_name": "",
+        "steps": [],
+        "annotations": [],
+    }
+    job.update(overrides)
+    return job
+
+
+def test_runner_unassigned_with_zero_steps_is_infrastructure_not_code():
+    report = classify_job(_job())
+    assert report["classification"] == RUNNER_UNASSIGNED
+    assert report["runner_assigned"] is False
+    assert report["step_count"] == 0
+    assert report["queue_seconds"] == 0.0
+    assert report["elapsed_seconds"] == 902.0
+
+    annotated = classify_job(_job(annotations=[{"message": "macOS arm64 capacity constraints"}]))
+    assert annotated["classification"] == RUNNER_UNASSIGNED
+    assert annotated["acquisition_annotation"] is True
+
+
+def test_executed_failure_and_unknown_are_never_dismissed_as_infrastructure():
+    executed = classify_job(
+        _job(
+            conclusion="failure",
+            runner_id=1000547486,
+            runner_name="GitHub Actions 1000547486",
+            steps=[{"name": "Run tests", "conclusion": "failure"}],
+        )
+    )
+    assert executed["classification"] == EXECUTED_FAILURE
+
+    # A cancelled job that reached a runner but ran no steps has no attribution.
+    assert classify_job(_job(runner_id=1000547486, runner_name="runner", steps=[]))["classification"] == UNKNOWN
+    # A zero-step cancelled job with no acquisition annotation stays unknown.
+    assert classify_job(_job(conclusion="failure"))["classification"] == UNKNOWN
+    # Successful jobs are not failures.
+    assert (
+        classify_job(_job(conclusion="success", runner_id=1, runner_name="r", steps=[{}]))["classification"] == UNKNOWN
+    )
+    # An unassigned job that fails without cancellation or annotation stays unknown.
+    assert (
+        classify_job(_job(conclusion="failure", annotations=[{"message": "compiler error"}]))["classification"]
+        == UNKNOWN
+    )
+
+
+def test_run_attribution_preserves_the_hard_gate_and_reports_queue_vs_execution():
+    cancelled_queue = _job()
+    cancelled_py38 = _job(
+        id=164575138936,
+        name="Test (macos-latest, py3.8)",
+        created_at="2027-01-01T13:39:08Z",
+        started_at="2027-01-01T13:39:08Z",
+        completed_at="2027-01-01T13:54:29Z",
+    )
+    aggregate = _job(
+        id=164577723988,
+        name="Python 3.7 compatibility",
+        conclusion="failure",
+        created_at="2027-01-01T13:46:25Z",
+        started_at="2027-01-01T13:46:32Z",
+        completed_at="2027-01-01T13:46:36Z",
+        runner_id=1000000001,
+        runner_name="GitHub Actions 1000000001",
+        steps=[
+            {"name": "Set up job", "conclusion": "success"},
+            {"name": "Require every Python 3.7 gate", "conclusion": "failure"},
+        ],
+    )
+    report = classify_run([cancelled_queue, cancelled_py38, aggregate])
+    assert report["attribution"] == "code_or_unknown"
+    assert [job["name"] for job in report["runner_unassigned"]] == [cancelled_queue["name"], cancelled_py38["name"]]
+    assert [job["name"] for job in report["executed_failures"]] == [aggregate["name"]]
+    assert report["unknown_failures"] == []
+    assert classify_run([cancelled_py38])["attribution"] == "runner_unavailable"
+
+    # A passing exact-head run never claims an infrastructure failure.
+    passed = classify_run([_job(conclusion="success", runner_id=1000547486, runner_name="r", steps=[{}])])
+    assert passed["attribution"] == "passed"
+
+
+def test_malformed_receipts_fail_closed():
+    with pytest.raises(TypeError, match="mapping"):
+        classify_job(None)
+    with pytest.raises(TypeError, match="sequence"):
+        classify_run("not-a-sequence")
+    with pytest.raises(ValueError, match="steps list"):
+        classify_job({"steps": "not-a-list"})
+
+
+def test_cli_reads_jobs_json_from_stdin(tmp_path: Path):
+    jobs = [_job()]
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.ci.classify_ci_runner_admission", "--format", "json"],
+        input=json.dumps({"jobs": jobs}),
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=True,
+    )
+    report = json.loads(result.stdout)
+    assert report["attribution"] == "runner_unavailable"
+    assert report["runner_unassigned"][0]["classification"] == RUNNER_UNASSIGNED
