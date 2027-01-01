@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.9](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.8...v0.22.9) (2027-01-01)
+
+
+### Features
+
+* **admin-ui:** improve host icons, skill discovery and responsive layouts (from [#3176](https://github.com/dcc-mcp/dcc-mcp-core/issues/3176)) ([#3209](https://github.com/dcc-mcp/dcc-mcp-core/issues/3209)) ([2defcb1](https://github.com/dcc-mcp/dcc-mcp-core/commit/2defcb18cbc7d46eb11cbbf08e92fc4db42ceec3))
+* **assets:** add optional OpenAssetIO manager adapter and SDK lifecycle proof ([62dcd29](https://github.com/dcc-mcp/dcc-mcp-core/commit/62dcd29109f9f1f083dbc4670022f584802a4ede))
+* **sdk:** add relocatable native SDK packaging, CMake target, and consumer smoke ([#3199](https://github.com/dcc-mcp/dcc-mcp-core/issues/3199)) ([65b5e14](https://github.com/dcc-mcp/dcc-mcp-core/commit/65b5e144739ec2d4df2f4f60b88d2f67b68693f0))
+
+
+### Bug Fixes
+
+* **assets:** harden OpenAssetIO lock, preflight revision, and candidate readback ([f731082](https://github.com/dcc-mcp/dcc-mcp-core/commit/f731082c6f8f80e603b99d5bdf47c3876b415eb9))
+* **ci,tests:** install hypothesis in 3.8+ CI matrices and decouple parametrized naming tests ([b22cabb](https://github.com/dcc-mcp/dcc-mcp-core/commit/b22cabb001b73aa4d428e97189efb9bdc4173667))
+* **ci:** align lock version gate with trusted PyPI evidence ([#3239](https://github.com/dcc-mcp/dcc-mcp-core/issues/3239)) ([fc6adc3](https://github.com/dcc-mcp/dcc-mcp-core/commit/fc6adc3170df140cbe2527d3836f90b8ef23438f))
+* **ci:** install actionlint release binary and format naming property test ([f4aa1d6](https://github.com/dcc-mcp/dcc-mcp-core/commit/f4aa1d6eb6e1f7ecc85f3e1a8702f83eab498a2e))
+* **ci:** pin released model-spec-v2 schema digest ([#3203](https://github.com/dcc-mcp/dcc-mcp-core/issues/3203)) ([0277dda](https://github.com/dcc-mcp/dcc-mcp-core/commit/0277dda8a8f2352744dec48921acb7d1d01eb7f1))
+* **ci:** verify per-distribution PyPI availability in lock version gate ([#3222](https://github.com/dcc-mcp/dcc-mcp-core/issues/3222)) ([a7fd4b7](https://github.com/dcc-mcp/dcc-mcp-core/commit/a7fd4b7975f7eebaf5cf332e717083345067b6d0))
+* preserve standalone server identity and restore Linux gateway restarts ([#3218](https://github.com/dcc-mcp/dcc-mcp-core/issues/3218)) ([5ed5121](https://github.com/dcc-mcp/dcc-mcp-core/commit/5ed5121622d4146c066ad586100cb74a9c163670))
+* **release:** add py37-lite safe.directory and GHCR login for semantic linux-py37 ([#3205](https://github.com/dcc-mcp/dcc-mcp-core/issues/3205)) ([f18ef01](https://github.com/dcc-mcp/dcc-mcp-core/commit/f18ef01380f5aea9482453747d87b1cda3f3f4c1))
+* report the installed Core version on Python 3.7 before native import ([#3220](https://github.com/dcc-mcp/dcc-mcp-core/issues/3220)) ([743ffb1](https://github.com/dcc-mcp/dcc-mcp-core/commit/743ffb17e15de1b75d33728e2eac16469eef9f17))
+* restore sidecar registration after gateway restart ([#3204](https://github.com/dcc-mcp/dcc-mcp-core/issues/3204)) ([6ec7e0d](https://github.com/dcc-mcp/dcc-mcp-core/commit/6ec7e0d618b99df0fddbd6a826c4905915b3197d))
+
 ## [0.22.8](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.7...v0.22.8) (2026-12-30)
 
 
