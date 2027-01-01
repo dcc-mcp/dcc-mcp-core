@@ -817,7 +817,7 @@ class TestUsdStageJsonRoundTrip:
 def test_mcp_http_server_from_config_with_registered_actions() -> None:
     reg = ToolRegistry()
     for i in range(5):
-        reg.register("tool_{}".format(i), description="Tool {}".format(i), category="test")
+        reg.register(f"tool_{i}", description=f"Tool {i}", category="test")
     cfg = McpHttpConfig(port=19995, server_name="test-dcc", server_version="0.1.0")
     server = McpHttpServer(reg, cfg)
     assert server is not None
@@ -834,4 +834,3 @@ else:
 
     def test_mcp_http_config_valid_port_property() -> None:
         pytest.skip("hypothesis not installed")
-

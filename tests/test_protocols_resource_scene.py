@@ -590,7 +590,9 @@ class TestSceneDataModelsConsolidated:
             object=dcc_mcp_core.SceneObject(name="c1", long_name="c1", object_type="mesh"), children=[child]
         )
         root = dcc_mcp_core.SceneNode(
-            object=dcc_mcp_core.SceneObject(name="root", long_name="root", object_type="transform", parent="g", visible=False),
+            object=dcc_mcp_core.SceneObject(
+                name="root", long_name="root", object_type="transform", parent="g", visible=False
+            ),
             children=[middle, dcc_mcp_core.SceneNode(object=obj)],
         )
         assert root.object.parent == "g"

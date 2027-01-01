@@ -812,7 +812,7 @@ if _HAS_HYPOTHESIS:
         patch=st.integers(min_value=0, max_value=20),
     )
     def test_semver_parse_roundtrip_property(major: int, minor: int, patch: int) -> None:
-        text = "{}.{}.{}".format(major, minor, patch)
+        text = f"{major}.{minor}.{patch}"
         parsed = dcc_mcp_core.SemVer.parse(text)
         assert (parsed.major, parsed.minor, parsed.patch) == (major, minor, patch)
         assert str(parsed) == text
@@ -822,4 +822,3 @@ else:
 
     def test_semver_parse_roundtrip_property() -> None:
         pytest.skip("hypothesis not installed")
-

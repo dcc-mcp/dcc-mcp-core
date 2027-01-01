@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 
 from dcc_mcp_core import SerializeFormat
+from dcc_mcp_core import ToolDeclaration
+from dcc_mcp_core import ToolResult
 from dcc_mcp_core import deserialize_result
 from dcc_mcp_core import error_result
 from dcc_mcp_core import from_exception
@@ -268,9 +270,6 @@ try:
     _HAS_HYPOTHESIS = True
 except ImportError:
     _HAS_HYPOTHESIS = False
-
-from dcc_mcp_core import ToolDeclaration
-from dcc_mcp_core import ToolResult
 
 
 @pytest.mark.parametrize("fmt", [SerializeFormat.Json, SerializeFormat.MsgPack])

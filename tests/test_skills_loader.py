@@ -436,9 +436,7 @@ def _write_full_skill(base: Path, name: str, dcc: str = "python", version: str =
     if depends:
         lines.append("    depends: " + str(depends))
     front = "\n".join(lines)
-    (skill_dir / "SKILL.md").write_text(
-        f"---\n{front}\n---\n# {name}\n\nA test skill.\n", encoding="utf-8"
-    )
+    (skill_dir / "SKILL.md").write_text(f"---\n{front}\n---\n# {name}\n\nA test skill.\n", encoding="utf-8")
     (skill_dir / "scripts" / "main.py").write_text("def run(): pass\n", encoding="utf-8")
     return skill_dir
 
@@ -449,7 +447,7 @@ class TestSkillWatcherAndScannerConsolidated:
     @pytest.mark.parametrize("n_skills", [0, 1, 3])
     def test_watcher_watch_unwatch_and_reload(self, tmp_path: Path, n_skills: int) -> None:
         for i in range(n_skills):
-            _write_full_skill(tmp_path, "watcher-skill-{}".format(i))
+            _write_full_skill(tmp_path, f"watcher-skill-{i}")
         watcher = dcc_mcp_core.SkillWatcher()
         assert watcher.skill_count() == 0
         assert watcher.watched_paths() == []
@@ -460,7 +458,7 @@ class TestSkillWatcherAndScannerConsolidated:
         assert str(tmp_path) in watcher.watched_paths()
         names = [s.name for s in watcher.skills()]
         for i in range(n_skills):
-            assert "watcher-skill-{}".format(i) in names
+            assert f"watcher-skill-{i}" in names
         count_before = watcher.skill_count()
         watcher.watch(str(tmp_path))
         assert watcher.skill_count() == count_before
@@ -549,7 +547,7 @@ if _HAS_HYPOTHESIS:
         try:
             root = Path(tmpdir)
             for i in range(n_skills):
-                _write_full_skill(root, "prop-skill-{}".format(i))
+                _write_full_skill(root, f"prop-skill-{i}")
             watcher = dcc_mcp_core.SkillWatcher()
             watcher.watch(tmpdir)
             assert watcher.skill_count() == n_skills

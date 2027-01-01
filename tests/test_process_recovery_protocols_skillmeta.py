@@ -941,10 +941,10 @@ class TestProtocolTypesAndStandaloneMiddlewareConsolidated:
     def test_tool_annotations_hint_matrix(self, hint_name, hint_value):
         ann = dcc_mcp_core.ToolAnnotations(
             title="MyTitle",
-            read_only_hint=True if hint_name == "read_only_hint" and hint_value else False,
-            destructive_hint=True if hint_name == "destructive_hint" and hint_value else False,
-            idempotent_hint=True if hint_name == "idempotent_hint" and hint_value else False,
-            open_world_hint=True if hint_name == "open_world_hint" and hint_value else False,
+            read_only_hint=bool(hint_name == "read_only_hint" and hint_value),
+            destructive_hint=bool(hint_name == "destructive_hint" and hint_value),
+            idempotent_hint=bool(hint_name == "idempotent_hint" and hint_value),
+            open_world_hint=bool(hint_name == "open_world_hint" and hint_value),
         )
         assert getattr(ann, hint_name) is hint_value
         assert "MyTitle" in repr(ann)

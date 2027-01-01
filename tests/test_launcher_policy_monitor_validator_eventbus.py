@@ -1019,4 +1019,3 @@ else:
 
     def test_launcher_unregistered_name_invariants_property() -> None:
         pytest.skip("hypothesis not installed")
-

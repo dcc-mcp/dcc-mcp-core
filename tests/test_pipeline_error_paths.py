@@ -381,9 +381,9 @@ class TestToolPipelineConcurrencyAndMiddleware:
     @staticmethod
     def _pipeline(n_actions: int = 1) -> tuple[ToolPipeline, list[str]]:
         reg = ToolRegistry()
-        names = ["action_{}".format(i) for i in range(n_actions)]
+        names = [f"action_{i}" for i in range(n_actions)]
         for name in names:
-            reg.register(name, description="Action {}".format(name), category="test")
+            reg.register(name, description=f"Action {name}", category="test")
         disp = ToolDispatcher(reg)
         for name in names:
             disp.register_handler(name, lambda params, n=name: {"result": n, "value": 42})
@@ -410,13 +410,13 @@ class TestToolPipelineConcurrencyAndMiddleware:
 
         if use_threadpool:
             with ThreadPoolExecutor(max_workers=n_actions * threads_per_action) as executor:
-                futures = [executor.submit(pipe.dispatch, name, "{}") for name in names for _ in range(threads_per_action)]
+                futures = [
+                    executor.submit(pipe.dispatch, name, "{}") for name in names for _ in range(threads_per_action)
+                ]
                 results = [f.result() for f in as_completed(futures)]
         else:
             threads = [
-                threading.Thread(target=worker, args=(name,))
-                for name in names
-                for _ in range(threads_per_action)
+                threading.Thread(target=worker, args=(name,)) for name in names for _ in range(threads_per_action)
             ]
             for t in threads:
                 t.start()
@@ -424,7 +424,7 @@ class TestToolPipelineConcurrencyAndMiddleware:
                 t.join()
 
         expected = n_actions * threads_per_action
-        assert errors == [], "Concurrent dispatch errors: {}".format(errors)
+        assert errors == [], f"Concurrent dispatch errors: {errors}"
         assert len(results) == expected
         for result in results:
             assert result["action"] in names
@@ -536,4 +536,3 @@ else:
 
     def test_pipeline_handler_count_matches_registration_property() -> None:
         pytest.skip("hypothesis not installed")
-
