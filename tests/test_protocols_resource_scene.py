@@ -19,6 +19,15 @@ from __future__ import annotations
 
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
+import dcc_mcp_core
 from dcc_mcp_core import CaptureResult
 from dcc_mcp_core import DccErrorCode
 from dcc_mcp_core import PromptArgument
@@ -522,3 +531,109 @@ class TestCaptureResult:
         assert cr.format == "png"
         assert cr.data == data
         assert cr.data_size() == 256
+
+
+# ---------------------------------------------------------------------------
+# Consolidated cross-DCC scene data models
+# ---------------------------------------------------------------------------
+
+
+class TestSceneDataModelsConsolidated:
+    """ObjectTransform, BoundingBox, SceneObject/Node, FrameRange, RenderOutput."""
+
+    @pytest.mark.parametrize(
+        ("translate", "rotate", "scale"),
+        [
+            ([1.0, 2.0, 3.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            ([-100.0, -50.0, -25.0], [10.0, 20.0, 30.0], [0.0, 0.0, 0.0]),
+            ([0.0, 10.0, 0.0], [0.0, 45.0, 0.0], [2.0, 3.0, 4.0]),
+        ],
+    )
+    def test_object_transform_roundtrip(self, translate, rotate, scale):
+        t = dcc_mcp_core.ObjectTransform(translate=translate, rotate=rotate, scale=scale)
+        assert (t.translate, t.rotate, t.scale) == (translate, rotate, scale)
+        assert all(isinstance(v, float) for v in t.translate)
+        assert t.to_dict() == {"translate": translate, "rotate": rotate, "scale": scale}
+        identity = dcc_mcp_core.ObjectTransform.identity()
+        assert (identity.translate, identity.rotate, identity.scale) == (
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0],
+        )
+
+    @pytest.mark.parametrize(
+        ("lower", "upper", "expected_center", "expected_size"),
+        [
+            ([-1.0, 0.0, -1.0], [1.0, 2.0, 1.0], [0.0, 1.0, 0.0], [2.0, 2.0, 2.0]),
+            ([5.0, 5.0, 5.0], [5.0, 5.0, 5.0], [5.0, 5.0, 5.0], [0.0, 0.0, 0.0]),
+            ([-1000.0, -1000.0, -1000.0], [1000.0, 1000.0, 1000.0], [0.0, 0.0, 0.0], [2000.0, 2000.0, 2000.0]),
+        ],
+    )
+    def test_bounding_box_geometry(self, lower, upper, expected_center, expected_size):
+        bb = dcc_mcp_core.BoundingBox(min=lower, max=upper)
+        assert bb.min == lower
+        assert bb.max == upper
+        assert bb.center() == expected_center
+        assert bb.size() == expected_size
+        assert bb.to_dict() == {"min": lower, "max": upper}
+
+    def test_scene_object_and_node_hierarchy(self):
+        obj = dcc_mcp_core.SceneObject(name="pCube1", long_name="|g|pCube1", object_type="mesh")
+        assert (obj.name, obj.long_name, obj.object_type) == ("pCube1", "|g|pCube1", "mesh")
+        assert obj.parent is None
+        assert obj.visible is True
+        assert obj.metadata == {}
+        assert {"name", "long_name", "object_type"} <= set(obj.to_dict())
+
+        child = dcc_mcp_core.SceneNode(object=dcc_mcp_core.SceneObject(name="c2", long_name="c2", object_type="mesh"))
+        middle = dcc_mcp_core.SceneNode(
+            object=dcc_mcp_core.SceneObject(name="c1", long_name="c1", object_type="mesh"), children=[child]
+        )
+        root = dcc_mcp_core.SceneNode(
+            object=dcc_mcp_core.SceneObject(
+                name="root", long_name="root", object_type="transform", parent="g", visible=False
+            ),
+            children=[middle, dcc_mcp_core.SceneNode(object=obj)],
+        )
+        assert root.object.parent == "g"
+        assert root.object.visible is False
+        assert len(root.children) == 2
+        assert root.children[0].children[0].object.name == "c2"
+        assert set(root.to_dict()) == {"object", "children"}
+
+    @pytest.mark.parametrize(
+        ("start", "end", "fps", "current"),
+        [(1.0, 241.0, 24.0, 1.0), (0.0, 100.0, 25.0, 50.0), (0.0, 1000.0, 23.976, 0.0)],
+    )
+    def test_frame_range_and_render_output(self, start, end, fps, current):
+        fr = dcc_mcp_core.FrameRange(start=start, end=end, fps=fps, current=current)
+        assert fr.to_dict() == {"start": start, "end": end, "fps": fps, "current": current}
+        assert abs(fr.fps - fps) < 1e-6
+        ro = dcc_mcp_core.RenderOutput(
+            file_path="/renders/f001.png", width=1920, height=1080, format="png", render_time_ms=5000
+        )
+        assert ro.to_dict() == {
+            "file_path": "/renders/f001.png",
+            "width": 1920,
+            "height": 1080,
+            "format": "png",
+            "render_time_ms": 5000,
+        }
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        lower=st.lists(st.floats(min_value=-1000.0, max_value=0.0, allow_nan=False), min_size=3, max_size=3),
+        extent=st.lists(st.floats(min_value=0.0, max_value=1000.0, allow_nan=False), min_size=3, max_size=3),
+    )
+    def test_bounding_box_size_matches_upper_minus_lower_property(lower, extent) -> None:
+        upper = [a + b for a, b in zip(lower, extent)]
+        bb = dcc_mcp_core.BoundingBox(min=lower, max=upper)
+        for actual, expected in zip(bb.size(), extent):
+            assert actual == pytest.approx(expected, abs=1e-6)
+
+else:
+
+    def test_bounding_box_size_matches_upper_minus_lower_property() -> None:
+        pytest.skip("hypothesis not installed")

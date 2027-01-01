@@ -17,9 +17,21 @@ Covers:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import as_completed
+import contextlib
 import json
+import threading
 
 import pytest
+
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 from dcc_mcp_core import ToolDispatcher
 from dcc_mcp_core import ToolPipeline
@@ -361,3 +373,166 @@ class TestToolPipelineErrors:
         pipe, _ = _pipeline_with_handler("tagged")
         result = pipe.dispatch("tagged", "{}")
         assert result["action"] == "tagged"
+
+
+class TestToolPipelineConcurrencyAndMiddleware:
+    """Concurrent dispatch, middleware accumulation, and callable-hook paths."""
+
+    @staticmethod
+    def _pipeline(n_actions: int = 1) -> tuple[ToolPipeline, list[str]]:
+        reg = ToolRegistry()
+        names = [f"action_{i}" for i in range(n_actions)]
+        for name in names:
+            reg.register(name, description=f"Action {name}", category="test")
+        disp = ToolDispatcher(reg)
+        for name in names:
+            disp.register_handler(name, lambda params, n=name: {"result": n, "value": 42})
+        return ToolPipeline(disp), names
+
+    @pytest.mark.parametrize(
+        ("n_actions", "threads_per_action", "use_threadpool"),
+        [(1, 20, False), (5, 1, False), (10, 2, False), (1, 10, True)],
+    )
+    def test_concurrent_dispatch_matrix(self, n_actions, threads_per_action, use_threadpool):
+        pipe, names = self._pipeline(n_actions)
+        errors = []
+        results = []
+        lock = threading.Lock()
+
+        def worker(name):
+            try:
+                result = pipe.dispatch(name, "{}")
+                with lock:
+                    results.append(result)
+            except Exception as exc:
+                with lock:
+                    errors.append(str(exc))
+
+        if use_threadpool:
+            with ThreadPoolExecutor(max_workers=n_actions * threads_per_action) as executor:
+                futures = [
+                    executor.submit(pipe.dispatch, name, "{}") for name in names for _ in range(threads_per_action)
+                ]
+                results = [f.result() for f in as_completed(futures)]
+        else:
+            threads = [
+                threading.Thread(target=worker, args=(name,)) for name in names for _ in range(threads_per_action)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+
+        expected = n_actions * threads_per_action
+        assert errors == [], f"Concurrent dispatch errors: {errors}"
+        assert len(results) == expected
+        for result in results:
+            assert result["action"] in names
+            assert "output" in result
+            assert "validation_skipped" in result
+
+    def test_concurrent_dispatch_with_timing_and_audit_middleware(self):
+        pipe, names = self._pipeline(1)
+        timing = pipe.add_timing()
+        audit = pipe.add_audit(record_params=False)
+        action = names[0]
+        n_threads = 15
+        errors = []
+
+        def worker():
+            try:
+                pipe.dispatch(action, "{}")
+            except Exception as exc:
+                errors.append(str(exc))
+
+        threads = [threading.Thread(target=worker) for _ in range(n_threads)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert errors == []
+        assert timing.last_elapsed_ms(action) is not None
+        assert timing.last_elapsed_ms(action) >= 0
+        assert audit.record_count() == n_threads
+
+    @pytest.mark.parametrize("log_params", [True, False])
+    def test_middleware_registration_and_order(self, log_params):
+        pipe, _ = self._pipeline(1)
+        assert pipe.middleware_count() == 0
+        pipe.add_logging(log_params=log_params)
+        pipe.add_timing()
+        pipe.add_audit(record_params=False)
+        pipe.add_rate_limit(max_calls=100, window_ms=1000)
+        assert pipe.middleware_count() == 4
+        names = pipe.middleware_names()
+        assert names.index("logging") < names.index("timing") < names.index("audit") < names.index("rate_limit")
+
+    def test_add_callable_hooks_and_multiple_dispatches(self):
+        pipe, names = self._pipeline(1)
+        order = []
+        after_flags = []
+        pipe.add_callable(
+            before_fn=lambda action: order.append(("before", action)),
+            after_fn=lambda action, ok: (order.append(("after", action)), after_flags.append(ok)),
+        )
+        for _ in range(5):
+            assert pipe.dispatch(names[0], "{}")["action"] == names[0]
+        assert after_flags == [True] * 5
+        assert order[0] == ("before", names[0])
+        assert order[1] == ("after", names[0])
+        assert len(order) == 10
+        assert pipe.middleware_count() == 1
+
+        pipe.add_callable(before_fn=None, after_fn=None)
+        assert pipe.dispatch(names[0], "{}")["action"] == names[0]
+
+    def test_register_handler_multiple_actions_and_handler_count(self):
+        reg = ToolRegistry()
+        for name in ("fn_a", "fn_b", "fn_c"):
+            reg.register(name, description="test", category="util")
+        pipe = ToolPipeline(ToolDispatcher(reg))
+        assert pipe.handler_count() == 0
+        for name in ("fn_a", "fn_b", "fn_c"):
+            pipe.register_handler(name, (lambda n: lambda p: {"fn": n})(name))
+        assert pipe.handler_count() == 3
+        for name in ("fn_a", "fn_b", "fn_c"):
+            assert pipe.dispatch(name, "{}")["output"]["fn"] == name
+
+    @pytest.mark.parametrize("bad_action", ["nonexistent_action", ""])
+    def test_dispatch_unknown_action_raises_key_error(self, bad_action):
+        pipe, _ = self._pipeline(1)
+        with pytest.raises(KeyError):
+            pipe.dispatch(bad_action, "{}")
+
+    def test_rate_limit_exceeded_and_audit_isolation(self):
+        pipe, names = self._pipeline(2)
+        audit = pipe.add_audit(record_params=False)
+        rl = pipe.add_rate_limit(max_calls=1, window_ms=10000)
+        assert rl.max_calls == 1
+        assert rl.window_ms == 10000
+        assert rl.call_count(names[0]) == 0
+        pipe.dispatch(names[0], "{}")
+        with pytest.raises(RuntimeError):
+            pipe.dispatch(names[0], "{}")
+        assert rl.call_count(names[0]) >= 1
+        assert rl.call_count(names[1]) == 0
+        assert audit.record_count() >= 1
+        with contextlib.suppress(RuntimeError):
+            pipe.dispatch(names[1], "{}")
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(n_actions=st.integers(min_value=1, max_value=6))
+    def test_pipeline_handler_count_matches_registration_property(n_actions: int) -> None:
+        pipe, names = TestToolPipelineConcurrencyAndMiddleware._pipeline(n_actions)
+        assert pipe.handler_count() == len(names)
+        assert pipe.dispatch(names[-1], "{}")["action"] == names[-1]
+        with pytest.raises(KeyError):
+            pipe.dispatch("missing_action", "{}")
+
+else:
+
+    def test_pipeline_handler_count_matches_registration_property() -> None:
+        pytest.skip("hypothesis not installed")

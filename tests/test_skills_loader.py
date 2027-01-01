@@ -7,8 +7,18 @@ closes that gap with both happy-path and error-path coverage.
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
+import tempfile
 
 import pytest
+
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 import dcc_mcp_core
 
@@ -404,3 +414,149 @@ class TestScanAndLoadSkipped:
         assert len(skills) == 1
         assert "render" in skills[0].tags
         assert "shading" in skills[0].tags
+
+
+# ---------------------------------------------------------------------------
+# Consolidated SkillWatcher / SkillScanner / parse_skill_md contracts
+# ---------------------------------------------------------------------------
+
+
+def _write_full_skill(base: Path, name: str, dcc: str = "python", version: str = "1.0.0", depends=None) -> Path:
+    """Write a SKILL.md plus a scripts/main.py for SkillWatcher/SkillScanner tests."""
+    skill_dir = base / name
+    (skill_dir / "scripts").mkdir(parents=True, exist_ok=True)
+    lines = [
+        f"name: {name}",
+        "metadata:",
+        "  dcc-mcp:",
+        f"    dcc: {dcc}",
+        f'    version: "{version}"',
+        '    tags: ["test"]',
+    ]
+    if depends:
+        lines.append("    depends: " + str(depends))
+    front = "\n".join(lines)
+    (skill_dir / "SKILL.md").write_text(f"---\n{front}\n---\n# {name}\n\nA test skill.\n", encoding="utf-8")
+    (skill_dir / "scripts" / "main.py").write_text("def run(): pass\n", encoding="utf-8")
+    return skill_dir
+
+
+class TestSkillWatcherAndScannerConsolidated:
+    """Watch/unwatch/reload, scanner cache clearing, and example skill parsing."""
+
+    @pytest.mark.parametrize("n_skills", [0, 1, 3])
+    def test_watcher_watch_unwatch_and_reload(self, tmp_path: Path, n_skills: int) -> None:
+        for i in range(n_skills):
+            _write_full_skill(tmp_path, f"watcher-skill-{i}")
+        watcher = dcc_mcp_core.SkillWatcher()
+        assert watcher.skill_count() == 0
+        assert watcher.watched_paths() == []
+        assert watcher.skills() == []
+
+        watcher.watch(str(tmp_path))
+        assert watcher.skill_count() == n_skills
+        assert str(tmp_path) in watcher.watched_paths()
+        names = [s.name for s in watcher.skills()]
+        for i in range(n_skills):
+            assert f"watcher-skill-{i}" in names
+        count_before = watcher.skill_count()
+        watcher.watch(str(tmp_path))
+        assert watcher.skill_count() == count_before
+        watcher.reload()
+        assert watcher.skill_count() >= n_skills
+
+        assert watcher.unwatch(str(tmp_path)) is True
+        assert str(tmp_path) not in watcher.watched_paths()
+        assert watcher.skill_count() == 0
+        assert watcher.unwatch(str(tmp_path)) is False
+
+    def test_watcher_invalid_path_and_scanner_clear_cache(self, tmp_path: Path) -> None:
+        watcher = dcc_mcp_core.SkillWatcher()
+        with pytest.raises((FileNotFoundError, ValueError, OSError, RuntimeError)):
+            watcher.watch(str(tmp_path / "does-not-exist"))
+        assert watcher.skill_count() == 0
+
+        scanner = dcc_mcp_core.SkillScanner()
+        _write_full_skill(tmp_path, "cache-skill")
+        paths = scanner.scan([str(tmp_path)])
+        assert len(paths) == 1
+        assert len(scanner.discovered_skills) >= 1
+        scanner.clear_cache()
+        assert scanner.discovered_skills == []
+        assert scanner.scan([str(tmp_path / "does-not-exist")]) == []
+        assert len(scanner.scan([str(tmp_path)])) == 1
+
+    def test_scanner_and_watcher_example_skills(self) -> None:
+        examples_path = Path(__file__).parent / ".." / "examples" / "skills"
+        examples = str(examples_path)
+        expected = sum(1 for p in examples_path.iterdir() if p.is_dir() and (p / "SKILL.md").is_file())
+        assert expected > 0
+        watcher = dcc_mcp_core.SkillWatcher()
+        watcher.watch(examples)
+        assert watcher.skill_count() == expected
+        skills, skipped = dcc_mcp_core.scan_and_load([examples])
+        assert len(skills) == expected
+        assert skipped == []
+
+    def test_parse_skill_md_example_attributes_and_error_paths(self, tmp_path: Path) -> None:
+        examples = Path(__file__).parent / ".." / "examples" / "skills"
+        hello = dcc_mcp_core.parse_skill_md(str(examples / "hello-world"))
+        assert hello is not None
+        assert hello.name == "hello-world"
+        assert hello.dcc == "python"
+        assert hello.version == "1.0.0"
+        assert hello.description
+        assert "example" in hello.tags
+        assert hello.scripts and all(s.endswith(".py") for s in hello.scripts)
+        assert hello.depends == []
+        assert "hello-world" in hello.skill_path
+        assert "Bash" in hello.allowed_tools
+        assert "hello-world" in str(hello)
+        for attr in ("name", "dcc", "version", "description", "tags", "scripts", "depends"):
+            assert hasattr(hello, attr)
+
+        maya_pipeline = dcc_mcp_core.parse_skill_md(str(examples / "maya-pipeline"))
+        assert maya_pipeline is not None
+        assert maya_pipeline.dcc == "maya"
+        assert maya_pipeline.version.startswith("2")
+        assert "maya-geometry" in maya_pipeline.depends
+        assert "usd-tools" in maya_pipeline.depends
+        assert len(dcc_mcp_core.parse_skill_md(str(examples / "multi-script")).scripts) >= 2
+
+        with pytest.raises(FileNotFoundError):
+            dcc_mcp_core.parse_skill_md(str(tmp_path / "missing-skill"))
+        empty_dir = tmp_path / "no-frontmatter"
+        empty_dir.mkdir()
+        (empty_dir / "SKILL.md").write_text("# No frontmatter\n", encoding="utf-8")
+        assert dcc_mcp_core.parse_skill_md(str(empty_dir)) is None
+
+    def test_lenient_scan_skips_malformed_skill(self, tmp_path: Path) -> None:
+        bad_dir = tmp_path / "bad-skill"
+        bad_dir.mkdir()
+        (bad_dir / "SKILL.md").write_text("# No frontmatter\n", encoding="utf-8")
+        skills, skipped = dcc_mcp_core.scan_and_load_lenient([str(tmp_path)])
+        assert skills == []
+        assert len(skipped) >= 1
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(n_skills=st.integers(min_value=0, max_value=4))
+    def test_watcher_skill_count_matches_created_skills_property(n_skills: int) -> None:
+        tmpdir = tempfile.mkdtemp()
+        try:
+            root = Path(tmpdir)
+            for i in range(n_skills):
+                _write_full_skill(root, f"prop-skill-{i}")
+            watcher = dcc_mcp_core.SkillWatcher()
+            watcher.watch(tmpdir)
+            assert watcher.skill_count() == n_skills
+            assert watcher.unwatch(tmpdir) is True
+            assert watcher.skill_count() == 0
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+else:
+
+    def test_watcher_skill_count_matches_created_skills_property() -> None:
+        pytest.skip("hypothesis not installed")

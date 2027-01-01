@@ -25,6 +25,14 @@ import tempfile
 
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 import dcc_mcp_core
 
 # ---------------------------------------------------------------------------
@@ -907,3 +915,172 @@ class TestSkillMetadataFields:
             assert isinstance(meta.name, str)
         except Exception:
             pass  # Raising is also acceptable
+
+
+# ---------------------------------------------------------------------------
+# Consolidated protocol-type and standalone-middleware contracts
+# ---------------------------------------------------------------------------
+
+
+class TestProtocolTypesAndStandaloneMiddlewareConsolidated:
+    """Parameterized construction, mutation, and error paths for MCP types."""
+
+    @pytest.mark.parametrize(
+        ("hint_name", "hint_value"),
+        [
+            ("read_only_hint", True),
+            ("read_only_hint", False),
+            ("destructive_hint", True),
+            ("destructive_hint", False),
+            ("idempotent_hint", True),
+            ("idempotent_hint", False),
+            ("open_world_hint", True),
+            ("open_world_hint", False),
+        ],
+    )
+    def test_tool_annotations_hint_matrix(self, hint_name, hint_value):
+        ann = dcc_mcp_core.ToolAnnotations(
+            title="MyTitle",
+            read_only_hint=bool(hint_name == "read_only_hint" and hint_value),
+            destructive_hint=bool(hint_name == "destructive_hint" and hint_value),
+            idempotent_hint=bool(hint_name == "idempotent_hint" and hint_value),
+            open_world_hint=bool(hint_name == "open_world_hint" and hint_value),
+        )
+        assert getattr(ann, hint_name) is hint_value
+        assert "MyTitle" in repr(ann)
+        td = dcc_mcp_core.ToolDefinition("list_objects", "List scene objects", "{}", annotations=ann)
+        assert getattr(td.annotations, hint_name) is hint_value
+
+    def test_tool_definition_fields_and_mutation(self):
+        td = dcc_mcp_core.ToolDefinition("create_sphere", "Create sphere", '{"type": "object"}')
+        assert td.output_schema is None
+        assert td.annotations is None
+        assert "create_sphere" in repr(td)
+        td.name = "new_name"
+        td.description = "new desc"
+        td.input_schema = '{"type": "array"}'
+        td.output_schema = '{"type": "object"}'
+        ann = dcc_mcp_core.ToolAnnotations(
+            title="T", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+        )
+        td.annotations = ann
+        assert td.name == "new_name"
+        assert td.description == "new desc"
+        assert td.input_schema == '{"type": "array"}'
+        assert td.output_schema == '{"type": "object"}'
+        assert td.annotations.title == "T"
+
+    @pytest.mark.parametrize("mime_type", ["text/plain", "application/json", "application/octet-stream"])
+    def test_resource_definition_mime_types_and_annotations(self, mime_type):
+        ann = dcc_mcp_core.ResourceAnnotations(audience=["user", "assistant"], priority=0.75)
+        assert ann.audience == ["user", "assistant"]
+        assert abs(ann.priority - 0.75) < 1e-6
+        assert isinstance(repr(ann), str)
+        rd = dcc_mcp_core.ResourceDefinition(
+            uri="file:///scene.mb", name="my-resource", description="A scene", mime_type=mime_type, annotations=ann
+        )
+        assert rd.mime_type == mime_type
+        assert rd.annotations.audience == ["user", "assistant"]
+        assert "my-resource" in repr(rd)
+        assert "file:///scene.mb" in repr(rd)
+        assert dcc_mcp_core.ResourceDefinition(uri="file:///x", name="n", description="d").mime_type == "text/plain"
+
+    @pytest.mark.parametrize("required", [True, False])
+    def test_resource_template_and_prompt_definitions(self, required):
+        rtd = dcc_mcp_core.ResourceTemplateDefinition(
+            uri_template="maya://scene/{name}", name="scene-tmpl", description="d", mime_type="application/json"
+        )
+        assert rtd.uri_template == "maya://scene/{name}"
+        assert "scene-tmpl" in repr(rtd)
+        arg = dcc_mcp_core.PromptArgument("obj_name", "Name of object", required=required)
+        assert arg.name == "obj_name"
+        assert arg.required is required
+        assert isinstance(repr(arg), str)
+        pd = dcc_mcp_core.PromptDefinition("review_model", "Review a model", [arg])
+        assert len(pd.arguments) == 1
+        assert "review_model" in repr(pd)
+        assert "1" in repr(pd)
+        assert dcc_mcp_core.PromptDefinition("empty", "d", []).arguments == []
+
+    @pytest.mark.parametrize("log_params", [True, False])
+    def test_standalone_logging_timing_audit_rate_limit(self, log_params):
+        lm = dcc_mcp_core.LoggingMiddleware(log_params=log_params)
+        assert lm.log_params is log_params
+        assert "log_params" in repr(lm)
+
+        tm = dcc_mcp_core.TimingMiddleware()
+        assert tm.last_elapsed_ms("unknown_action") is None
+        assert isinstance(repr(tm), str)
+
+        am = dcc_mcp_core.AuditMiddleware(record_params=log_params)
+        assert am.records() == []
+        assert am.record_count() == 0
+        assert am.records_for_action("create_sphere") == []
+        am.clear()
+        assert am.record_count() == 0
+        assert "0" in repr(am)
+
+        rl = dcc_mcp_core.RateLimitMiddleware(max_calls=7, window_ms=999)
+        assert (rl.max_calls, rl.window_ms) == (7, 999)
+        assert rl.call_count("create_sphere") == 0
+        assert "7" in repr(rl)
+        assert "999" in repr(rl)
+
+    def test_skill_metadata_defaults_and_mutation(self):
+        sm = dcc_mcp_core.SkillMetadata("my-geometry-skill")
+        for attr in ("description", "skill_path", "license", "compatibility"):
+            assert getattr(sm, attr) == ""
+        for attr in ("tools", "tags", "scripts", "allowed_tools", "depends", "metadata_files"):
+            assert getattr(sm, attr) == []
+        assert (sm.dcc, sm.version) == ("python", "1.0.0")
+        assert "my-geometry-skill" in repr(sm)
+        sm.description = "Maya geometry tools"
+        sm.dcc = "blender"
+        sm.version = "2.5.0"
+        sm.tags = ["geometry", "maya"]
+        sm.license = "MIT"
+        sm.depends = ["base"]
+        assert sm.description == "Maya geometry tools"
+        assert sm.dcc == "blender"
+        assert sm.version == "2.5.0"
+        assert "blender" in repr(sm)
+        assert "geometry" in sm.tags
+        assert sm.license == "MIT"
+        assert sm.depends == ["base"]
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        title=st.text(alphabet="abcdefghijklmnopqrstuvwxyz ", min_size=1, max_size=16),
+        read_only=st.booleans(),
+        destructive=st.booleans(),
+        idempotent=st.booleans(),
+        open_world=st.booleans(),
+    )
+    def test_tool_annotations_hints_roundtrip_property(
+        title: str,
+        read_only: bool,
+        destructive: bool,
+        idempotent: bool,
+        open_world: bool,
+    ) -> None:
+        ann = dcc_mcp_core.ToolAnnotations(
+            title=title,
+            read_only_hint=read_only,
+            destructive_hint=destructive,
+            idempotent_hint=idempotent,
+            open_world_hint=open_world,
+        )
+        assert (ann.title, ann.read_only_hint, ann.destructive_hint, ann.idempotent_hint, ann.open_world_hint) == (
+            title,
+            read_only,
+            destructive,
+            idempotent,
+            open_world,
+        )
+
+else:
+
+    def test_tool_annotations_hints_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")
