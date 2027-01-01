@@ -382,6 +382,52 @@ class TestCapturerStatsConsolidated:
         assert c2.stats() == (0, 0, 0)
 
 
+class TestCapturerBatch7Consolidated:
+    """Parametrized three-path coverage for mock Capturer and CaptureFrame."""
+
+    @pytest.mark.parametrize(
+        ("fmt", "mime_type"),
+        [("png", "image/png"), ("jpeg", "image/jpeg"), ("raw_bgra", "application/octet-stream")],
+    )
+    def test_capture_formats_and_mime_types(self, fmt: str, mime_type: str) -> None:
+        capturer = dcc_mcp_core.Capturer.new_mock(width=64, height=48)
+        assert capturer.backend_name() == "Mock"
+        frame = capturer.capture(format=fmt)
+        assert isinstance(frame, dcc_mcp_core.CaptureFrame)
+        assert frame.format == fmt
+        assert frame.mime_type == mime_type
+        assert isinstance(frame.data, bytes) and len(frame.data) > 0
+        assert frame.byte_len() == len(frame.data)
+        assert frame.timestamp_ms > 0
+        assert frame.dpi_scale >= 1.0
+        assert str(frame.width) in repr(frame) and "CaptureFrame" in repr(frame)
+
+    @pytest.mark.parametrize("scale", [0.5, 1.0])
+    def test_capture_scale_contract(self, scale: float) -> None:
+        capturer = dcc_mcp_core.Capturer.new_mock(width=80, height=40)
+        full = capturer.capture()
+        scaled = capturer.capture(scale=scale)
+        assert scaled.width == int(full.width * scale)
+        assert scaled.height == int(full.height * scale)
+
+    def test_multiple_captures_and_extra_params(self) -> None:
+        capturer = dcc_mcp_core.Capturer.new_mock(width=32, height=32)
+        png = capturer.capture(format="png", timeout_ms=1000)
+        jpeg = capturer.capture(format="jpeg", jpeg_quality=90)
+        assert png.format == "png"
+        assert jpeg.format == "jpeg"
+        stats = capturer.stats()
+        assert isinstance(stats, tuple) and len(stats) == 3
+        assert stats[0] == 2 and stats[2] == 0
+
+    @pytest.mark.parametrize("scale", [0.0, -1.0])
+    def test_capture_non_positive_scale_clamps_dimensions(self, scale: float) -> None:
+        capturer = dcc_mcp_core.Capturer.new_mock(width=16, height=16)
+        frame = capturer.capture(scale=scale)
+        assert (frame.width, frame.height) == (1, 1)
+        assert capturer.stats() == (1, len(frame.data), 0)
+
+
 if hypothesis is not None and st is not None:
 
     @hypothesis.given(

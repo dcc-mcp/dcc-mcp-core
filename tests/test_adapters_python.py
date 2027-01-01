@@ -890,6 +890,182 @@ class TestAdaptersConsolidated:
         assert caps.extensions == {"usd": True, "alembic": False}
 
 
+class TestAdaptersBatch7Consolidated:
+    """Parametrized three-path coverage consolidated from the adapter types deep suite."""
+
+    @pytest.mark.parametrize(
+        ("field_name", "value"),
+        [
+            ("object_count", 10),
+            ("vertex_count", 200),
+            ("polygon_count", 50),
+            ("material_count", 3),
+            ("texture_count", 5),
+            ("light_count", 2),
+            ("camera_count", 1),
+        ],
+    )
+    def test_scene_statistics_fields_and_repr(self, field_name: str, value: int) -> None:
+        default_stats = dcc_mcp_core.SceneStatistics()
+        assert getattr(default_stats, field_name) == 0
+        stats = dcc_mcp_core.SceneStatistics(**{field_name: value})
+        assert getattr(stats, field_name) == value
+        assert isinstance(repr(stats), str)
+        assert "SceneStatistics" in repr(stats)
+
+    def test_scene_statistics_all_fields_populated(self) -> None:
+        stats = dcc_mcp_core.SceneStatistics(
+            object_count=10,
+            vertex_count=200,
+            polygon_count=50,
+            material_count=3,
+            texture_count=5,
+            light_count=2,
+            camera_count=1,
+        )
+        assert repr(stats) == "SceneStatistics(objects=10, verts=200, polys=50)"
+        assert dcc_mcp_core.SceneStatistics(vertex_count=10_000_000).vertex_count == 10_000_000
+
+    @pytest.mark.parametrize(
+        ("field_name", "default", "custom"),
+        [
+            ("name", "untitled", "my_scene"),
+            ("file_path", "", "/scenes/test.ma"),
+            ("modified", False, True),
+            ("fps", None, 24.0),
+            ("up_axis", None, "Y"),
+            ("frame_range", None, (1.0, 240.0)),
+            ("current_frame", None, 42.5),
+            ("units", None, "cm"),
+            ("format", "", "maya_ascii"),
+            ("metadata", {}, {"artist": "bob"}),
+        ],
+    )
+    def test_scene_info_default_and_custom_fields(self, field_name: str, default, custom) -> None:
+        assert getattr(dcc_mcp_core.SceneInfo(), field_name) == default
+        assert getattr(dcc_mcp_core.SceneInfo(**{field_name: custom}), field_name) == custom
+        assert isinstance(repr(dcc_mcp_core.SceneInfo()), str)
+
+    def test_scene_info_nested_statistics_and_repr(self) -> None:
+        stats = dcc_mcp_core.SceneStatistics(object_count=15, vertex_count=300)
+        scene = dcc_mcp_core.SceneInfo(name="probe_scene", statistics=stats, up_axis="Z")
+        assert scene.statistics.object_count == 15
+        assert scene.statistics.vertex_count == 300
+        assert scene.up_axis == "Z"
+        assert "probe_scene" in repr(scene)
+
+    @pytest.mark.parametrize(
+        "code_name",
+        [
+            "CONNECTION_FAILED",
+            "TIMEOUT",
+            "SCRIPT_ERROR",
+            "NOT_RESPONDING",
+            "UNSUPPORTED",
+            "PERMISSION_DENIED",
+            "INVALID_INPUT",
+            "SCENE_ERROR",
+            "INTERNAL",
+        ],
+    )
+    def test_error_code_enum_distinct_and_constructable(self, code_name: str) -> None:
+        code = getattr(dcc_mcp_core.DccErrorCode, code_name)
+        err = dcc_mcp_core.DccError(code=code, message="test")
+        assert err.code == code
+        assert isinstance(repr(code), str)
+        assert isinstance(str(code), str)
+        others = [
+            getattr(dcc_mcp_core.DccErrorCode, other)
+            for other in dir(dcc_mcp_core.DccErrorCode)
+            if other.isupper() and other != code_name
+        ]
+        assert all(code != other for other in others)
+
+    @pytest.mark.parametrize(
+        "lang_name",
+        ["PYTHON", "MEL", "MAXSCRIPT", "HSCRIPT", "VEX", "LUA", "CSHARP", "BLUEPRINT"],
+    )
+    def test_script_language_enum_distinct(self, lang_name: str) -> None:
+        lang = getattr(dcc_mcp_core.ScriptLanguage, lang_name)
+        assert isinstance(repr(lang), str)
+        assert isinstance(str(lang), str)
+        others = [
+            getattr(dcc_mcp_core.ScriptLanguage, other)
+            for other in dir(dcc_mcp_core.ScriptLanguage)
+            if other.isupper() and other != lang_name
+        ]
+        assert all(lang != other for other in others)
+
+    def test_dcc_error_fields_str_and_repr(self) -> None:
+        minimal = dcc_mcp_core.DccError(code=dcc_mcp_core.DccErrorCode.INTERNAL, message="err")
+        assert minimal.details is None
+        assert minimal.recoverable is False
+        full = dcc_mcp_core.DccError(
+            code=dcc_mcp_core.DccErrorCode.TIMEOUT,
+            message="timed out",
+            details="30s elapsed",
+            recoverable=True,
+        )
+        assert full.details == "30s elapsed"
+        assert full.recoverable is True
+        assert "TIMEOUT" in str(full) and "timed out" in str(full)
+        assert "TIMEOUT" in repr(full)
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({"success": True, "execution_time_ms": 10}, (True, 10, None, None, {})),
+            (
+                {
+                    "success": False,
+                    "execution_time_ms": 100,
+                    "output": "partial",
+                    "error": "AttributeError",
+                    "context": {"frame": "1"},
+                },
+                (False, 100, "partial", "AttributeError", {"frame": "1"}),
+            ),
+        ],
+    )
+    def test_script_result_fields_and_to_dict(self, kwargs, expected) -> None:
+        result = dcc_mcp_core.ScriptResult(**kwargs)
+        assert (result.success, result.execution_time_ms, result.output, result.error) == expected[:4]
+        assert result.context == expected[4]
+        data = result.to_dict()
+        assert data["success"] is expected[0]
+        assert data["execution_time_ms"] == expected[1]
+        assert ("true" if expected[0] else "false") in repr(result).lower()
+
+    @pytest.mark.parametrize("fmt", ["png", "jpeg", "raw_bgra"])
+    def test_capture_result_fields_and_data_size(self, fmt: str) -> None:
+        payload = b"x" * 1024
+        result = dcc_mcp_core.CaptureResult(data=payload, width=1280, height=720, format=fmt)
+        assert result.data == payload
+        assert (result.width, result.height, result.format) == (1280, 720, fmt)
+        assert result.viewport is None
+        assert result.data_size() == 1024
+        assert "1280" in repr(result) and "720" in repr(result)
+        assert dcc_mcp_core.CaptureResult(data=b"", width=0, height=0, format="png").data_size() == 0
+
+    def test_capture_result_viewport_explicit(self) -> None:
+        result = dcc_mcp_core.CaptureResult(data=b"d", width=100, height=100, format="png", viewport="main")
+        assert result.viewport == "main"
+
+    @pytest.mark.parametrize("invalid_code", ["NOT_A_CODE", 999])
+    def test_invalid_enum_construction_rejected(self, invalid_code) -> None:
+        with pytest.raises(TypeError):
+            dcc_mcp_core.DccErrorCode(invalid_code)
+        with pytest.raises(TypeError):
+            dcc_mcp_core.ScriptLanguage(invalid_code)
+        with pytest.raises(TypeError):
+            dcc_mcp_core.DccError(code=invalid_code, message="bad")
+
+    @pytest.mark.parametrize("required_args", [(), ("maya",), ("maya", "2025"), ("maya", "2025", "windows")])
+    def test_dcc_info_missing_required_args_rejected(self, required_args) -> None:
+        with pytest.raises(TypeError):
+            dcc_mcp_core.DccInfo(*required_args)
+
+
 if hypothesis is not None and st is not None:
 
     @hypothesis.given(
@@ -907,6 +1083,20 @@ if hypothesis is not None and st is not None:
         assert stats.object_count == obj_count
         assert stats.polygon_count == poly_count
         assert stats.vertex_count == vert_count
+
+    @hypothesis.given(
+        pid=st.integers(min_value=0, max_value=1_000_000),
+        count=st.integers(min_value=0, max_value=10_000),
+    )
+    @hypothesis.settings(max_examples=30, deadline=None)
+    def test_dcc_info_and_capture_result_roundtrip_property(pid: int, count: int) -> None:
+        info = dcc_mcp_core.DccInfo(dcc_type="maya", version="2025", platform="windows", pid=pid)
+        assert info.to_dict()["pid"] == pid
+        assert info.python_version is None
+        assert info.metadata == {}
+        assert str(pid) in repr(info) or info.dcc_type in repr(info)
+        capture = dcc_mcp_core.CaptureResult(data=b"a" * count, width=100, height=50, format="png")
+        assert capture.data_size() == count
 else:
 
     @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")
