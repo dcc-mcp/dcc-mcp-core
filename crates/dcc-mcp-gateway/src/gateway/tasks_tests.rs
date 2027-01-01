@@ -3,10 +3,12 @@
 //! Kept in a sibling module so `tasks.rs` stays under the repository's
 //! file-size gate.
 
+use super::http_registration::{REGISTRY_SOURCE_METADATA_KEY, SOURCE_RELAY};
+use super::relay_registration::{RelaySourceConfig, RelayTunnelSummary};
 use super::runner::PromotedGatewayGuard;
 use super::tasks::{
-    InstanceMembership, build_backend_http_client, poll_list_fingerprint, removed_instances,
-    start_gateway_tasks, wait_for_startup_ready,
+    InstanceMembership, build_backend_http_client, healthz_url_from_mcp_url, poll_list_fingerprint,
+    poll_relay_source, removed_instances, start_gateway_tasks, wait_for_startup_ready,
 };
 use super::*;
 use axum::{Router, response::Redirect, routing::get};
@@ -358,4 +360,178 @@ async fn dropping_a_promoted_gateway_releases_the_gateway_port() {
         released,
         "gateway port {port} must be released once a promoted gateway is dropped"
     );
+}
+
+#[test]
+fn healthz_url_preserves_relay_tunnel_prefix() {
+    let cases = [
+        (
+            "http://127.0.0.1:9765/mcp",
+            "http://127.0.0.1:9765/v1/healthz",
+        ),
+        (
+            "http://127.0.0.1:9765/mcp/",
+            "http://127.0.0.1:9765/v1/healthz",
+        ),
+        (
+            "http://relay.example/tunnel/tun1/mcp",
+            "http://relay.example/tunnel/tun1/v1/healthz",
+        ),
+        (
+            "http://relay.example/prefix/tunnel/tun2/mcp/?foo=bar#frag",
+            "http://relay.example/prefix/tunnel/tun2/v1/healthz",
+        ),
+        (
+            "http://relay.example/tunnel/tun3",
+            "http://relay.example/tunnel/tun3/v1/healthz",
+        ),
+    ];
+    for (mcp_url, expected) in cases {
+        assert_eq!(
+            healthz_url_from_mcp_url(mcp_url).as_deref(),
+            Some(expected),
+            "unexpected health probe URL for {mcp_url}"
+        );
+    }
+    assert_eq!(healthz_url_from_mcp_url("not a url"), None);
+}
+
+fn relay_summary(tunnel_id: &str, instance_id: &str) -> RelayTunnelSummary {
+    RelayTunnelSummary {
+        tunnel_id: tunnel_id.to_string(),
+        dcc: "maya".to_string(),
+        capabilities: vec![],
+        instance_id: Some(instance_id.to_string()),
+        capabilities_fingerprint: None,
+        adapter_version: Some("adapter/1.0".to_string()),
+        scene: None,
+        public_url: None,
+        agent_version: "agent/1.0".to_string(),
+        registered_at_ms_ago: 0,
+        last_heartbeat_ms_ago: 0,
+        session_count: 0,
+    }
+}
+
+/// Regression for #3246: relay tunnels must be probed under their own
+/// `/tunnel/<id>/v1/healthz` prefix, and two healthy tunnels behind one relay
+/// must both be discoverable with distinct instance IDs. Also covers
+/// disconnect/reconnect via the relay admin `/tunnels` response.
+#[tokio::test]
+async fn relay_discovery_probes_tunnel_prefix_and_tracks_reconnects() {
+    use axum::{Json, Router, extract::State, routing::get};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    let active: Arc<Mutex<Vec<RelayTunnelSummary>>> = Arc::new(Mutex::new(vec![
+        relay_summary("tun1", "11111111-1111-4111-8111-111111111111"),
+        relay_summary("tun2", "22222222-2222-4222-8222-222222222222"),
+    ]));
+    let probes: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let health_hits = Arc::new(AtomicUsize::new(0));
+    let root_health_hits = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/tunnels",
+            get(
+                |State(active): State<Arc<Mutex<Vec<RelayTunnelSummary>>>>| async move {
+                    Json(active.lock().unwrap().clone())
+                },
+            ),
+        )
+        .route(
+            "/v1/healthz",
+            get({
+                let root_health_hits = root_health_hits.clone();
+                let probes = probes.clone();
+                move |uri: axum::http::Uri| {
+                    let root_health_hits = root_health_hits.clone();
+                    let probes = probes.clone();
+                    async move {
+                        probes.lock().unwrap().push(uri.path().to_string());
+                        root_health_hits.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::NOT_FOUND
+                    }
+                }
+            }),
+        )
+        .route(
+            "/tunnel/{id}/v1/healthz",
+            get({
+                let health_hits = health_hits.clone();
+                let probes = probes.clone();
+                move |uri: axum::http::Uri| {
+                    let health_hits = health_hits.clone();
+                    let probes = probes.clone();
+                    async move {
+                        probes.lock().unwrap().push(uri.path().to_string());
+                        health_hits.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::OK
+                    }
+                }
+            }),
+        )
+        .with_state(active.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let source = RelaySourceConfig {
+        admin_url: base.clone(),
+        public_base_url: base,
+        poll_interval_secs: None,
+    };
+    let client = build_backend_http_client().unwrap();
+    let registry = Arc::new(parking_lot::RwLock::new(
+        super::relay_registration::RelayInstanceRegistry::default(),
+    ));
+    let ttl = Duration::from_secs(60);
+    let now = std::time::SystemTime::now();
+
+    poll_relay_source(&registry, &client, &source, Duration::from_secs(2), ttl)
+        .await
+        .unwrap();
+    let mut entries = registry.read().all_entries(now);
+    entries.sort_by_key(|entry| entry.instance_id.to_string());
+    assert_eq!(entries.len(), 2);
+    assert_ne!(entries[0].instance_id, entries[1].instance_id);
+    assert!(entries.iter().all(|entry| {
+        entry
+            .metadata
+            .get(REGISTRY_SOURCE_METADATA_KEY)
+            .map(String::as_str)
+            == Some(SOURCE_RELAY)
+    }));
+    assert_eq!(root_health_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(health_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *probes.lock().unwrap(),
+        vec![
+            "/tunnel/tun1/v1/healthz".to_string(),
+            "/tunnel/tun2/v1/healthz".to_string()
+        ]
+    );
+
+    // One tunnel disconnects: only the remaining live tunnel stays registered.
+    active.lock().unwrap().pop();
+    poll_relay_source(&registry, &client, &source, Duration::from_secs(2), ttl)
+        .await
+        .unwrap();
+    assert_eq!(registry.read().all_entries(now).len(), 1);
+
+    // The disconnected tunnel reconnects and is accepted again.
+    active.lock().unwrap().push(relay_summary(
+        "tun2",
+        "22222222-2222-4222-8222-222222222222",
+    ));
+    poll_relay_source(&registry, &client, &source, Duration::from_secs(2), ttl)
+        .await
+        .unwrap();
+    assert_eq!(registry.read().all_entries(now).len(), 2);
+    assert_eq!(root_health_hits.load(Ordering::SeqCst), 0);
+    server.abort();
 }

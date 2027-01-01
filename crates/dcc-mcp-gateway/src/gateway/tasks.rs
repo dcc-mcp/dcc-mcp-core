@@ -261,9 +261,11 @@ async fn probe_mdns_candidate(
         .is_ok_and(|response| response.status().is_success())
 }
 
-fn healthz_url_from_mcp_url(mcp_url: &str) -> Option<String> {
+pub(crate) fn healthz_url_from_mcp_url(mcp_url: &str) -> Option<String> {
     let mut url = reqwest::Url::parse(mcp_url).ok()?;
-    url.set_path("/v1/healthz");
+    let path = url.path().trim_end_matches('/');
+    let prefix = path.strip_suffix("/mcp").unwrap_or(path);
+    url.set_path(&format!("{prefix}/v1/healthz"));
     url.set_query(None);
     url.set_fragment(None);
     Some(url.to_string())
@@ -302,7 +304,7 @@ fn spawn_relay_discovery_task(
     })
 }
 
-async fn poll_relay_source(
+pub(crate) async fn poll_relay_source(
     relay_registry: &Arc<
         parking_lot::RwLock<crate::gateway::relay_registration::RelayInstanceRegistry>,
     >,
