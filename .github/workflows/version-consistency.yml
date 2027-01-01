@@ -58,6 +58,6 @@ jobs:
         # on a release PR and on the push to `main` that PR produces, so a
         # green release PR cannot turn red at merge.
         env:
-          DCC_MCP_LOCK_REGISTRY_EVIDENCE: $RUNNER_TEMP/lock-registry-evidence.json
+          DCC_MCP_LOCK_REGISTRY_EVIDENCE: ${{ runner.temp }}/lock-registry-evidence.json
         run: |
           python scripts/ci/check_lock_versions.py
