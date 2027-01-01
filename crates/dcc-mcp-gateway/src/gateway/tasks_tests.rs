@@ -6,9 +6,10 @@
 use super::http_registration::{REGISTRY_SOURCE_METADATA_KEY, SOURCE_RELAY};
 use super::relay_registration::{RelaySourceConfig, RelayTunnelSummary};
 use super::runner::PromotedGatewayGuard;
+use super::tasks::relay::{healthz_url_from_mcp_url, poll_relay_source};
 use super::tasks::{
-    InstanceMembership, build_backend_http_client, healthz_url_from_mcp_url, poll_list_fingerprint,
-    poll_relay_source, removed_instances, start_gateway_tasks, wait_for_startup_ready,
+    InstanceMembership, build_backend_http_client, poll_list_fingerprint, removed_instances,
+    start_gateway_tasks, wait_for_startup_ready,
 };
 use super::*;
 use axum::{Router, response::Redirect, routing::get};
