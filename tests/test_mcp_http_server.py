@@ -590,3 +590,60 @@ class TestMcpHttpServerPythonApi:
         r = repr(server)
         assert "McpHttpServer" in r
         assert "test" in r
+
+
+class TestMcpServerConfigAndHandleBatch7:
+    """Parametrized three-path coverage for McpHttpConfig and McpServerHandle lifecycle."""
+
+    @pytest.mark.parametrize("port", [0, 1, 8000, 65535])
+    def test_config_port_boundaries_and_independence(self, port: int) -> None:
+        cfg = McpHttpConfig(port=port, server_name="my-dcc")
+        assert cfg.port == port
+        assert cfg.server_name == "my-dcc"
+        assert isinstance(cfg.server_version, str) and len(cfg.server_version.split(".")) == 3
+        assert "McpHttpConfig" in repr(cfg)
+        other = McpHttpConfig(port=port + 1 if port < 65535 else 0, server_name="other-dcc")
+        assert cfg.server_name != other.server_name
+        assert cfg.port != other.port
+
+    @pytest.mark.parametrize("port", [-1, 65536])
+    def test_config_rejects_out_of_range_port(self, port: int) -> None:
+        with pytest.raises(OverflowError):
+            McpHttpConfig(port=port)
+
+    @pytest.mark.parametrize("empty_registry", [False, True])
+    def test_start_handle_url_bind_addr_and_shutdown_cleanup(self, empty_registry: bool) -> None:
+        reg = ToolRegistry()
+        if not empty_registry:
+            reg.register("ping", description="Ping action", category="test")
+        handle = McpHttpServer(reg, McpHttpConfig(port=0)).start()
+        try:
+            assert "McpServerHandle" in type(handle).__name__
+            assert 1 <= handle.port <= 65535
+            assert isinstance(handle.bind_addr, str) and ":" in handle.bind_addr
+            assert str(handle.port) in handle.bind_addr
+            assert handle.bind_addr.split(":")[-1] == str(handle.port)
+            url = handle.mcp_url()
+            assert url.startswith("http://")
+            assert url.endswith("/mcp")
+            assert "127.0.0.1" in url and str(handle.port) in url
+            assert callable(handle.shutdown) and callable(handle.signal_shutdown)
+        finally:
+            handle.shutdown()
+        handle.shutdown()
+
+    def test_two_servers_get_distinct_ephemeral_ports(self) -> None:
+        h1 = McpHttpServer(ToolRegistry(), McpHttpConfig(port=0)).start()
+        h2 = McpHttpServer(ToolRegistry(), McpHttpConfig(port=0)).start()
+        try:
+            assert h1.port != h2.port
+        finally:
+            h1.shutdown()
+            h2.shutdown()
+
+    def test_signal_shutdown_releases_handle(self) -> None:
+        handle = McpHttpServer(ToolRegistry(), McpHttpConfig(port=0)).start()
+        try:
+            handle.signal_shutdown()
+        finally:
+            handle.shutdown()

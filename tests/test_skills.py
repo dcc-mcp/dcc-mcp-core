@@ -4,10 +4,19 @@
 from __future__ import annotations
 
 # Import built-in modules
+import os
 from pathlib import Path
 
 # Import third-party modules
 import pytest
+
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 # Import local modules
 from conftest import create_skill_dir
@@ -383,3 +392,111 @@ class TestParseSkillMdExamples:
 
         maya_skills, _ = dcc_mcp_core.scan_and_load(extra_paths=[_EXAMPLES_SKILLS_DIR], dcc_name="maya")
         assert any(s.name == "maya-geometry" and s.dcc == "maya" for s in maya_skills)
+
+
+class TestSkillScannerAndPathsBatch7Consolidated:
+    """Parametrized three-path coverage for SkillScanner, scan_skill_paths, parse_skill_md, and lenient loading."""
+
+    @pytest.mark.parametrize(
+        "field", ["name", "dcc", "version", "description", "scripts", "tags", "tools", "skill_path"]
+    )
+    def test_parse_skill_md_hello_world_fields(self, field: str) -> None:
+        meta = dcc_mcp_core.parse_skill_md(_EXAMPLES_SKILLS_DIR + "/hello-world")
+        assert getattr(meta, field) is not None
+        if field in ("name", "dcc", "version", "skill_path"):
+            assert isinstance(getattr(meta, field), str) and len(getattr(meta, field)) > 0
+        if field == "name":
+            assert getattr(meta, field) == "hello-world"
+        if field == "version":
+            assert getattr(meta, field) == "1.0.0"
+        if field == "scripts":
+            assert len(getattr(meta, field)) >= 1
+
+    @pytest.mark.parametrize("paths", [[], ["/absolutely/nonexistent/path/12345"]])
+    def test_scan_skill_paths_empty_or_nonexistent(self, paths) -> None:
+        assert dcc_mcp_core.scan_skill_paths(paths) == []
+
+    def test_scan_skill_paths_examples_returns_strings(self) -> None:
+        paths = dcc_mcp_core.scan_skill_paths([_EXAMPLES_SKILLS_DIR])
+        assert len(paths) >= 1
+        assert all(isinstance(p, str) for p in paths)
+
+    @pytest.mark.parametrize(
+        "env_var", [None, "DCC_MCP_SKILL_PATHS", "DCC_MCP_USER_SKILL_PATHS", "DCC_MCP_TEAM_SKILL_PATHS"]
+    )
+    def test_accumulated_skill_loaders_without_env(self, env_var) -> None:
+        old = os.environ.pop(env_var, None) if env_var else None
+        try:
+            for loader in (
+                dcc_mcp_core.scan_and_load_user,
+                dcc_mcp_core.scan_and_load_team,
+            ):
+                skills, skipped = loader()
+                assert isinstance(skills, list)
+                assert isinstance(skipped, list)
+        finally:
+            if env_var and old is not None:
+                os.environ[env_var] = old
+
+    @pytest.mark.parametrize(
+        ("env_var", "loader"),
+        [
+            ("DCC_MCP_USER_SKILL_PATHS", dcc_mcp_core.scan_and_load_user),
+            ("DCC_MCP_TEAM_SKILL_PATHS", dcc_mcp_core.scan_and_load_team),
+        ],
+    )
+    def test_accumulated_skill_loaders_with_env(self, tmp_path: Path, env_var: str, loader) -> None:
+        create_skill_dir(tmp_path, "batch7-skill", dcc="python")
+        old = os.environ.get(env_var)
+        os.environ[env_var] = str(tmp_path)
+        try:
+            skills, _skipped = loader()
+            assert any(s.name == "batch7-skill" for s in skills)
+        finally:
+            if old is None:
+                del os.environ[env_var]
+            else:
+                os.environ[env_var] = old
+
+    def test_skill_scanner_lifecycle_and_cache_reset(self) -> None:
+        scanner = dcc_mcp_core.SkillScanner()
+        assert isinstance(scanner, dcc_mcp_core.SkillScanner)
+        assert scanner.discovered_skills == []
+        assert scanner.scan() == []
+        old = os.environ.get("DCC_MCP_SKILL_PATHS")
+        os.environ["DCC_MCP_SKILL_PATHS"] = _EXAMPLES_SKILLS_DIR
+        try:
+            paths = scanner.scan()
+            assert isinstance(paths, list) and len(paths) >= 1
+            assert len(scanner.discovered_skills) >= 1
+            scanner.clear_cache()
+            assert scanner.discovered_skills == []
+        finally:
+            if old is None:
+                del os.environ["DCC_MCP_SKILL_PATHS"]
+            else:
+                os.environ["DCC_MCP_SKILL_PATHS"] = old
+
+    def test_scan_and_load_lenient_skips_invalid_skill(self, tmp_path: Path) -> None:
+        bad = tmp_path / "bad-skill"
+        bad.mkdir()
+        (bad / "SKILL.md").write_text("this is not valid frontmatter\n", encoding="utf-8")
+        skills, skipped = dcc_mcp_core.scan_and_load_lenient(extra_paths=[str(tmp_path)])
+        assert isinstance(skills, list)
+        assert isinstance(skipped, list)
+        strict_skills, _ = dcc_mcp_core.scan_and_load(extra_paths=[_EXAMPLES_SKILLS_DIR])
+        lenient_skills, _ = dcc_mcp_core.scan_and_load_lenient(extra_paths=[_EXAMPLES_SKILLS_DIR])
+        assert len(strict_skills) == len(lenient_skills)
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(dcc=st.sampled_from(["python", "maya", "blender", "houdini"]))
+    def test_scan_skill_paths_matches_dcc_filter_property(dcc: str) -> None:
+        loaded, _ = dcc_mcp_core.scan_and_load(extra_paths=[_EXAMPLES_SKILLS_DIR], dcc_name=dcc)
+        assert all(s.dcc == dcc for s in loaded)
+
+else:
+
+    def test_scan_skill_paths_matches_dcc_filter_property() -> None:
+        pytest.skip("hypothesis not installed")

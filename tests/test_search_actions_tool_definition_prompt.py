@@ -677,3 +677,105 @@ class TestMcpHttpServerExtra:
         handle = server.start()
         assert handle.port > 0
         handle.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Batch 7 consolidated MCP tool schema & config coverage
+# ---------------------------------------------------------------------------
+
+
+class TestToolSchemaBatch7Consolidated:
+    """Parametrized three-path coverage for ToolAnnotations, ToolDefinition, McpHttpConfig."""
+
+    @pytest.mark.parametrize(
+        ("field_name", "value"),
+        [
+            ("title", "Create Sphere"),
+            ("read_only_hint", True),
+            ("destructive_hint", True),
+            ("idempotent_hint", True),
+            ("open_world_hint", True),
+            ("deferred_hint", True),
+        ],
+    )
+    def test_tool_annotations_defaults_and_single_hint(self, field_name: str, value) -> None:
+        default = ToolAnnotations()
+        assert getattr(default, field_name) is None
+        configured = ToolAnnotations(**{field_name: value})
+        assert getattr(configured, field_name) == value
+        assert isinstance(repr(configured), str)
+
+    def test_tool_annotations_all_hints_equality_and_inequality(self) -> None:
+        full = ToolAnnotations(
+            title="My Tool",
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+            deferred_hint=True,
+        )
+        same = ToolAnnotations(
+            title="My Tool",
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+            deferred_hint=True,
+        )
+        assert full == same
+        assert full != ToolAnnotations(title="Other")
+        assert full != ToolAnnotations(title="My Tool", read_only_hint=False)
+        assert "My Tool" in repr(full)
+        assert "false" in repr(full)
+
+    @pytest.mark.parametrize("annotations", [None, ToolAnnotations(title="Create Sphere", read_only_hint=True)])
+    def test_tool_definition_optional_fields(self, annotations) -> None:
+        schema = json.dumps({"type": "object", "properties": {"radius": {"type": "number"}}, "required": ["radius"]})
+        td = ToolDefinition("create_sphere", "Create a sphere", schema)
+        assert td.name == "create_sphere"
+        assert td.description == "Create a sphere"
+        assert td.input_schema == schema
+        assert td.output_schema is None
+        assert td.annotations is None
+        assert "create_sphere" in repr(td)
+        full = ToolDefinition(
+            "create_sphere",
+            "Create a sphere",
+            schema,
+            output_schema=json.dumps({"type": "string"}),
+            annotations=annotations,
+        )
+        assert full.annotations == annotations
+        assert json.loads(full.output_schema) == {"type": "string"}
+
+    def test_tool_definition_equality_by_fields(self) -> None:
+        a = ToolDefinition("t", "d", "{}")
+        assert a == ToolDefinition("t", "d", "{}")
+        assert a != ToolDefinition("other", "d", "{}")
+        assert a != ToolDefinition("t", "d", '{"type":"object"}')
+
+    @pytest.mark.parametrize("port", [0, 1, 8000, 65535])
+    def test_mcp_http_config_port_boundaries(self, port: int) -> None:
+        cfg = McpHttpConfig(port=port, server_name="my-dcc")
+        assert cfg.port == port
+        assert cfg.server_name == "my-dcc"
+        assert isinstance(cfg.server_version, str)
+        assert len(cfg.server_version.split(".")) == 3
+        assert "McpHttpConfig" in repr(cfg)
+
+    @pytest.mark.parametrize("port", [-1, 65536])
+    def test_mcp_http_config_rejects_out_of_range_port(self, port: int) -> None:
+        with pytest.raises(OverflowError):
+            McpHttpConfig(port=port)
+
+    @pytest.mark.parametrize(
+        ("factory", "args", "kwargs"),
+        [
+            (ToolDefinition, ("name", "desc"), {}),
+            (ToolAnnotations, (), {"read_only_hint": 1}),
+            (ToolDefinition, ("t", "d", "{}"), {"annotations": "not-annotations"}),
+        ],
+    )
+    def test_protocol_constructor_rejects_invalid_args(self, factory, args, kwargs) -> None:
+        with pytest.raises(TypeError):
+            factory(*args, **kwargs)

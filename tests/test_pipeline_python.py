@@ -634,6 +634,63 @@ class TestPipelineMiddlewareEdgeCases:
         assert audit.record_count() == 2
 
 
+class TestMiddlewareBatch7Consolidated:
+    """Parametrized three-path coverage for standalone middleware classes."""
+
+    @pytest.mark.parametrize(("log_params", "expected_repr"), [(False, "false"), (True, "true")])
+    def test_logging_middleware_flags_and_pipeline_registration(self, log_params: bool, expected_repr: str) -> None:
+        middleware = LoggingMiddleware(log_params=log_params)
+        assert middleware.log_params is log_params
+        assert expected_repr in repr(middleware).lower()
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        pipeline.add_logging(log_params=log_params)
+        assert "logging" in pipeline.middleware_names()
+
+    @pytest.mark.parametrize(("max_calls", "window_ms"), [(5, 500), (10, 1000), (100, 60000)])
+    def test_rate_limit_middleware_attributes_and_registration(self, max_calls: int, window_ms: int) -> None:
+        middleware = RateLimitMiddleware(max_calls=max_calls, window_ms=window_ms)
+        assert middleware.max_calls == max_calls
+        assert middleware.window_ms == window_ms
+        assert str(max_calls) in repr(middleware)
+        assert str(window_ms) in repr(middleware)
+        assert middleware.call_count("unseen_action") == 0
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        assert isinstance(pipeline.add_rate_limit(max_calls=max_calls, window_ms=window_ms), RateLimitMiddleware)
+        assert "rate_limit" in pipeline.middleware_names()
+
+    def test_timing_middleware_before_and_after_dispatch(self) -> None:
+        middleware = TimingMiddleware()
+        assert middleware.last_elapsed_ms("ping") is None
+        assert "TimingMiddleware" in repr(middleware)
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        middleware = pipeline.add_timing()
+        assert isinstance(middleware, TimingMiddleware)
+        assert "timing" in pipeline.middleware_names()
+        pipeline.dispatch("ping", "{}")
+        elapsed = middleware.last_elapsed_ms("ping")
+        assert elapsed is not None and elapsed >= 0
+
+    def test_rate_limit_enforcement_and_rejected_dispatch_has_no_audit_side_effects(self) -> None:
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        audit = pipeline.add_audit()
+        limiter = pipeline.add_rate_limit(max_calls=2, window_ms=60000)
+        pipeline.dispatch("ping", "{}")
+        pipeline.dispatch("ping", "{}")
+        with pytest.raises(RuntimeError):
+            pipeline.dispatch("ping", "{}")
+        assert limiter.call_count("ping") == 3
+        assert audit.record_count() == 2
+
+    @pytest.mark.parametrize("max_calls", [-1])
+    def test_rate_limit_rejects_negative_max_calls(self, max_calls: int) -> None:
+        with pytest.raises(OverflowError):
+            RateLimitMiddleware(max_calls=max_calls, window_ms=1000)
+
+
 if _HAS_HYPOTHESIS:
 
     @given(
@@ -659,6 +716,19 @@ if _HAS_HYPOTHESIS:
         # ToolPipeline.dispatch strips '_'-prefixed internal keys (e.g. _meta).
         expected = {k: v for k, v in payload.items() if not k.startswith("_")}
         assert result["output"] == expected
+
+    @given(max_calls=st.integers(min_value=1, max_value=20))
+    @hypothesis.settings(max_examples=20, deadline=None)
+    def test_rate_limit_rejects_after_max_calls_property(max_calls: int) -> None:
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        limiter = pipeline.add_rate_limit(max_calls=max_calls, window_ms=60000)
+        for _ in range(max_calls):
+            pipeline.dispatch("ping", "{}")
+        assert limiter.call_count("ping") == max_calls
+        with pytest.raises(RuntimeError):
+            pipeline.dispatch("ping", "{}")
+        assert limiter.call_count("ping") == max_calls
 
 else:
 

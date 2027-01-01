@@ -560,3 +560,74 @@ else:
 
     def test_watcher_skill_count_matches_created_skills_property() -> None:
         pytest.skip("hypothesis not installed")
+
+class TestDependencyResolutionAndSkillHelpersBatch7:
+    """Parametrized three-path coverage for dependency helpers and skill version feedback."""
+
+    @pytest.mark.parametrize("deps", [None, ["dep-a", "dep-b"]])
+    def test_resolve_and_validate_dependencies(self, tmp_path: Path, deps) -> None:
+        if deps:
+            _write_skill(tmp_path, "dep-a")
+            _write_skill(tmp_path, "dep-b")
+            _write_skill(tmp_path, "consumer", deps=deps)
+        else:
+            _write_skill(tmp_path, "standalone")
+        skills, _ = dcc_mcp_core.scan_and_load(extra_paths=[str(tmp_path)])
+        resolved = dcc_mcp_core.resolve_dependencies(skills)
+        assert {s.name for s in resolved} == {s.name for s in skills}
+        assert dcc_mcp_core.validate_dependencies(skills) == []
+        if deps:
+            names = [s.name for s in resolved]
+            assert names.index("dep-a") < names.index("consumer")
+            assert names.index("dep-b") < names.index("consumer")
+            expanded = dcc_mcp_core.expand_transitive_dependencies(skills, "consumer")
+            assert set(expanded) == {"dep-a", "dep-b"}
+
+    @pytest.mark.parametrize("target", ["missing-skill", ""])
+    def test_dependency_helpers_empty_and_missing_target(self, target: str) -> None:
+        assert dcc_mcp_core.resolve_dependencies([]) == []
+        assert dcc_mcp_core.validate_dependencies([]) == []
+        assert dcc_mcp_core.expand_transitive_dependencies([], target) == []
+
+    def test_missing_dependency_detected_by_scan_resolve_and_validate(self, tmp_path: Path) -> None:
+        _write_skill(tmp_path, "orphan", deps=["nonexistent-dep"])
+        with pytest.raises(ValueError, match="nonexistent-dep"):
+            dcc_mcp_core.scan_and_load(extra_paths=[str(tmp_path)])
+        skills, skipped = dcc_mcp_core.scan_and_load_lenient(extra_paths=[str(tmp_path)])
+        if skills:
+            with pytest.raises((ValueError, RuntimeError)):
+                dcc_mcp_core.resolve_dependencies(skills)
+            errors = dcc_mcp_core.validate_dependencies(skills)
+            assert any("nonexistent-dep" in e for e in errors)
+        assert isinstance(skipped, list)
+        assert dcc_mcp_core.expand_transitive_dependencies([], "no-such-skill") == []
+
+    def test_copy_skill_version_manifest_and_feedback_lifecycle(self, tmp_path: Path) -> None:
+        src = _write_skill(tmp_path, "evolvable-skill")
+        dest = dcc_mcp_core.copy_skill_to_user_dir(str(src))
+        try:
+            assert (Path(dest) / "SKILL.md").is_file()
+            assert dcc_mcp_core.record_skill_feedback(dest, success=True, notes="works well") is None
+            assert dcc_mcp_core.record_skill_feedback(dest, success=False, correction="add error handling") is None
+            manifest = dcc_mcp_core.get_skill_version_manifest(dest)
+            assert manifest.current_version != ""
+            assert len(manifest.history) >= 1
+            feedback = dcc_mcp_core.get_skill_feedback(dest, limit=10)
+            assert len(feedback) == 2
+            assert feedback[0].success is False
+            assert feedback[1].success is True
+        finally:
+            shutil.rmtree(dest, ignore_errors=True)
+
+    def test_copy_skill_to_team_dir(self, tmp_path: Path) -> None:
+        src = _write_skill(tmp_path, "team-shared-skill")
+        dest = dcc_mcp_core.copy_skill_to_team_dir(str(src))
+        try:
+            assert Path(dest).is_dir()
+            assert (Path(dest) / "SKILL.md").is_file()
+        finally:
+            shutil.rmtree(dest, ignore_errors=True)
+
+    def test_copy_nonexistent_skill_rejected(self, tmp_path: Path) -> None:
+        with pytest.raises(OSError):
+            dcc_mcp_core.copy_skill_to_user_dir(str(tmp_path / "does-not-exist"))

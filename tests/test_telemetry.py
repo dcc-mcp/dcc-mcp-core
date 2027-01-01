@@ -473,6 +473,74 @@ class TestTelemetryConsolidatedEdgeCases:
         assert m.p99_duration_ms >= m.p95_duration_ms >= 0.0
 
 
+class TestTelemetryBatch7Consolidated:
+    """Parametrized three-path coverage for TelemetryConfig and global telemetry lifecycle."""
+
+    @pytest.mark.parametrize(
+        "builder_method",
+        [
+            "with_service_version",
+            "with_attribute",
+            "with_noop_exporter",
+            "with_stdout_exporter",
+            "with_json_logs",
+            "with_text_logs",
+        ],
+    )
+    def test_builder_methods_return_config(self, builder_method: str) -> None:
+        cfg = dcc_mcp_core.TelemetryConfig("svc")
+        args = (
+            ("1.2.3",)
+            if builder_method == "with_service_version"
+            else ("env", "production")
+            if builder_method == "with_attribute"
+            else ()
+        )
+        result = getattr(cfg, builder_method)(*args)
+        assert isinstance(result, dcc_mcp_core.TelemetryConfig)
+        assert result.service_name == "svc"
+        assert "svc" in repr(result)
+
+    @pytest.mark.parametrize(("flag", "initial"), [("enable_tracing", True), ("enable_metrics", True)])
+    def test_enable_flag_toggle(self, flag: str, initial: bool) -> None:
+        cfg = dcc_mcp_core.TelemetryConfig("svc")
+        assert getattr(cfg, flag) is initial
+        setter = getattr(cfg, "set_" + flag)
+        setter(False)
+        assert getattr(cfg, flag) is False
+        setter(True)
+        assert getattr(cfg, flag) is True
+
+    def test_chained_builder(self) -> None:
+        cfg = (
+            dcc_mcp_core.TelemetryConfig("svc")
+            .with_service_version("2.0.0")
+            .with_attribute("region", "us-east-1")
+            .with_noop_exporter()
+        )
+        assert isinstance(cfg, dcc_mcp_core.TelemetryConfig)
+        assert cfg.service_name == "svc"
+
+    def test_init_twice_raises_and_shutdown_cleans_up(self) -> None:
+        dcc_mcp_core.shutdown_telemetry()
+        assert dcc_mcp_core.is_telemetry_initialized() is False
+        first = dcc_mcp_core.TelemetryConfig("svc-init").with_noop_exporter()
+        first.init()
+        try:
+            assert dcc_mcp_core.is_telemetry_initialized() is True
+            with pytest.raises(RuntimeError):
+                dcc_mcp_core.TelemetryConfig("svc-dup").with_noop_exporter().init()
+        finally:
+            assert dcc_mcp_core.shutdown_telemetry() is None
+        assert dcc_mcp_core.is_telemetry_initialized() is False
+        assert dcc_mcp_core.shutdown_telemetry() is None
+
+    @pytest.mark.parametrize("bad_args", [(), ("name", "unexpected")])
+    def test_invalid_constructor_rejected(self, bad_args) -> None:
+        with pytest.raises(TypeError):
+            dcc_mcp_core.TelemetryConfig(*bad_args)
+
+
 if _HAS_HYPOTHESIS:
 
     @given(outcomes=st.lists(st.booleans(), min_size=1, max_size=25))

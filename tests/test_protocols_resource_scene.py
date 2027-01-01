@@ -17,6 +17,8 @@ Covers:
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 try:
@@ -37,6 +39,7 @@ from dcc_mcp_core import ResourceAnnotations
 from dcc_mcp_core import ResourceDefinition
 from dcc_mcp_core import ResourceTemplateDefinition
 from dcc_mcp_core import ScriptLanguage
+from dcc_mcp_core import ToolDeclaration
 
 # ---------------------------------------------------------------------------
 # ResourceAnnotations
@@ -620,6 +623,119 @@ class TestSceneDataModelsConsolidated:
             "render_time_ms": 5000,
         }
 
+# Batch 7 consolidated protocol types (three-path coverage)
+# ---------------------------------------------------------------------------
+
+
+class TestProtocolTypesBatch7Consolidated:
+    """Parametrized coverage for prompt/resource/tool declaration types."""
+
+    @pytest.mark.parametrize(
+        ("required", "description"),
+        [(True, "Path to scene file"), (False, ""), (False, "unicode 路径")],
+    )
+    def test_prompt_argument_variants(self, required: bool, description: str) -> None:
+        pa = PromptArgument("scene_path", description, required=required)
+        assert pa.name == "scene_path"
+        assert pa.description == description
+        assert pa.required is required
+        assert "scene_path" in repr(pa)
+        assert ("true" if required else "false") in repr(pa).lower()
+
+    @pytest.mark.parametrize("arg_count", [0, 1, 3])
+    def test_prompt_definition_argument_counts(self, arg_count: int) -> None:
+        args = [PromptArgument(f"arg_{i}", "desc") for i in range(arg_count)]
+        pd = PromptDefinition("export", "Export scene", arguments=args)
+        assert pd.name == "export"
+        assert pd.description == "Export scene"
+        assert len(pd.arguments) == arg_count
+        assert "export" in repr(pd)
+        if arg_count:
+            assert str(arg_count) in repr(pd)
+
+    @pytest.mark.parametrize("priority", [0.0, 0.5, 0.75, 1.0])
+    def test_resource_annotations_priority_boundaries(self, priority: float) -> None:
+        ra = ResourceAnnotations(audience=["user", "agent"], priority=priority)
+        assert ra.audience == ["user", "agent"]
+        assert ra.priority == pytest.approx(priority)
+        assert "user" in repr(ra)
+
+    @pytest.mark.parametrize(
+        "uri",
+        ["https://example.com/resource", "db://local/table", "s3://bucket/key", "scene://current"],
+    )
+    def test_resource_definition_uri_schemes_and_annotations(self, uri: str) -> None:
+        annotations = ResourceAnnotations(audience=["user"], priority=0.9)
+        plain = ResourceDefinition(uri, "name", "desc")
+        assert plain.uri == uri
+        assert plain.mime_type == "text/plain"
+        assert plain.annotations is None
+        assert uri in repr(plain)
+        annotated = ResourceDefinition(uri, "name", "desc", mime_type="application/json", annotations=annotations)
+        assert annotated.mime_type == "application/json"
+        assert annotated.annotations is not None
+        assert "user" in repr(annotated.annotations)
+
+    @pytest.mark.parametrize("uri_template", ["scene://{name}", "file:///{path}", "db://{host}/{table}/{id}"])
+    def test_resource_template_definition_variants(self, uri_template: str) -> None:
+        rt = ResourceTemplateDefinition(uri_template, "tmpl", "desc")
+        assert rt.uri_template == uri_template
+        assert rt.name == "tmpl"
+        assert rt.description == "desc"
+        assert rt.mime_type == "text/plain"
+        assert rt.annotations is None
+        assert uri_template in repr(rt)
+        annotated = ResourceTemplateDefinition(
+            uri_template,
+            "tmpl",
+            "desc",
+            mime_type="image/png",
+            annotations=ResourceAnnotations(priority=0.8),
+        )
+        assert annotated.mime_type == "image/png"
+        assert annotated.annotations is not None
+
+    @pytest.mark.parametrize(
+        ("flag", "expected"),
+        [("read_only", False), ("destructive", False), ("idempotent", False), ("defer_loading", False)],
+    )
+    def test_tool_declaration_flag_defaults_and_true(self, flag: str, expected: bool) -> None:
+        default_decl = ToolDeclaration("my_tool")
+        assert getattr(default_decl, flag) is expected
+        enabled_decl = ToolDeclaration("my_tool", **{flag: True})
+        assert getattr(enabled_decl, flag) is True
+        assert "my_tool" in repr(enabled_decl)
+
+    def test_tool_declaration_schema_defaults_and_custom(self) -> None:
+        decl = ToolDeclaration("tool")
+        assert json.loads(decl.input_schema)["type"] == "object"
+        assert decl.output_schema in (None, "", "{}")
+        custom = json.dumps({"type": "object", "properties": {"x": {"type": "number"}}})
+        configured = ToolDeclaration("tool", input_schema=custom, output_schema=custom, description="Does something")
+        assert json.loads(configured.input_schema)["properties"]["x"]["type"] == "number"
+        assert json.loads(configured.output_schema) == json.loads(custom)
+        assert configured.description == "Does something"
+
+    @pytest.mark.parametrize(
+        ("factory", "args"),
+        [
+            (PromptArgument, ("name",)),
+            (ResourceDefinition, ("uri", "name")),
+            (ResourceTemplateDefinition, ("uri_template", "name")),
+            (ToolDeclaration, ()),
+        ],
+    )
+    def test_missing_required_arguments_rejected(self, factory, args) -> None:
+        with pytest.raises(TypeError):
+            factory(*args)
+
+    @pytest.mark.parametrize("mime_type", [None, 123])
+    def test_resource_mime_type_rejects_non_string(self, mime_type) -> None:
+        with pytest.raises(TypeError):
+            ResourceDefinition("u", "n", "d", mime_type=mime_type)
+        with pytest.raises(TypeError):
+            ResourceTemplateDefinition("u", "n", "d", mime_type=mime_type)
+
 
 if _HAS_HYPOTHESIS:
 
@@ -633,7 +749,26 @@ if _HAS_HYPOTHESIS:
         for actual, expected in zip(bb.size(), extent):
             assert actual == pytest.approx(expected, abs=1e-6)
 
+    @given(priority=st.floats(min_value=0.0, max_value=1.0), audience=st.lists(st.text(max_size=8), max_size=4))
+    def test_resource_annotations_roundtrip_property(priority: float, audience: list[str]) -> None:
+        ra = ResourceAnnotations(audience=audience, priority=priority)
+        assert ra.audience == audience
+        assert ra.priority == pytest.approx(priority)
+
+    @given(required=st.booleans(), description=st.text(max_size=24))
+    def test_prompt_argument_roundtrip_property(required: bool, description: str) -> None:
+        pa = PromptArgument("arg", description, required=required)
+        assert pa.name == "arg"
+        assert pa.description == description
+        assert pa.required is required
+
 else:
 
     def test_bounding_box_size_matches_upper_minus_lower_property() -> None:
+        pytest.skip("hypothesis not installed")
+
+    def test_resource_annotations_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")
+
+    def test_prompt_argument_roundtrip_property() -> None:
         pytest.skip("hypothesis not installed")
