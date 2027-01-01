@@ -255,3 +255,146 @@ def test_envelope_context_is_host_agnostic(dcc_type: str, asset_name: str) -> No
 
     _assert_canonical(payload)
     assert payload["context"] == {"dcc_type": dcc_type, "asset_name": asset_name}
+
+
+# ---------------------------------------------------------------------------
+# Consolidated serialize_result / skill helpers / ToolDeclaration contracts
+# ---------------------------------------------------------------------------
+
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
+from dcc_mcp_core import ToolDeclaration
+from dcc_mcp_core import ToolResult
+
+
+@pytest.mark.parametrize("fmt", [SerializeFormat.Json, SerializeFormat.MsgPack])
+@pytest.mark.parametrize("is_error", [False, True])
+def test_serialize_result_formats_roundtrip(fmt, is_error):
+    arm = error_result("fail", "oops", prompt="fix it") if is_error else success_result("done", count=3, name="sphere")
+    raw = serialize_result(arm, fmt)
+    assert isinstance(raw, (str if fmt == SerializeFormat.Json else bytes))
+    restored = deserialize_result(raw, fmt)
+    assert isinstance(restored, ToolResult)
+    assert restored.success is (not is_error)
+    assert restored.message == arm.message
+    assert restored.context == arm.context
+    assert serialize_result(arm) == serialize_result(arm, SerializeFormat.Json)
+    if not is_error and fmt == SerializeFormat.Json:
+        assert json.loads(raw)["success"] is True
+        assert json.loads(raw)["context"]["count"] == 3
+
+
+def test_serialize_result_invalid_input_fails_closed():
+    with pytest.raises((TypeError, ValueError, RuntimeError)):
+        deserialize_result(12345)
+    with pytest.raises((TypeError, ValueError, RuntimeError)):
+        deserialize_result("{not-valid-json")
+    with pytest.raises((TypeError, ValueError, RuntimeError)):
+        deserialize_result(b"\xc1\x00", SerializeFormat.MsgPack)
+
+
+def test_skill_helper_producers_and_decorator():
+    ok = skill_success("created sphere", radius=2.5, prompt="next step")
+    _assert_canonical(ok)
+    assert ok["success"] is True
+    assert ok["message"] == "created sphere"
+    assert ok["context"] == {"radius": 2.5}
+    assert ok["prompt"] == "next step"
+    assert ok["error"] is None
+    assert skill_success("ok")["context"] == {}
+
+    err = skill_error("operation failed", "traceback", prompt="check path", possible_solutions=["fix A"])
+    _assert_canonical(err)
+    assert err["success"] is False
+    assert err["error"] == "traceback"
+    assert err["prompt"] == "check path"
+    assert err["context"]["possible_solutions"] == ["fix A"]
+    assert "possible_solutions" not in skill_error("fail", "err")["context"]
+
+    warn = skill_warning("finished with warnings", warning="slow", elapsed_ms=2000, prompt="optimize")
+    _assert_canonical(warn)
+    assert warn["success"] is True
+    assert warn["context"]["warning"] == "slow"
+    assert warn["context"]["elapsed_ms"] == 2000
+    assert warn["prompt"] == "optimize"
+
+    try:
+        raise ValueError("bad input")
+    except ValueError as exc:
+        caught = skill_exception(exc, message="caught an error", include_traceback=True, user="artist")
+    _assert_canonical(caught)
+    assert caught["success"] is False
+    assert caught["error"] == "ValueError"
+    assert caught["message"] == "caught an error"
+    assert caught["context"]["user"] == "artist"
+    assert "traceback" in caught["_meta"]["dcc.error"]
+
+    @skill_entry
+    def import_failure(**kwargs):
+        raise ImportError("maya not available")
+
+    @skill_entry
+    def cancelled(**kwargs):
+        raise KeyboardInterrupt("artist cancelled")
+
+    @skill_entry
+    def runtime_failure(**kwargs):
+        raise RuntimeError("something went wrong")
+
+    assert import_failure()["error"] == "import_error"
+    assert import_failure()["_meta"]["dcc.error"]["type"] == "ImportError"
+    assert cancelled()["error"] == "interrupted"
+    assert cancelled()["_meta"]["dcc.error"] == {"type": "KeyboardInterrupt", "message": "artist cancelled"}
+    assert runtime_failure()["success"] is False
+
+    @skill_entry
+    def ok_func(x=1, **kwargs):
+        return skill_success("ok", x=x)
+
+    assert ok_func(x=42)["context"]["x"] == 42
+
+
+def test_tool_declaration_fields_and_mutation():
+    td = ToolDeclaration(
+        name="x",
+        description="Create sphere",
+        input_schema='{"type": "object", "required": ["radius"]}',
+        source_file="scripts/x.py",
+        read_only=True,
+        destructive=False,
+        idempotent=True,
+    )
+    assert td.name == "x"
+    assert td.description == "Create sphere"
+    assert json.loads(td.input_schema)["required"] == ["radius"]
+    assert td.output_schema is None or td.output_schema == ""
+    assert td.source_file == "scripts/x.py"
+    assert (td.read_only, td.destructive, td.idempotent) == (True, False, True)
+    td.name = "new_name"
+    td.description = "updated"
+    assert (td.name, td.description) == ("new_name", "updated")
+    with pytest.raises((TypeError, ValueError)):
+        ToolDeclaration(name=123, description="y", input_schema="{}", source_file="s.py")
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(message=st.text(max_size=32), value=st.integers(-1000, 1000))
+    def test_serialize_result_context_roundtrip_property(message: str, value: int) -> None:
+        arm = success_result(message, value=value)
+        for fmt in (SerializeFormat.Json, SerializeFormat.MsgPack):
+            restored = deserialize_result(serialize_result(arm, fmt), fmt)
+            assert restored.message == message
+            assert restored.context["value"] == value
+            assert restored.success is True
+
+else:
+
+    def test_serialize_result_context_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")

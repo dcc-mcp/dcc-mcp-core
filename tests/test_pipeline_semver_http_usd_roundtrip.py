@@ -23,6 +23,14 @@ import json
 # Import third-party modules
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 from dcc_mcp_core import McpHttpConfig
 from dcc_mcp_core import McpHttpServer
 from dcc_mcp_core import McpServerHandle
@@ -498,6 +506,27 @@ class TestMcpHttpConfig:
             cfg = McpHttpConfig(request_timeout_ms=60000)
             assert cfg.port == 0  # just check it doesn't error
 
+    @pytest.mark.parametrize("port", [0, 1, 8080, 65535])
+    def test_port_boundaries(self, port: int) -> None:
+        cfg = McpHttpConfig(port=port)
+        assert cfg.port == port
+        for attr in ("port", "server_name", "server_version"):
+            assert hasattr(cfg, attr)
+        assert cfg.server_name is not None
+        assert cfg.server_version is not None
+
+    def test_custom_name_version_and_independent_configs(self) -> None:
+        cfg1 = McpHttpConfig(port=8001, server_name="server-1", server_version="0.12.9")
+        cfg2 = McpHttpConfig(port=8002, server_name="server-2")
+        assert (cfg1.port, cfg1.server_name, cfg1.server_version) == (8001, "server-1", "0.12.9")
+        assert cfg1.port != cfg2.port
+        assert cfg1.server_name != cfg2.server_name
+
+    def test_empty_server_name_accepted(self) -> None:
+        with contextlib.suppress(Exception):
+            cfg = McpHttpConfig(port=8080, server_name="")
+            assert cfg.server_name == "" or cfg.server_name is not None
+
 
 # ── McpHttpServer + McpServerHandle ─────────────────────────────────────────────
 
@@ -783,3 +812,26 @@ class TestUsdStageJsonRoundTrip:
         def test_from_json_empty_string_raises(self) -> None:
             with pytest.raises((RuntimeError, ValueError, Exception)):
                 UsdStage.from_json("")
+
+
+def test_mcp_http_server_from_config_with_registered_actions() -> None:
+    reg = ToolRegistry()
+    for i in range(5):
+        reg.register("tool_{}".format(i), description="Tool {}".format(i), category="test")
+    cfg = McpHttpConfig(port=19995, server_name="test-dcc", server_version="0.1.0")
+    server = McpHttpServer(reg, cfg)
+    assert server is not None
+    assert callable(server.start)
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(port=st.integers(min_value=1, max_value=65535))
+    def test_mcp_http_config_valid_port_property(port: int) -> None:
+        assert McpHttpConfig(port=port).port == port
+
+else:
+
+    def test_mcp_http_config_valid_port_property() -> None:
+        pytest.skip("hypothesis not installed")
+

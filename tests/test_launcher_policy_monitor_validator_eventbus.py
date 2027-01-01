@@ -19,6 +19,14 @@ import time
 
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 from dcc_mcp_core import EventBus
 from dcc_mcp_core import InputValidator
 from dcc_mcp_core import PyBufferPool
@@ -174,6 +182,30 @@ class TestPyDccLauncherLaunch:
         assert launcher.restart_count("restart-test") == 0
         with contextlib.suppress(Exception):
             launcher.kill("restart-test")
+
+    @pytest.mark.parametrize("name", ["nonexistent", "", "maya"])
+    def test_terminate_and_kill_unregistered_raise(self, name):
+        launcher = PyDccLauncher()
+        with pytest.raises(RuntimeError):
+            launcher.terminate(name)
+        with pytest.raises(RuntimeError):
+            launcher.kill(name)
+        assert launcher.pid_of(name) is None
+        assert launcher.restart_count(name) == 0
+
+    def test_launcher_api_and_independent_instances(self):
+        l1 = PyDccLauncher()
+        l2 = PyDccLauncher()
+        for method in ("kill", "launch", "pid_of", "restart_count", "running_count", "terminate"):
+            assert callable(getattr(l1, method))
+        assert l1.running_count() == l2.running_count() == 0
+        assert l1.restart_count("blender") == l2.restart_count("blender") == 0
+
+    def test_launch_invalid_command_fails_closed(self):
+        launcher = PyDccLauncher()
+        with pytest.raises((RuntimeError, OSError)):
+            launcher.launch("nonexistent_dcc_app_xyz", "/nonexistent/path")
+        assert launcher.running_count() == 0
 
 
 # ---------------------------------------------------------------------------
@@ -969,3 +1001,22 @@ class TestPyBufferPool:
             assert pool.buffer_size() == size
             buf = pool.acquire()
             assert buf.capacity() == size
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(name=st.text(alphabet="abcdefghijklmnopqrstuvwxyz_", min_size=1, max_size=16))
+    def test_launcher_unregistered_name_invariants_property(name: str) -> None:
+        launcher = PyDccLauncher()
+        assert launcher.pid_of(name) is None
+        assert launcher.restart_count(name) == 0
+        with pytest.raises(RuntimeError):
+            launcher.terminate(name)
+        with pytest.raises(RuntimeError):
+            launcher.kill(name)
+
+else:
+
+    def test_launcher_unregistered_name_invariants_property() -> None:
+        pytest.skip("hypothesis not installed")
+

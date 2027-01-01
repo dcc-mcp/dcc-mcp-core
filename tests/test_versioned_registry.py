@@ -9,7 +9,17 @@ Covers:
 
 from __future__ import annotations
 
+import tempfile
+
 import pytest
+
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
 
 import dcc_mcp_core
 
@@ -641,3 +651,175 @@ class TestVersionedRegistryKeys:
         vr.keys()
         # Either the key is gone or it stays with zero entries; verify total_entries=0
         assert vr.total_entries() == 0
+
+
+class TestSemVerConstraintAndRegistryConsolidated:
+    """Parameterized SemVer/VersionConstraint/VersionedRegistry contract paths."""
+
+    @pytest.mark.parametrize(
+        ("left", "right", "expected_lt", "expected_eq"),
+        [
+            ("1.0.0", "2.0.0", True, False),
+            ("1.0.0", "1.0.0", False, True),
+            ("1.0.1", "1.0.0", False, False),
+            ("1.1.0", "1.0.9", False, False),
+            ("0.0.0", "99.100.200", True, False),
+        ],
+    )
+    def test_semver_ordering_matrix(self, left, right, expected_lt, expected_eq):
+        a = dcc_mcp_core.SemVer.parse(left)
+        b = dcc_mcp_core.SemVer.parse(right)
+        assert (a < b) is expected_lt
+        assert (a == b) is expected_eq
+        assert (a > b) is (not expected_lt and not expected_eq)
+
+    @pytest.mark.parametrize(
+        ("version", "constraint", "expected"),
+        [
+            ("2.0.0", ">=1.0.0", True),
+            ("0.5.0", ">=1.0.0", False),
+            ("1.5.0", "^1.0.0", True),
+            ("2.0.0", "^1.0.0", False),
+            ("1.2.3", "=1.2.3", True),
+            ("1.2.4", "=1.2.3", False),
+            ("0.0.1", "*", True),
+            ("99.99.99", "*", True),
+        ],
+    )
+    def test_matches_constraint_matrix(self, version, constraint, expected):
+        sv = dcc_mcp_core.SemVer.parse(version)
+        vc = dcc_mcp_core.VersionConstraint.parse(constraint)
+        assert sv.matches_constraint(vc) is expected
+        assert vc.matches(sv) is expected
+
+    def test_registry_resolve_remove_and_metadata_lifecycle(self):
+        vr = dcc_mcp_core.VersionedRegistry()
+        assert vr.total_entries() == 0
+        assert vr.keys() == []
+        assert vr.resolve("sphere", dcc="blender", constraint="*") is None
+
+        vr.register_versioned(
+            "sphere",
+            dcc="blender",
+            version="1.0.0",
+            description="Create sphere",
+            category="geometry",
+            tags=["geo", "create"],
+        )
+        vr.register_versioned("sphere", dcc="blender", version="1.5.0")
+        vr.register_versioned("sphere", dcc="blender", version="2.0.0")
+        vr.register_versioned("sphere", dcc="maya", version="3.0.0")
+        assert vr.total_entries() == 4
+        assert set(vr.keys()) == {("sphere", "blender"), ("sphere", "maya")}
+
+        resolved = vr.resolve("sphere", dcc="blender", constraint="=1.0.0")
+        assert resolved is not None
+        assert resolved["description"] == "Create sphere"
+        assert resolved["category"] == "geometry"
+        assert "geo" in resolved["tags"]
+        assert vr.resolve("sphere", dcc="blender", constraint="^1.0.0")["version"] == "1.5.0"
+        assert vr.latest_version("sphere", dcc="maya") == "3.0.0"
+        assert vr.resolve("sphere", dcc="blender", constraint=">=5.0.0") is None
+        assert vr.resolve_all("sphere", dcc="blender", constraint=">=5.0.0") == []
+        assert [r["version"] for r in vr.resolve_all("sphere", dcc="blender", constraint="^1.0.0")] == [
+            "1.0.0",
+            "1.5.0",
+        ]
+        assert vr.remove("sphere", dcc="blender", constraint="^1.0.0") == 2
+        assert vr.versions("sphere", dcc="blender") == ["2.0.0"]
+        assert vr.remove("sphere", dcc="blender", constraint="*") == 1
+        assert vr.latest_version("sphere", dcc="blender") is None
+        assert vr.remove("missing", dcc="maya", constraint="*") == 0
+
+
+class TestSkillMetadataScannerCatalogConsolidated:
+    """SkillMetadata, SkillScanner.clear_cache, and SkillCatalog empty/error contracts."""
+
+    @pytest.mark.parametrize(
+        ("attr", "expected"),
+        [
+            ("version", "1.0.0"),
+            ("dcc", "python"),
+            ("description", ""),
+            ("tags", []),
+            ("scripts", []),
+            ("depends", []),
+            ("allowed_tools", []),
+            ("tools", []),
+            ("skill_path", ""),
+            ("license", ""),
+            ("compatibility", ""),
+            ("metadata_files", []),
+        ],
+    )
+    def test_skill_metadata_defaults(self, attr, expected):
+        assert getattr(dcc_mcp_core.SkillMetadata(name="my-skill"), attr) == expected
+
+    def test_skill_metadata_mutation_and_equality(self):
+        sm = dcc_mcp_core.SkillMetadata(name="maya-geometry")
+        assert "maya-geometry" in repr(sm)
+        assert sm == dcc_mcp_core.SkillMetadata(name="maya-geometry")
+        assert sm != dcc_mcp_core.SkillMetadata(name="other")
+        sm.description = "Maya geometry tools"
+        sm.dcc = "maya"
+        sm.version = "3.0.0"
+        sm.tags = ["geometry", "maya"]
+        sm.scripts = ["/s/create_sphere.py", "/s/delete_mesh.py"]
+        sm.skill_path = "/studio/skills/maya-geometry"
+        sm.allowed_tools = ["Bash", "Read"]
+        sm.license = "MIT"
+        sm.compatibility = "Maya 2022+"
+        sm.depends = ["base"]
+        sm.metadata_files = ["/path/depends.md"]
+        assert (sm.description, sm.dcc, sm.version) == ("Maya geometry tools", "maya", "3.0.0")
+        assert "geometry" in sm.tags
+        assert len(sm.scripts) == 2
+        assert "Bash" in sm.allowed_tools
+        assert "maya" in repr(sm)
+
+    def test_skill_scanner_scan_and_clear_cache(self):
+        scanner = dcc_mcp_core.SkillScanner()
+        assert scanner.discovered_skills == []
+        assert isinstance(repr(scanner), str)
+        with tempfile.TemporaryDirectory() as tmp:
+            assert scanner.scan(extra_paths=[tmp], force_refresh=True, dcc_name="maya") == []
+        scanner.clear_cache()
+        assert scanner.discovered_skills == []
+
+    def test_skill_catalog_empty_discover_and_load_error(self):
+        catalog = dcc_mcp_core.SkillCatalog(dcc_mcp_core.ToolRegistry())
+        assert "SkillCatalog" in repr(catalog)
+        assert catalog.loaded_count() == 0
+        assert catalog.list_skills() == []
+        assert catalog.list_skills(status="loaded") == []
+        assert catalog.list_skills(status="unloaded") == []
+        assert catalog.is_loaded("nonexist") is False
+        assert catalog.get_skill_info("nonexist") is None
+        assert catalog.search_skills() == []
+        assert catalog.search_skills(query="anything", dcc="maya") == []
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog.discover(extra_paths=[tmp], dcc_name="maya")
+        assert catalog.list_skills() == []
+        with pytest.raises((ValueError, KeyError, RuntimeError)):
+            catalog.load_skill("nonexist")
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        major=st.integers(min_value=0, max_value=20),
+        minor=st.integers(min_value=0, max_value=20),
+        patch=st.integers(min_value=0, max_value=20),
+    )
+    def test_semver_parse_roundtrip_property(major: int, minor: int, patch: int) -> None:
+        text = "{}.{}.{}".format(major, minor, patch)
+        parsed = dcc_mcp_core.SemVer.parse(text)
+        assert (parsed.major, parsed.minor, parsed.patch) == (major, minor, patch)
+        assert str(parsed) == text
+        assert dcc_mcp_core.VersionConstraint.parse("*").matches(parsed) is True
+
+else:
+
+    def test_semver_parse_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")
+
