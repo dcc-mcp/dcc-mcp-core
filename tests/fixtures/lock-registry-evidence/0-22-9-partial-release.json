@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "source": "pypi-json",
+  "packages": {
+    "dcc-mcp-core-semantic": {
+      "registry_url": "https://pypi.org/pypi/dcc-mcp-core-semantic/json",
+      "latest_version": "0.22.7",
+      "available_versions": [
+        "0.22.4",
+        "0.22.5",
+        "0.22.6",
+        "0.22.7"
+      ],
+      "declared_version": "0.22.9"
+    },
+    "dcc-mcp-server": {
+      "registry_url": "https://pypi.org/pypi/dcc-mcp-server/json",
+      "latest_version": "0.22.6",
+      "available_versions": [
+        "0.22.4",
+        "0.22.5",
+        "0.22.6"
+      ],
+      "declared_version": "0.22.9"
+    }
+  }
+}

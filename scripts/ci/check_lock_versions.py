@@ -21,13 +21,20 @@ Two independent invariants are enforced, one per lockfile.
 
     By default, that floor is read from ``CHANGELOG.md`` with the in-flight
     version excluded (allowing one release of distance for a release-please
-    bump window). When verified per-distribution registry evidence is supplied
-    via ``--registry-evidence`` or ``--query-pypi``, the gate validates
-    provenance fail-closed and compares each distribution against the highest
-    version actually available on official PyPI at or below the changelog
-    floor. That separates an incomplete/partial GitHub release (where a tag
-    exists before PyPI publication completes) from a genuine stale lock or a
-    manufactured pin, without broadly relaxing the gate.
+    bump window). Without verified registry evidence the changelog alone cannot
+    prove that a named release exists on PyPI, so a pin below the floor is
+    reported as a diagnostic warning; no genuine stale-drift verdict is
+    fabricated from changelog text alone.
+
+    Trusted integration CI emits a provenance-checked PyPI snapshot with
+    ``scripts/ci/emit_lock_registry_evidence.py`` and passes it via
+    ``DCC_MCP_LOCK_REGISTRY_EVIDENCE`` or ``--registry-evidence``. In that
+    mode every locked pin must exist in verified PyPI releases and each
+    distribution is compared against the highest version actually available at
+    or below the changelog floor. That separates an incomplete/partial GitHub
+    release (where a tag exists before PyPI publication completes) from a
+    genuine stale lock or a manufactured pin, without broadly relaxing the
+    gate.
 
 Both checks are read-only and never rewrite a lockfile, so they cannot narrow
 ``requires-python`` or drop Python 3.7 markers.
@@ -35,7 +42,9 @@ Both checks are read-only and never rewrite a lockfile, so they cannot narrow
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -52,6 +61,7 @@ except ModuleNotFoundError:  # pragma: no cover - exercised by the Python 3.7 CI
 _RELEASE_HEADING_RE = re.compile(r"^## \[([^\]]+)\]", re.MULTILINE)
 REGISTRY_EVIDENCE_SCHEMA_VERSION = 1
 REGISTRY_EVIDENCE_SOURCE = "pypi-json"
+REGISTRY_EVIDENCE_ENV = "DCC_MCP_LOCK_REGISTRY_EVIDENCE"
 PYPI_JSON_URL_PREFIX = "https://pypi.org/pypi/"
 PYPI_JSON_URL_SUFFIX = "/json"
 
@@ -421,15 +431,15 @@ def check_uv_lock_published_versions(
             )
             continue
 
-        if floor is None:
-            # No earlier release to measure against, so every pin is valid.
-            continue
-
-        if _version_key(newest) >= _version_key(floor):
+        if floor is None or _version_key(newest) >= _version_key(floor):
             continue
 
         previous_floor = _newest_released_except(released, declared, floor)
         if previous_floor is not None and _version_key(newest) >= _version_key(previous_floor):
+            # Without registry evidence a changelog heading can name a release
+            # whose PyPI wheels do not exist yet (a partial GitHub release).
+            # A pin on the preceding published version is the expected bump
+            # window; verified PyPI availability is checked in CI.
             if notices is not None:
                 notices.append(
                     f"uv.lock {name} version {newest!r} sits one release behind the last released "
@@ -440,41 +450,33 @@ def check_uv_lock_published_versions(
                 )
             continue
 
-        errors.append(
-            f"uv.lock {name} version {newest!r} is behind the last released version "
-            f"{floor!r} ({pyproject_path} declares {declared!r}); refresh it with "
-            f"`uv lock --upgrade-package {name}`"
-        )
+        # Without registry evidence a floor can name an unpublished release,
+        # so report a warning with the actual observed floor and pin for the
+        # integration CI to adjudicate with official PyPI evidence.
+        if notices is not None:
+            notices.append(
+                f"uv.lock {name} version {newest!r} is behind changelog floor {floor!r} without verified "
+                f"PyPI evidence ({pyproject_path} declares {declared!r}); compare against "
+                f"registry evidence in the version-consistency gate."
+            )
+        continue
     return errors
 
 
 def _parse_args(argv: list[str]) -> tuple[Path, Path | None, bool]:
-    root = Path.cwd()
-    evidence_path: Path | None = None
-    query_pypi = False
-    positional: list[str] = []
-    idx = 0
-    while idx < len(argv):
-        arg = argv[idx]
-        if arg == "--query-pypi":
-            query_pypi = True
-            idx += 1
-        elif arg == "--registry-evidence":
-            if idx + 1 >= len(argv):
-                raise RegistryEvidenceError("--registry-evidence requires a file path")
-            evidence_path = Path(argv[idx + 1])
-            idx += 2
-        elif arg.startswith("--registry-evidence="):
-            evidence_path = Path(arg.split("=", 1)[1])
-            idx += 1
-        else:
-            positional.append(arg)
-            idx += 1
-    if evidence_path is not None and query_pypi:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", type=Path, default=Path.cwd())
+    parser.add_argument("--registry-evidence", type=Path, default=None)
+    parser.add_argument("--query-pypi", action="store_true")
+    args = parser.parse_args(argv)
+    if args.registry_evidence is not None and args.query_pypi:
         raise RegistryEvidenceError("--registry-evidence and --query-pypi are mutually exclusive")
-    if positional:
-        root = Path(positional[0])
-    return root, evidence_path, query_pypi
+    env_evidence = os.environ.get(REGISTRY_EVIDENCE_ENV)
+    if env_evidence and args.registry_evidence is not None:
+        raise RegistryEvidenceError(
+            f"{REGISTRY_EVIDENCE_ENV} and --registry-evidence are mutually exclusive"
+        )
+    return args.root, args.registry_evidence, args.query_pypi
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -484,13 +486,15 @@ def main(argv: list[str] | None = None) -> int:
     require_registry_evidence = False
     try:
         root, evidence_path, query_pypi = _parse_args(args)
+        if evidence_path is None and os.environ.get(REGISTRY_EVIDENCE_ENV):
+            evidence_path = Path(os.environ[REGISTRY_EVIDENCE_ENV])
         if evidence_path is not None:
             require_registry_evidence = True
             registry_evidence = load_registry_evidence(evidence_path)
         elif query_pypi:
             require_registry_evidence = True
             registry_evidence = fetch_pypi_registry_evidence(root)
-    except RegistryEvidenceError as exc:
+    except (RegistryEvidenceError, argparse.ArgumentError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
 
