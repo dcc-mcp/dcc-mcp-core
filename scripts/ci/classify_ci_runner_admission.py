@@ -164,7 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         for job in report["jobs"]:
-            if job["classification"] != UNKNOWN or job["conclusion"] in ("cancelled", "failure", "timed_out"):
+            if job["classification"] != UNKNOWN or job["conclusion"] not in ("success", "skipped", "neutral"):
                 print(
                     f"{job['name']}: {job['classification']} "
                     f"(conclusion={job['conclusion']}, runner_assigned={job['runner_assigned']}, "

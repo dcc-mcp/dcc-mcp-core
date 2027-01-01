@@ -153,4 +153,5 @@ def test_cli_reads_jobs_json_from_stdin(tmp_path: Path):
         cwd=ROOT,
         check=True,
     )
+    assert "Python 3.7 native (macos-x86_64): unknown (conclusion=None" in text_result.stdout
     assert "attribution: unknown" in text_result.stdout
