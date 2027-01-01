@@ -354,3 +354,93 @@ class TestSandboxPolicyPaths:
         ctx = dcc_mcp_core.SandboxContext(policy)
         result = ctx.is_path_allowed("")
         assert isinstance(result, bool)
+
+
+# ---------------------------------------------------------------------------
+# Consolidated DCC metadata & capability edge cases
+# ---------------------------------------------------------------------------
+
+
+class TestDccMetadataConsolidated:
+    """Consolidated checks for ScriptLanguage, DccCapabilities, DccInfo, and SceneInfo."""
+
+    def test_script_language_variants_distinct(self) -> None:
+        variants = [
+            dcc_mcp_core.ScriptLanguage.PYTHON,
+            dcc_mcp_core.ScriptLanguage.MEL,
+            dcc_mcp_core.ScriptLanguage.HSCRIPT,
+            dcc_mcp_core.ScriptLanguage.MAXSCRIPT,
+            dcc_mcp_core.ScriptLanguage.LUA,
+            dcc_mcp_core.ScriptLanguage.BLUEPRINT,
+            dcc_mcp_core.ScriptLanguage.CSHARP,
+            dcc_mcp_core.ScriptLanguage.VEX,
+        ]
+        assert len({repr(v) for v in variants}) == len(variants)
+        assert all(isinstance(v, dcc_mcp_core.ScriptLanguage) for v in variants)
+
+    @pytest.mark.parametrize(
+        "flag_name",
+        ["file_operations", "selection", "progress_reporting"],
+    )
+    def test_dcc_capabilities_flag_toggle(self, flag_name: str) -> None:
+        caps = dcc_mcp_core.DccCapabilities()
+        assert getattr(caps, flag_name) is False
+        caps_on = dcc_mcp_core.DccCapabilities(**{flag_name: True})
+        assert getattr(caps_on, flag_name) is True
+
+    def test_dcc_capabilities_extensions_and_repr(self) -> None:
+        default_caps = dcc_mcp_core.DccCapabilities()
+        assert default_caps.extensions == {}
+        custom_caps = dcc_mcp_core.DccCapabilities(
+            extensions={"usd": True},
+            script_languages=[dcc_mcp_core.ScriptLanguage.PYTHON, dcc_mcp_core.ScriptLanguage.LUA],
+        )
+        assert custom_caps.extensions == {"usd": True}
+        assert len(custom_caps.script_languages) == 2
+        assert isinstance(repr(custom_caps), str)
+
+    @pytest.mark.parametrize("dcc_type", ["maya", "blender", "houdini", "photoshop"])
+    def test_dcc_info_optional_fields_and_to_dict(self, dcc_type: str) -> None:
+        minimal = dcc_mcp_core.DccInfo(dcc_type=dcc_type, version="2025.0", platform="windows", pid=1234)
+        assert minimal.python_version is None
+        assert minimal.metadata == {}
+        assert dcc_type in repr(minimal)
+        full = dcc_mcp_core.DccInfo(
+            dcc_type=dcc_type,
+            version="2025.0",
+            platform="windows",
+            pid=1234,
+            python_version="3.11.0",
+            metadata={"renderer": "arnold"},
+        )
+        data = full.to_dict()
+        assert data["dcc_type"] == dcc_type
+        assert data["metadata"] == {"renderer": "arnold"}
+
+    def test_scene_info_and_statistics_defaults_and_explicit(self) -> None:
+        stats = dcc_mcp_core.SceneStatistics()
+        assert stats.object_count == 0
+        assert stats.vertex_count == 0
+        assert isinstance(repr(stats), str)
+
+        explicit_stats = dcc_mcp_core.SceneStatistics(object_count=12, vertex_count=480)
+        info = dcc_mcp_core.SceneInfo(
+            file_path="/projects/shot01.usd",
+            name="shot01",
+            fps=24.0,
+            frame_range=(1.0, 120.0),
+            current_frame=10.0,
+            up_axis="y",
+            units="cm",
+            format="usd",
+            modified=True,
+            statistics=explicit_stats,
+            metadata={"dept": "layout"},
+        )
+        assert info.modified is True
+        assert info.statistics.object_count == 12
+        assert info.metadata == {"dept": "layout"}
+        assert isinstance(repr(info), str)
+
+        empty = dcc_mcp_core.SceneInfo()
+        assert empty.modified is False

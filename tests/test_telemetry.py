@@ -453,6 +453,25 @@ class TestTelemetryConsolidatedEdgeCases:
         assert metrics.invocation_count == 1
         assert metrics.failure_count == 1
 
+    def test_recording_guard_context_manager_and_scope_isolation(self) -> None:
+        rec_a = dcc_mcp_core.ToolRecorder("scope-a")
+        rec_b = dcc_mcp_core.ToolRecorder("scope-b")
+
+        with rec_a.start("op", "maya"):
+            pass
+        with pytest.raises(RuntimeError, match="boom"), rec_a.start("op", "maya"):
+            raise RuntimeError("boom")
+
+        assert rec_b.metrics("op") is None
+        m = rec_a.metrics("op")
+        assert m is not None
+        assert m.invocation_count == 2
+        assert m.success_count == 1
+        assert m.failure_count == 1
+        assert m.success_rate() == pytest.approx(0.5)
+        assert m.avg_duration_ms >= 0.0
+        assert m.p99_duration_ms >= m.p95_duration_ms >= 0.0
+
 
 if _HAS_HYPOTHESIS:
 
@@ -470,7 +489,24 @@ if _HAS_HYPOTHESIS:
         assert metrics.failure_count == expected_fail
         assert metrics.success_rate() == pytest.approx(expected_ok / len(outcomes))
 
+    @given(
+        a_count=st.integers(min_value=1, max_value=10),
+        b_count=st.integers(min_value=1, max_value=10),
+    )
+    def test_tool_recorder_multi_action_isolation_property(a_count: int, b_count: int) -> None:
+        recorder = dcc_mcp_core.ToolRecorder("prop-multi")
+        for _ in range(a_count):
+            recorder.start("alpha", "maya").finish(True)
+        for _ in range(b_count):
+            recorder.start("beta", "blender").finish(False)
+        assert recorder.metrics("alpha").invocation_count == a_count
+        assert recorder.metrics("beta").invocation_count == b_count
+        assert len(recorder.all_metrics()) == 2
+
 else:
 
     def test_tool_recorder_counts_and_rate_property() -> None:
+        pytest.skip("hypothesis not installed")
+
+    def test_tool_recorder_multi_action_isolation_property() -> None:
         pytest.skip("hypothesis not installed")
