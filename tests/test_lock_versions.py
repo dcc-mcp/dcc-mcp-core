@@ -465,9 +465,29 @@ def test_main_succeeds_with_frozen_registry_evidence_fixture(tmp_path: Path) -> 
 
 def test_version_workflow_runs_the_lock_version_gate() -> None:
     workflow = VERSION_WORKFLOW.read_text(encoding="utf-8")
+    emitter = "scripts/ci/emit_lock_registry_evidence.py --output"
+    filename = "lock-registry-evidence.json"
+    env_name = _load_checker_module().REGISTRY_EVIDENCE_ENV
 
-    assert "scripts/ci/emit_lock_registry_evidence.py --output" in workflow
-    assert "python scripts/ci/check_lock_versions.py" in workflow
+    emitter_command = next(
+        (line.strip() for line in workflow.splitlines() if emitter in line),
+        None,
+    )
+    assert emitter_command is not None
+    assert filename in emitter_command
+
+    checker_step = next(
+        (step for step in workflow.split("      - name:") if "scripts/ci/check_lock_versions.py" in step),
+        None,
+    )
+    assert checker_step is not None
+    env_line = next(
+        (line.strip() for line in checker_step.splitlines() if line.strip().startswith(f"{env_name}:")),
+        None,
+    )
+    assert env_line is not None, "checker step must receive the evidence path via env"
+    assert filename in env_line
+    assert "${{ runner.temp }}" in env_line
 
 
 def _make_evidence(packages: dict, *, schema_version: int = 1, source: str = "pypi-json") -> dict:
@@ -943,6 +963,22 @@ def test_main_env_registry_evidence_contract(tmp_path: Path, monkeypatch: pytest
 
     monkeypatch.delenv(checker.REGISTRY_EVIDENCE_ENV)
     assert checker.main([str(repo), "--registry-evidence", str(evidence_path)]) == 0
+
+
+@pytest.mark.parametrize("explicit_flag", ["--query-pypi", "--registry-evidence"])
+def test_env_evidence_conflicts_with_explicit_evidence_options(
+    explicit_flag: str, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Environment evidence must never silently bypass an explicit evidence option."""
+    checker = _load_checker_module()
+    evidence_path = Path("unused-evidence.json")
+    monkeypatch.setenv(checker.REGISTRY_EVIDENCE_ENV, str(evidence_path))
+    argv = [str(REPO_ROOT), explicit_flag]
+    if explicit_flag == "--registry-evidence":
+        argv.append(str(evidence_path))
+
+    assert checker.main(argv) == 1
+    assert "mutually exclusive" in capsys.readouterr().err
 
 
 def test_offline_check_reports_observed_floor_without_claiming_a_verdict(tmp_path: Path, capsys) -> None:

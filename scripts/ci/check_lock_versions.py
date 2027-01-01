@@ -472,6 +472,8 @@ def _parse_args(argv: list[str]) -> tuple[Path, Path | None, bool]:
     if args.registry_evidence is not None and args.query_pypi:
         raise RegistryEvidenceError("--registry-evidence and --query-pypi are mutually exclusive")
     env_evidence = os.environ.get(REGISTRY_EVIDENCE_ENV)
+    if args.query_pypi and env_evidence:
+        raise RegistryEvidenceError(f"{REGISTRY_EVIDENCE_ENV} and --query-pypi are mutually exclusive")
     if env_evidence and args.registry_evidence is not None:
         raise RegistryEvidenceError(f"{REGISTRY_EVIDENCE_ENV} and --registry-evidence are mutually exclusive")
     return args.root, args.registry_evidence, args.query_pypi
