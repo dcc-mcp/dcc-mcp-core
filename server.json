@@ -15,7 +15,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "dcc-mcp-server",
-      "version": "0.22.8",
+      "version": "0.22.9",
       "runtimeHint": "uvx",
       "transport": {
         "type": "streamable-http",
