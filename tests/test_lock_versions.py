@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -145,8 +146,20 @@ def test_uv_lock_behind_last_released_version_fails(tmp_path: Path) -> None:
         declared="0.20.34",
         lock_version="0.20.12",
     )
+    evidence = _make_evidence(
+        {
+            "dcc-mcp-server": _pkg_evidence(
+                "dcc-mcp-server",
+                latest="0.20.33",
+                available=["0.20.12", "0.20.33"],
+                declared="0.20.34",
+            )
+        }
+    )
 
-    errors = checker.check_uv_lock_published_versions(tmp_path)
+    errors = checker.check_uv_lock_published_versions(
+        tmp_path, registry_evidence=evidence, require_registry_evidence=True
+    )
 
     assert len(errors) == 1
     assert "0.20.12" in errors[0]
@@ -180,7 +193,7 @@ def test_uv_lock_one_release_behind_the_floor_is_tolerated(tmp_path: Path) -> No
 def test_uv_lock_two_releases_behind_the_floor_is_drift(tmp_path: Path) -> None:
     checker = _load_checker_module()
     # Same declared version, one release further behind: the bump cannot
-    # explain this distance, so the gate must still fail.
+    # explain this distance, so verified registry evidence must fail it.
     _write_changelog(tmp_path, ["0.20.36", "0.20.35", "0.20.34", "0.20.33"])
     _write_uv_pkg(
         tmp_path,
@@ -189,9 +202,21 @@ def test_uv_lock_two_releases_behind_the_floor_is_drift(tmp_path: Path) -> None:
         declared="0.20.36",
         lock_version="0.20.33",
     )
+    evidence = _make_evidence(
+        {
+            "dcc-mcp-server": _pkg_evidence(
+                "dcc-mcp-server",
+                latest="0.20.35",
+                available=["0.20.33", "0.20.34", "0.20.35"],
+                declared="0.20.36",
+            )
+        }
+    )
     notices: list = []
 
-    errors = checker.check_uv_lock_published_versions(tmp_path, notices=notices)
+    errors = checker.check_uv_lock_published_versions(
+        tmp_path, notices=notices, registry_evidence=evidence, require_registry_evidence=True
+    )
 
     assert len(errors) == 1
     assert "0.20.33" in errors[0]
@@ -210,8 +235,20 @@ def test_uv_lock_several_releases_stale_is_drift(tmp_path: Path) -> None:
         declared="0.20.36",
         lock_version="0.20.12",
     )
+    evidence = _make_evidence(
+        {
+            "dcc-mcp-server": _pkg_evidence(
+                "dcc-mcp-server",
+                latest="0.20.35",
+                available=["0.20.12", "0.20.34", "0.20.35"],
+                declared="0.20.36",
+            )
+        }
+    )
 
-    errors = checker.check_uv_lock_published_versions(tmp_path)
+    errors = checker.check_uv_lock_published_versions(
+        tmp_path, registry_evidence=evidence, require_registry_evidence=True
+    )
 
     assert len(errors) == 1
     assert "0.20.12" in errors[0]
@@ -327,8 +364,20 @@ def test_main_reports_errors_and_returns_failure(tmp_path: Path, capsys) -> None
         declared="0.20.34",
         lock_version="0.20.12",
     )
+    evidence = _make_evidence(
+        {
+            "dcc-mcp-core-semantic": _pkg_evidence(
+                "dcc-mcp-core-semantic",
+                latest="0.20.33",
+                available=["0.20.12", "0.20.33"],
+                declared="0.20.34",
+            )
+        }
+    )
+    evidence_path = tmp_path / "registry_evidence.json"
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
 
-    assert checker.main([str(tmp_path)]) == 1
+    assert checker.main([str(tmp_path), "--registry-evidence", str(evidence_path)]) == 1
     assert "::error::" in capsys.readouterr().err
 
 
@@ -352,10 +401,13 @@ def test_main_warns_and_passes_inside_the_release_bump_window(tmp_path: Path, ca
     assert "::error::" not in stderr
 
 
-def test_main_succeeds_on_clean_repository() -> None:
+def test_main_succeeds_on_clean_repository(capsys) -> None:
     checker = _load_checker_module()
 
-    assert checker.main([str(REPO_ROOT)]) == 0
+    rc = checker.main([str(REPO_ROOT)])
+    stderr = capsys.readouterr().err
+
+    assert rc == 0, f"check_lock_versions.py failed with: {stderr}"
 
 
 def test_main_succeeds_with_frozen_registry_evidence_fixture(tmp_path: Path) -> None:
@@ -413,8 +465,29 @@ def test_main_succeeds_with_frozen_registry_evidence_fixture(tmp_path: Path) -> 
 
 def test_version_workflow_runs_the_lock_version_gate() -> None:
     workflow = VERSION_WORKFLOW.read_text(encoding="utf-8")
+    emitter = "scripts/ci/emit_lock_registry_evidence.py --output"
+    filename = "lock-registry-evidence.json"
+    env_name = _load_checker_module().REGISTRY_EVIDENCE_ENV
 
-    assert "scripts/ci/check_lock_versions.py --query-pypi" in workflow
+    emitter_command = next(
+        (line.strip() for line in workflow.splitlines() if emitter in line),
+        None,
+    )
+    assert emitter_command is not None
+    assert filename in emitter_command
+
+    checker_step = next(
+        (step for step in workflow.split("      - name:") if "scripts/ci/check_lock_versions.py" in step),
+        None,
+    )
+    assert checker_step is not None
+    env_line = next(
+        (line.strip() for line in checker_step.splitlines() if line.strip().startswith(f"{env_name}:")),
+        None,
+    )
+    assert env_line is not None, "checker step must receive the evidence path via env"
+    assert filename in env_line
+    assert "${{ runner.temp }}" in env_line
 
 
 def _make_evidence(packages: dict, *, schema_version: int = 1, source: str = "pypi-json") -> dict:
@@ -823,3 +896,113 @@ def test_registry_evidence_allows_verified_pin_above_floor_without_older_release
     )
 
     assert errors == []
+
+
+def test_clean_repository_with_partial_release_registry_evidence(tmp_path: Path, capsys) -> None:
+    """The current release candidate's exact pin and PyPI-verified floor."""
+    checker = _load_checker_module()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_changelog(repo, ["0.22.9", "0.22.8", "0.22.7", "0.22.6"])
+    _write_uv_pkg(
+        repo,
+        pkg_dir="dcc-mcp-server-bin",
+        name="dcc-mcp-server",
+        declared="0.22.9",
+        lock_version="0.22.6",
+    )
+    _write_uv_pkg(
+        repo,
+        pkg_dir="dcc-mcp-core-semantic",
+        name="dcc-mcp-core-semantic",
+        declared="0.22.9",
+        lock_version="0.22.7",
+    )
+    evidence_path = REPO_ROOT / "tests/fixtures/lock-registry-evidence/0-22-9-partial-release.json"
+
+    rc = checker.main([str(repo), "--registry-evidence", str(evidence_path)])
+    stderr = capsys.readouterr().err
+
+    assert rc == 0, f"verified partial release evidence rejected: {stderr}"
+    assert "::warning::" in stderr
+    assert "::error::" not in stderr
+
+
+def test_main_env_registry_evidence_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    """CI supplies one trusted snapshot via env; offline tests stay deterministic."""
+    checker = _load_checker_module()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write_changelog(repo, ["0.22.9", "0.22.8"])
+    _write_uv_pkg(
+        repo,
+        pkg_dir="dcc-mcp-server-bin",
+        name="dcc-mcp-server",
+        declared="0.22.9",
+        lock_version="0.22.6",
+    )
+    evidence = _make_evidence(
+        {
+            "dcc-mcp-server": _pkg_evidence(
+                "dcc-mcp-server",
+                latest="0.22.6",
+                available=["0.22.6"],
+                declared="0.22.9",
+            )
+        }
+    )
+    evidence_path = tmp_path / "registry_evidence.json"
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    monkeypatch.setenv(checker.REGISTRY_EVIDENCE_ENV, str(evidence_path))
+
+    assert checker.main([str(repo)]) == 0, capsys.readouterr().err
+
+    monkeypatch.setenv(checker.REGISTRY_EVIDENCE_ENV, str(tmp_path / "missing.json"))
+    assert checker.main([str(repo)]) == 1
+    assert "::error::" in capsys.readouterr().err
+
+    monkeypatch.delenv(checker.REGISTRY_EVIDENCE_ENV)
+    assert checker.main([str(repo), "--registry-evidence", str(evidence_path)]) == 0
+
+
+@pytest.mark.parametrize("explicit_flag", ["--query-pypi", "--registry-evidence"])
+def test_env_evidence_conflicts_with_explicit_evidence_options(
+    explicit_flag: str, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Environment evidence must never silently bypass an explicit evidence option."""
+    checker = _load_checker_module()
+    evidence_path = Path("unused-evidence.json")
+    monkeypatch.setenv(checker.REGISTRY_EVIDENCE_ENV, str(evidence_path))
+    argv = [str(REPO_ROOT), explicit_flag]
+    if explicit_flag == "--registry-evidence":
+        argv.append(str(evidence_path))
+
+    assert checker.main(argv) == 1
+    assert "mutually exclusive" in capsys.readouterr().err
+
+
+def test_offline_check_reports_observed_floor_without_claiming_a_verdict(tmp_path: Path, capsys) -> None:
+    """Offline mode cannot know PyPI availability; it emits diagnostics only."""
+    checker = _load_checker_module()
+    _write_changelog(tmp_path, ["0.22.9", "0.22.8", "0.22.7", "0.22.6"])
+    _write_uv_pkg(
+        tmp_path,
+        pkg_dir="dcc-mcp-core-semantic",
+        name="dcc-mcp-core-semantic",
+        declared="0.22.9",
+        lock_version="0.22.7",
+    )
+    _write_uv_pkg(
+        tmp_path,
+        pkg_dir="dcc-mcp-server-bin",
+        name="dcc-mcp-server",
+        declared="0.22.9",
+        lock_version="0.22.6",
+    )
+
+    assert checker.main([str(tmp_path)]) == 0, capsys.readouterr().err
+    stderr = capsys.readouterr().err
+    assert "without verified PyPI evidence" in stderr
+    assert "0.22.6" in stderr
+    assert "0.22.7" in stderr
+    assert "::error::" not in stderr

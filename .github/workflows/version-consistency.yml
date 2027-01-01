@@ -47,9 +47,17 @@ jobs:
           python scripts/ci/check_uv_lock.py
           vx uv lock --check
 
+      - name: Capture verified PyPI registry evidence
+        # Trusted integration step: queries official PyPI once so the lock
+        # gate and every offline test lane judge the exact same snapshot.
+        run: |
+          python scripts/ci/emit_lock_registry_evidence.py --output "$RUNNER_TEMP/lock-registry-evidence.json"
+
       - name: Check lockfile versions against declared versions
         # No branch context is passed: the gate judges a lockfile the same way
         # on a release PR and on the push to `main` that PR produces, so a
         # green release PR cannot turn red at merge.
+        env:
+          DCC_MCP_LOCK_REGISTRY_EVIDENCE: ${{ runner.temp }}/lock-registry-evidence.json
         run: |
-          python scripts/ci/check_lock_versions.py --query-pypi
+          python scripts/ci/check_lock_versions.py
