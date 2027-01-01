@@ -570,6 +570,66 @@ class TestProcessConsolidatedEdgeCases:
         assert "cpu_usage_percent" in hb
         assert "memory_bytes" in hb
 
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [
+            ("crashed", True),
+            ("unresponsive", True),
+            ("running", False),
+            ("stopped", False),
+        ],
+    )
+    def test_recovery_policy_should_restart_matrix(self, status: str, expected: bool) -> None:
+        policy = dcc_mcp_core.PyCrashRecoveryPolicy(max_restarts=3)
+        assert policy.should_restart(status) is expected
+
+    def test_recovery_policy_invalid_status_and_backoff_switch(self) -> None:
+        policy = dcc_mcp_core.PyCrashRecoveryPolicy(max_restarts=3)
+        with pytest.raises(ValueError):
+            policy.should_restart("unknown_state")
+
+        policy.use_exponential_backoff(initial_ms=100, max_delay_ms=250)
+        assert policy.next_delay_ms("maya", 0) == 100
+        assert policy.next_delay_ms("maya", 1) == 200
+        assert policy.next_delay_ms("maya", 2) == 250
+
+        policy.use_fixed_backoff(delay_ms=50)
+        assert policy.next_delay_ms("maya", 0) == 50
+        assert policy.next_delay_ms("maya", 2) == 50
+
+        zero_policy = dcc_mcp_core.PyCrashRecoveryPolicy(max_restarts=0)
+        assert zero_policy.should_restart("crashed") is False
+        with pytest.raises(RuntimeError):
+            zero_policy.next_delay_ms("maya", 0)
+
+    def test_launcher_nonexistent_and_invalid_executable(self) -> None:
+        launcher = dcc_mcp_core.PyDccLauncher()
+        assert launcher.pid_of("missing") is None
+        assert launcher.restart_count("missing") == 0
+        with pytest.raises(RuntimeError):
+            launcher.kill("missing")
+        with pytest.raises(RuntimeError):
+            launcher.terminate("missing")
+        with pytest.raises(RuntimeError):
+            launcher.launch("bad", "definitely_not_a_real_executable_xyz")
+
+    def test_watcher_alias_and_lifecycle_idempotency(self) -> None:
+        pid = os.getpid()
+        watcher = dcc_mcp_core.PyProcessWatcher(poll_interval_ms=50)
+        watcher.add_watch(pid, "self")
+        assert watcher.watch_count() == watcher.tracked_count() == 1
+        assert watcher.is_watched(pid) is True
+        watcher.start()
+        watcher.start()
+        try:
+            assert watcher.is_running() is True
+        finally:
+            watcher.stop()
+            watcher.stop()
+        assert watcher.is_running() is False
+        watcher.untrack(pid)
+        assert watcher.watch_count() == 0
+
 
 if _HAS_HYPOTHESIS:
 
@@ -586,7 +646,22 @@ if _HAS_HYPOTHESIS:
         mon.untrack(pid)
         assert mon.tracked_count() == 0
 
+    @given(
+        initial_ms=st.integers(min_value=1, max_value=500),
+        cap_delta=st.integers(min_value=0, max_value=2000),
+        attempt=st.integers(min_value=0, max_value=4),
+    )
+    def test_recovery_exponential_backoff_capped_property(initial_ms: int, cap_delta: int, attempt: int) -> None:
+        max_delay = initial_ms + cap_delta
+        policy = dcc_mcp_core.PyCrashRecoveryPolicy(max_restarts=5)
+        policy.use_exponential_backoff(initial_ms=initial_ms, max_delay_ms=max_delay)
+        delay = policy.next_delay_ms("maya", attempt)
+        assert initial_ms <= delay <= max_delay
+
 else:
 
     def test_monitor_track_label_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")
+
+    def test_recovery_exponential_backoff_capped_property() -> None:
         pytest.skip("hypothesis not installed")

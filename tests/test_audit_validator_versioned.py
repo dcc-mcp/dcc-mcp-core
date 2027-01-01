@@ -15,6 +15,16 @@ from __future__ import annotations
 import contextlib
 import json
 
+import pytest
+
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 from dcc_mcp_core import SandboxContext
 from dcc_mcp_core import SandboxPolicy
 from dcc_mcp_core import SemVer
@@ -788,3 +798,82 @@ class TestVersionedRegistryMultiDcc:
         vr.remove("emp", dcc="maya", constraint="*")
         results = vr.resolve_all("emp", dcc="maya", constraint="*")
         assert results == []
+
+
+# ---------------------------------------------------------------------------
+# Consolidated AuditLog, VersionedRegistry & VersionConstraint edge cases
+# ---------------------------------------------------------------------------
+
+
+class TestAuditAndVersionedConsolidated:
+    """Consolidated snapshot-isolation, partial-removal, and constraint matrix tests."""
+
+    def test_audit_log_entries_for_action_snapshot_and_denied_json(self) -> None:
+        policy = SandboxPolicy()
+        policy.deny_actions(["blocked"])
+        ctx = SandboxContext(policy)
+        ctx.set_actor("pipeline-bot")
+        ctx.execute_json("ok", '{"k": 1}')
+        before = ctx.audit_log.entries_for_action("ok")
+        ctx.execute_json("ok", '{"k": 2}')
+        after = ctx.audit_log.entries_for_action("ok")
+        assert len(after) == len(before) + 1
+        assert json.loads(after[0].params_json) == {"k": 1}
+
+        with pytest.raises(RuntimeError):
+            ctx.execute_json("blocked", "{}")
+        payload = json.loads(ctx.audit_log.to_json())
+        assert payload[0]["actor"] == "pipeline-bot"
+        denied_outcome = payload[-1]["outcome"]
+        assert denied_outcome == "denied" or (isinstance(denied_outcome, dict) and "denied" in denied_outcome)
+
+    def test_versioned_registry_partial_remove_updates_latest(self) -> None:
+        vr = VersionedRegistry()
+        for ver in ("1.0.0", "1.2.0", "2.0.0", "2.1.0"):
+            vr.register_versioned("export", dcc="houdini", version=ver)
+        removed = vr.remove("export", dcc="houdini", constraint="^1.0.0")
+        assert removed == 2
+        assert vr.versions("export", dcc="houdini") == ["2.0.0", "2.1.0"]
+        assert vr.latest_version("export", dcc="houdini") == "2.1.0"
+        assert vr.remove("nonexistent", dcc="houdini", constraint="*") == 0
+        assert vr.resolve("export", dcc="houdini", constraint="^1.0.0") is None
+
+    @pytest.mark.parametrize(
+        ("constraint_str", "version_str", "expected"),
+        [
+            ("^1.2.0", "1.5.0", True),
+            ("^1.2.0", "2.0.0", False),
+            ("~1.2.0", "1.2.9", True),
+            ("~1.2.0", "1.3.0", False),
+            (">=1.2.0", "1.2.0", True),
+            (">=1.2.0", "1.1.9", False),
+            (">1.2.0", "1.2.0", False),
+            (">1.2.0", "1.2.1", True),
+            ("<=1.2.0", "1.2.0", True),
+            ("<1.2.0", "1.2.0", False),
+            ("=1.2.0", "1.2.0", True),
+            ("*", "9.9.9", True),
+        ],
+    )
+    def test_version_constraint_matrix(self, constraint_str: str, version_str: str, expected: bool) -> None:
+        constraint = VersionConstraint.parse(constraint_str)
+        version = SemVer.parse(version_str)
+        assert constraint.matches(version) is expected
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        major=st.integers(min_value=0, max_value=20),
+        minor=st.integers(min_value=0, max_value=20),
+        patch=st.integers(min_value=0, max_value=20),
+    )
+    def test_semver_wildcard_match_property(major: int, minor: int, patch: int) -> None:
+        ver = SemVer.parse(f"{major}.{minor}.{patch}")
+        assert VersionConstraint.parse("*").matches(ver) is True
+        assert VersionConstraint.parse(f"={major}.{minor}.{patch}").matches(ver) is True
+
+else:
+
+    def test_semver_wildcard_match_property() -> None:
+        pytest.skip("hypothesis not installed")

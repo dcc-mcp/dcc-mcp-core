@@ -748,6 +748,55 @@ class TestSandboxConsolidatedEdgeCases:
         assert recorder.metrics("unsafe").failure_count == 1
         assert len(ctx.audit_log.denials()) == 1
 
+    @pytest.mark.parametrize(
+        ("payload", "expect_valid", "err_token"),
+        [
+            ({"name": "hero", "count": 5, "path": "scenes/shot.usd"}, True, None),
+            ({"name": "hero", "count": 0, "path": "scenes/shot.usd"}, False, "count"),
+            ({"name": "hero", "count": 11, "path": "scenes/shot.usd"}, False, "count"),
+            ({"name": "hero", "count": 5, "path": "bad/../path"}, False, ".."),
+            ({"name": "a" * 25, "count": 5, "path": "scenes/shot.usd"}, False, "name"),
+        ],
+    )
+    def test_input_validator_combined_rules_matrix(
+        self, payload: dict[str, object], expect_valid: bool, err_token: str | None
+    ) -> None:
+        validator = dcc_mcp_core.InputValidator()
+        validator.require_string("name", min_length=1, max_length=20)
+        validator.require_number("count", min_value=1, max_value=10)
+        validator.forbid_substrings("path", ["..", "//"])
+        ok, err = validator.validate(json.dumps(payload))
+        assert ok is expect_valid
+        if expect_valid:
+            assert err is None
+        else:
+            assert err is not None
+            if err_token is not None:
+                assert err_token in err
+
+    def test_input_validator_invalid_json_and_empty_forbidden_list(self) -> None:
+        validator = dcc_mcp_core.InputValidator()
+        validator.forbid_substrings("path", [])
+        ok, err = validator.validate(json.dumps({"path": "anything/../here"}))
+        assert ok is True
+        assert err is None
+        with pytest.raises((ValueError, RuntimeError)):
+            validator.validate("{not-valid-json")
+
+    def test_sandbox_actor_and_denial_leave_action_count_intact(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.deny_actions(["unsafe"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        ctx.set_actor("agent_alpha")
+        ctx.execute_json("safe", '{"x": 1}')
+        assert ctx.action_count == 1
+        with pytest.raises(RuntimeError, match="not allowed"):
+            ctx.execute_json("unsafe", "{}")
+        assert ctx.action_count == 1
+        assert len(ctx.audit_log.successes()) == 1
+        assert len(ctx.audit_log.denials()) == 1
+        assert json.loads(ctx.audit_log.to_json())[0]["actor"] == "agent_alpha"
+
 
 if _HAS_HYPOTHESIS:
 
@@ -765,7 +814,17 @@ if _HAS_HYPOTHESIS:
         expected = (probe not in deny) and (allow is None or probe in allow)
         assert ctx.is_allowed(probe) is expected
 
+    @given(value=st.text(max_size=24, alphabet="abc./_"))
+    def test_input_validator_forbid_substrings_property(value: str) -> None:
+        validator = dcc_mcp_core.InputValidator()
+        validator.forbid_substrings("path", ["..", "//"])
+        ok, _ = validator.validate(json.dumps({"path": value}))
+        assert ok is ((".." not in value) and ("//" not in value))
+
 else:
 
     def test_sandbox_is_allowed_invariant_property() -> None:
+        pytest.skip("hypothesis not installed")
+
+    def test_input_validator_forbid_substrings_property() -> None:
         pytest.skip("hypothesis not installed")
