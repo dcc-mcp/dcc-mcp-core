@@ -173,16 +173,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-3dsmax"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-3dsmax/issues"
     tags: ["adapter", "3dsmax", "3ds-max", "official", "pip", "core"]
-    version: "0.2.23"
+    version: "0.2.24"
     min_core_version: "0.22.2"
     maintainer: "dcc-mcp"
     install:
       sop_version: 1
       type: pip
       pip_package: "dcc-mcp-3dsmax"
-      url: "https://files.pythonhosted.org/packages/cb/83/d32f4f1b11f0a57da1dbac67035bc8721769a26bb7ffc76906458cbd73da/dcc_mcp_3dsmax-0.2.23-py3-none-any.whl"
-      sha256: "32096ebf81b0e7db197bfa2d7b9ba309c39f7103e11fa7e8d6236a321b8cdbb4"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/80af519c21aa8b6eb3d2872afc0b146f6a70656c/install.md"
+      url: "https://files.pythonhosted.org/packages/16/6c/0dc1a795922db908459019fdbfe74d7ff36008f730887f486d679abc24fe/dcc_mcp_3dsmax-0.2.24-py3-none-any.whl"
+      sha256: "efead2aafc046d5d3c163d4f3046f5918caffa7e2bb35caf1f6214b99c71298e"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-3dsmax/6a79df06a6f2295477120b84f283409ed911e0ed/install.md"
 
   - name: "dcc-mcp-photoshop"
     core_requirement: ">=0.22.2,<0.23.0"

@@ -107,7 +107,7 @@
         "max"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-3dsmax",
-      "version": "0.2.23",
+      "version": "0.2.24",
       "pip_package": "dcc-mcp-3dsmax",
       "pointer": true,
       "registry": "pending",
