@@ -60,7 +60,7 @@ def _is_runner_assigned(job: Mapping[str, Any]) -> bool | None:
         return True
     if isinstance(runner_name, str) and runner_name.strip():
         return True
-    if runner_id in (0, None) and runner_name in ("", None):
+    if "runner_id" in job and runner_id in (0, None) and "runner_name" in job and runner_name in ("", None):
         return False
     return None
 
@@ -107,7 +107,7 @@ def classify_job(job: Mapping[str, Any]) -> dict[str, Any]:
     # GitHub sets started_at to the queue timestamp for unassigned jobs, so
     # queue_seconds is 0 there and elapsed_seconds is the time spent unqueued
     # before cancellation. Both are reported separately and never summed.
-    if assigned is False and step_count == 0 and (conclusion == "cancelled" or annotation):
+    if assigned is False and step_count == 0 and conclusion == "cancelled" and annotation:
         report["classification"] = RUNNER_UNASSIGNED
     elif assigned is True and step_count > 0:
         report["classification"] = EXECUTED_FAILURE
@@ -125,12 +125,16 @@ def classify_run(jobs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     unknown_failures = [
         item
         for item in classified
-        if item["classification"] == UNKNOWN and item["conclusion"] in ("cancelled", "failure", "timed_out")
+        if item["classification"] == UNKNOWN and item["conclusion"] not in ("success", "skipped", "neutral")
     ]
-    if executed_failures or unknown_failures:
+    if executed_failures:
         attribution = "code_or_unknown"
+    elif unknown_failures:
+        attribution = UNKNOWN
     elif runner_failures:
         attribution = "runner_unavailable"
+    elif not classified:
+        attribution = UNKNOWN
     else:
         attribution = "passed"
     return {
@@ -160,7 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         for job in report["jobs"]:
-            if job["conclusion"] in ("cancelled", "failure", "timed_out"):
+            if job["classification"] != UNKNOWN or job["conclusion"] in ("cancelled", "failure", "timed_out"):
                 print(
                     f"{job['name']}: {job['classification']} "
                     f"(conclusion={job['conclusion']}, runner_assigned={job['runner_assigned']}, "

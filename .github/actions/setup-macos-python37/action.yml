@@ -46,15 +46,15 @@ runs:
       run: |
         set -euo pipefail
         python -c '
-import platform, struct, sys, sysconfig
-print("sys.executable:", sys.executable)
-print("sys.version:", sys.version.strip())
-print("platform.machine:", platform.machine())
-print("sysconfig.get_platform:", sysconfig.get_platform())
-print("pointer_bits:", struct.calcsize("P") * 8)
-assert sys.version_info[:2] == (3, 7), sys.version
-assert sys.executable.startswith("/Library/Frameworks/Python.framework/Versions/3.7/"), sys.executable
-assert platform.machine() == "x86_64", platform.machine()
-assert struct.calcsize("P") * 8 == 64
-assert sysconfig.get_platform().startswith("macosx-") and sysconfig.get_platform().endswith("-x86_64"), sysconfig.get_platform()
-'
+        import platform, struct, sys, sysconfig
+        print("sys.executable:", sys.executable)
+        print("sys.version:", sys.version.strip())
+        print("platform.machine:", platform.machine())
+        print("sysconfig.get_platform:", sysconfig.get_platform())
+        print("pointer_bits:", struct.calcsize("P") * 8)
+        assert sys.version_info[:2] == (3, 7), sys.version
+        assert sys.executable.startswith("/Library/Frameworks/Python.framework/Versions/3.7/"), sys.executable
+        assert platform.machine() == "x86_64", platform.machine()
+        assert struct.calcsize("P") * 8 == 64
+        assert sysconfig.get_platform().startswith("macosx-") and sysconfig.get_platform().endswith("-x86_64"), sysconfig.get_platform()
+        '

@@ -34,17 +34,18 @@ def _job(**overrides):
     return job
 
 
-def test_runner_unassigned_with_zero_steps_is_infrastructure_not_code():
-    report = classify_job(_job())
-    assert report["classification"] == RUNNER_UNASSIGNED
-    assert report["runner_assigned"] is False
-    assert report["step_count"] == 0
-    assert report["queue_seconds"] == 0.0
-    assert report["elapsed_seconds"] == 902.0
-
+def test_runner_unassigned_with_zero_steps_and_acquisition_annotation_is_infrastructure_not_code():
     annotated = classify_job(_job(annotations=[{"message": "macOS arm64 capacity constraints"}]))
     assert annotated["classification"] == RUNNER_UNASSIGNED
+    assert annotated["runner_assigned"] is False
+    assert annotated["step_count"] == 0
+    assert annotated["queue_seconds"] == 0.0
+    assert annotated["elapsed_seconds"] == 902.0
     assert annotated["acquisition_annotation"] is True
+
+    # A zero-step cancelled job without an acquisition annotation may be a
+    # manual cancel or concurrency cancel, so it stays unknown.
+    assert classify_job(_job())["classification"] == UNKNOWN
 
 
 def test_executed_failure_and_unknown_are_never_dismissed_as_infrastructure():
@@ -61,7 +62,7 @@ def test_executed_failure_and_unknown_are_never_dismissed_as_infrastructure():
     # A cancelled job that reached a runner but ran no steps has no attribution.
     assert classify_job(_job(runner_id=1000547486, runner_name="runner", steps=[]))["classification"] == UNKNOWN
     # A zero-step cancelled job with no acquisition annotation stays unknown.
-    assert classify_job(_job(conclusion="failure"))["classification"] == UNKNOWN
+    assert classify_job(_job(conclusion="cancelled"))["classification"] == UNKNOWN
     # Successful jobs are not failures.
     assert (
         classify_job(_job(conclusion="success", runner_id=1, runner_name="r", steps=[{}]))["classification"] == UNKNOWN
@@ -71,16 +72,22 @@ def test_executed_failure_and_unknown_are_never_dismissed_as_infrastructure():
         classify_job(_job(conclusion="failure", annotations=[{"message": "compiler error"}]))["classification"]
         == UNKNOWN
     )
+    # Incomplete receipts cannot be attributed to runner capacity.
+    partial = _job(annotations=[{"message": "no runner capacity"}])
+    del partial["runner_id"]
+    assert classify_job(partial)["classification"] == UNKNOWN
 
 
 def test_run_attribution_preserves_the_hard_gate_and_reports_queue_vs_execution():
-    cancelled_queue = _job()
+    annotation = [{"message": "runner acquisition failed: macOS arm64 capacity constraints"}]
+    cancelled_queue = _job(annotations=annotation)
     cancelled_py38 = _job(
         id=164575138936,
         name="Test (macos-latest, py3.8)",
         created_at="2027-01-01T13:39:08Z",
         started_at="2027-01-01T13:39:08Z",
         completed_at="2027-01-01T13:54:29Z",
+        annotations=annotation,
     )
     aggregate = _job(
         id=164577723988,
@@ -103,9 +110,16 @@ def test_run_attribution_preserves_the_hard_gate_and_reports_queue_vs_execution(
     assert report["unknown_failures"] == []
     assert classify_run([cancelled_py38])["attribution"] == "runner_unavailable"
 
+    # An empty, still running, or otherwise unrecognized run must fail closed.
+    assert classify_run([])["attribution"] == UNKNOWN
+    assert classify_run([_job(conclusion=None)])["attribution"] == UNKNOWN
+    assert classify_run([_job(conclusion="action_required")])["attribution"] == UNKNOWN
+
     # A passing exact-head run never claims an infrastructure failure.
     passed = classify_run([_job(conclusion="success", runner_id=1000547486, runner_name="r", steps=[{}])])
     assert passed["attribution"] == "passed"
+    skipped = classify_run([_job(conclusion="skipped")])
+    assert skipped["attribution"] == "passed"
 
 
 def test_malformed_receipts_fail_closed():
@@ -118,7 +132,7 @@ def test_malformed_receipts_fail_closed():
 
 
 def test_cli_reads_jobs_json_from_stdin(tmp_path: Path):
-    jobs = [_job()]
+    jobs = [_job(annotations=[{"message": "runner acquisition failed: macOS arm64 capacity"}])]
     result = subprocess.run(
         [sys.executable, "-m", "scripts.ci.classify_ci_runner_admission", "--format", "json"],
         input=json.dumps({"jobs": jobs}),
@@ -130,3 +144,13 @@ def test_cli_reads_jobs_json_from_stdin(tmp_path: Path):
     report = json.loads(result.stdout)
     assert report["attribution"] == "runner_unavailable"
     assert report["runner_unassigned"][0]["classification"] == RUNNER_UNASSIGNED
+
+    text_result = subprocess.run(
+        [sys.executable, "-m", "scripts.ci.classify_ci_runner_admission"],
+        input=json.dumps({"jobs": [_job(conclusion=None)]}),
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=True,
+    )
+    assert "attribution: unknown" in text_result.stdout
