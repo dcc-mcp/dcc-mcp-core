@@ -81,6 +81,7 @@ def test_native_matrix_and_test_toolchain_are_generated_from_contract() -> None:
     ]
     assert [row["platform"] for row in matrix["include"] if row["full_suite"]] == ["linux-x86_64"]
     macos_row = next(row for row in matrix["include"] if row["platform"] == "macos-x86_64")
+    assert macos_row["os"] == "macos-15-intel"
     assert macos_row["target"] == "x86_64-apple-darwin"
     windows_row = next(row for row in matrix["include"] if row["platform"] == "windows-x86_64")
     assert windows_row["target"] == "x86_64-pc-windows-msvc"
@@ -104,6 +105,12 @@ def test_jsonschema_test_dependency_is_projected_for_all_supported_python_profil
 def test_native_matrix_rejects_runner_and_boolean_drift() -> None:
     contract = load_contract(_REPO_ROOT)
     contract["build"]["native_py37"]["pr_matrix"][0]["runner"] = "windows-2022"
+    with pytest.raises(ContractError, match="runner or target"):
+        validate_contract(contract)
+
+    contract = load_contract(_REPO_ROOT)
+    macos_row = next(row for row in contract["build"]["native_py37"]["pr_matrix"] if row["platform"] == "macos-x86_64")
+    macos_row["runner"] = "macos-latest"
     with pytest.raises(ContractError, match="runner or target"):
         validate_contract(contract)
 
@@ -341,6 +348,22 @@ def test_wheel_action_must_pin_manylinux_and_pass_explicit_platform(tmp_path: Pa
     unsafe_windows = current.replace('maturin_args=""', 'maturin_args="--find-interpreter"')
     action.write_text(unsafe_windows, encoding="utf-8")
     assert any('maturin_args=""' in error for error in collect_wheel_action_errors(tmp_path))
+
+    rosetta = current.replace(
+        'assert platform.machine() == "x86_64", platform.machine()',
+        "assert False",
+        1,
+    ).replace(
+        "python3.7 -m venv test-env",
+        "arch -x86_64 python3.7 -m venv test-env",
+        1,
+    )
+    action.write_text(rosetta, encoding="utf-8")
+    rosetta_errors = collect_wheel_action_errors(tmp_path)
+    assert any("native Intel macOS Python 3.7" in error for error in rosetta_errors)
+    assert any("verify native x86_64 architecture" in error for error in rosetta_errors)
+    action.write_text(current.replace("uses: ./.github/actions/setup-macos-python37", "# removed"), encoding="utf-8")
+    assert any("setup-macos-python37" in error for error in collect_wheel_action_errors(tmp_path))
 
 
 def test_backfill_jobs_must_use_workflow_owned_validation_tooling(tmp_path: Path) -> None:
