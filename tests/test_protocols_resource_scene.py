@@ -623,6 +623,7 @@ class TestSceneDataModelsConsolidated:
             "render_time_ms": 5000,
         }
 
+
 # Batch 7 consolidated protocol types (three-path coverage)
 # ---------------------------------------------------------------------------
 

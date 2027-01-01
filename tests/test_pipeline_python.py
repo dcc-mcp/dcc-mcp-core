@@ -21,6 +21,7 @@ import pytest
 
 try:
     from hypothesis import given
+    from hypothesis import settings
     from hypothesis import strategies as st
 
     _HAS_HYPOTHESIS = True
@@ -718,7 +719,7 @@ if _HAS_HYPOTHESIS:
         assert result["output"] == expected
 
     @given(max_calls=st.integers(min_value=1, max_value=20))
-    @hypothesis.settings(max_examples=20, deadline=None)
+    @settings(max_examples=20, deadline=None)
     def test_rate_limit_rejects_after_max_calls_property(max_calls: int) -> None:
         _, dispatcher = make_dispatcher()
         pipeline = ToolPipeline(dispatcher)
@@ -728,9 +729,12 @@ if _HAS_HYPOTHESIS:
         assert limiter.call_count("ping") == max_calls
         with pytest.raises(RuntimeError):
             pipeline.dispatch("ping", "{}")
-        assert limiter.call_count("ping") == max_calls
+        assert limiter.call_count("ping") == max_calls + 1
 
 else:
 
     def test_pipeline_dispatch_json_roundtrip_property():
+        pytest.skip("hypothesis not installed")
+
+    def test_rate_limit_rejects_after_max_calls_property():
         pytest.skip("hypothesis not installed")

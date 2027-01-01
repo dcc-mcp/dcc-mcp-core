@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 import shutil
 import tempfile
+import uuid
 
 import pytest
 
@@ -561,6 +562,7 @@ else:
     def test_watcher_skill_count_matches_created_skills_property() -> None:
         pytest.skip("hypothesis not installed")
 
+
 class TestDependencyResolutionAndSkillHelpersBatch7:
     """Parametrized three-path coverage for dependency helpers and skill version feedback."""
 
@@ -603,7 +605,8 @@ class TestDependencyResolutionAndSkillHelpersBatch7:
         assert dcc_mcp_core.expand_transitive_dependencies([], "no-such-skill") == []
 
     def test_copy_skill_version_manifest_and_feedback_lifecycle(self, tmp_path: Path) -> None:
-        src = _write_skill(tmp_path, "evolvable-skill")
+        skill_name = f"evolvable-skill-{uuid.uuid4().hex[:8]}"
+        src = _write_skill(tmp_path, skill_name)
         dest = dcc_mcp_core.copy_skill_to_user_dir(str(src))
         try:
             assert (Path(dest) / "SKILL.md").is_file()
@@ -620,7 +623,8 @@ class TestDependencyResolutionAndSkillHelpersBatch7:
             shutil.rmtree(dest, ignore_errors=True)
 
     def test_copy_skill_to_team_dir(self, tmp_path: Path) -> None:
-        src = _write_skill(tmp_path, "team-shared-skill")
+        skill_name = f"team-shared-skill-{uuid.uuid4().hex[:8]}"
+        src = _write_skill(tmp_path, skill_name)
         dest = dcc_mcp_core.copy_skill_to_team_dir(str(src))
         try:
             assert Path(dest).is_dir()
