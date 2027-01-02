@@ -43,15 +43,11 @@ impl PyFileLoggingConfig {
         include_console: Option<bool>,
     ) -> PyResult<Self> {
         let mut cfg = FileLoggingConfig::default();
-        if let Some(d) = directory {
-            if !d.trim().is_empty() {
-                cfg.directory = Some(PathBuf::from(d));
-            }
+        if let Some(path) = directory.filter(|value| !value.trim().is_empty()) {
+            cfg.directory = Some(PathBuf::from(path));
         }
-        if let Some(p) = file_name_prefix {
-            if !p.trim().is_empty() {
-                cfg.file_name_prefix = p;
-            }
+        if let Some(prefix) = file_name_prefix.filter(|value| !value.trim().is_empty()) {
+            cfg.file_name_prefix = prefix;
         }
         if let Some(s) = max_size_bytes {
             cfg.max_size_bytes = s;

@@ -5,6 +5,8 @@
 //! Scope checks detect misrouting, not forgery. Protect the directory as you
 //! would the original logs. Never return raw bytes to an untrusted viewer.
 
+#[cfg(feature = "python-bindings")]
+pub mod python;
 mod templates;
 
 use sha2::{Digest, Sha256};

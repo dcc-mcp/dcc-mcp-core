@@ -236,6 +236,13 @@ fn register_transport(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(feature = "python-bindings")]
 fn register_utils(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(feature = "log-archive")]
+    add_functions!(
+        m,
+        dcc_mcp_logging::archive::python::write_segment,
+        dcc_mcp_logging::archive::python::find_matches,
+        dcc_mcp_logging::archive::python::recover,
+    );
     add_functions!(
         m,
         dcc_mcp_paths::py_get_platform_dir,

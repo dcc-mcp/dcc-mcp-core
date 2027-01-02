@@ -41,3 +41,24 @@ It uses an independent bounded format.
 
 Run `vx cargo test -p dcc-mcp-logging --features archive` for synthetic
 round trips, independent query checks, scope isolation and recovery tests.
+
+## Local Python and command line
+
+Build the Core extension with the additional `log-archive` Cargo feature.
+The operator creates a private directory and sets `DCC_MCP_LOG_ARCHIVE_DIR`,
+`DCC_MCP_LOG_ARCHIVE_ACCOUNT` and `DCC_MCP_LOG_ARCHIVE_PROJECT` from trusted
+configuration. This local interface is intended for the same OS user who
+owns the log files. Do not expose the environment or directory to untrusted
+clients.
+
+```sh
+printf 'task=5 started\ntask=5 completed\n' | python -m dcc_mcp_core.experimental.log_archive write batch1
+printf 'task=5' | python -m dcc_mcp_core.experimental.log_archive find batch1 --limit 10
+```
+
+The CLI accepts a single closed byte batch or a literal on stdin. It returns
+JSON with line numbers and byte offsets, never the matching log text.
+A verified empty result differs from a missing or unauthorized segment.
+For local byte recovery, use `ClosedLogs(directory, account=..., project=...)`
+from the same module and call `recover("batch1")`. Only send previously
+redacted bytes to `write`. The codec preserves all supplied bytes exactly.
