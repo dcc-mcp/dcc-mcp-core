@@ -430,3 +430,26 @@ def test_release_workflow_isolates_macos_universal2_binary_build_on_intel_runner
     assert "runner.os == 'macOS'" in admin_download["if"]
     admin_env = next(step for step in build["steps"] if "DCC_MCP_ADMIN_UI_PREBUILT=1" in step.get("run", ""))
     assert "runner.os == 'macOS'" in admin_env["if"]
+
+
+def test_semantic_py37_registry_binding_matches_reusable_lite_builder() -> None:
+    jobs = _release_jobs()
+    reusable = yaml_loads((REPO_ROOT / ".github" / "workflows" / "build-wheels.yml").read_text(encoding="utf-8"))[
+        "jobs"
+    ]
+    lite = reusable["py37-lite"]["container"]["credentials"]
+    # Resolve the reusable workflow's forwarded alias in the caller's scope.
+    forwarded = jobs["build-wheels"]["secrets"]["RELEASE_TOKEN"]
+    assert forwarded == "${{ secrets.PERSONAL_ACCESS_TOKEN }}"
+    expected = lite["password"].replace("secrets.RELEASE_TOKEN", forwarded[4:-3].strip())
+    semantic = jobs["build-semantic-wheels"]
+    login = next(
+        step for step in semantic["steps"] if step.get("name") == "Log in to GHCR for Python 3.7 builder image"
+    )
+    build = next(step for step in semantic["steps"] if step.get("name") == "Build wheel (Linux py37)")
+    assert login["env"]["GHCR_USERNAME"] == lite["username"]
+    assert login["env"]["GHCR_TOKEN"] == expected
+    assert login["if"] == build["if"] == "matrix.target == 'linux-py37'"
+    assert semantic["permissions"]["packages"] == reusable["py37-lite"]["permissions"]["packages"] == "read"
+    assert semantic["steps"].index(login) < semantic["steps"].index(build)
+    assert semantic["steps"][0]["with"]["ref"] == IMMUTABLE_SOURCE_REF

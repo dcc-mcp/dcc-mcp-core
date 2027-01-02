@@ -553,3 +553,47 @@ def test_linux_py37_docker_run_authenticates_to_ghcr() -> None:
     bw_build = next(step for step in bw_native["steps"] if step.get("uses") == "./.github/actions/build-wheel")
     assert bw_build["with"]["ghcr-username"] == "${{ github.actor }}"
     assert bw_build["with"]["ghcr-token"] == "${{ secrets.RELEASE_TOKEN || github.token }}"
+
+
+def test_macos_py37_backfill_restores_only_workflow_owned_actions_before_build() -> None:
+    job = _jobs()["macos-py37"]
+    assert job["runs-on"] == "macos-15-intel"
+    assert job["continue-on-error"] is True
+    steps = job["steps"]
+    assert steps[0]["with"]["ref"] == "${{ inputs.checkout-ref || github.ref }}"
+    tooling = next(step for step in steps if step.get("name") == "Checkout workflow compatibility tooling")
+    restore = next(step for step in steps if step.get("name") == "Restore current build action for backfills")
+    build = next(step for step in steps if step.get("uses") == "./.github/actions/build-wheel")
+    assert steps.index(tooling) < steps.index(restore) < steps.index(build)
+    assert tooling["with"]["ref"] == "${{ github.workflow_sha }}"
+    assert tooling["with"]["path"] == ".workflow-tools"
+    assert tooling["with"]["persist-credentials"] is False
+    assert set(tooling["with"]["sparse-checkout"].splitlines()) == {
+        "compatibility",
+        "scripts/ci",
+        ".github/actions/build-wheel",
+        ".github/actions/setup-macos-python37",
+    }
+    assert restore["run"].splitlines() == [
+        "set -euo pipefail",
+        "rm -rf .github/actions/build-wheel .github/actions/setup-macos-python37",
+        "mkdir -p .github/actions",
+        "cp -R .workflow-tools/.github/actions/build-wheel .github/actions/build-wheel",
+        "cp -R .workflow-tools/.github/actions/setup-macos-python37 .github/actions/setup-macos-python37",
+    ]
+    assert build["with"]["target"] == "x86_64-apple-darwin"
+    assert build["with"]["artifact-name"] == "spike-wheels-macos-x86_64-py37"
+
+
+def test_macos_py37_setup_refuses_non_intel_before_installing() -> None:
+    action = yaml_loads(
+        (REPO_ROOT / ".github" / "actions" / "setup-macos-python37" / "action.yml").read_text(encoding="utf-8")
+    )
+    guard, install, verify = action["runs"]["steps"]
+    assert guard["name"] == "Require an Intel macOS runner"
+    assert 'machine="$(uname -m)"' in guard["run"]
+    assert 'if [[ "$machine" != "x86_64" ]]; then' in guard["run"]
+    assert "exit 1" in guard["run"]
+    assert "sudo installer" in install["run"]
+    assert 'platform.machine() == "x86_64"' in verify["run"]
+    assert not any("softwareupdate --install-rosetta" in step["run"] for step in action["runs"]["steps"])

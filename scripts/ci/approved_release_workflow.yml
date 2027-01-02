@@ -683,7 +683,9 @@ jobs:
         shell: bash
         env:
           GHCR_USERNAME: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          # RELEASE_TOKEN is the alias forwarded into build-wheels.yml only.
+          # Use the same caller-scoped binding here for the identical builder.
+          GHCR_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
         run: |
           if [[ -n "$GHCR_TOKEN" && -n "$GHCR_USERNAME" ]]; then
             printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
