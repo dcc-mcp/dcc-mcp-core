@@ -124,6 +124,18 @@ def test_catalog_pin_sync_runs_catalog_and_docs_without_full_or_native_matrix(mo
         "tests": [],
     }
 
+    # A changed adapter bound can require matching Rust and discovery fixtures.
+    # These six inputs together reproduced the full native matrix on #3252.
+    updated = [
+        *pin_sync_paths,
+        "crates/dcc-mcp-catalog/tests/catalog_core_requirement.rs",
+        "tests/fixtures/discovery-decision/game-engines.json",
+    ]
+    assert routing.plan(updated) == routing.plan(pin_sync_paths)
+    assert set(routing.plan([*updated, "crates/dcc-mcp-catalog/build.rs"])["checks"]) == routing.FULL
+    assert "wheel" in routing.plan([*updated, "crates/dcc-mcp-transport/src/lib.rs"])["checks"]
+    assert "full" in routing.plan([*updated, "tests/fixtures/discovery-decision/unknown.json"])["checks"]
+
     # Mixed changes union catalog checks with the affected Rust consumers.
     mixed = routing.plan(["dcc-mcp-catalog.yml", "crates/dcc-mcp-tunnel-protocol/src/lib.rs"])
     assert mixed["checks"] == {"catalog": True, "rust": True}

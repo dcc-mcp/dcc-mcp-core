@@ -38,7 +38,13 @@ AGENT_INSTRUCTION_FILES = {
 # feedback routing via `include_str!`. Keep it in its own narrow Linux lane so
 # catalog-only pin syncs do not fan out through `Cargo.lock` reverse edges into
 # full cross-OS builds, wheels, and integration suites.
-CATALOG_DATA_FILES = {"dcc-mcp-catalog.yml"}
+# Keep this list exact. The catalog lane runs the entire Rust catalog crate
+# and test_public_adapter_catalog.py, which reads the game engine fixture.
+CATALOG_INPUTS = {
+    "dcc-mcp-catalog.yml",
+    "crates/dcc-mcp-catalog/tests/catalog_core_requirement.rs",
+    "tests/fixtures/discovery-decision/game-engines.json",
+}
 FULL = (
     PYTHON
     | INTEGRATIONS
@@ -173,7 +179,7 @@ def plan(paths):
                 crates.add("dcc-mcp-gateway")
             if path in AGENT_INSTRUCTION_FILES:
                 lanes.add("agent_docs")
-        elif path in CATALOG_DATA_FILES:
+        elif path in CATALOG_INPUTS:
             lanes.add("catalog")
         elif path.startswith("admin-ui/"):
             lanes.add("admin")
