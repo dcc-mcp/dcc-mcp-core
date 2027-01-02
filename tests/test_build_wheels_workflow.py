@@ -72,6 +72,9 @@ def test_py37_lite_build_generates_and_stages_package_notices() -> None:
     stage_index = next(index for index, step in enumerate(steps) if step.get("name") == "Stage package legal notices")
     build_index = next(index for index, step in enumerate(steps) if "build_py37_pure_wheel.py" in step.get("run", ""))
     assert setup_index < generate_index < stage_index < build_index
+    generate_run = steps[generate_index]["run"]
+    assert 'DCC_MCP_SOURCE_REVISION="$(git -c safe.directory="$PWD" rev-parse HEAD)"' in generate_run
+    assert "github.sha" not in generate_run
 
 
 def test_manual_backfill_reuses_verified_github_release_assets() -> None:

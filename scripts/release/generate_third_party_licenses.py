@@ -39,7 +39,7 @@ def _source_revision(root: Path) -> str:
         return value
     try:
         completed = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", "-c", f"safe.directory={root}", "rev-parse", "HEAD"],
             cwd=root,
             check=True,
             capture_output=True,
