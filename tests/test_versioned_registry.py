@@ -804,6 +804,31 @@ class TestSkillMetadataScannerCatalogConsolidated:
             catalog.load_skill("nonexist")
 
 
+class TestVersionedRegistryBatch9aConsolidated:
+    """Consolidated VersionedRegistry keys, resolve_all, description, and remove coverage."""
+
+    @pytest.mark.parametrize(
+        ("constraint", "expected_versions"),
+        [("^1.0.0", ["1.0.0", "1.5.0"]), ("*", ["1.0.0", "1.5.0", "2.0.0"]), (">=5.0.0", [])],
+    )
+    def test_resolve_all_and_remove_matrix(self, constraint: str, expected_versions: list[str]) -> None:
+        vr = dcc_mcp_core.VersionedRegistry()
+        for ver in ("2.0.0", "1.0.0", "1.5.0"):
+            vr.register_versioned("act", "maya", ver, description=f"v{ver}")
+        assert vr.keys() == [("act", "maya")]
+        results = vr.resolve_all("act", "maya", constraint)
+        assert [r["version"] for r in results] == expected_versions
+        if expected_versions:
+            best = vr.resolve("act", "maya", constraint)
+            assert best is not None and best["version"] == expected_versions[-1]
+            assert best["description"] == f"v{expected_versions[-1]}"
+        else:
+            assert vr.resolve("act", "maya", constraint) is None
+        removed = vr.remove("act", "maya", constraint)
+        assert removed == len(expected_versions)
+        assert vr.total_entries() == 3 - len(expected_versions)
+
+
 if _HAS_HYPOTHESIS:
 
     @given(

@@ -7,6 +7,9 @@ is_telemetry_initialized, and shutdown_telemetry.
 # Import future modules
 from __future__ import annotations
 
+# Import built-in modules
+from concurrent.futures import ThreadPoolExecutor
+
 # Import third-party modules
 import pytest
 
@@ -539,6 +542,51 @@ class TestTelemetryBatch7Consolidated:
     def test_invalid_constructor_rejected(self, bad_args) -> None:
         with pytest.raises(TypeError):
             dcc_mcp_core.TelemetryConfig(*bad_args)
+
+
+class TestTelemetryBatch9aConsolidated:
+    """Consolidated exporter, guard lifecycle, multi-DCC, and concurrency coverage."""
+
+    @pytest.mark.parametrize(
+        ("method", "token"),
+        [("with_noop_exporter", "Noop"), ("with_stdout_exporter", "Stdout")],
+    )
+    def test_exporter_repr_and_config_independence(self, method: str, token: str) -> None:
+        cfg_a = getattr(dcc_mcp_core.TelemetryConfig("svc-a"), method)()
+        cfg_b = dcc_mcp_core.TelemetryConfig("svc-b").with_noop_exporter()
+        assert token in repr(cfg_a)
+        assert "svc-a" in repr(cfg_a)
+        assert "svc-b" in repr(cfg_b)
+        assert "svc-a" not in repr(cfg_b)
+
+    def test_recording_guard_context_manager_success_and_failure(self) -> None:
+        rec = dcc_mcp_core.ToolRecorder("ctx-scope")
+        with rec.start("ok_op", "maya"):
+            pass
+        with pytest.raises(ValueError), rec.start("fail_op", "blender"):
+            raise ValueError("boom")
+        ok_m = rec.metrics("ok_op")
+        fail_m = rec.metrics("fail_op")
+        assert ok_m is not None and ok_m.success_count == 1 and ok_m.failure_count == 0
+        assert fail_m is not None and fail_m.failure_count == 1 and fail_m.success_count == 0
+        assert "ok_op" in repr(ok_m) and "1" in repr(ok_m)
+
+    def test_concurrent_recording_and_multi_dcc_metrics(self) -> None:
+        rec = dcc_mcp_core.ToolRecorder("conc-scope")
+        n = 20
+
+        def work(i: int) -> None:
+            dcc = "maya" if i % 2 == 0 else "blender"
+            rec.start(f"action_{i % 5}", dcc).finish(i % 2 == 0)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(work, range(n)))
+
+        all_m = rec.all_metrics()
+        assert sum(m.invocation_count for m in all_m) == n
+        for m in all_m:
+            assert isinstance(m.avg_duration_ms, float)
+            assert m.p99_duration_ms >= m.p95_duration_ms >= 0.0
 
 
 if _HAS_HYPOTHESIS:

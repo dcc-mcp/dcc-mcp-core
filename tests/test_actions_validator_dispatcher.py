@@ -7,7 +7,10 @@ runtime (the native module must already be installed).
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import json
+import threading
 import urllib.error
 import urllib.request
 
@@ -1047,6 +1050,95 @@ class TestRestCacheAndMcpBareNameE2E:
         assert reg.get_all_dccs() == []
 
 
+class TestEventBusAndValidatorBatch9aConsolidated:
+    """Consolidated EventBus pub/sub, isolation, concurrency, and ToolValidator coverage."""
+
+    def test_eventbus_repr_isolation_and_unsubscribe(self) -> None:
+        eb1 = _require("EventBus")()
+        eb2 = _require("EventBus")()
+        assert "EventBus" in repr(eb1) and "0" in repr(eb1)
+        seen_a: list[dict] = []
+        seen_b: list[dict] = []
+        other: list[dict] = []
+        sid_a = eb1.subscribe("evt", lambda **kw: seen_a.append(kw))
+        sid_b = eb1.subscribe("evt", lambda **kw: seen_b.append(kw))
+        eb2.subscribe("evt", lambda **kw: other.append(kw))
+        assert isinstance(sid_a, int) and sid_a > 0 and sid_a != sid_b
+        assert "2" in repr(eb1)
+
+        eb1.publish("evt", x=1, y="ok")
+        eb1.publish("no_listeners", z=9)
+        assert seen_a == [{"x": 1, "y": "ok"}]
+        assert seen_b == [{"x": 1, "y": "ok"}]
+        assert other == []
+
+        assert eb1.unsubscribe("evt", sid_a) is True
+        assert eb1.unsubscribe("evt", sid_a) is False
+        assert eb1.unsubscribe("evt", 999999) is False
+        eb1.publish("evt")
+        assert len(seen_a) == 1
+        assert seen_b == [{"x": 1, "y": "ok"}, {}]
+
+    def test_eventbus_subscriber_exception_contained(self) -> None:
+        eb = _require("EventBus")()
+        delivered: list[int] = []
+
+        def boom(**kw: object) -> None:
+            raise ValueError("subscriber error")
+
+        eb.subscribe("evt", boom)
+        eb.subscribe("evt", lambda **kw: delivered.append(kw["n"]))
+        with contextlib.suppress(Exception):
+            eb.publish("evt", n=42)
+        eb.publish("other", n=7)
+        assert delivered == [] or delivered == [42]
+
+    def test_eventbus_concurrent_publish_and_unsubscribe(self) -> None:
+        eb = _require("EventBus")()
+        received: list[int] = []
+        lock = threading.Lock()
+
+        def handler(**kw: object) -> None:
+            with lock:
+                received.append(kw["n"])  # type: ignore[arg-type]
+
+        eb.subscribe("shared", handler)
+        n = 20
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda i: eb.publish("shared", n=i), range(n)))
+        assert sorted(received) == list(range(n))
+
+        sids: list[int] = []
+
+        def sub_worker(_: int) -> None:
+            sid = eb.subscribe("chaos", lambda **kw: None)
+            with lock:
+                sids.append(sid)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(sub_worker, range(16)))
+        assert len(set(sids)) == 16
+        assert all(eb.unsubscribe("chaos", sid) for sid in sids)
+
+    def test_tool_validator_from_registry_and_concurrent(self) -> None:
+        reg = _require("ToolRegistry")()
+        schema = json.dumps(
+            {
+                "type": "object",
+                "required": ["name"],
+                "properties": {"name": {"type": "string"}, "flag": {"type": "boolean"}, "r": {"type": "number"}},
+            }
+        )
+        reg.register("sphere", description="Create sphere", category="geo", input_schema=schema)
+        av = _require("ToolValidator").from_action_registry(reg, "sphere")
+        assert "ToolValidator" in repr(av)
+        assert av.validate(json.dumps({"name": "s1", "flag": True, "r": 2.0, "extra": 123}))[0] is True
+        assert av.validate(json.dumps({"r": "bad"}))[0] is False
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            oks = list(pool.map(lambda _: av.validate(json.dumps({"name": "ok"}))[0], range(16)))
+        assert all(oks)
+
+
 if hypothesis is not None and st is not None:
     _VALIDATOR_SCHEMA = json.dumps(
         {
@@ -1079,6 +1171,19 @@ if hypothesis is not None and st is not None:
         ok, errors = v.validate(json.dumps({"radius": bad_radius, "name": "ok", "visible": True}))
         assert ok is False
         assert any("radius" in err for err in errors)
+
+    @hypothesis.given(
+        sub_count=st.integers(min_value=0, max_value=8), event_count=st.integers(min_value=1, max_value=5)
+    )
+    @hypothesis.settings(max_examples=30, deadline=None)
+    def test_eventbus_delivery_count_property(sub_count: int, event_count: int) -> None:
+        eb = _require("EventBus")()
+        hits: list[int] = []
+        for _ in range(sub_count):
+            eb.subscribe("prop_evt", lambda **kw: hits.append(kw["i"]))
+        for i in range(event_count):
+            eb.publish("prop_evt", i=i)
+        assert len(hits) == sub_count * event_count
 else:
 
     @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")

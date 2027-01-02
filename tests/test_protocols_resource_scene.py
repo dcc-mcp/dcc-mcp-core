@@ -17,6 +17,7 @@ Covers:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 
 import pytest
@@ -736,6 +737,68 @@ class TestProtocolTypesBatch7Consolidated:
             ResourceDefinition("u", "n", "d", mime_type=mime_type)
         with pytest.raises(TypeError):
             ResourceTemplateDefinition("u", "n", "d", mime_type=mime_type)
+
+
+class TestProtocolsAndSceneBatch9aConsolidated:
+    """Consolidated ToolDefinition/Annotations, DccCapabilities, ScriptLanguage, and concurrency coverage."""
+
+    def test_tool_definition_and_annotations_roundtrip(self) -> None:
+        ann = dcc_mcp_core.ToolAnnotations(
+            title="Sphere Tool",
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=True,
+            open_world_hint=False,
+        )
+        schema = json.dumps({"type": "object", "properties": {"radius": {"type": "number"}}})
+        plain = dcc_mcp_core.ToolDefinition(name="sphere", description="", input_schema=schema)
+        assert plain.output_schema is None
+        assert plain.annotations is None
+        annotated = dcc_mcp_core.ToolDefinition(
+            name="sphere", description="Create sphere", input_schema=schema, annotations=ann
+        )
+        assert annotated.annotations is not None
+        assert annotated.annotations.destructive_hint is True
+        assert annotated.annotations.idempotent_hint is True
+        assert isinstance(repr(ann), str)
+
+    def test_dcc_capabilities_and_script_language_variants(self) -> None:
+        for variant in ("PYTHON", "MEL", "LUA", "MAXSCRIPT", "HSCRIPT", "VEX", "CSHARP", "BLUEPRINT"):
+            assert hasattr(ScriptLanguage, variant)
+        caps = dcc_mcp_core.DccCapabilities(
+            snapshot=True,
+            scene_info=True,
+            selection=True,
+            undo_redo=True,
+            progress_reporting=True,
+            file_operations=True,
+            script_languages=[ScriptLanguage.PYTHON, ScriptLanguage.MEL],
+        )
+        assert caps.snapshot is True and caps.file_operations is True
+        assert ScriptLanguage.PYTHON in caps.script_languages
+        assert ScriptLanguage.MEL in caps.script_languages
+
+    def test_concurrent_dcc_info_and_scene_info(self) -> None:
+        def _make(i: int) -> tuple[int, str]:
+            info = dcc_mcp_core.DccInfo("maya", "2025", "3.11", i)
+            stats = dcc_mcp_core.SceneStatistics(vertex_count=i * 10, polygon_count=i * 5, object_count=i)
+            scene = dcc_mcp_core.SceneInfo(
+                name=f"scene_{i}",
+                fps=24.0,
+                frame_range=(1, 120),
+                current_frame=10,
+                statistics=stats,
+                up_axis="Y",
+                units="cm",
+            )
+            assert scene.statistics.vertex_count == i * 10
+            assert scene.frame_range == (1.0, 120.0)
+            return info.pid, scene.name
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            out = list(pool.map(_make, range(16)))
+        assert [p for p, _ in out] == list(range(16))
+        assert [n for _, n in out] == [f"scene_{i}" for i in range(16)]
 
 
 if _HAS_HYPOTHESIS:
