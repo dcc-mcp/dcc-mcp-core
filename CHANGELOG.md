@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.10](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.9...v0.22.10) (2027-01-02)
+
+
+### Bug Fixes
+
+* **ci:** route macOS py37 to native Intel runners and classify admission failures ([#3245](https://github.com/dcc-mcp/dcc-mcp-core/issues/3245)) ([6afc0e4](https://github.com/dcc-mcp/dcc-mcp-core/commit/6afc0e4715b732deead32b5b9578fed3ba24f0ef))
+* **gateway:** preserve relay tunnel prefix in health probe URL ([#3247](https://github.com/dcc-mcp/dcc-mcp-core/issues/3247)) ([b5c3476](https://github.com/dcc-mcp/dcc-mcp-core/commit/b5c34763b5ed73b2d7a3899af5136e16399baa33)), refs [#3246](https://github.com/dcc-mcp/dcc-mcp-core/issues/3246)
+* **release:** align trusted py37 workflow tooling ([#3251](https://github.com/dcc-mcp/dcc-mcp-core/issues/3251)) ([d0b264f](https://github.com/dcc-mcp/dcc-mcp-core/commit/d0b264f2ff2171ffe34375c7d4c6476fbaecb61b))
+
 ## [0.22.9](https://github.com/dcc-mcp/dcc-mcp-core/compare/v0.22.8...v0.22.9) (2027-01-01)
 
 
