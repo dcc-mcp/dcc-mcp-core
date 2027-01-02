@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -662,17 +663,20 @@ def test_openassetio_identical_root_bytes_preserve_distinct_dependency_revisions
     scene = tmp_path / "root.usda"
     scene.write_bytes(b'#usda 1.0\ndef Xform "Prop" (references = @./mesh.usda@</Prop>) {}\n')
     layer = tmp_path / "mesh.usda"
+    texture = AssetReference("openassetio://show/prop/grid", project_id="show", account_id="acct_a")
+    grid = tmp_path / "grid.png"
+    # Synthetic two-by-two RGB checker.
+    grid.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAE0lEQVR4nGP4oMElsmofAxADWQAlKgU9pKXOagAAAABJRU5ErkJggg=="
+        )
+    )
+    texture_digest = _sha256_bytes(grid.read_bytes())
+    manager.register_version(texture, grid, exact_version="v001", format="png", mime="image/png")
+    panel = (Path(__file__).parent / "fixtures/asset-provider/panel.usda").read_bytes()
     layer_digests = {}
     for version, height in (("v001", 1), ("v002", 2)):
-        layer.write_bytes(
-            (
-                '#usda 1.0\ndef Xform "Prop" {\n    def Mesh "Panel" {\n'
-                "        int[] faceVertexCounts = [3, 3]\n"
-                "        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]\n"
-                f"        point3f[] points = [(0,0,0), (1,0,0), (1,{height},0), (0,{height},0)]\n"
-                "    }\n}\n"
-            ).encode("ascii")
-        )
+        layer.write_bytes(panel.replace(b"(1,1,0), (0,1,0)", f"(1,{height},0), (0,{height},0)".encode("ascii"), 1))
         layer_digests[version] = _sha256_bytes(layer.read_bytes())
         for ref, source in ((root, scene), (mesh, layer)):
             manager.register_version(ref, source, exact_version=version, format="usda", mime="model/vnd.usd.usda+text")
@@ -684,6 +688,16 @@ def test_openassetio_identical_root_bytes_preserve_distinct_dependency_revisions
             target_version=version,
             target_digest=layer_digests[version],
         )
+        manager.add_relationship(
+            mesh,
+            texture,
+            source_version=version,
+            relation_type="uses_texture",
+            target_version="v001",
+            target_digest=texture_digest,
+        )
+    assert layer_digests["v001"] != layer_digests["v002"]
+    grid.unlink()
     # Neither consumer may fall back to the producer's last local layer.
     scene.unlink()
     layer.unlink()
@@ -707,9 +721,14 @@ def test_openassetio_identical_root_bytes_preserve_distinct_dependency_revisions
     target = AssetReference(edge.target_reference, project_id="show", account_id="acct_a")
     member = sdk.resolve(target, scope, version=edge.exact_version)
     assert member.digest == edge.digest
-    for receipt, name in ((pinned, "root.usda"), (member, "mesh.usda")):
+    tex_edge, = sdk.query_relationships(target, scope, version=member.exact_version)
+    tex = AssetReference(tex_edge.target_reference, project_id="show", account_id="acct_a")
+    grid = sdk.resolve(tex, scope, version=tex_edge.exact_version)
+    assert grid.digest == tex_edge.digest
+    for receipt, name in ((pinned, "root.usda"), (member, "mesh.usda"), (grid, "grid.png")):
         path = manager.materialize(receipt, scope, output)
         path.rename(output / name)
+        receipt.verify_materialized(output / name, scope)
     print(json.dumps({{
         "root": pinned.digest,
         "version": member.exact_version,
@@ -721,9 +740,24 @@ def test_openassetio_identical_root_bytes_preserve_distinct_dependency_revisions
         setup = f"from pathlib import Path\nversion = {version!r}\noutput = Path({str(output)!r})\n"
         result = _run_sdk_subprocess(setup + textwrap.dedent(reader), Path(__file__).resolve().parents[1] / "python")
         expected = version or "v002"
+        assert _sha256_bytes((output / "grid.png").read_bytes()) == texture_digest
         assert result == {
             "root": _sha256_bytes((output / "root.usda").read_bytes()),
             "version": expected,
             "layer": layer_digests[expected],
         }
     assert (tmp_path / "v001/root.usda").read_bytes() == (tmp_path / "latest/root.usda").read_bytes()
+
+    scope = AssetAccessScope(project_id="show", account_id="acct_a", permissions=frozenset({ASSET_PERMISSION_READ}))
+    pinned = manager.resolve(mesh, scope, version="v001")
+    damaged = tmp_path / "damaged.usda"
+    with pytest.raises(AssetProviderValidationError, match="missing"):
+        pinned.verify_materialized(damaged, scope)
+    damaged.write_bytes((tmp_path / "latest/mesh.usda").read_bytes())
+    assert damaged.stat().st_size == pinned.size_bytes
+    with pytest.raises(AssetProviderValidationError, match="digest mismatch"):
+        pinned.verify_materialized(damaged, scope)
+    other = AssetAccessScope(project_id="other", account_id="acct_a", permissions=frozenset({ASSET_PERMISSION_READ}))
+    with pytest.raises(AssetScopeDeniedError):
+        pinned.verify_materialized(damaged, other)
+    pinned.verify_materialized(tmp_path / "v001/mesh.usda", scope)
