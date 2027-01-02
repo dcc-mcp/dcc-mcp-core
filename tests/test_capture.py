@@ -428,6 +428,25 @@ class TestCapturerBatch7Consolidated:
         assert capturer.stats() == (1, len(frame.data), 0)
 
 
+class TestCapturerBatch9Consolidated:
+    """Default mock resolution, PNG magic header, and auto backend metadata."""
+
+    def test_default_mock_frame_and_png_signature(self) -> None:
+        cap = dcc_mcp_core.Capturer.new_mock()
+        assert cap.stats() == (0, 0, 0)
+        frame = cap.capture()
+        assert (frame.width, frame.height) == (1920, 1080)
+        assert frame.data[:4] == b"\x89PNG"
+        assert cap.stats() == (1, frame.byte_len(), 0)
+
+    def test_new_auto_repr_and_backend_name(self) -> None:
+        cap = dcc_mcp_core.Capturer.new_auto()
+        assert isinstance(cap, dcc_mcp_core.Capturer)
+        assert "Capturer(" in repr(cap)
+        name = cap.backend_name()
+        assert isinstance(name, str) and len(name) > 0
+
+
 if hypothesis is not None and st is not None:
 
     @hypothesis.given(

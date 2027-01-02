@@ -788,6 +788,74 @@ class TestUsdStageAndPrimConsolidated:
         assert "Mesh" in usda or "World" in usda
 
 
+class TestUsdPrimAndVtValueBatch9Consolidated:
+    """Consolidated UsdPrim.has_api, attribute_names, and VtValue factory coverage."""
+
+    @pytest.mark.parametrize(
+        ("prim_type", "schema"),
+        [
+            ("Mesh", "SomeAPI"),
+            ("Mesh", "NonexistentFooBarAPI"),
+            ("Mesh", "GeomModelAPI"),
+            ("Xform", "PhysicsRigidBodyAPI"),
+            ("Xform", "SkelBindingAPI"),
+            ("Xform", "MaterialBindingAPI"),
+            ("Scope", "AnyAPI"),
+            ("Mesh", ""),
+        ],
+    )
+    def test_has_api_consistent_false_and_attribute_names(self, prim_type: str, schema: str) -> None:
+        stage = dcc_mcp_core.UsdStage("has_api_batch9")
+        stage.define_prim("/TestPrim", prim_type)
+        prim = stage.get_prim("/TestPrim")
+        assert prim is not None
+        assert isinstance(prim.attribute_names(), list)
+        r1 = prim.has_api(schema)
+        r2 = prim.has_api(schema)
+        assert isinstance(r1, bool) and r1 is False and r1 == r2
+
+    @pytest.mark.parametrize(
+        ("factory_name", "args", "expected_type_token", "expected_substring"),
+        [
+            ("from_bool", (True,), "bool", None),
+            ("from_bool", (False,), "bool", None),
+            ("from_int", (-100,), "int", None),
+            ("from_float", (3.14,), "float", None),
+            ("from_string", ("hello world",), "string", "hello world"),
+            ("from_token", ("Z",), "token", "Z"),
+            ("from_asset", ("/path/to/scene.usda",), "asset", "scene.usda"),
+            ("from_vec3f", (10.0, 20.0, 30.0), "float3", None),
+        ],
+    )
+    def test_vtvalue_factory_type_name_repr_and_conversion(
+        self,
+        factory_name: str,
+        args: tuple[object, ...],
+        expected_type_token: str,
+        expected_substring: str | None,
+    ) -> None:
+        val = getattr(dcc_mcp_core.VtValue, factory_name)(*args)
+        tname = val.type_name.lower()
+        assert (
+            expected_type_token in tname
+            or (expected_type_token == "float3" and "vec" in tname)
+            or (expected_type_token == "float" and "double" in tname)
+        )
+        assert len(repr(val)) > 0
+        py_val = val.to_python()
+        if expected_substring is not None:
+            assert expected_substring in str(py_val)
+        elif factory_name == "from_vec3f":
+            assert len(py_val) == 3
+            for actual, expected in zip(py_val, args):
+                assert isinstance(expected, float)
+                assert abs(float(actual) - expected) < 1e-5
+        elif factory_name == "from_float":
+            assert abs(float(py_val) - 3.14) < 1e-5
+        else:
+            assert py_val == args[0]
+
+
 if hypothesis is not None and st is not None:
     _SAFE_PATH_SEGMENT = st.from_regex(r"[A-Za-z][A-Za-z0-9_]{0,15}", fullmatch=True)
 

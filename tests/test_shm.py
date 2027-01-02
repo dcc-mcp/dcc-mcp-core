@@ -401,6 +401,88 @@ class TestPySharedSceneBufferConsolidated:
             buf.read()
 
 
+class TestPySharedBufferAndPoolBatch9Consolidated:
+    """Consolidated SHM buffer, pool, scene-buffer size/kind, and error-path checks."""
+
+    @pytest.mark.parametrize("capacity", [64, 256, 1024, 4096])
+    def test_buffer_create_open_overwrite_clear_and_descriptor(self, capacity: int) -> None:
+        buf = dcc_mcp_core.PySharedBuffer.create(capacity=capacity)
+        assert isinstance(buf, dcc_mcp_core.PySharedBuffer)
+        assert buf.capacity() == capacity
+        assert f"capacity={capacity}" in repr(buf)
+        assert buf.data_len() == 0
+        assert isinstance(buf.id, str) and len(buf.id) > 0
+        assert isinstance(buf.name(), str) and len(buf.name()) > 0
+
+        desc = json.loads(buf.descriptor_json())
+        assert desc["capacity"] == capacity
+        assert desc["id"] == buf.id
+        assert "name" in desc
+
+        buf2 = dcc_mcp_core.PySharedBuffer.open(name=buf.name(), id=buf.id)
+        assert buf2.id == buf.id
+        assert buf.id in repr(buf2)
+        assert buf2.capacity() == capacity
+
+        assert buf.write(b"v1") == 2
+        assert buf.data_len() == 2
+        assert buf2.read() == b"v1"
+        buf.write(b"second")
+        assert buf2.read() == b"second"
+        assert buf.write(b"") == 0
+        assert buf.data_len() == 0
+        buf.write(bytes(range(min(capacity, 256))))
+        buf.clear()
+        assert buf.data_len() == 0
+        assert buf.read() == b""
+
+    def test_buffer_pool_lifecycle_exhaustion_and_isolation(self) -> None:
+        pool = dcc_mcp_core.PyBufferPool(capacity=2, buffer_size=512)
+        other = dcc_mcp_core.PyBufferPool(capacity=4, buffer_size=128)
+        assert "capacity=2" in repr(pool) and "available=2" in repr(pool) and "buffer_size=512" in repr(pool)
+        assert pool.capacity() == 2 and other.capacity() == 4
+        assert pool.buffer_size() == 512 and other.buffer_size() == 128
+        assert pool.available() == 2
+
+        b1 = pool.acquire()
+        assert isinstance(b1, dcc_mcp_core.PySharedBuffer)
+        assert b1.id.startswith("p") and "-" in b1.id
+        assert b1.capacity() == 512
+        b1.write(b"pool data")
+        assert b1.read() == b"pool data"
+
+        b2 = pool.acquire()
+        assert pool.available() == 0
+        with pytest.raises(RuntimeError):
+            pool.acquire()
+
+        del b1, b2
+        assert pool.available() == 2
+
+    def test_scene_buffer_repr_none_source_and_large_uncompressed(self) -> None:
+        small = dcc_mcp_core.PySharedSceneBuffer.write(b"small", dcc_mcp_core.PySceneDataKind.Geometry, None, False)
+        assert "inline=true" in repr(small)
+        assert small.is_inline is True and small.is_chunked is False
+        assert small.read() == b"small"
+
+        assert "Geometry" in repr(dcc_mcp_core.PySceneDataKind.Geometry)
+        assert "AnimationCache" in repr(dcc_mcp_core.PySceneDataKind.AnimationCache)
+
+        large = b"x" * (1024 * 1024)
+        big_buf = dcc_mcp_core.PySharedSceneBuffer.write(
+            large, dcc_mcp_core.PySceneDataKind.AnimationCache, "maya", False
+        )
+        assert big_buf.total_bytes == 1024 * 1024
+        assert big_buf.read() == large
+
+        buf_maya = dcc_mcp_core.PySharedSceneBuffer.write(b"same", dcc_mcp_core.PySceneDataKind.Geometry, "maya", False)
+        buf_blender = dcc_mcp_core.PySharedSceneBuffer.write(
+            b"same", dcc_mcp_core.PySceneDataKind.Geometry, "blender", False
+        )
+        assert buf_maya.id != buf_blender.id
+        assert buf_maya.read() == buf_blender.read()
+
+
 if hypothesis is not None and st is not None:
 
     @hypothesis.given(
@@ -412,6 +494,19 @@ if hypothesis is not None and st is not None:
         buf = dcc_mcp_core.PySharedSceneBuffer.write(payload, use_compression=use_compression)
         assert buf.total_bytes == len(payload)
         assert buf.read() == payload
+
+    @hypothesis.given(payload=st.binary(min_size=0, max_size=512))
+    @hypothesis.settings(max_examples=25, deadline=None)
+    def test_shared_buffer_open_clear_roundtrip_property(payload: bytes) -> None:
+        buf = dcc_mcp_core.PySharedBuffer.create(capacity=512)
+        reader = dcc_mcp_core.PySharedBuffer.open(name=buf.name(), id=buf.id)
+        written = buf.write(payload)
+        assert written == len(payload)
+        assert buf.data_len() == len(payload)
+        assert reader.read() == payload
+        buf.clear()
+        assert buf.data_len() == 0
+        assert reader.read() == b""
 else:
 
     @pytest.mark.skip(reason="hypothesis is not installed (Python 3.7 lane)")

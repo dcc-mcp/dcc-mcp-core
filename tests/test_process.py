@@ -631,6 +631,73 @@ class TestProcessConsolidatedEdgeCases:
         assert watcher.watch_count() == 0
 
 
+class TestProcessBatch9Consolidated:
+    """Consolidated monitor repr/dedup, watcher heartbeat metadata, policy, and launcher checks."""
+
+    def test_monitor_repr_query_schema_duplicate_track_and_unknown_pid(self) -> None:
+        mon = dcc_mcp_core.PyProcessMonitor()
+        assert "tracked=0" in repr(mon)
+        assert mon.is_alive(99999999) is False
+        assert mon.query(99999999) is None
+
+        pid = os.getpid()
+        mon.track(pid, "maya-test")
+        mon.track(pid, "maya-test")
+        assert mon.tracked_count() == 1
+        assert mon.is_alive(pid) is True
+        mon.refresh()
+        info = mon.query(pid)
+        assert isinstance(info, dict)
+        assert info["pid"] == pid
+        assert info["name"] == "maya-test"
+        assert info["status"] == "running"
+        assert info["memory_bytes"] > 0
+        assert "cpu_usage_percent" in info
+        assert "restart_count" in info
+        assert pid in [e["pid"] for e in mon.list_all()]
+        mon.untrack(pid)
+        assert mon.tracked_count() == 0
+
+    def test_watcher_heartbeat_fields_and_drain(self) -> None:
+        pid = os.getpid()
+        w = dcc_mcp_core.PyProcessWatcher(poll_interval_ms=100)
+        assert w.tracked_count() == 0
+        assert w.is_watched(99999999) is False
+        w.track(pid, "watcher-test")
+        assert w.is_watched(pid) is True
+        w.start()
+        try:
+            events = wait_for_event(w, "heartbeat")
+            hb = next((e for e in events if e["type"] == "heartbeat"), None)
+            assert hb is not None
+            assert hb["pid"] == pid
+            assert hb["name"] == "watcher-test"
+            assert isinstance(w.poll_events(), list)
+        finally:
+            w.stop()
+        assert w.is_running() is False
+        w.untrack(pid)
+        assert w.is_watched(pid) is False
+
+    def test_recovery_policy_repr_zero_fixed_multi_dcc_and_exhaustion(self) -> None:
+        policy = dcc_mcp_core.PyCrashRecoveryPolicy(max_restarts=3)
+        assert "CrashRecoveryPolicy" in repr(policy)
+        assert policy.max_restarts == 3
+        policy.use_fixed_backoff(delay_ms=0)
+        assert policy.next_delay_ms("maya", 0) == 0
+
+        policy.use_exponential_backoff(initial_ms=500, max_delay_ms=20000)
+        assert policy.next_delay_ms("maya", 0) == 500
+        assert policy.next_delay_ms("blender", 0) == 500
+        with pytest.raises(RuntimeError, match="exceeded max restarts"):
+            policy.next_delay_ms("maya", 3)
+
+    def test_launcher_initial_repr(self) -> None:
+        launcher = dcc_mcp_core.PyDccLauncher()
+        assert "running=0" in repr(launcher)
+        assert launcher.running_count() == 0
+
+
 if _HAS_HYPOTHESIS:
 
     @given(label=st.text(min_size=1, max_size=24))
