@@ -42,7 +42,7 @@ previously registered runtime directory.
 Windows Python 3.7 has no `os.add_dll_directory`, so this helper cannot register
 DLL search directories there. Setting the override and repeating the probe does
 not repair a missing dependency on that interpreter. Use the matching
-[`native_py37` wheel](py37-lite-architecture.md#native_py37) and provision the
+[`native_py37` wheel](py37-lite-architecture.md#native-py37) and provision the
 host-compatible Python/runtime DLLs through the deployment's existing setup
 before launching the host; the probe then verifies native loading. The
 Python 3.8+ directory-registration behavior is not a Python 3.7 fallback.

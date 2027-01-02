@@ -313,9 +313,9 @@ gateway can discover the new adapter. Copy the pattern from
 
 - [ ] Submit a PR to core adding the adapter row to the
       [Adapter Compatibility Matrix](adapter-compatibility-matrix.md).
-- [ ] Verify the gateway smoke runs (see [adapter-release-checklist.md](adapter-release-checklist.md#3-gateway-smoke-steps)).
+- [ ] Verify the gateway smoke runs (see [adapter-release-checklist.md](adapter-release-checklist.md#_3-gateway-smoke-steps)).
 - [ ] Verify the Install SOP release gates pass (see
-      [adapter-release-checklist.md](adapter-release-checklist.md#1-install-sop-v1)).
+      [adapter-release-checklist.md](adapter-release-checklist.md#_1-install-sop-v1)).
 - [ ] File a core issue if any adapter-local code should be escalated
       (see the public
       [`CORE_ESCALATION_CHECKLIST.md`](https://github.com/dcc-mcp/dcc-mcp-agent-plugins/blob/main/plugins/dcc-mcp/skills/dcc-mcp-creator/references/CORE_ESCALATION_CHECKLIST.md)).
