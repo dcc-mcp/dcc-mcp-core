@@ -401,7 +401,7 @@ agent-facing 提示词来自 `DCC_MCP_INSTALL_DISABLED_PROMPT`（支持 `{adapte
 `{dcc_type}`、`{version}` 占位）。可用于类似 “Automatic install is unavailable;
 contact Pipeline TD to deploy {adapter} for {dcc_type}.” 的内部提示。
 
-<a id="marketplace"></a>
+### Marketplace
 
 `marketplace` 是面向 CLI 的官方/私有 skill 包发现入口。安装位置默认为
 `~/.dcc-mcp/marketplace/<dcc>/<name>/`，可用

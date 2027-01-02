@@ -709,7 +709,7 @@ is `false`, `--execute` is skipped, and the agent-facing prompt comes from
 `{version}` placeholders). Use this for messages such as "Automatic install is
 unavailable; contact Pipeline TD to deploy {adapter} for {dcc_type}."
 
-<a id="marketplace"></a>
+### Marketplace
 
 `marketplace` is the CLI-first discovery surface for official and private
 skill package catalogs. The built-in source is
