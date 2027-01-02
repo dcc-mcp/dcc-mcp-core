@@ -650,3 +650,80 @@ def test_openassetio_publish_only_manager_rejected_before_register(tmp_path: Pat
     with pytest.raises(AssetProviderUnavailableError, match="asset:read"):
         adapter.publish_candidate(req)
     assert register_calls == 0
+
+
+@pytest.mark.skipif(not is_openassetio_available(), reason="optional openassetio SDK not installed")
+def test_openassetio_identical_root_bytes_preserve_distinct_dependency_revisions(tmp_path: Path) -> None:
+    """A root content hash alone cannot identify a relocated USD assembly."""
+    root = AssetReference("openassetio://show/prop/root", project_id="show", account_id="acct_a")
+    mesh = AssetReference("openassetio://show/prop/mesh", project_id="show", account_id="acct_a")
+    store = tmp_path / "store"
+    manager = PersistentDisposableAssetManager(store)
+    scene = tmp_path / "root.usda"
+    scene.write_bytes(b'#usda 1.0\ndef Xform "Prop" (references = @./mesh.usda@</Prop>) {}\n')
+    layer = tmp_path / "mesh.usda"
+    layer_digests = {}
+    for version, height in (("v001", 1), ("v002", 2)):
+        layer.write_bytes(
+            (
+                '#usda 1.0\ndef Xform "Prop" {\n    def Mesh "Panel" {\n'
+                "        int[] faceVertexCounts = [3, 3]\n"
+                "        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]\n"
+                f"        point3f[] points = [(0,0,0), (1,0,0), (1,{height},0), (0,{height},0)]\n"
+                "    }\n}\n"
+            ).encode("ascii")
+        )
+        layer_digests[version] = _sha256_bytes(layer.read_bytes())
+        for ref, source in ((root, scene), (mesh, layer)):
+            manager.register_version(ref, source, exact_version=version, format="usda", mime="model/vnd.usd.usda+text")
+        manager.add_relationship(
+            root,
+            mesh,
+            source_version=version,
+            relation_type="uses_geometry",
+            target_version=version,
+            target_digest=layer_digests[version],
+        )
+    # Neither consumer may fall back to the producer's last local layer.
+    scene.unlink()
+    layer.unlink()
+    reader = f"""
+    import json
+    from dcc_mcp_core.runtime.asset_provider import (
+        ASSET_PERMISSION_READ, ASSET_PERMISSION_RELATIONSHIP, AssetAccessScope,
+        AssetReference, OpenAssetIOAdapter, PersistentDisposableAssetManager,
+    )
+    from pathlib import Path
+    import hashlib
+    scope = AssetAccessScope(
+        project_id="show", account_id="acct_a",
+        permissions=frozenset({{ASSET_PERMISSION_READ, ASSET_PERMISSION_RELATIONSHIP}}),
+    )
+    sdk = OpenAssetIOAdapter.from_disposable_store({str(store)!r})
+    manager = PersistentDisposableAssetManager(Path({str(store)!r}))
+    root = AssetReference({root.reference!r}, project_id="show", account_id="acct_a")
+    pinned = sdk.resolve(root, scope, version=version)
+    edge, = sdk.query_relationships(root, scope, version=pinned.exact_version)
+    target = AssetReference(edge.target_reference, project_id="show", account_id="acct_a")
+    member = sdk.resolve(target, scope, version=edge.exact_version)
+    assert member.digest == edge.digest
+    for receipt, name in ((pinned, "root.usda"), (member, "mesh.usda")):
+        path = manager.materialize(receipt, scope, output)
+        path.rename(output / name)
+    print(json.dumps({{
+        "root": pinned.digest,
+        "version": member.exact_version,
+        "layer": "sha256:" + hashlib.sha256((output / "mesh.usda").read_bytes()).hexdigest(),
+    }}))
+    """
+    for version in ("v001", None):
+        output = tmp_path / (version or "latest")
+        setup = f"from pathlib import Path\nversion = {version!r}\noutput = Path({str(output)!r})\n"
+        result = _run_sdk_subprocess(setup + textwrap.dedent(reader), Path(__file__).resolve().parents[1] / "python")
+        expected = version or "v002"
+        assert result == {
+            "root": _sha256_bytes((output / "root.usda").read_bytes()),
+            "version": expected,
+            "layer": layer_digests[expected],
+        }
+    assert (tmp_path / "v001/root.usda").read_bytes() == (tmp_path / "latest/root.usda").read_bytes()
