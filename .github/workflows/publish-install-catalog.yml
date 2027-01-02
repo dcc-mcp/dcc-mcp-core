@@ -38,7 +38,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab # v0.9.40
+      - uses: vx-org/vx@b09980f7592946d0206a01e7063594b4a892d4a9 # v0.9.42
         with:
           version: "0.9.40"
           cache-key-prefix: "vx-tools-v0.9.40"

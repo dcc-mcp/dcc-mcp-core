@@ -50,7 +50,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"
@@ -249,7 +249,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"
@@ -336,7 +336,7 @@ jobs:
           echo "CARGO=${CARGO_BIN}" >> "$GITHUB_ENV"
           echo "RUSTC=$(rustup which rustc)" >> "$GITHUB_ENV"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"
@@ -520,7 +520,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"
@@ -947,7 +947,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"
@@ -1122,7 +1122,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         if: fromJSON(needs.plan.outputs.checks).python
         with:
           version: "0.9.40"
@@ -1445,7 +1445,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"
@@ -1491,7 +1491,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"
@@ -1564,7 +1564,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - uses: vx-org/vx@v0.9.40
+      - uses: vx-org/vx@v0.9.42
         with:
           version: "0.9.40"
           cache: "false"
