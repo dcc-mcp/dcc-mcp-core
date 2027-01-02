@@ -344,10 +344,36 @@ jobs:
         shell: bash
         run: bash scripts/ci/check_server_binary_tls_graph.sh
 
+      # Maturin sets per-architecture deployment flags. Building a raw
+      # binary first can compile both slices twice with different flags.
+      - name: Build PyPI wheel (macOS universal2)
+        if: matrix.platform == 'macos-universal2'
+        shell: bash
+        working-directory: pkg/dcc-mcp-server-bin
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "maturin>=1.5,<2.0" "wheel>=0.46"
+          maturin build --release --locked --target universal2-apple-darwin --out wheels
+
+      - name: Load pinned Server wheel verifier
+        if: matrix.platform == 'macos-universal2'
+        uses: actions/checkout@v6
+        with:
+          repository: dcc-mcp/dcc-mcp-server
+          ref: 8c1f6adcbd51145fbff4bc83a9d8f8acb6b22ba5
+          path: .server-tools
+          sparse-checkout: scripts/release
+          persist-credentials: false
+
       - name: Build raw binary (macOS universal2)
         if: matrix.platform == 'macos-universal2'
+        shell: bash
+        env:
+          SERVER_BINARY: ${{ matrix.artifact_name }}
         run: |
-          vx just build-server-universal
+          set -euo pipefail
+          python .server-tools/scripts/release/server_wheel_verify.py extract --output "$SERVER_BINARY"
+          "./$SERVER_BINARY" --version
 
       - name: Build raw binary (Linux / Windows)
         if: matrix.platform != 'macos-universal2'
@@ -429,9 +455,7 @@ jobs:
             --out-dir .
 
       # ── PyPI wheel build ──────────────────────────────────────────
-      # macOS / Windows reuse the same target/ directory the raw-binary
-      # step just populated; maturin sees the binary as already-compiled
-      # and does only the wheel-pack step. Linux intentionally builds
+      # Windows can reuse the raw build. Linux intentionally builds
       # inside a manylinux2014 container so the uploaded wheel is accepted
       # by older embedded hosts such as Maya 2022 / Python 3.7. Keep that
       # container build on its own Cargo target dir: reusing host-built
@@ -441,15 +465,6 @@ jobs:
       # so the binary is stripped at the cargo level. Adding `--strip` here
       # changes rustc args and busts the target/ cache from the previous
       # raw-binary step (verified locally: ~25s rebuild vs <1s cache hit).
-      - name: Build PyPI wheel (macOS universal2)
-        if: matrix.platform == 'macos-universal2'
-        shell: bash
-        working-directory: pkg/dcc-mcp-server-bin
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install "maturin>=1.5,<2.0" "wheel>=0.46"
-          maturin build --release --target universal2-apple-darwin --out wheels
-
       - name: Build PyPI wheel (Linux manylinux2014)
         if: runner.os == 'Linux'
         shell: bash
@@ -473,6 +488,17 @@ jobs:
       - name: Check server wheel Python compatibility metadata
         shell: bash
         run: python scripts/release/server_wheel_tags.py validate
+
+      - name: Verify macOS wheel, binary and bundle parity
+        if: matrix.platform == 'macos-universal2'
+        shell: bash
+        env:
+          SERVER_BINARY: ${{ matrix.artifact_name }}
+          RELEASE_VERSION: ${{ needs.release-please.outputs.version }}
+        run: >-
+          python .server-tools/scripts/release/server_wheel_verify.py verify-bundle
+          --raw-bin "$SERVER_BINARY"
+          --bundle "dcc-mcp-server-$RELEASE_VERSION-macos-universal2.zip"
 
       - name: Verify signed Windows server artifacts
         if: matrix.os == 'windows-latest'

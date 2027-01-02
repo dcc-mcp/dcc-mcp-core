@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from conftest import REPO_ROOT
 from dcc_mcp_core import yaml_loads
 
@@ -453,3 +455,27 @@ def test_semantic_py37_registry_binding_matches_reusable_lite_builder() -> None:
     assert semantic["permissions"]["packages"] == reusable["py37-lite"]["permissions"]["packages"] == "read"
     assert semantic["steps"].index(login) < semantic["steps"].index(build)
     assert semantic["steps"][0]["with"]["ref"] == IMMUTABLE_SOURCE_REF
+
+
+def test_macos_server_uses_one_verified_build_before_publication():
+    steps = _release_jobs()["build-binaries"]["steps"]
+    named = {step["name"]: index for index, step in enumerate(steps) if "name" in step}
+    wheel = named["Build PyPI wheel (macOS universal2)"]
+    raw = named["Build raw binary (macOS universal2)"]
+    assert wheel < raw < named["Create deployable server bundle"]
+    assert "--locked --target universal2-apple-darwin" in steps[wheel]["run"]
+    assert not any("build-server-universal" in step.get("run", "") for step in steps)
+    verifier = steps[named["Load pinned Server wheel verifier"]]
+    assert verifier["with"]["repository"] == "dcc-mcp/dcc-mcp-server"
+    assert re.fullmatch("[0-9a-f]{40}", verifier["with"]["ref"])
+    assert verifier["with"]["persist-credentials"] is False
+    assert "server_wheel_verify.py extract" in steps[raw]["run"]
+    parity = named["Verify macOS wheel, binary and bundle parity"]
+    assert named["Check server wheel Python compatibility metadata"] < parity
+    assert parity < next(
+        i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact")
+    )
+    assert "server_wheel_verify.py verify-bundle" in steps[parity]["run"]
+    for step in (verifier, steps[raw], steps[parity]):
+        assert step["if"] == "matrix.platform == 'macos-universal2'"
+        assert not step.get("continue-on-error")
