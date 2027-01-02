@@ -14,6 +14,14 @@ import json
 
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 import dcc_mcp_core
 
 # ── Helpers ─────────────────────────────────────────────────────────────────
@@ -800,3 +808,170 @@ class TestFromException:
         assert r.success is False
         assert r.error == "Exception"
         assert "traceback" not in r._meta["dcc.error"]
+
+
+class TestSandboxRecorderScriptResultBatch9Consolidated:
+    """Consolidated Sandbox/Audit, InputValidator, ToolRecorder/Guard, and ScriptResult checks."""
+
+    def test_sandbox_policy_audit_entry_ordering_and_denial_isolation(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["echo", "ping"])
+        policy.allow_paths(["/project/assets"])
+        policy.set_timeout_ms(5000)
+        policy.set_max_actions(2)
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        ctx.set_actor("test-agent")
+
+        assert len(ctx.audit_log) == 0
+        assert json.loads(ctx.audit_log.to_json()) == []
+        assert ctx.action_count == 0
+
+        res = ctx.execute_json("echo", json.dumps({"x": 42}))
+        assert res is None or isinstance(res, str)
+        with pytest.raises(RuntimeError):
+            ctx.execute_json("forbidden", "{}")
+        assert ctx.action_count == 1
+
+        ctx.execute_json("ping", "{}")
+        assert ctx.action_count == 2
+        with pytest.raises(RuntimeError):
+            ctx.execute_json("echo", "{}")
+
+        entries = ctx.audit_log.entries()
+        assert entries[0].action == "echo"
+        assert entries[0].actor == "test-agent"
+        assert entries[0].outcome == "success"
+        assert entries[0].outcome_detail is None
+        assert isinstance(entries[0].timestamp_ms, int) and entries[0].timestamp_ms > 0
+        assert isinstance(entries[0].duration_ms, int) and entries[0].duration_ms >= 0
+        assert json.loads(entries[0].params_json).get("x") == 42
+
+        denials = ctx.audit_log.denials()
+        assert len(denials) >= 1 and all(e.outcome == "denied" for e in denials)
+        assert ctx.audit_log.entries_for_action("nonexistent") == []
+
+    @pytest.mark.parametrize(
+        ("payload", "expect_ok"),
+        [
+            ({"name": "sphere", "count": 50, "script": "print('hello')"}, True),
+            ({"count": 50, "script": "ok"}, False),
+            ({"name": "ab", "count": 50, "script": "ok"}, False),
+            ({"name": "a" * 25, "count": 50, "script": "ok"}, False),
+            ({"name": "sphere", "count": -1, "script": "ok"}, False),
+            ({"name": "sphere", "count": 101, "script": "ok"}, False),
+            ({"name": "sphere", "count": 10, "script": "__import__('os')"}, False),
+            ({"name": "sphere", "count": 10, "script": "exec('x=1')"}, False),
+            ({"name": "sphere", "count": 10, "script": "eval('1+1')"}, False),
+            ({"name": "sphere", "count": 10, "script": "os.system('ls')"}, False),
+        ],
+    )
+    def test_input_validator_matrix(self, payload: dict[str, object], expect_ok: bool) -> None:
+        v = dcc_mcp_core.InputValidator()
+        v.require_string("name", max_length=20, min_length=3)
+        v.require_number("count", min_value=0, max_value=100)
+        v.forbid_substrings("script", ["__import__", "exec(", "eval(", "os.system"])
+        ok, err = v.validate(json.dumps(payload))
+        assert ok is expect_ok
+        assert (err is None) if expect_ok else (err is not None)
+
+    def test_tool_recorder_guard_metrics_rates_and_reset(self) -> None:
+        rec = dcc_mcp_core.ToolRecorder("batch9-scope")
+        assert rec.metrics("nonexistent") is None
+        assert rec.all_metrics() == []
+
+        guard = rec.start("op", "maya")
+        assert isinstance(guard, dcc_mcp_core.RecordingGuard)
+        assert len(repr(guard)) > 0
+        with guard as entered:
+            assert entered is guard
+
+        with pytest.raises(RuntimeError), rec.start("op", "maya"):
+            raise RuntimeError("boom")
+
+        m = rec.metrics("op")
+        assert isinstance(m, dcc_mcp_core.ToolMetrics)
+        assert m.action_name == "op"
+        assert (m.invocation_count, m.success_count, m.failure_count) == (2, 1, 1)
+        assert abs(m.success_rate() - 0.5) < 1e-6
+        assert m.avg_duration_ms >= 0.0
+        assert m.p95_duration_ms >= 0.0
+        assert m.p99_duration_ms >= 0.0
+        assert len(repr(m)) > 0
+
+        rec.start("all_ok", "blender").finish(success=True)
+        rec.start("all_fail", "houdini").finish(success=False)
+        assert abs(rec.metrics("all_ok").success_rate() - 1.0) < 1e-6
+        assert abs(rec.metrics("all_fail").success_rate() - 0.0) < 1e-6
+        assert len(rec.all_metrics()) == 3
+
+        rec.reset()
+        assert rec.all_metrics() == []
+        assert rec.metrics("op") is None
+
+    @pytest.mark.parametrize(
+        ("success", "elapsed_ms", "output", "error", "context"),
+        [
+            (True, 42, "Sphere created: sphere1", None, {"object_name": "sphere1"}),
+            (False, 100, None, "RuntimeError: invalid argument", {}),
+            (True, 0, None, None, {}),
+        ],
+    )
+    def test_script_result_fields_and_to_dict(
+        self,
+        success: bool,
+        elapsed_ms: int,
+        output: str | None,
+        error: str | None,
+        context: dict[str, str],
+    ) -> None:
+        sr = dcc_mcp_core.ScriptResult(
+            success=success,
+            execution_time_ms=elapsed_ms,
+            output=output,
+            error=error,
+            context=context,
+        )
+        assert sr.success is success
+        assert sr.execution_time_ms == elapsed_ms
+        assert sr.output == output
+        assert sr.error == error
+        assert sr.context == context
+        assert len(repr(sr)) > 0
+        d = sr.to_dict()
+        assert d["success"] is success
+        assert d["execution_time_ms"] == elapsed_ms
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        success=st.booleans(),
+        elapsed_ms=st.integers(min_value=0, max_value=100_000),
+        output=st.one_of(st.none(), st.text(max_size=24)),
+    )
+    def test_script_result_to_dict_roundtrip_property(success: bool, elapsed_ms: int, output: str | None) -> None:
+        sr = dcc_mcp_core.ScriptResult(success=success, execution_time_ms=elapsed_ms, output=output)
+        d = sr.to_dict()
+        assert d["success"] is success
+        assert d["execution_time_ms"] == elapsed_ms
+        assert sr.output == output
+
+    @given(outcomes=st.lists(st.booleans(), min_size=1, max_size=12))
+    def test_tool_recorder_counts_property(outcomes: list[bool]) -> None:
+        rec = dcc_mcp_core.ToolRecorder("prop-scope")
+        for ok in outcomes:
+            rec.start("op", "maya").finish(success=ok)
+        m = rec.metrics("op")
+        assert m is not None
+        expected_ok = sum(1 for ok in outcomes if ok)
+        assert m.invocation_count == len(outcomes)
+        assert m.success_count == expected_ok
+        assert m.failure_count == len(outcomes) - expected_ok
+        assert abs(m.success_rate() - (expected_ok / len(outcomes))) < 1e-6
+else:
+
+    def test_script_result_to_dict_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")
+
+    def test_tool_recorder_counts_property() -> None:
+        pytest.skip("hypothesis not installed")

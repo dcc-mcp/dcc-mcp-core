@@ -18,6 +18,14 @@ from __future__ import annotations
 
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 from dcc_mcp_core import BooleanWrapper
 from dcc_mcp_core import FloatWrapper
 from dcc_mcp_core import IntWrapper
@@ -439,3 +447,73 @@ class TestWrapperDunders:
         w = IntWrapper(3)
         lst = [0, 1, 2, 3]
         assert lst[w] == 3
+
+
+class TestWrapperBatch9Consolidated:
+    """Consolidated wrapper .value attribute, repr, passthrough, and dict-copy checks."""
+
+    @pytest.mark.parametrize(
+        ("wrapper_cls", "raw", "repr_token"),
+        [
+            (BooleanWrapper, True, "True"),
+            (BooleanWrapper, False, "False"),
+            (IntWrapper, 99, "99"),
+            (IntWrapper, -1, "-1"),
+            (IntWrapper, 0, "0"),
+            (FloatWrapper, 1.5, "1.5"),
+            (FloatWrapper, -2.71, "-2.71"),
+            (StringWrapper, "world", "world"),
+            (StringWrapper, "", ""),
+        ],
+    )
+    def test_wrapper_value_attribute_and_repr(self, wrapper_cls, raw, repr_token: str) -> None:
+        w = wrapper_cls(raw)
+        if isinstance(raw, float):
+            assert abs(w.value - raw) < 1e-9
+        else:
+            assert w.value == raw
+        if repr_token:
+            assert repr_token in repr(w)
+
+    @pytest.mark.parametrize("raw", [None, 42, "raw"])
+    def test_unwrap_value_passthrough(self, raw) -> None:
+        assert unwrap_value(raw) == raw
+
+    def test_wrap_none_and_unwrap_parameters_returns_new_dict(self) -> None:
+        assert wrap_value(None) is None
+        params = {
+            "a": BooleanWrapper(True),
+            "b": IntWrapper(2),
+            "c": FloatWrapper(3.0),
+            "d": StringWrapper("d"),
+            "plain": "unchanged",
+        }
+        result = unwrap_parameters(params)
+        assert result is not params
+        assert set(result.keys()) == set(params.keys())
+        assert result["a"] is True and result["b"] == 2 and result["d"] == "d" and result["plain"] == "unchanged"
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(
+        value=st.one_of(
+            st.none(),
+            st.booleans(),
+            st.integers(min_value=-(2**31), max_value=2**31 - 1),
+            st.floats(min_value=-1e6, max_value=1e6, allow_nan=False, allow_infinity=False),
+            st.text(max_size=32),
+        )
+    )
+    def test_wrap_unwrap_value_roundtrip_property(value) -> None:
+        unwrapped = unwrap_value(wrap_value(value))
+        if isinstance(value, bool) or value is None:
+            assert unwrapped is value
+        elif isinstance(value, float):
+            assert abs(unwrapped - value) <= max(1e-6, abs(value) * 1e-6)
+        else:
+            assert unwrapped == value
+else:
+
+    def test_wrap_unwrap_value_roundtrip_property() -> None:
+        pytest.skip("hypothesis not installed")
