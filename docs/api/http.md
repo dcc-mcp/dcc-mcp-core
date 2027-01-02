@@ -553,9 +553,7 @@ not whether a transport has a usable notification binding. Restoring native
 rmcp request-context metadata does not by itself add an SSE subscription or
 guarantee job notifications. Polling below remains the terminal-result path.
 
-<a id="built-in-tools-jobs_get_status"></a>
-
-### Built-in tools: `jobs_get_status`
+### Built-in tools: Jobs get status
 
 Clients that can't consume the `$/dcc.jobUpdated` SSE stream (or simply prefer request/response) can poll job state via the always-registered `jobs_get_status` built-in tool (issue #319).
 
@@ -616,7 +614,7 @@ if env["status"] in {"completed", "failed", "cancelled", "interrupted"}:
 
 ### Built-in tools: `jobs_cleanup`
 
-Prune terminal jobs from `JobManager` (and any attached `JobStorage` backend) once they age out. Complements [`jobs_get_status`](#built-in-tools-jobs_get_status) and the optional SQLite persistence backend (see [`docs/guide/job-persistence.md`](../guide/job-persistence.md), issue #328).
+Prune terminal jobs from `JobManager` (and any attached `JobStorage` backend) once they age out. Complements [`jobs_get_status`](#built-in-tools-jobs-get-status) and the optional SQLite persistence backend (see [`docs/guide/job-persistence.md`](../guide/job-persistence.md), issue #328).
 
 - **Name**: `jobs_cleanup` — client-safe, validated at server startup.
 - **Visibility**: always surfaced in `tools/list`, independent of which skills are loaded.
