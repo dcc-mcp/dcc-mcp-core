@@ -205,9 +205,9 @@ executor.execute(lambda: apply_to_scene(payload))    # 主线程
 
 - [ADR 002 — DCC 主线程亲和性](../../adr/002-dcc-main-thread-affinity.md)
   —— 该设计的架构理由（英文）。
-- [快速开始 → DeferredExecutor](./getting-started.md#deferredexecutor-dcc-main-thread-safety)
+- [快速开始 → DeferredExecutor](../../guide/getting-started.md#deferredexecutor-—-dcc-main-thread-safety)
   —— 最小 "hello world" 示例。
-- [agents-reference.md → DCC Integration Architectures](./agents-reference.md#dcc-integration-architectures)
+- [agents-reference.md → DCC Integration Architectures](../../guide/agents-reference.md#dcc-integration-architectures)
   —— 各 DCC 的桥接模式（嵌入式 Python / WebSocket / WebView）。
 - [Issue #329 — `check_cancelled()`](https://github.com/dcc-mcp/dcc-mcp-core/issues/329)
   —— 分块任务的协作式取消。

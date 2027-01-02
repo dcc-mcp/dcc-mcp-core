@@ -1,5 +1,6 @@
+import { existsSync } from 'node:fs'
 import { copyFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { posix, resolve } from 'node:path'
 import { defineConfig } from 'vitepress'
 
 const siteUrl = 'https://dcc-mcp.github.io/dcc-mcp-core/'
@@ -21,6 +22,10 @@ export default defineConfig({
   },
 
   transformPageData(pageData) {
+    if (!pageData.relativePath.startsWith('zh/')) {
+      const translation = new URL(`../zh/${pageData.relativePath}`, import.meta.url)
+      pageData.frontmatter.hasTranslation = existsSync(translation)
+    }
     const canonicalUrl = `${siteUrl}${pageData.relativePath}`
       .replace(/index\.md$/, '')
       .replace(/\.md$/, '')
@@ -52,7 +57,7 @@ export default defineConfig({
         nav: [
           { text: 'Guide', link: '/guide/what-is-dcc-mcp-core' },
           { text: 'API', link: '/api/models' },
-          { text: 'RFCs', link: '/rfcs/' },
+          { text: 'RFCs', link: '/rfcs/README' },
           {
             text: 'v0.22.10', // x-release-please-version
             items: [
@@ -226,7 +231,7 @@ export default defineConfig({
             {
               text: 'Request for Comments',
               items: [
-                { text: 'Overview', link: '/rfcs/' },
+                { text: 'Overview', link: '/rfcs/README' },
                 { text: '0001: Gateway Election Resilience', link: '/rfcs/0001-gateway-election-resilience' },
                 { text: '0002: Event Bus & Webhooks', link: '/rfcs/0002-event-bus-and-webhooks' },
                 { text: '0003: Traffic Interception & Agent Debugging', link: '/rfcs/0003-traffic-interception-and-replay' },
@@ -446,5 +451,22 @@ export default defineConfig({
 
   markdown: {
     lineNumbers: true,
+    config(md) {
+      // Repository data files are not served by Pages. Resolve them from the
+      // Markdown source so GitHub and the static site share the same links.
+      md.core.ruler.after('inline', 'repository-data-links', ({ tokens, env }) => {
+        if (!env.relativePath) return
+        for (const block of tokens) {
+          for (const token of block.children ?? []) {
+            if (token.type !== 'link_open') continue
+            const href = token.attrGet('href')
+            if (!href || !/^(?![a-z]+:|\/)[^?#]+\.(?:json|ya?ml)$/i.test(href)) continue
+            const path = posix.join('docs', posix.dirname(env.relativePath), href)
+            if (path.startsWith('../')) continue
+            token.attrSet('href', `https://github.com/dcc-mcp/dcc-mcp-core/blob/main/${path}`)
+          }
+        }
+      })
+    },
   },
 })

@@ -553,6 +553,8 @@ not whether a transport has a usable notification binding. Restoring native
 rmcp request-context metadata does not by itself add an SSE subscription or
 guarantee job notifications. Polling below remains the terminal-result path.
 
+<a id="built-in-tools-jobs_get_status"></a>
+
 ### Built-in tools: `jobs_get_status`
 
 Clients that can't consume the `$/dcc.jobUpdated` SSE stream (or simply prefer request/response) can poll job state via the always-registered `jobs_get_status` built-in tool (issue #319).

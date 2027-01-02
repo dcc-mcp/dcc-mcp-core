@@ -87,7 +87,7 @@ dcc-mcp-server gateway \
 inline 执行工具；每个 `tools/call` 都会被转发到拥有该工具的 DCC 后端。
 完整契约见 [`gateway.md` § Standalone gateway daemon][standalone]。
 
-[standalone]: ../gateway.md#standalone-gateway-daemon-1358
+[standalone]: ../gateway.md#独立-gateway-守护进程-1358
 
 回滚：停掉守护进程，并用 `--legacy-gateway-election` 重启适配器。具体观察
 方式见 [网关选举 → 故障转移诊断][failover-diag]。
