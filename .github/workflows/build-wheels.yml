@@ -299,6 +299,7 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@v6
+        id: package_source
         with:
           ref: ${{ inputs.checkout-ref || github.ref }}
       - name: Verify Python 3.7 builder toolchain
@@ -307,7 +308,18 @@ jobs:
           ln -sf /opt/vx-python37/bin/python3.7 /opt/vx-python37/bin/python
           python -c "import sys; assert sys.version_info[:2] == (3, 7), sys.version"
       - name: Generate third-party license texts
-        run: python scripts/release/generate_third_party_licenses.py --output THIRD_PARTY_LICENSES.txt
+        shell: bash
+        env:
+          # Container git may not resolve HEAD after checkout. Backfills must
+          # identify the checked-out package tag, independent of the workflow.
+          DCC_MCP_SOURCE_REVISION: ${{ steps.package_source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DCC_MCP_SOURCE_REVISION" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Missing or invalid package checkout revision"
+            exit 1
+          fi
+          python scripts/release/generate_third_party_licenses.py --output THIRD_PARTY_LICENSES.txt
       - name: Stage package legal notices
         run: python scripts/release/stage_package_notices.py
       - name: Build py37-lite pure-Python wheel

@@ -597,3 +597,16 @@ def test_macos_py37_setup_refuses_non_intel_before_installing() -> None:
     assert "sudo installer" in install["run"]
     assert 'platform.machine() == "x86_64"' in verify["run"]
     assert not any("softwareupdate --install-rosetta" in step["run"] for step in action["runs"]["steps"])
+
+
+def test_py37_lite_notices_use_the_actual_package_checkout() -> None:
+    """A container without usable git metadata must not produce an unknown revision."""
+    steps = _jobs()["py37-lite"]["steps"]
+    checkout = next(step for step in steps if step.get("uses") == "actions/checkout@v6")
+    generate = next(step for step in steps if step.get("name") == "Generate third-party license texts")
+    assert checkout["with"]["ref"] == "${{ inputs.checkout-ref || github.ref }}"
+    assert checkout["id"] == "package_source"
+    assert generate["env"]["DCC_MCP_SOURCE_REVISION"] == "${{ steps.package_source.outputs.commit }}"
+    assert generate["shell"] == "bash"
+    assert "^[a-f0-9]{40}$" in generate["run"]
+    assert generate["run"].index("exit 1") < generate["run"].index("generate_third_party_licenses.py")
