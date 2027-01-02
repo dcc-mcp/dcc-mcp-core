@@ -116,8 +116,29 @@ publish calls fail explicitly with `AssetProviderUnavailableError`.
   discovery, cross-process immutable resolution after `latest` advances,
   relationship queries, revoked/expired/read-only scope rejection, stale head
   conflict detection, idempotent candidate registration, and readback.
-- Two actual native DCC consumers and Compute #115 editable native DCC
-  save/reopen with loss reporting remain outside this slice and are not yet
-  claimed.
 - Do not create a separate provider repository until the native consumer
   boundary is verified.
+
+### Relocating a pinned assembly
+
+A root USD file can have the same digest in two revisions while its geometry
+changes. Resolve each relationship at its parent receipt's exact version.
+Check the edge digest against the resolved child and preserve the relative
+layout in an authorized, isolated directory. Call
+`receipt.verify_materialized(path, scope)` on each member before opening the
+root. This checks scope, byte count and digest without consulting the latest
+revision. The caller owns path selection and containment.
+
+`tests/test_openassetio_manager.py` exercises two independent consumers of
+an identical root with different geometry layers and a relative grid texture.
+It removes the source files before resolving either assembly. Missing and
+same-size substituted members are negative controls.
+
+A separate local check used the synthetic pinned assembly in Blender 5.2.3
+and Maya 2026. Each consumer edited a custom property, saved a native
+candidate and reopened it. Both retained the original proportions, four
+vertices, two triangles, distinct per-face material assignments, one UV set,
+the texture connection and the edit. Blender read back the image bytes and
+Maya resolved the file under its relocated root. The pinned inputs were
+unchanged. This small fixture does not establish full shading equivalence,
+production manager support or general USD round-trip fidelity.

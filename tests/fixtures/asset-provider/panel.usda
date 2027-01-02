@@ -1,0 +1,62 @@
+#usda 1.0
+(
+    defaultPrim = "Prop"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def Xform "Prop" {
+    def Mesh "Panel" {
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]
+        point3f[] points = [(0,0,0), (1,0,0), (1,1,0), (0,1,0)]
+        texCoord2f[] primvars:st = [(0,0), (1,0), (1,1), (0,1)] (
+            interpolation = "vertex"
+        )
+        uniform token subsetFamily:materialBind:familyType = "partition"
+        def GeomSubset "Printed" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        ) {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [0]
+            rel material:binding = </Prop/Print>
+        }
+        def GeomSubset "Plain" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        ) {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [1]
+            rel material:binding = </Prop/Paper>
+        }
+    }
+    def Material "Print" {
+        token outputs:surface.connect = </Prop/Print/Surface.outputs:surface>
+        def Shader "Surface" {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Prop/Print/Texture.outputs:rgb>
+            token outputs:surface
+        }
+        def Shader "Texture" {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @./grid.png@
+            token inputs:sourceColorSpace = "sRGB"
+            float2 inputs:st.connect = </Prop/Print/UV.outputs:result>
+            float3 outputs:rgb
+        }
+        def Shader "UV" {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            token inputs:varname = "st"
+            float2 outputs:result
+        }
+    }
+    def Material "Paper" {
+        token outputs:surface.connect = </Prop/Paper/Surface.outputs:surface>
+        def Shader "Surface" {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (0.2, 0.4, 0.6)
+            token outputs:surface
+        }
+    }
+}

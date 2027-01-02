@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -650,3 +651,113 @@ def test_openassetio_publish_only_manager_rejected_before_register(tmp_path: Pat
     with pytest.raises(AssetProviderUnavailableError, match="asset:read"):
         adapter.publish_candidate(req)
     assert register_calls == 0
+
+
+@pytest.mark.skipif(not is_openassetio_available(), reason="optional openassetio SDK not installed")
+def test_openassetio_identical_root_bytes_preserve_distinct_dependency_revisions(tmp_path: Path) -> None:
+    """A root content hash alone cannot identify a relocated USD assembly."""
+    root = AssetReference("openassetio://show/prop/root", project_id="show", account_id="acct_a")
+    mesh = AssetReference("openassetio://show/prop/mesh", project_id="show", account_id="acct_a")
+    store = tmp_path / "store"
+    manager = PersistentDisposableAssetManager(store)
+    scene = tmp_path / "root.usda"
+    scene.write_bytes(b'#usda 1.0\ndef Xform "Prop" (references = @./mesh.usda@</Prop>) {}\n')
+    layer = tmp_path / "mesh.usda"
+    texture = AssetReference("openassetio://show/prop/grid", project_id="show", account_id="acct_a")
+    grid = tmp_path / "grid.png"
+    # Synthetic two-by-two RGB checker.
+    grid.write_bytes(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAE0lEQVR4nGP4oMElsmofAxADWQAlKgU9pKXOagAAAABJRU5ErkJggg=="
+        )
+    )
+    texture_digest = _sha256_bytes(grid.read_bytes())
+    manager.register_version(texture, grid, exact_version="v001", format="png", mime="image/png")
+    panel = (Path(__file__).parent / "fixtures/asset-provider/panel.usda").read_bytes()
+    layer_digests = {}
+    for version, height in (("v001", 1), ("v002", 2)):
+        layer.write_bytes(panel.replace(b"(1,1,0), (0,1,0)", f"(1,{height},0), (0,{height},0)".encode("ascii"), 1))
+        layer_digests[version] = _sha256_bytes(layer.read_bytes())
+        for ref, source in ((root, scene), (mesh, layer)):
+            manager.register_version(ref, source, exact_version=version, format="usda", mime="model/vnd.usd.usda+text")
+        manager.add_relationship(
+            root,
+            mesh,
+            source_version=version,
+            relation_type="uses_geometry",
+            target_version=version,
+            target_digest=layer_digests[version],
+        )
+        manager.add_relationship(
+            mesh,
+            texture,
+            source_version=version,
+            relation_type="uses_texture",
+            target_version="v001",
+            target_digest=texture_digest,
+        )
+    assert layer_digests["v001"] != layer_digests["v002"]
+    grid.unlink()
+    # Neither consumer may fall back to the producer's last local layer.
+    scene.unlink()
+    layer.unlink()
+    reader = f"""
+    import json
+    from dcc_mcp_core.runtime.asset_provider import (
+        ASSET_PERMISSION_READ, ASSET_PERMISSION_RELATIONSHIP, AssetAccessScope,
+        AssetReference, OpenAssetIOAdapter, PersistentDisposableAssetManager,
+    )
+    from pathlib import Path
+    import hashlib
+    scope = AssetAccessScope(
+        project_id="show", account_id="acct_a",
+        permissions=frozenset({{ASSET_PERMISSION_READ, ASSET_PERMISSION_RELATIONSHIP}}),
+    )
+    sdk = OpenAssetIOAdapter.from_disposable_store({str(store)!r})
+    manager = PersistentDisposableAssetManager(Path({str(store)!r}))
+    root = AssetReference({root.reference!r}, project_id="show", account_id="acct_a")
+    pinned = sdk.resolve(root, scope, version=version)
+    edge, = sdk.query_relationships(root, scope, version=pinned.exact_version)
+    target = AssetReference(edge.target_reference, project_id="show", account_id="acct_a")
+    member = sdk.resolve(target, scope, version=edge.exact_version)
+    assert member.digest == edge.digest
+    tex_edge, = sdk.query_relationships(target, scope, version=member.exact_version)
+    tex = AssetReference(tex_edge.target_reference, project_id="show", account_id="acct_a")
+    grid = sdk.resolve(tex, scope, version=tex_edge.exact_version)
+    assert grid.digest == tex_edge.digest
+    for receipt, name in ((pinned, "root.usda"), (member, "mesh.usda"), (grid, "grid.png")):
+        path = manager.materialize(receipt, scope, output)
+        path.rename(output / name)
+        receipt.verify_materialized(output / name, scope)
+    print(json.dumps({{
+        "root": pinned.digest,
+        "version": member.exact_version,
+        "layer": "sha256:" + hashlib.sha256((output / "mesh.usda").read_bytes()).hexdigest(),
+    }}))
+    """
+    for version in ("v001", None):
+        output = tmp_path / (version or "latest")
+        setup = f"from pathlib import Path\nversion = {version!r}\noutput = Path({str(output)!r})\n"
+        result = _run_sdk_subprocess(setup + textwrap.dedent(reader), Path(__file__).resolve().parents[1] / "python")
+        expected = version or "v002"
+        assert _sha256_bytes((output / "grid.png").read_bytes()) == texture_digest
+        assert result == {
+            "root": _sha256_bytes((output / "root.usda").read_bytes()),
+            "version": expected,
+            "layer": layer_digests[expected],
+        }
+    assert (tmp_path / "v001/root.usda").read_bytes() == (tmp_path / "latest/root.usda").read_bytes()
+
+    scope = AssetAccessScope(project_id="show", account_id="acct_a", permissions=frozenset({ASSET_PERMISSION_READ}))
+    pinned = manager.resolve(mesh, scope, version="v001")
+    damaged = tmp_path / "damaged.usda"
+    with pytest.raises(AssetProviderValidationError, match="missing"):
+        pinned.verify_materialized(damaged, scope)
+    damaged.write_bytes((tmp_path / "latest/mesh.usda").read_bytes())
+    assert damaged.stat().st_size == pinned.size_bytes
+    with pytest.raises(AssetProviderValidationError, match="digest mismatch"):
+        pinned.verify_materialized(damaged, scope)
+    other = AssetAccessScope(project_id="other", account_id="acct_a", permissions=frozenset({ASSET_PERMISSION_READ}))
+    with pytest.raises(AssetScopeDeniedError):
+        pinned.verify_materialized(damaged, other)
+    pinned.verify_materialized(tmp_path / "v001/mesh.usda", scope)

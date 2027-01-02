@@ -10,6 +10,7 @@ from datetime import timezone
 from enum import Enum
 import hashlib
 import json
+from pathlib import Path
 import re
 import time
 from typing import Any
@@ -343,6 +344,22 @@ class ResolvedAsset:
         object.__setattr__(self, "size_bytes", int(self.size_bytes))
         object.__setattr__(self, "file_ref", _sanitize_portable_metadata(self.file_ref, "file_ref"))
         object.__setattr__(self, "metadata", _sanitize_portable_metadata(self.metadata, "metadata"))
+
+    def verify_materialized(self, path: Path, scope: AssetAccessScope) -> None:
+        """Check one caller-authorized local member against this exact receipt.
+
+        Resolve each dependency separately. Never infer a version from a path,
+        consult latest, or expose local paths in portable errors.
+        """
+        scope.require_permission(ASSET_PERMISSION_READ)
+        scope.require_matches(self.project_id, self.account_id)
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise AssetProviderValidationError("missing or unsupported materialized member")
+            if path.stat().st_size != self.size_bytes or f"sha256:{_sha256_file(path)}" != self.digest:
+                raise AssetProviderValidationError("materialized member digest mismatch")
+        except OSError:
+            raise AssetProviderValidationError("unreadable materialized member") from None
 
     def pin_for_task(self, task_id: str) -> AssetTaskLock:
         """Create an immutable :class:`AssetTaskLock` from this resolution."""
