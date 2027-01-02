@@ -73,6 +73,25 @@ def test_generate_uses_vendored_spdx_text_when_package_has_no_license_file(tmp_p
     assert "MIT text" in output
 
 
+def test_source_revision_passes_safe_directory_for_root(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+    monkeypatch.delenv("DCC_MCP_SOURCE_REVISION", raising=False)
+
+    def fake_run(cmd, *args, **kwargs):
+        calls.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0, "602301be93f5d79b6c9acb9cd7224baa1f3c84b5\n", "")
+
+    monkeypatch.setattr(generator.subprocess, "run", fake_run)
+
+    assert generator._source_revision(tmp_path) == "602301be93f5d79b6c9acb9cd7224baa1f3c84b5"
+    assert calls == [
+        (
+            ["git", "-c", f"safe.directory={tmp_path}", "rev-parse", "HEAD"],
+            {"cwd": tmp_path, "check": True, "capture_output": True, "text": True},
+        )
+    ]
+
+
 def test_extract_requires_identical_license_bundles(tmp_path: Path) -> None:
     first = tmp_path / "first.zip"
     second = tmp_path / "second.zip"

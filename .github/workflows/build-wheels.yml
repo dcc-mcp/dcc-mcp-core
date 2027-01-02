@@ -307,7 +307,10 @@ jobs:
           ln -sf /opt/vx-python37/bin/python3.7 /opt/vx-python37/bin/python
           python -c "import sys; assert sys.version_info[:2] == (3, 7), sys.version"
       - name: Generate third-party license texts
-        run: python scripts/release/generate_third_party_licenses.py --output THIRD_PARTY_LICENSES.txt
+        shell: bash
+        run: |
+          DCC_MCP_SOURCE_REVISION="$(git -c safe.directory="$PWD" rev-parse HEAD)" \
+            python scripts/release/generate_third_party_licenses.py --output THIRD_PARTY_LICENSES.txt
       - name: Stage package legal notices
         run: python scripts/release/stage_package_notices.py
       - name: Build py37-lite pure-Python wheel
