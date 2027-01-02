@@ -41,7 +41,7 @@ generic-array = { version = "0.14.9", default-features = false, features = ["mor
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2.17", default-features = false, features = ["std"] }
 half = { version = "2.7.1" }
-hashbrown = { version = "0.16.1", features = ["serde"] }
+hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher"] }
 httparse = { version = "1.10.1" }
 hyper = { version = "1.10.1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1.20", features = ["client-legacy", "server-auto", "service"] }
@@ -135,7 +135,7 @@ generic-array = { version = "0.14.9", default-features = false, features = ["mor
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3.4", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2.17", default-features = false, features = ["std"] }
 half = { version = "2.7.1" }
-hashbrown = { version = "0.16.1", features = ["serde"] }
+hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher"] }
 httparse = { version = "1.10.1" }
 hyper = { version = "1.10.1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1.20", features = ["client-legacy", "server-auto", "service"] }
