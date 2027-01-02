@@ -8,6 +8,10 @@ license.workspace = true
 description = "Tracing subscriber bootstrap and rolling file-logging layer for the dcc-mcp ecosystem"
 
 [dependencies]
+memchr = { version = "2", optional = true }
+sha2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+zstd = { version = "0.13", optional = true, default-features = false }
 pyo3 = { workspace = true, optional = true }
 
 # Type-stub generation (opt-in via `stub-gen` feature).
@@ -28,6 +32,7 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [features]
 default = []
+archive = ["dep:memchr", "dep:sha2", "dep:tempfile", "dep:zstd"]
 python-bindings = ["pyo3"]
 tracy = ["dep:tracing-tracy"]
 # Enable `pyo3-stub-gen` annotations on this crate's PyO3 types.

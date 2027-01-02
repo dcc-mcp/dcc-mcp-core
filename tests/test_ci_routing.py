@@ -83,6 +83,12 @@ def test_shared_rust_change_reaches_native_consumers_and_feature_tests():
     assert "semantic" not in result["checks"]
 
 
+def test_archive_feature_follows_logging_changes_and_full_checks():
+    for paths in (["crates/dcc-mcp-logging/src/archive/mod.rs"], ["Cargo.lock"]):
+        features = routing.plan(paths)["features"]
+        assert any(item["package"] == "dcc-mcp-logging" and item["features"] == "archive" for item in features)
+
+
 def test_local_python_and_binary_changes_keep_only_their_producers():
     checks = routing.plan(["python/dcc_mcp_core/docs_resources.py"])["checks"]
     assert {"python", "suite", "py37", "wheel", "bundle"} <= checks.keys()
@@ -213,7 +219,13 @@ def test_unknown_build_and_shared_inputs_force_full_checks(paths):
     result = routing.plan(paths)
     assert set(result["checks"]) == routing.FULL
     assert result["packages"] == []
-    assert len(result["features"]) == 4
+    assert {(item["package"], item["features"]) for item in result["features"]} == {
+        ("dcc-mcp-gateway", "admin-persist-sqlite"),
+        ("dcc-mcp-gateway", "admin"),
+        ("dcc-mcp-gateway-admin", "persist-sqlite"),
+        ("dcc-mcp-db", "gateway-admin-sqlite"),
+        ("dcc-mcp-logging", "archive"),
+    }
 
 
 def test_merge_diff_uses_first_parent_and_includes_the_old_path(monkeypatch):

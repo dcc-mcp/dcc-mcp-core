@@ -5,6 +5,8 @@
 //! transitively depend on `tracing-appender`, `tracing-subscriber`, etc.
 //! See [issue #496](https://github.com/dcc-mcp/dcc-mcp-core/issues/496).
 
+#[cfg(feature = "archive")]
+pub mod archive;
 pub mod config;
 pub mod constants;
 pub mod file_logging;

@@ -67,6 +67,7 @@ FEATURES = (
     ("gateway", "admin"),
     ("gateway-admin", "persist-sqlite"),
     ("db", "gateway-admin-sqlite"),
+    ("logging", "archive"),
 )
 
 

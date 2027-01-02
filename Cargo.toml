@@ -317,6 +317,7 @@ mcp-2026-07-28 = ["dcc-mcp-http/mcp-2026-07-28"]
 admin-persist-sqlite = ["dcc-mcp-http/admin-persist-sqlite", "dcc-mcp-gateway/admin-persist-sqlite"]
 # Opt-in local Tracy profiling through the existing logging subscriber.
 tracy = ["dcc-mcp-logging/tracy"]
+log-archive = ["dcc-mcp-logging/archive"]
 
 # py37-lite: pure-Python wheel profile for Maya 2022 / Python 3.7.
 # Intentionally empty: ``build-py37`` only packages ``python/`` sources and
