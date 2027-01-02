@@ -1,0 +1,9 @@
+{
+  "repository": "dcc-mcp/artwork",
+  "commit": "6b6e864bd9c1ca37f58436f9a176d1c01db9d7a8",
+  "files": {
+    "studio/ui/tokens.css": "e0330d56d51b8b5e993c8896f264ab57559f84c795692d38079bbd925e69941b",
+    "studio/ui/tokens.dtcg.json": "f779ecb1d917680dbf373b3546d6b68af3462d3411fc80a33ee37175c963fb48",
+    "studio/brand/family/app.svg": "10d3f1f3d177df2a930c2c034fec69af50f4dd84f912ee2d2b4f5fa8b82fa148"
+  }
+}
