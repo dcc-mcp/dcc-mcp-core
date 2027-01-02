@@ -1,0 +1,55 @@
+@import '../static/studio.css';
+
+:root,
+html[data-theme='dark'] {
+  --ifm-background-color: var(--dcc-panel);
+  --ifm-background-surface-color: var(--dcc-panel);
+  --ifm-color-primary: var(--dcc-action);
+  --ifm-link-color: var(--dcc-link);
+  --ifm-link-hover-color: var(--dcc-hover);
+  --ifm-color-success: var(--dcc-success);
+  --ifm-color-warning: var(--dcc-warning);
+  --ifm-color-danger: var(--dcc-danger);
+  --ifm-font-color-base: var(--dcc-text);
+  --ifm-font-family-base: var(--dcc-font-sans);
+  --ifm-font-family-monospace: var(--dcc-font-mono);
+  --ifm-code-background: var(--dcc-inset);
+  --ifm-code-border-radius: var(--dcc-radius-4);
+  --ifm-menu-color: var(--dcc-secondary);
+  --ifm-menu-color-active: var(--dcc-action);
+  --ifm-toc-link-color: var(--dcc-secondary);
+  --ifm-toc-border-color: var(--dcc-line);
+  --ifm-navbar-link-color: var(--dcc-text);
+  --ifm-navbar-background-color: var(--dcc-panel);
+  --ifm-navbar-shadow: 0 1px 0 var(--dcc-line);
+  --ifm-table-border-color: var(--dcc-line);
+  --ifm-table-stripe-background: var(--dcc-canvas);
+  --ifm-hover-overlay: var(--dcc-inset);
+  --ifm-global-radius: var(--dcc-radius-8);
+  --ifm-line-height-base: 1.7;
+  --ifm-spacing-horizontal: var(--dcc-space-16);
+  --ifm-paragraph-margin-bottom: var(--dcc-space-16);
+  --ifm-heading-margin-top: var(--dcc-space-32);
+}
+
+.markdown {
+  max-width: 78ch;
+  margin-inline: auto;
+}
+.markdown h1 {
+  font-size: clamp(1.875rem, 3vw, 2.5rem);
+}
+.markdown h2 {
+  font-size: 1.5rem;
+}
+.markdown a {
+  text-underline-offset: var(--dcc-space-4);
+  text-decoration: underline;
+}
+.navbar__logo img {
+  width: var(--dcc-space-32);
+}
+:focus-visible {
+  outline: var(--dcc-focus-width) solid var(--dcc-focus);
+  outline-offset: var(--dcc-focus-offset);
+}

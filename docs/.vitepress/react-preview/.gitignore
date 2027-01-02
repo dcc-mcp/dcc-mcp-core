@@ -1,0 +1,7 @@
+node_modules/
+.docusaurus/
+build/
+generated/
+static/
+i18n/
+routes.json

@@ -1,0 +1,216 @@
+/* Generated from studio/system.json */
+:root {
+  --dcc-space-4: 4px;
+  --dcc-space-8: 8px;
+  --dcc-space-12: 12px;
+  --dcc-space-16: 16px;
+  --dcc-space-24: 24px;
+  --dcc-space-32: 32px;
+  --dcc-space-48: 48px;
+  --dcc-radius-4: 4px;
+  --dcc-radius-8: 8px;
+  --dcc-radius-12: 12px;
+  --dcc-radius-16: 16px;
+  --dcc-type-12: 12px;
+  --dcc-type-14: 14px;
+  --dcc-type-16: 16px;
+  --dcc-type-20: 20px;
+  --dcc-type-28: 28px;
+  --dcc-type-36: 36px;
+  --dcc-leading-12: 16px;
+  --dcc-leading-14: 20px;
+  --dcc-leading-16: 24px;
+  --dcc-leading-20: 28px;
+  --dcc-leading-28: 36px;
+  --dcc-leading-36: 44px;
+  --dcc-target: 44px;
+  --dcc-focus-width: 2px;
+  --dcc-focus-offset: 2px;
+  --dcc-press: 100ms;
+  --dcc-enter: 180ms;
+  --dcc-panel-time: 240ms;
+  --dcc-ease: cubic-bezier(.23,1,.32,1);
+  --dcc-space-2: 2px;
+  --dcc-space-6: 6px;
+  --dcc-control-compact: 32px;
+  --dcc-control-regular: 36px;
+  --dcc-control-touch: 44px;
+  --dcc-density-control: 36px;
+  --dcc-density-icon: 20px;
+  --dcc-density-pad-x: 12px;
+  --dcc-density-pad-y: 8px;
+  --dcc-density-gap: 8px;
+  --dcc-font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --dcc-font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "Menlo", monospace;
+  --dcc-font-display: "Buddy Ink", system-ui, sans-serif;
+  --dcc-weight-regular: 400;
+  --dcc-weight-medium: 500;
+  --dcc-weight-semibold: 600;
+  --dcc-tracking-body: 0em;
+  --dcc-tracking-display: -0.01em;
+  --dcc-icon-grid: 24px;
+  --dcc-icon-sm: 16px;
+  --dcc-icon-md: 20px;
+  --dcc-icon-lg: 24px;
+  --dcc-icon-stroke-compact: 1.5px;
+  --dcc-icon-stroke-master: 2px;
+  --dcc-icon-padding: 2px;
+  --dcc-breakpoint-narrow: 720px;
+  --dcc-breakpoint-compact: 1024px;
+  --dcc-breakpoint-wide: 1440px;
+}
+:root, [data-dcc-theme="light"] {
+  --dcc-canvas: #F1F5F9;
+  --dcc-panel: #FFFFFF;
+  --dcc-inset: #E6EEF6;
+  --dcc-text: #102544;
+  --dcc-secondary: #49607A;
+  --dcc-line: #D5DFEA;
+  --dcc-action: #1559BC;
+  --dcc-hover: #10489E;
+  --dcc-pressed: #0E377B;
+  --dcc-on-action: #FFFFFF;
+  --dcc-focus: #00658D;
+  --dcc-success: #04725B;
+  --dcc-warning: #914700;
+  --dcc-danger: #B12640;
+  --dcc-chrome: #E6EEF6;
+  --dcc-elevated: #FFFFFF;
+  --dcc-overlay: #FFFFFF;
+  --dcc-subtle: #526982;
+  --dcc-disabled: #6E8299;
+  --dcc-hairline: #D5DFEA;
+  --dcc-control-border: #6C829B;
+  --dcc-selected: #DCEAF7;
+  --dcc-accent: #1559BC;
+  --dcc-link: #1559BC;
+  --dcc-error: #B12640;
+  --dcc-info: #00658D;
+  --dcc-elevation-card: 0 1px 2px rgba(16, 37, 68, 0.06);
+  --dcc-elevation-popover: 0 6px 20px rgba(16, 37, 68, 0.10);
+  --dcc-elevation-overlay: 0 12px 32px rgba(16, 37, 68, 0.16);
+}
+[data-dcc-theme="dark"] {
+  --dcc-canvas: #0D1728;
+  --dcc-panel: #142338;
+  --dcc-inset: #20344D;
+  --dcc-text: #F1F7FC;
+  --dcc-secondary: #B2C4D9;
+  --dcc-line: #314962;
+  --dcc-action: #57D4F3;
+  --dcc-hover: #83E2F9;
+  --dcc-pressed: #38BDDF;
+  --dcc-on-action: #102544;
+  --dcc-focus: #78E2FE;
+  --dcc-success: #59DDB1;
+  --dcc-warning: #FFC373;
+  --dcc-danger: #FF94A0;
+  --dcc-chrome: #091220;
+  --dcc-elevated: #1A2C45;
+  --dcc-overlay: #20344D;
+  --dcc-subtle: #8FA8C4;
+  --dcc-disabled: #6B829D;
+  --dcc-hairline: #314962;
+  --dcc-control-border: #6584A4;
+  --dcc-selected: #1F3C5C;
+  --dcc-accent: #57D4F3;
+  --dcc-link: #57D4F3;
+  --dcc-error: #FF94A0;
+  --dcc-info: #78E2FE;
+  --dcc-elevation-card: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --dcc-elevation-popover: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --dcc-elevation-overlay: 0 16px 40px rgba(0, 0, 0, 0.48);
+}
+[data-dcc-profile="matte"], [data-dcc-profile="matte"][data-dcc-theme="light"] {
+  --dcc-chrome: #F5F5F7;
+  --dcc-canvas: #FFFFFF;
+  --dcc-inset: #F1F1F4;
+  --dcc-input: #F1F1F4;
+  --dcc-panel: #FFFFFF;
+  --dcc-card: #FFFFFF;
+  --dcc-elevated: #FFFFFF;
+  --dcc-overlay: #FFFFFF;
+  --dcc-text: #1D1D1F;
+  --dcc-secondary: #5C5C63;
+  --dcc-subtle: #67676D;
+  --dcc-disabled: #86868B;
+  --dcc-hairline: #E5E5EA;
+  --dcc-line: #E5E5EA;
+  --dcc-control-border: #7B7B83;
+  --dcc-focus: #2A62B0;
+  --dcc-selected: #E8EFF9;
+  --dcc-action: #2A62B0;
+  --dcc-accent: #2A62B0;
+  --dcc-link: #2A62B0;
+  --dcc-hover: #224F8F;
+  --dcc-pressed: #1A3E70;
+  --dcc-on-action: #FFFFFF;
+  --dcc-success: #04725B;
+  --dcc-warning: #914700;
+  --dcc-error: #B12640;
+  --dcc-danger: #B12640;
+  --dcc-info: #2A62B0;
+  --dcc-elevation-card: 0 1px 2px rgba(16, 37, 68, 0.06);
+  --dcc-elevation-popover: 0 6px 20px rgba(16, 37, 68, 0.10);
+  --dcc-elevation-overlay: 0 12px 32px rgba(16, 37, 68, 0.16);
+}
+[data-dcc-profile="matte"][data-dcc-theme="dark"] {
+  --dcc-chrome: #111113;
+  --dcc-canvas: #161618;
+  --dcc-inset: #1D1D20;
+  --dcc-panel: #1D1D20;
+  --dcc-card: #1D1D20;
+  --dcc-elevated: #242428;
+  --dcc-overlay: #2B2B30;
+  --dcc-text: #F5F5F7;
+  --dcc-secondary: #9C9CA3;
+  --dcc-subtle: #929299;
+  --dcc-disabled: #6E6E75;
+  --dcc-hairline: #2E2E34;
+  --dcc-line: #2E2E34;
+  --dcc-control-border: #74747D;
+  --dcc-focus: #7DA2D6;
+  --dcc-selected: #253142;
+  --dcc-action: #7DA2D6;
+  --dcc-accent: #7DA2D6;
+  --dcc-link: #7DA2D6;
+  --dcc-hover: #94B3E0;
+  --dcc-pressed: #678EC5;
+  --dcc-on-action: #111113;
+  --dcc-success: #59DDB1;
+  --dcc-warning: #FFC373;
+  --dcc-error: #FF94A0;
+  --dcc-danger: #FF94A0;
+  --dcc-info: #7DA2D6;
+  --dcc-elevation-card: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --dcc-elevation-popover: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --dcc-elevation-overlay: 0 16px 40px rgba(0, 0, 0, 0.48);
+}
+[data-dcc-density="compact"] {
+  --dcc-density-control: 32px;
+  --dcc-density-icon: 16px;
+  --dcc-density-pad-x: 8px;
+  --dcc-density-pad-y: 4px;
+  --dcc-density-gap: 6px;
+}
+[data-dcc-density="regular"] {
+  --dcc-density-control: 36px;
+  --dcc-density-icon: 20px;
+  --dcc-density-pad-x: 12px;
+  --dcc-density-pad-y: 8px;
+  --dcc-density-gap: 8px;
+}
+[data-dcc-density="touch"] {
+  --dcc-density-control: 44px;
+  --dcc-density-icon: 24px;
+  --dcc-density-pad-x: 16px;
+  --dcc-density-pad-y: 12px;
+  --dcc-density-gap: 12px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+  --dcc-press: 0ms;
+  --dcc-enter: 0ms;
+  --dcc-panel-time: 0ms;
+  }
+}
