@@ -1065,6 +1065,20 @@ class TestAdaptersBatch7Consolidated:
         with pytest.raises(TypeError):
             dcc_mcp_core.DccInfo(*required_args)
 
+    def test_script_result_to_dict_returns_fresh_copy(self) -> None:
+        result = dcc_mcp_core.ScriptResult(
+            success=True,
+            execution_time_ms=12,
+            output="sphere1",
+            error=None,
+            context={"dcc": "maya"},
+        )
+        d1 = result.to_dict()
+        d2 = result.to_dict()
+        assert {"success", "output", "error", "execution_time_ms", "context"}.issubset(d1.keys())
+        assert d1 == d2
+        assert d1 is not d2
+
 
 if hypothesis is not None and st is not None:
 

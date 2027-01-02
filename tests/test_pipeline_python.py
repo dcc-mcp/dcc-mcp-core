@@ -14,6 +14,7 @@ Tests:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import time
 
@@ -690,6 +691,59 @@ class TestMiddlewareBatch7Consolidated:
     def test_rate_limit_rejects_negative_max_calls(self, max_calls: int) -> None:
         with pytest.raises(OverflowError):
             RateLimitMiddleware(max_calls=max_calls, window_ms=1000)
+
+
+class TestPipelineBatch9aConsolidated:
+    """Consolidated concurrent audit, timing redispatch, and callable hook coverage."""
+
+    def test_concurrent_audit_records_and_filter_clear(self) -> None:
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        audit = pipeline.add_audit(record_params=True)
+        n = 20
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda _: pipeline.dispatch("ping", "{}"), range(n)))
+        assert audit.record_count() == n
+        assert len(audit.records_for_action("ping")) == n
+        rec = audit.records()[0]
+        assert rec["action"] == "ping"
+        assert rec["success"] is True
+        assert isinstance(rec["timestamp_ms"], int) and rec["timestamp_ms"] > 0
+        audit.clear()
+        assert audit.record_count() == 0
+        assert audit.records() == []
+
+    def test_timing_updates_on_redispatch_and_unknown_is_none(self) -> None:
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        timing = pipeline.add_timing()
+        assert timing.last_elapsed_ms("unknown_action") is None
+        pipeline.dispatch("ping", "{}")
+        first = timing.last_elapsed_ms("ping")
+        pipeline.dispatch("ping", "{}")
+        second = timing.last_elapsed_ms("ping")
+        assert isinstance(first, int) and first >= 0
+        assert isinstance(second, int) and second >= 0
+
+    def test_callable_hooks_no_op_and_rate_limit_properties(self) -> None:
+        _, dispatcher = make_dispatcher()
+        pipeline = ToolPipeline(dispatcher)
+        before_calls: list[str] = []
+        after_calls: list[tuple[str, bool]] = []
+        pipeline.add_callable(
+            before_fn=lambda action: before_calls.append(action),
+            after_fn=lambda action, success: after_calls.append((action, success)),
+        )
+        pipeline.add_callable()
+        rl = pipeline.add_rate_limit(max_calls=15, window_ms=2000)
+        assert rl.max_calls == 15
+        assert rl.window_ms == 2000
+        assert rl.call_count("ping") == 0
+        result = pipeline.dispatch("ping", "{}")
+        assert result["action"] == "ping"
+        assert before_calls == ["ping"]
+        assert after_calls == [("ping", True)]
+        assert rl.call_count("ping") == 1
 
 
 if _HAS_HYPOTHESIS:

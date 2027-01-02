@@ -7,7 +7,9 @@ Covers SandboxPolicy, SandboxContext, AuditLog, AuditEntry, InputValidator.
 from __future__ import annotations
 
 # Import built-in modules
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 
 # Import third-party modules
 import pytest
@@ -796,6 +798,95 @@ class TestSandboxConsolidatedEdgeCases:
         assert len(ctx.audit_log.successes()) == 1
         assert len(ctx.audit_log.denials()) == 1
         assert json.loads(ctx.audit_log.to_json())[0]["actor"] == "agent_alpha"
+
+
+class TestSandboxBatch9aConsolidated:
+    """Consolidated path policy, audit entry metadata, and concurrency coverage."""
+
+    def test_allow_paths_canonical_and_open_defaults(self, tmp_path) -> None:
+        base = str(tmp_path)
+        restricted = dcc_mcp_core.SandboxPolicy()
+        restricted.allow_paths([base])
+        ctx_restricted = dcc_mcp_core.SandboxContext(restricted)
+        assert ctx_restricted.is_path_allowed(base) is True
+        assert ctx_restricted.is_path_allowed("/nonexistent-etc-path") is False
+
+        open_policy = dcc_mcp_core.SandboxPolicy()
+        ctx_open = dcc_mcp_core.SandboxContext(open_policy)
+        assert ctx_open.is_path_allowed(base) is True
+        assert isinstance(ctx_open.is_path_allowed("/any/path"), bool)
+
+    def test_independent_policies_and_contexts_isolated(self) -> None:
+        p1 = dcc_mcp_core.SandboxPolicy()
+        p1.allow_actions(["a"])
+        p2 = dcc_mcp_core.SandboxPolicy()
+        p2.allow_actions(["b"])
+        c1 = dcc_mcp_core.SandboxContext(p1)
+        c2 = dcc_mcp_core.SandboxContext(p2)
+        assert (c1.is_allowed("a"), c1.is_allowed("b")) == (True, False)
+        assert (c2.is_allowed("a"), c2.is_allowed("b")) == (False, True)
+        c1.execute_json("a", '{"k": 1}')
+        assert c1.action_count == 1
+        assert c2.action_count == 0
+
+    def test_audit_entry_metadata_and_json_export(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["op_a", "op_b"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        ctx.set_actor("audit-agent")
+        ctx.execute_json("op_a", '{"x": 1}')
+        ctx.execute_json("op_b", "{}")
+        ctx.execute_json("op_a", "{}")
+        assert len(ctx.audit_log.entries_for_action("op_a")) == 2
+        assert len(ctx.audit_log.entries_for_action("op_b")) == 1
+        entry = ctx.audit_log.entries()[0]
+        assert entry.action == "op_a"
+        assert entry.actor == "audit-agent"
+        assert json.loads(entry.params_json) == {"x": 1}
+        assert isinstance(entry.timestamp_ms, int) and entry.timestamp_ms > 0
+        assert entry.duration_ms >= 0
+        assert "op_a" in repr(entry)
+        parsed = json.loads(ctx.audit_log.to_json())
+        assert isinstance(parsed, list) and len(parsed) == 3
+        assert parsed[0]["actor"] == "audit-agent"
+        assert {"action", "outcome"}.issubset(parsed[0].keys())
+
+    def test_concurrent_allowed_and_denied_execution(self) -> None:
+        policy = dcc_mcp_core.SandboxPolicy()
+        policy.allow_actions(["allowed_conc"])
+        ctx = dcc_mcp_core.SandboxContext(policy)
+        allowed = 0
+        denied = 0
+        lock = threading.Lock()
+
+        def work(i: int) -> None:
+            nonlocal allowed, denied
+            if i % 2 == 0:
+                ctx.execute_json("allowed_conc", "{}")
+                with lock:
+                    allowed += 1
+            else:
+                with pytest.raises(RuntimeError):
+                    ctx.execute_json("denied_conc", "{}")
+                with lock:
+                    denied += 1
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(work, range(20)))
+
+        assert allowed == 10
+        assert denied == 10
+        assert ctx.action_count == 10
+
+    def test_input_validator_case_sensitive_and_concurrent(self) -> None:
+        iv = dcc_mcp_core.InputValidator()
+        iv.require_string("cmd", max_length=200, min_length=1)
+        iv.forbid_substrings("cmd", ["HACK"])
+        assert iv.validate(json.dumps({"cmd": "hack it"}))[0] is True
+        assert iv.validate(json.dumps({"cmd": "HACK it"}))[0] is False
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: iv.validate(json.dumps({"cmd": "safe"}))[0], range(16)))
+        assert all(results)
 
 
 if _HAS_HYPOTHESIS:

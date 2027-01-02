@@ -17,6 +17,14 @@ from __future__ import annotations
 
 import pytest
 
+try:
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    _HAS_HYPOTHESIS = True
+except ImportError:
+    _HAS_HYPOTHESIS = False
+
 from dcc_mcp_core import BooleanWrapper
 from dcc_mcp_core import FloatWrapper
 from dcc_mcp_core import IntWrapper
@@ -24,6 +32,7 @@ from dcc_mcp_core import SkillMetadata
 from dcc_mcp_core import StringWrapper
 from dcc_mcp_core import expand_transitive_dependencies
 from dcc_mcp_core import resolve_dependencies
+from dcc_mcp_core import scan_and_load
 from dcc_mcp_core import unwrap_parameters
 from dcc_mcp_core import unwrap_value
 from dcc_mcp_core import validate_dependencies
@@ -527,3 +536,41 @@ class TestExpandTransitiveDependencies:
         s = SkillMetadata("orphan", depends=["ghost"])
         with pytest.raises(ValueError):
             expand_transitive_dependencies([s], "orphan")
+
+    def test_diamond_dependency_and_real_skills(self) -> None:
+        a = SkillMetadata("a")
+        b = SkillMetadata("b", depends=["a"])
+        c = SkillMetadata("c", depends=["a"])
+        d = SkillMetadata("d", depends=["b", "c"])
+        expanded = expand_transitive_dependencies([a, b, c, d], "d")
+        assert {"a", "b", "c"}.issubset(expanded)
+        assert "d" not in expanded
+
+        skills, _ = scan_and_load(["examples/skills"])
+        assert validate_dependencies(skills) == []
+        ordered = resolve_dependencies(skills)
+        assert len(ordered) == len(skills)
+        names = [s.name for s in ordered]
+        if "maya-pipeline" in names:
+            pipeline_deps = expand_transitive_dependencies(skills, "maya-pipeline")
+            assert "maya-geometry" in pipeline_deps
+            assert "usd-tools" in pipeline_deps
+            assert names.index("maya-geometry") < names.index("maya-pipeline")
+            assert names.index("usd-tools") < names.index("maya-pipeline")
+
+
+if _HAS_HYPOTHESIS:
+
+    @given(depth=st.integers(min_value=1, max_value=8))
+    def test_linear_dependency_chain_order_property(depth: int) -> None:
+        skills = [SkillMetadata("s0")]
+        for i in range(1, depth):
+            skills.append(SkillMetadata(f"s{i}", depends=[f"s{i - 1}"]))
+        ordered = [s.name for s in resolve_dependencies(list(reversed(skills)))]
+        assert ordered == [f"s{i}" for i in range(depth)]
+        assert set(expand_transitive_dependencies(skills, f"s{depth - 1}")) == {f"s{i}" for i in range(depth - 1)}
+
+else:
+
+    def test_linear_dependency_chain_order_property() -> None:
+        pytest.skip("hypothesis not installed")
