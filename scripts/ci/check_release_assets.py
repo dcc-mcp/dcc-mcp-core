@@ -74,7 +74,7 @@ def required_asset_groups(version: str) -> tuple:
         # Standalone server binaries, their versioned bundles, and the update
         # manifests (plus one Sigstore attestation per manifest). The CLI is
         # released independently from dcc-mcp/dcc-mcp-cli.
-        ("server-binary", rf"^dcc-mcp-server-({_PLATFORM_ALTERNATION})(\.exe)?$", 3),
+        ("server-binary", r"^dcc-mcp-server-(linux-x86_64|macos-universal2|windows-x86_64\.exe)$", 3),
         ("server-bundle", _platform_pattern("dcc-mcp-server", escaped, r"\.zip"), 3),
         ("update-manifest", _platform_pattern("dcc-mcp-update-manifest", "", r"\.json"), 3),
         (
@@ -83,6 +83,29 @@ def required_asset_groups(version: str) -> tuple:
             3,
         ),
     )
+
+
+_NATIVE_PLATFORMS = {"linux", "windows", "macos"}
+_WHEEL_PLATFORMS = {
+    "core-abi3": _NATIVE_PLATFORMS,
+    "semantic-abi3": _NATIVE_PLATFORMS,
+    "semantic-py37": {"linux", "windows"},
+    "server-wheel": _NATIVE_PLATFORMS,
+}
+
+
+def _wheel_platform(name: str) -> str:
+    """Count compressed compatibility tags from one wheel as a single platform."""
+    tags = name[:-4].rsplit("-", 1)[-1].split(".")
+    if tags == ["win_amd64"]:
+        return "windows"
+    if all(tag.startswith("manylinux") and tag.endswith("_x86_64") for tag in tags):
+        return "linux"
+    if all(tag.startswith("macosx_") for tag in tags):
+        suffix = "_arm64" if name.startswith("dcc_mcp_core_semantic-") else "_universal2"
+        if any(tag.endswith(suffix) for tag in tags):
+            return "macos"
+    return ""
 
 
 def _asset_names(payload: object) -> list:
@@ -98,8 +121,13 @@ def _asset_names(payload: object) -> list:
         name = asset.get("name")
         if not isinstance(name, str) or not name:
             raise ReleaseAssetError("GitHub Release asset has a missing or invalid name")
-        if Path(name).name != name:
+        if Path(name).name != name or "\\" in name:
             raise ReleaseAssetError(f"GitHub Release asset name is not a bare filename: {name!r}")
+        if name in names:
+            raise ReleaseAssetError(f"GitHub Release has duplicate asset {name!r}")
+        size = asset.get("size", 1)
+        if asset.get("state", "uploaded") != "uploaded" or type(size) is not int or size <= 0:
+            raise ReleaseAssetError(f"GitHub Release asset upload is incomplete: {name!r}")
         names.append(name)
     return names
 
@@ -115,6 +143,10 @@ def verify_release_assets(payload: object, version: str, expected_count: int = D
     if not _VERSION_RE.fullmatch(version or ""):
         raise ReleaseAssetError(f"invalid release version {version!r}")
     names = _asset_names(payload)
+    if payload.get("tag_name") != f"v{version}":
+        raise ReleaseAssetError(f"GitHub Release tag does not match v{version}")
+    if payload.get("draft"):
+        raise ReleaseAssetError("GitHub Release is a draft")
     if not names:
         raise ReleaseAssetError("GitHub Release has 0 assets; nothing was published for this tag")
 
@@ -126,6 +158,8 @@ def verify_release_assets(payload: object, version: str, expected_count: int = D
         matched = [name for name in remaining if compiled.match(name)]
         for name in matched:
             remaining.remove(name)
+        if label in _WHEEL_PLATFORMS:
+            matched = _WHEEL_PLATFORMS[label].intersection(map(_wheel_platform, matched))
         satisfied.append({"group": label, "required": minimum, "matched": len(matched)})
         if len(matched) < minimum:
             missing.append({"group": label, "required": minimum, "matched": len(matched)})
@@ -160,7 +194,7 @@ def _load_payload(path: Path) -> object:
 def main(argv=None) -> int:
     """Run the Release asset gate and return a process exit code."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--tag", required=True, help="Release tag, for log messages only")
+    parser.add_argument("--tag", required=True, help="Expected release tag")
     parser.add_argument("--version", required=True, help="Release version without the v prefix")
     parser.add_argument(
         "--payload",
@@ -177,6 +211,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.tag != f"v{args.version}":
+            raise ReleaseAssetError("Requested tag does not match release version")
         evidence = verify_release_assets(_load_payload(args.payload), args.version, args.expected_count)
     except ReleaseAssetError as error:
         print(f"::error::{error}")

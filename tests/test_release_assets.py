@@ -155,3 +155,48 @@ def test_main_reads_payload_from_stdin(monkeypatch, tmp_path) -> None:
     )
 
     assert check_release_assets.main(["--tag", f"v{VERSION}", "--version", VERSION, "--payload", "-"]) == 0
+
+
+@pytest.mark.parametrize("change", [{"tag_name": "v0.20.35"}, {"draft": True}, {"tag_name": None}])
+def test_wrong_release_identity_is_rejected(change):
+    payload = _asset_payload(_baseline_names())
+    payload.update(change)
+    with pytest.raises(ReleaseAssetError, match=r"tag|draft"):
+        verify_release_assets(payload, VERSION)
+
+
+@pytest.mark.parametrize("change", [{"state": "starter"}, {"size": 0}, {"size": -1}])
+def test_incomplete_upload_cannot_supply_required_asset(change):
+    payload = _asset_payload(_baseline_names())
+    payload["assets"][0].update(change)
+    with pytest.raises(ReleaseAssetError, match="upload"):
+        verify_release_assets(payload, VERSION)
+
+
+@pytest.mark.parametrize("index", [4, 8, 11, 13])
+def test_extra_linux_build_cannot_replace_windows(index):
+    names = _baseline_names()
+    names[index] = names[index].replace("win_amd64", "manylinux_2_31_x86_64")
+    with pytest.raises(ReleaseAssetError, match="incomplete"):
+        verify_release_assets(_asset_payload(names), VERSION)
+
+
+def test_duplicate_asset_cannot_replace_another_platform():
+    names = _baseline_names()
+    names[4] = names[3]
+    with pytest.raises(ReleaseAssetError, match="duplicate"):
+        verify_release_assets(_asset_payload(names), VERSION)
+
+
+def test_cli_rejects_inconsistent_requested_tag(monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(_asset_payload(_baseline_names()))))
+    assert check_release_assets.main(["--tag", "v0.20.35", "--version", VERSION, "--payload", "-"]) == 1
+
+
+@pytest.mark.parametrize("replacement", ["win_amd64.bad", "manylinux_2_28_aarch64", "macosx_11_0_x86_64"])
+def test_wrong_architecture_or_mixed_tags_cannot_replace_a_platform(replacement):
+    names = _baseline_names()
+    index = 4 if replacement.startswith("win") else 3 if replacement.startswith("manylinux") else 2
+    names[index] = f"dcc_mcp_core-{VERSION}-cp38-abi3-{replacement}.whl"
+    with pytest.raises(ReleaseAssetError, match="core-abi3"):
+        verify_release_assets(_asset_payload(names), VERSION)
