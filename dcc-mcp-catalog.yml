@@ -118,16 +118,16 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-maya"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-maya/issues"
     tags: ["adapter", "maya", "official", "pip", "core"]
-    version: "0.9.54"
-    min_core_version: "0.22.2"
-    core_requirement: ">=0.22.2,<0.23.0"
+    version: "0.9.55"
+    min_core_version: "0.22.7"
+    core_requirement: ">=0.22.7,<0.23.0"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-maya"
-      url: "https://files.pythonhosted.org/packages/77/35/44a4ccb6f8fa50a69aa6c200dd53b28cf7367b46adad9a3bc4010fb12cae/dcc_mcp_maya-0.9.54-py3-none-any.whl"
-      sha256: "91026d45a91ce1d7eea84bd76f9025e234ff10707deccf523765a24752a386e6"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/5687efd79a04e54080a2c58634fa06b1ca055f2e/install.md"
+      url: "https://files.pythonhosted.org/packages/c7/c8/08a9d9746528bbf713f1be5a1d0666f5f5abdc457ee6f0a0e239f87be0db/dcc_mcp_maya-0.9.55-py3-none-any.whl"
+      sha256: "8ecb684c4ce269e3e63855c711a45de94c56d35e74585c4b9f5c9feb51a0a93a"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-maya/947d6760d58136436ae1551b6b5297ae37724d0b/install.md"
       sop_version: 1
       sop_schema_digest: "2b3a8a101384a5163c7569c4a2b0de6586c672c5ee291735f94334a33b7d37a0"
 
@@ -226,15 +226,15 @@ entries:
     url: "https://github.com/dcc-mcp/dcc-mcp-unreal"
     issues_url: "https://github.com/dcc-mcp/dcc-mcp-unreal/issues"
     tags: ["adapter", "unreal", "official", "pip", "game-engine"]
-    version: "0.3.19"
+    version: "0.3.20"
     min_core_version: "0.20.13"
     maintainer: "dcc-mcp"
     install:
       type: pip
       pip_package: "dcc-mcp-unreal"
-      url: "https://files.pythonhosted.org/packages/cb/9c/0af50b591c3e6414f5b61f425cc617db483c96de0d099344c2af7d45138f/dcc_mcp_unreal-0.3.19-py3-none-any.whl"
-      sha256: "a6bb272c2d73f8827dc6c7e1cffc6bdf15de8321f27e940ffca416a30b14f549"
-      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-unreal/e22bbf4a26d6485e257376267c0e27b39b179c46/install.md"
+      url: "https://files.pythonhosted.org/packages/ec/8f/64761a38094bec0bedb6456d086d83ac4b19cb6be8074de6bdee01977012/dcc_mcp_unreal-0.3.20-py3-none-any.whl"
+      sha256: "6d9a129536c020829b824005386c7dc44fa671095f8528b03347b7be3a659761"
+      instructions_url: "https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-unreal/6743f4344928c8976305aaf9a7566a52c999a13d/install.md"
 
   - name: "dcc-mcp-liquigen"
     # Pin the immutable PyPI wheel published through the repository's trusted publisher.

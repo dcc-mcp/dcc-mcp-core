@@ -68,7 +68,7 @@
         "maya"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-maya",
-      "version": "0.9.54",
+      "version": "0.9.55",
       "pip_package": "dcc-mcp-maya",
       "pointer": true,
       "registry": "pending",
@@ -143,7 +143,7 @@
         "unreal"
       ],
       "url": "https://github.com/dcc-mcp/dcc-mcp-unreal",
-      "version": "0.3.19",
+      "version": "0.3.20",
       "pip_package": "dcc-mcp-unreal",
       "pointer": true,
       "registry": "pending",
